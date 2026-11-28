@@ -10,7 +10,8 @@ description: |
   proven byte-identical to its own Linux self-build, the Windows one to its
   self-build in the Windows guest), builds self-contained macOS, Linux and
   FreeBSD release tarballs and a Windows zip (binary + blaise.cfg + RTL +
-  stdlib source),
+  stdlib source; the three tarballs also carry the pdr debugger and pdr-dap,
+  built and tested on each platform),
   renames + refreshes the -pre bootstrap dir, writes the community post +
   changelog into releases/, then bumps to the next -SNAPSHOT version.  Use
   when asked to "cut a release", "release v0.X.Y", "tag a release", or after
@@ -45,6 +46,11 @@ suffix (0.15.0 -> 0.16.0-SNAPSHOT).  Confirm with the user if unsure.
 | `linux-x86_64` | cross-compiled on the Mac | byte-identical to its own Linux self-build (VM) + full suite on the VM |
 | `freebsd-x86_64` | cross-compiled on the Mac | ELF shape + version string here; the master CI `freebsd-crosscheck` job runs the self-host fixpoint and the full suite in a FreeBSD VM |
 | `windows-x86_64` | cross-compiled on the Mac | `scripts/windows-vm.sh selfhost` (byte-identical self-build in the Windows guest, `WINDOWS_SELFHOST_OK`) + the zip unpacked and used there; the CI `windows-check` job repeats the gate on real x64 hardware |
+
+The macOS, Linux and FreeBSD tarballs also ship the **pdr** debugger and
+**pdr-dap** (its Debug Adapter Protocol server, which Hexagram uses), built
+from the opdebugger repository (Step 5b).  The Windows zip has no pdr until
+its Windows adapter (`pdr_windows_debug.pas`, never run) works.
 
 The compiler also accepts `linux-i386` and `linux-arm64`.  They are NOT
 release targets: no tarball, unless the user asks for one.
@@ -200,8 +206,9 @@ in), and give each program its own `--unit-cache`.
      (`script -q /dev/null tools/kanban/target/kanban ...`);
    - bindgen: generate bindings for a real header (zlib), compile a small
      program against them and run it;
-   - `tools/migration-analyser/target/cp-migrate` runs and exits 0 (still a
-     placeholder that prints a greeting).
+   - `tools/migration-analyser/target/cp-migrate` on a file using a removed
+     calling convention (`procedure Foo; register;`) reports MIG-CALLCONV
+     and exits 1; on clean code it reports 0 findings and exits 0.
 
 2. **Standalone programs** -- compile and run each:
 
@@ -210,7 +217,11 @@ in), and give each program its own `--unit-cache`.
    - `runtime/src/test/pascal/*.pas` -- the punit tests must pass; the
      must-fail cases must fail the same way on both ISAs.
      `bench_async_http` is a load benchmark, so request failures under load
-     are expected;
+     are expected.  On macOS its thread model at K=8000 needs more threads
+     than one process may have (`kern.num_taskthreads`, 6144), and the
+     benchmark does not check `pthread_create`, so that last row hangs: run
+     it under `timeout 300` and accept every level up to K=5000 plus the
+     K=8000 fiber row;
    - the three TLS loopback programs (`stdlib/src/test/pascal/*loopback.pas`),
      linked with the default internal linker against Homebrew OpenSSL.  The
      server certificate needs `subjectAltName=DNS:localhost,IP:127.0.0.1`;
@@ -335,6 +346,45 @@ master, the `freebsd-crosscheck` job (master tier) runs the self-host
 fixpoint and the full suite in a FreeBSD VM.  Check that run is green before
 the user publishes, or have the user try the tarball on a FreeBSD box.
 
+## Step 5b -- build and test pdr for the tarballs
+
+pdr is a Free Pascal project: `/nas/data/devel/opdebugger`
+(`github.com/graemeg/opdebugger`).  Its `project.xml` declares
+`<compilers>` fpc, so PasBuild uses FPC even when `PASBUILD_COMPILER` names
+Blaise.  Build `pdr-cli` (the `pdr` binary) and `pdr-dap` natively on each
+platform with FPC 3.2.2 or later, from opdebugger's committed `master`, and
+test them against programs built by **this release's** compiler.
+
+| Target | Build | Test |
+|---|---|---|
+| `macos-arm64` | here: `pasbuild compile -m pdr-cli` and `-m pdr-dap` (Homebrew FPC) | `tests/integration-blaise/run_tests.sh`, `tests/dap-integration/run_tests.sh`, `tests/macos-adapter/run_tests.sh` |
+| `linux-x86_64` | a clone in the OrbStack VM (`apt` FPC) | the Debian 12 QEMU VM, `scripts/linux-qemu.sh` in opdebugger: Rosetta does not implement ptrace, so pdr cannot be tested in OrbStack |
+| `freebsd-x86_64` | in the FreeBSD VM (`scripts/freebsd-vm.sh`; `su -m root -c 'pkg install -y fpc git bash python3'`), with a FreeBSD Blaise cross-built here for the tests | the same two suites in the VM |
+
+Run the suites with `BLAISE_ROOT=<a Blaise tree> BLAISE=<that platform's
+release compiler>`.  Every suite must pass, except a known pdr limitation
+the release notes state (2026-11: Linux does not trace threads, so
+integration-blaise `test_41_thread_breakpoint` fails there; see
+opdebugger's `TODO.txt`).  A new failure is a pdr bug: fix it in
+opdebugger with its test, commit there, and rebuild every platform from the
+same source.
+
+Keep the binaries where Step 6 reads them (`releases/` is gitignored):
+
+```bash
+for T in macos-arm64 linux-x86_64 freebsd-x86_64; do
+  mkdir -p releases/v$V/pdr/$T      # then copy pdr and pdr-dap into each
+done
+releases/v$V/pdr/macos-arm64/pdr --version   # PDR (Pascal Debug Reference) <ver>
+```
+
+The Linux binaries link glibc dynamically (the compiler is static): check
+the newest symbol version they need, for the release notes:
+
+```bash
+objdump -T pdr | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1   # 2.34 in 2026-11
+```
+
 ## Step 6 -- release tarballs
 
 **Self-contained, never binary-only.**  The compiler source-builds the RTL on
@@ -352,6 +402,8 @@ blaise-v<X.Y.Z>-<os>-<cpu>/
   hello.pas         a sample program
   USAGE.txt         quick start
   README.adoc  NOTICE  LICENSE
+  pdr  pdr-dap      the debugger and its DAP server (not in the Windows zip)
+  LICENSE-pdr       pdr's licence (BSD-3-Clause, opdebugger's LICENSE)
 ```
 
 `blaise.cfg` recognises `rtl-src=<dir>`, `unit-path=<dir>` and
@@ -401,7 +453,27 @@ downloaded with a browser and macOS refuses to run `blaise`, clear the
 quarantine flag once:  xattr -dr com.apple.quarantine .
 TXT
   fi
-  COPYFILE_DISABLE=1 tar -czf "releases/$DIRNAME.tar.gz" -C "$STAGING" "$DIRNAME"
+  P="releases/v$V/pdr/$OS-$CPU"
+  [ -x "$P/pdr" ] && [ -x "$P/pdr-dap" ] || { echo "missing pdr for $OS-$CPU"; return 1; }
+  cp "$P/pdr" "$P/pdr-dap" "$D/"; chmod +x "$D/pdr" "$D/pdr-dap"
+  cp /nas/data/devel/opdebugger/LICENSE "$D/LICENSE-pdr"
+  cat >> "$D/USAGE.txt" <<'TXT'
+
+Debugger: pdr (Pascal Debug Reference, BSD-3-Clause -- LICENSE-pdr) is
+included.  Build with --debug-opdf, then debug the program:
+    ./blaise --source hello.pas --output hello --debug-opdf
+    ./pdr hello
+pdr-dap is the same debugger as a Debug Adapter Protocol server, for IDEs
+(Hexagram uses it).
+TXT
+  if [ "$OS" = linux ]; then
+    cat >> "$D/USAGE.txt" <<'TXT'
+On Linux, pdr and pdr-dap need glibc 2.34 or later, and do not yet stop at
+breakpoints in threads other than the main one.
+TXT
+  fi
+  COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata \
+    -czf "releases/$DIRNAME.tar.gz" -C "$STAGING" "$DIRNAME"
   rm -rf "$STAGING"
   tar -tzf "releases/$DIRNAME.tar.gz" | head -5
 }
@@ -439,7 +511,11 @@ unzip -l releases/$DIRNAME.zip | head -6
 ```
 
 `COPYFILE_DISABLE=1` keeps macOS `tar` from adding `._*` AppleDouble files,
-which would otherwise appear in every tarball.
+which would otherwise appear in every tarball.  `--no-xattrs
+--no-mac-metadata` keeps it from storing extended attributes (such as
+`com.apple.provenance`) as pax headers: without them, GNU tar on Linux
+prints a warning per file as it unpacks.  Keep the USAGE.txt glibc and
+thread notes in step with what Step 5b found.
 
 Validate the layout by extracting and compiling `hello.pas` -- natively for
 macOS, on the VM for Linux:
@@ -451,6 +527,22 @@ X=$(mktemp -d); tar -xzf releases/blaise-v$V-linux-x86_64.tar.gz -C "$X"
 orb -m "${BLAISE_VM:-blaise-x86}" bash -c "cd '$X/blaise-v$V-linux-x86_64' && ./blaise --source hello.pas --output /tmp/relh && /tmp/relh"
 # each must print: Hello from Blaise!
 ```
+
+Then debug a small program with each tarball's own `pdr`: on macOS here, on
+Linux in the Debian QEMU VM (`linux-qemu.sh ssh`; OrbStack has no ptrace),
+and on FreeBSD in its VM.  OrbStack sees `/Users` and `/private/tmp` but not
+macOS's `/var/folders` temporaries, so unpack for it somewhere it can see.
+
+```bash
+printf 'program Dbg;\nvar\n  Total, I: Int;\nbegin\n  Total := 0;\n  for I := 1 to 5 do\n    Total := Total + I;\n  WriteLn(%sTotal = %s, Total);\nend.\n' "'" "'" > dbg.pas
+./blaise --source dbg.pas --output dbg --debug-opdf
+printf 'run\nbreak dbg.pas:8\ncontinue\nprint Total\ncontinue\nquit\n' > cmds
+./pdr --source cmds dbg 2>/dev/null      # Total = 15, exit 0
+printf 'Content-Length: 2\r\n\r\n{}' | timeout 10 ./pdr-dap >/dev/null 2>&1; echo $?   # 0
+```
+
+`pdr-dap` is a DAP server reading stdin: it has no `--help`, and run bare it
+waits for input.
 
 And the Windows zip, unpacked and used in the guest (`tar` there reads zip):
 
@@ -487,7 +579,9 @@ cache with the new binary (a stale cache gives false failures).  CI does not
 read `releases/`: it cold-starts from the published tarball (Step 8b).
 
 Update `README.adoc`'s Project Status "Testing:" line with the Step 3 total,
-and check its platform wording still matches the shipped targets, then:
+and check its platform wording (the targets, the Windows CI wording, the
+bundled debugger) still matches what ships.  The tarballs carry this README,
+so commit it and **rebuild the archives** (Step 6) before they are uploaded:
 
 ```bash
 git add README.adoc
@@ -518,7 +612,10 @@ The anchor must always be the release just cut: set `STAGE1_TAG` in
 downloads that tag's Linux tarball, so this commit lands only **after the
 user has published the GitHub release** (`gh release view v<X.Y.Z>` lists
 `blaise-v<X.Y.Z>-linux-x86_64.tar.gz`).  Prepare the commit and tell the user
-it waits on the upload.  The anchor once drifted (v0.13.0 shipped while CI
+it waits on the upload.  Once the release is published, verify the uploaded
+Linux tarball is byte-identical to the local one (`curl -fsSL` it and
+compare `shasum -a 256`), commit the anchor, and land it through
+`ci-verify-then-master` like any other change.  The anchor once drifted (v0.13.0 shipped while CI
 still cold-started from v0.12.0) because this step read as optional.  Never
 move the anchor backwards across v0.13.0, where the RTL archive requirement
 ended.
@@ -554,8 +651,9 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
 - Grouped by area (Platforms, Native backend, Toolchain, Language,
   ARC/runtime, stdlib, Codegen, Semantic, Debugging, Performance,
   Tooling/CI); one concise line per entry.
-- A "Release artefacts" section listing the three tarballs and how each
-  binary was verified (the table under "Shipped targets").
+- A "Release artefacts" section listing the four archives and how each
+  binary was verified (the table under "Shipped targets"), and which carry
+  pdr.  pdr's known limitations (Step 5b) go under "Debugging".
 - Close with the fixpoint line count and the test count.
 
 ## Step 10 -- report to the user
@@ -574,10 +672,42 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
   master `freebsd-crosscheck` job, or on a FreeBSD box), and
   `releases/blaise-v<X.Y.Z>-windows-x86_64.zip` (WINDOWS_SELFHOST_OK in the
   guest, or the master `windows-check` job).
+- The pdr suite results per platform and any known limitation in the notes.
 - The post and changelog paths.
 - What waits on the user: pushing (via `ci-verify-then-master`), pushing the
   tag, publishing the GitHub release, and only then the Step 8b anchor
   commit.
+
+## Step 11 -- publish and announce (only when the user asks)
+
+1. Land the commits through `ci-verify-then-master` (a `ci/` branch first;
+   every job green, including `freebsd-crosscheck`), then
+   `git push github v<X.Y.Z>`.
+2. The GitHub release, titled `Blaise v<X.Y.Z>`, with the changelog as its
+   notes and the four archives:
+
+   ```bash
+   gh release create v<X.Y.Z> -R graemeg/blaise --title "Blaise v<X.Y.Z>" \
+     --notes-file releases/changelog-v<X.Y.Z>.md --verify-tag \
+     releases/blaise-v<X.Y.Z>-{macos-arm64,linux-x86_64,freebsd-x86_64}.tar.gz \
+     releases/blaise-v<X.Y.Z>-windows-x86_64.zip
+   ```
+
+3. The community post in the **Announcements** discussion category: its
+   `# ` heading is the discussion title and the rest is the body (as for
+   v0.15.0, #238).  Re-read the post first; the user may have edited it.
+   Look the IDs up rather than hard-coding them:
+
+   ```bash
+   gh api graphql -f query='query{repository(owner:"graemeg",name:"blaise"){id
+     discussionCategories(first:20){nodes{id name}}}}'
+   gh api graphql -f query='mutation($repo:ID!,$cat:ID!,$title:String!,$body:String!){
+     createDiscussion(input:{repositoryId:$repo,categoryId:$cat,title:$title,body:$body}){
+     discussion{url}}}' -f repo=<id> -f cat=<Announcements id> \
+     -f title="$(head -1 post.md | sed 's/^# //')" -f body="$(tail -n +3 post.md)"
+   ```
+
+4. Step 8b's anchor commit.
 
 ## Common pitfalls
 
@@ -612,6 +742,15 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
 - **Forgetting `--compiler` with PasBuild.**  Without it PasBuild falls back
   to FPC, which never builds Blaise.  (`macos-dev.sh` always names the
   compiler.)
+- **A tarball with macOS extended attributes.**  Without `--no-xattrs
+  --no-mac-metadata`, GNU tar warns about `com.apple.provenance` for every
+  file a Linux user unpacks (the v0.15.0 tarballs had this).
+- **Testing pdr in OrbStack.**  Rosetta has no ptrace: every breakpoint and
+  register read fails with "Success".  Build Linux pdr there, test it in the
+  QEMU VM.
+- **`pdr-dap --help`.**  It is a server: it waits on stdin and never exits.
+- **`gtimeout` on macOS.**  The Mac has `timeout`; scripts in this skill use
+  that.
 - **`blaise_rtl.a` beside a binary.**  Not needed: the compiler source-builds
   the RTL into `rtl/<target>/` beside itself.  A relocated binary needs
   resolvable RTL *source* (`blaise.cfg`, `--rtl-src` or `$BLAISE_RTL_SRC`).
