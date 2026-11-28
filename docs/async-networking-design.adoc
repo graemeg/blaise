@@ -856,13 +856,44 @@ Strategy-B direction. Therefore:
 |===
 | OS | Provider today
 
-| Linux | `libssl.so.3` (or `.1.1`); detect soname at link/load.
-| FreeBSD | base or ports OpenSSL via the same bindings.
-| macOS | `/usr/lib/libssl` (LibreSSL) via the same OpenSSL ABI; a
-  `Network.framework`/Secure Transport adapter is a later option.
-| Windows | ship OpenSSL DLLs, or a future `TSChannelProvider` adapter behind the
-  same port.
+| Linux | `libssl.so.3` and `libcrypto.so.3`, then the unversioned names.
+| FreeBSD | the base system's `libssl.so.30`, then ports' `libssl.so.3`.
+| macOS | Homebrew's and MacPorts' OpenSSL 3 (`libssl.3.dylib`), then
+  Homebrew's OpenSSL 4.  Never the system's `/usr/lib/libssl.dylib`: it is
+  Apple's private LibreSSL, and loading it aborts the process.  A
+  `Network.framework` adapter is a later option.
+| Windows | OpenSSL 3's `libssl-3-x64.dll` and `libcrypto-3-x64.dll` from the
+  DLL search path, or a future `TSChannelProvider` adapter behind the same
+  port.
 |===
+
+=== Loading OpenSSL on first use
+
+*Decision.* `TOpenSSLProvider` does not make OpenSSL a load-time dependency.
+`libssl` and `libcrypto` are opened (`dlopen`/`dlsym`;
+`LoadLibraryA`/`GetProcAddress` on Windows) when the first TLS context is
+made, trying the names in the table above in pairs, so that both libraries
+come from one OpenSSL.  `InstallOpenSSLProvider` loads nothing.  When no
+OpenSSL can be loaded, making a context raises `ETlsUnavailable`, naming
+each library tried and why it failed.  `TryLoadOpenSSL` and
+`TryLoadOpenSSLFrom` let a program check, or choose the libraries, first.
+
+*Alternatives rejected.*
+
+* `external 'ssl'`/`'crypto'` bindings (the first design).  The image names
+  OpenSSL as a load-time dependency, so a program that offers TLS for one
+  feature cannot start at all without OpenSSL, even when it never uses TLS.
+  The recorded names were also the build machine's: an absolute Homebrew
+  path on macOS (whichever OpenSSL `/opt/homebrew/lib` pointed at), and the
+  unversioned development name `libssl.so` in a Linux cross-build, which only
+  machines with the OpenSSL development package have.
+* Shipping OpenSSL with each program.  It moves the version and security
+  updates of a third-party library into every application.
+
+*Rationale.* Software built with Blaise, such as PasBuild, uses TLS for
+one feature (a registry download) and must otherwise run anywhere.  A
+missing OpenSSL becomes a clear error at the point TLS is needed.  Only
+`libdl` (part of libc on FreeBSD and macOS) or `kernel32` is linked.
 
 === The pure-Pascal future (`TBlaiseTlsProvider`)
 
@@ -900,15 +931,14 @@ TLS records `16/14/17 03 03`, never plaintext; a plaintext client is rejected;
 a verifying client with a mismatched hostname fails loudly).  Verification is
 valgrind-clean for our pump/lifecycle.
 
-[IMPORTANT]
-.External linker required for any TLS program
+[NOTE]
+.Linking a TLS program
 --
-`Net.Tls(.Provider)` binds `libssl`/`libcrypto` via `external 'ssl'/'crypto'`.
-The default in-process internal linker *cannot* resolve an external library, so
-any program that (transitively) uses TLS **must** be compiled with
-`--linker external` (and is therefore dynamic + libc-linked, native-backend
-only).  The static/libc-free build has no TLS until the pure-Pascal provider
-below exists.
+`Net.Tls.Provider` loads `libssl`/`libcrypto` when the first context is made
+(<<_loading_openssl_on_first_use>>), so a TLS program links like any other
+with the default internal linker, binding only `libdl` (or `kernel32`), and is
+therefore dynamic and libc-linked, native-backend only.  The static/libc-free
+build has no TLS until the pure-Pascal provider below exists.
 --
 
 Deferred: the pure-Pascal `TBlaiseTlsProvider` (below); ALPN / HTTP2; certificate
@@ -1085,8 +1115,9 @@ any axis — Open/Closed, as the native-target architecture requires.
 
 == Build and dependency posture
 
-* *Default (dynamic) build* — links libc and, when TLS is requested, `libssl`/
-  `libcrypto`. Full component set including `https`/`wss`/`smtps`.
+* *Default (dynamic) build* — links libc; `libssl`/`libcrypto` are loaded when
+  the first TLS context is made. Full component set including
+  `https`/`wss`/`smtps`.
 * *Freestanding/static build* — epoll/kqueue via the kernel-leaf raw syscalls
   (link-time swap); *no TLS* until `TBlaiseTlsProvider`. Plaintext components
   work fully.

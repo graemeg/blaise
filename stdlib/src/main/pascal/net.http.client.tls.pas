@@ -17,11 +17,12 @@ unit Net.Http.Client.Tls;
 // TTlsClient.  The dialer adapts a TTlsStream to the IHttpTlsStream surface the
 // client needs.
 //
-// LINKING: this unit transitively uses Net.Tls (and thus libssl/libcrypto via
-// `external 'ssl'/'crypto'`), so any program that `uses Net.Http.Client.Tls`
-// MUST be built with `--backend native --linker external`.  Call
+// LOADING: this unit transitively uses Net.Tls, which loads libssl/libcrypto
+// when the first TLS context is made (Net.Tls.Provider), so a program that
+// `uses Net.Http.Client.Tls` starts without OpenSSL.  Call
 // InstallOpenSSLProvider once at startup (as for any Net.Tls program) so a
-// GTlsProvider is present; without it, https dials raise ETlsError.
+// GTlsProvider is present; without it, https dials raise ETlsError, and
+// without OpenSSL they raise ETlsUnavailable.
 //
 // Blaise strings are 0-based.
 

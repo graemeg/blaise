@@ -12,7 +12,7 @@ unit Net.Tls.Provider;
 // a TLS layer behind a pluggable port (TTlsProvider) so a future pure-Pascal
 // provider can replace OpenSSL without touching any L5 component.  The concrete
 // provider here (TOpenSSLProvider) binds a MINIMAL FUNCTION-ONLY surface of
-// libssl/libcrypto via `external 'ssl'/'crypto' name '...'` and uses the
+// libssl/libcrypto, loaded when the first TLS context is made, and uses the
 // MEMORY-BIO model: OpenSSL never sees the socket fd.  Instead a TTlsConn holds
 // two in-memory BIOs (rbio = ciphertext in, wbio = ciphertext out); when an SSL
 // operation returns WANT_READ/WANT_WRITE the connection PUMPS ciphertext between
@@ -27,14 +27,17 @@ unit Net.Tls.Provider;
 // (SSL_set1_host).  Opting out of verification is explicit (AVerify = False) and
 // deliberately loud in the API.
 //
-// LINKING: because this unit references `external 'ssl'`/`external 'crypto'`
-// symbols, a program that (transitively) uses it binds libssl and libcrypto.
-// The internal linker handles that on Linux (AUTO link mode flips to dynamic
-// and records each library as DT_NEEDED) and on macOS (one LC_LOAD_DYLIB per
-// library; Homebrew's /opt/homebrew/lib is searched, or pass --lib-path).  On
-// Windows the names map to OpenSSL 3's libssl-3-x64.dll and
-// libcrypto-3-x64.dll (blaise.codegen.toolkit), which must be on the DLL
-// search path when the program starts.  TLS is therefore unavailable only in
+// LOADING: OpenSSL is NOT a load-time dependency.  libssl and libcrypto are
+// opened (dlopen/dlsym; LoadLibraryA/GetProcAddress on Windows) when the first
+// TLS context is made, so a program that uses this unit starts, and does
+// everything but TLS, on a machine without OpenSSL.  Making a context then
+// raises ETlsUnavailable, naming the libraries tried.  The names tried, in
+// pairs so both libraries come from one OpenSSL, are OpenSSL 3's: libssl.so.3
+// on Linux; the base system's libssl.so.30 (then ports') on FreeBSD; Homebrew's
+// and MacPorts' libssl.3.dylib on macOS, then Homebrew's OpenSSL 4 (never the
+// system's private /usr/lib/libssl.dylib, which aborts a process that loads
+// it); libssl-3-x64.dll on Windows, from the DLL search path.  Only libdl (in
+// libc on FreeBSD and macOS) or kernel32 is linked, so TLS is unavailable in
 // the static/libc-free build, until a pure-Pascal provider exists.
 //
 // NATIVE BACKEND ONLY (the pump uses async.io -> async.fibers, an inline-asm
@@ -150,15 +153,34 @@ type
     function CreateServerContext(const ACertPemPath, AKeyPemPath: string): TTlsContext; override;
   end;
 
+  { Raised when a TLS context is made and OpenSSL cannot be loaded. }
+  ETlsUnavailable = class(Exception)
+  end;
+
 var
   { The active provider.  nil until installed (InstallOpenSSLProvider or an
     application-supplied provider).  L5 components raise a clear runtime error
     when TLS is requested and this is nil, rather than failing to link. }
   GTlsProvider: TTlsProvider;
 
-{ Install a TOpenSSLProvider as GTlsProvider (idempotent).  Also performs the
-  one-time OpenSSL library init.  Call once at startup in a TLS-using program. }
+{ Install a TOpenSSLProvider as GTlsProvider (idempotent).  It loads nothing:
+  OpenSSL is loaded when the first context is made.  Call once at startup in
+  a TLS-using program. }
 procedure InstallOpenSSLProvider;
+
+{ Load OpenSSL now, if it is not loaded yet, from the platform's usual
+  library names.  False when it cannot be, with AReason naming the libraries
+  tried and why each failed. }
+function TryLoadOpenSSL(out AReason: string): Boolean;
+
+{ As TryLoadOpenSSL, from the given libssl and libcrypto names, tried in
+  pairs (ASslNames[I] with ACryptoNames[I]).  Leaves a loaded OpenSSL in
+  place on failure. }
+function TryLoadOpenSSLFrom(const ASslNames, ACryptoNames: array of string;
+  out AReason: string): Boolean;
+
+{ Whether OpenSSL has been loaded. }
+function OpenSSLLoaded(): Boolean;
 
 implementation
 
@@ -196,65 +218,350 @@ const
     also fine for our uses; we pass 0. }
   OPENSSL_INIT_DEFAULT = 0;
 
-{ --- libssl --- }
-function c_OPENSSL_init_ssl(AOpts: UInt64; ASettings: Pointer): Int32;
-  external 'ssl' name 'OPENSSL_init_ssl';
-function c_TLS_client_method: Pointer;
-  external 'ssl' name 'TLS_client_method';
-function c_TLS_server_method: Pointer;
-  external 'ssl' name 'TLS_server_method';
-function c_SSL_CTX_new(AMethod: Pointer): Pointer;
-  external 'ssl' name 'SSL_CTX_new';
-procedure c_SSL_CTX_free(ACtx: Pointer);
-  external 'ssl' name 'SSL_CTX_free';
-procedure c_SSL_CTX_set_verify(ACtx: Pointer; AMode: Int32; ACb: Pointer);
-  external 'ssl' name 'SSL_CTX_set_verify';
-function c_SSL_CTX_set_default_verify_paths(ACtx: Pointer): Int32;
-  external 'ssl' name 'SSL_CTX_set_default_verify_paths';
-function c_SSL_CTX_load_verify_locations(ACtx: Pointer; ACAFile, ACAPath: PChar): Int32;
-  external 'ssl' name 'SSL_CTX_load_verify_locations';
-function c_SSL_CTX_use_certificate_file(ACtx: Pointer; AFile: PChar; AType: Int32): Int32;
-  external 'ssl' name 'SSL_CTX_use_certificate_file';
-function c_SSL_CTX_use_certificate_chain_file(ACtx: Pointer; AFile: PChar): Int32;
-  external 'ssl' name 'SSL_CTX_use_certificate_chain_file';
-function c_SSL_CTX_use_PrivateKey_file(ACtx: Pointer; AFile: PChar; AType: Int32): Int32;
-  external 'ssl' name 'SSL_CTX_use_PrivateKey_file';
-function c_SSL_new(ACtx: Pointer): Pointer;
-  external 'ssl' name 'SSL_new';
-procedure c_SSL_free(ASsl: Pointer);
-  external 'ssl' name 'SSL_free';
-procedure c_SSL_set_bio(ASsl: Pointer; ARbio, AWbio: Pointer);
-  external 'ssl' name 'SSL_set_bio';
-function c_SSL_ctrl(ASsl: Pointer; ACmd: Int32; ALarg: Int64; AParg: Pointer): Int64;
-  external 'ssl' name 'SSL_ctrl';
-function c_SSL_set1_host(ASsl: Pointer; AHostName: PChar): Int32;
-  external 'ssl' name 'SSL_set1_host';
-procedure c_SSL_set_connect_state(ASsl: Pointer);
-  external 'ssl' name 'SSL_set_connect_state';
-procedure c_SSL_set_accept_state(ASsl: Pointer);
-  external 'ssl' name 'SSL_set_accept_state';
-function c_SSL_do_handshake(ASsl: Pointer): Int32;
-  external 'ssl' name 'SSL_do_handshake';
-function c_SSL_read(ASsl: Pointer; ABuf: Pointer; ANum: Int32): Int32;
-  external 'ssl' name 'SSL_read';
-function c_SSL_write(ASsl: Pointer; ABuf: Pointer; ANum: Int32): Int32;
-  external 'ssl' name 'SSL_write';
-function c_SSL_get_error(ASsl: Pointer; ARet: Int32): Int32;
-  external 'ssl' name 'SSL_get_error';
-function c_SSL_shutdown(ASsl: Pointer): Int32;
-  external 'ssl' name 'SSL_shutdown';
-function c_SSL_get_verify_result(ASsl: Pointer): Int64;
-  external 'ssl' name 'SSL_get_verify_result';
+{ --- libssl and libcrypto, bound when OpenSSL is loaded ---
+  A routine returning a C int is bound through a type returning the whole
+  register (Int64), and called through a c_ function that keeps the low 32
+  bits: a call through a procedural variable does not widen a narrow result
+  on arm64 (BUG-20261128-arm64-indirect-int32-result-not-extended), and a C
+  callee leaves the upper half undefined.  Pointer and long results are
+  whole registers already. }
+type
+  TFnOpensslInitSsl = function(AOpts: UInt64; ASettings: Pointer): Int64; cdecl;
+  TFnMethod = function(): Pointer; cdecl;
+  TFnCtxNew = function(AMethod: Pointer): Pointer; cdecl;
+  TProcPtr = procedure(APtr: Pointer); cdecl;
+  TProcCtxSetVerify = procedure(ACtx: Pointer; AMode: Int32; ACb: Pointer); cdecl;
+  TFnPtrInt = function(APtr: Pointer): Int64; cdecl;
+  TFnLoadVerifyLocations = function(ACtx: Pointer; ACAFile, ACAPath: PChar): Int64; cdecl;
+  TFnUseFile = function(ACtx: Pointer; AFile: PChar; AType: Int32): Int64; cdecl;
+  TFnUseChainFile = function(ACtx: Pointer; AFile: PChar): Int64; cdecl;
+  TFnPtrPtr = function(APtr: Pointer): Pointer; cdecl;
+  TProcSetBio = procedure(ASsl: Pointer; ARbio, AWbio: Pointer); cdecl;
+  TFnCtrl = function(ASsl: Pointer; ACmd: Int32; ALarg: Int64; AParg: Pointer): Int64; cdecl;
+  TFnSet1Host = function(ASsl: Pointer; AHostName: PChar): Int64; cdecl;
+  TFnReadWrite = function(ASsl: Pointer; ABuf: Pointer; ANum: Int32): Int64; cdecl;
+  TFnGetError = function(ASsl: Pointer; ARet: Int32): Int64; cdecl;
+  TFnPtrInt64 = function(APtr: Pointer): Int64; cdecl;
+  TFnD2iX509 = function(AOut: Pointer; AInput: Pointer; ALength: Int32): Pointer; cdecl;
+  TFnStoreAddCert = function(AStore, ACert: Pointer): Int64; cdecl;
 
-{ --- libcrypto --- }
-function c_BIO_new(AType: Pointer): Pointer;
-  external 'crypto' name 'BIO_new';
-function c_BIO_s_mem: Pointer;
-  external 'crypto' name 'BIO_s_mem';
+var
+  r_OPENSSL_init_ssl: TFnOpensslInitSsl;
+  c_TLS_client_method: TFnMethod;
+  c_TLS_server_method: TFnMethod;
+  c_SSL_CTX_new: TFnCtxNew;
+  c_SSL_CTX_free: TProcPtr;
+  c_SSL_CTX_set_verify: TProcCtxSetVerify;
+  r_SSL_CTX_set_default_verify_paths: TFnPtrInt;
+  r_SSL_CTX_load_verify_locations: TFnLoadVerifyLocations;
+  r_SSL_CTX_use_certificate_file: TFnUseFile;
+  r_SSL_CTX_use_certificate_chain_file: TFnUseChainFile;
+  r_SSL_CTX_use_PrivateKey_file: TFnUseFile;
+  c_SSL_new: TFnPtrPtr;
+  c_SSL_free: TProcPtr;
+  c_SSL_set_bio: TProcSetBio;
+  c_SSL_ctrl: TFnCtrl;
+  r_SSL_set1_host: TFnSet1Host;
+  c_SSL_set_connect_state: TProcPtr;
+  c_SSL_set_accept_state: TProcPtr;
+  r_SSL_do_handshake: TFnPtrInt;
+  r_SSL_read: TFnReadWrite;
+  r_SSL_write: TFnReadWrite;
+  r_SSL_get_error: TFnGetError;
+  r_SSL_shutdown: TFnPtrInt;
+  c_SSL_get_verify_result: TFnPtrInt64;
+  c_BIO_new: TFnPtrPtr;
+  c_BIO_s_mem: TFnMethod;
+  r_BIO_read: TFnReadWrite;
+  r_BIO_write: TFnReadWrite;
+  { Used for the Windows trust store }
+  c_d2i_X509: TFnD2iX509;
+  c_X509_free: TProcPtr;
+  r_X509_STORE_add_cert: TFnStoreAddCert;
+  c_SSL_CTX_get_cert_store: TFnPtrPtr;
+
+{ The C int results, narrowed (see above) }
+function c_OPENSSL_init_ssl(AOpts: UInt64; ASettings: Pointer): Int32;
+begin
+  Result := Int32(r_OPENSSL_init_ssl(AOpts, ASettings));
+end;
+
+function c_SSL_CTX_set_default_verify_paths(ACtx: Pointer): Int32;
+begin
+  Result := Int32(r_SSL_CTX_set_default_verify_paths(ACtx));
+end;
+
+function c_SSL_CTX_load_verify_locations(ACtx: Pointer; ACAFile, ACAPath: PChar): Int32;
+begin
+  Result := Int32(r_SSL_CTX_load_verify_locations(ACtx, ACAFile, ACAPath));
+end;
+
+function c_SSL_CTX_use_certificate_file(ACtx: Pointer; AFile: PChar; AType: Int32): Int32;
+begin
+  Result := Int32(r_SSL_CTX_use_certificate_file(ACtx, AFile, AType));
+end;
+
+function c_SSL_CTX_use_certificate_chain_file(ACtx: Pointer; AFile: PChar): Int32;
+begin
+  Result := Int32(r_SSL_CTX_use_certificate_chain_file(ACtx, AFile));
+end;
+
+function c_SSL_CTX_use_PrivateKey_file(ACtx: Pointer; AFile: PChar; AType: Int32): Int32;
+begin
+  Result := Int32(r_SSL_CTX_use_PrivateKey_file(ACtx, AFile, AType));
+end;
+
+function c_SSL_set1_host(ASsl: Pointer; AHostName: PChar): Int32;
+begin
+  Result := Int32(r_SSL_set1_host(ASsl, AHostName));
+end;
+
+function c_SSL_do_handshake(ASsl: Pointer): Int32;
+begin
+  Result := Int32(r_SSL_do_handshake(ASsl));
+end;
+
+function c_SSL_read(ASsl: Pointer; ABuf: Pointer; ANum: Int32): Int32;
+begin
+  Result := Int32(r_SSL_read(ASsl, ABuf, ANum));
+end;
+
+function c_SSL_write(ASsl: Pointer; ABuf: Pointer; ANum: Int32): Int32;
+begin
+  Result := Int32(r_SSL_write(ASsl, ABuf, ANum));
+end;
+
+function c_SSL_get_error(ASsl: Pointer; ARet: Int32): Int32;
+begin
+  Result := Int32(r_SSL_get_error(ASsl, ARet));
+end;
+
+function c_SSL_shutdown(ASsl: Pointer): Int32;
+begin
+  Result := Int32(r_SSL_shutdown(ASsl));
+end;
+
 function c_BIO_read(ABio: Pointer; ABuf: Pointer; ALen: Int32): Int32;
-  external 'crypto' name 'BIO_read';
+begin
+  Result := Int32(r_BIO_read(ABio, ABuf, ALen));
+end;
+
 function c_BIO_write(ABio: Pointer; ABuf: Pointer; ALen: Int32): Int32;
-  external 'crypto' name 'BIO_write';
+begin
+  Result := Int32(r_BIO_write(ABio, ABuf, ALen));
+end;
+
+function c_X509_STORE_add_cert(AStore, ACert: Pointer): Int32;
+begin
+  Result := Int32(r_X509_STORE_add_cert(AStore, ACert));
+end;
+
+{ --- the platform's library loader --- }
+{$IFDEF WINDOWS}
+function c_LoadLibraryA(AName: PChar): Pointer;
+  external 'kernel32' name 'LoadLibraryA';
+function c_GetProcAddress(AModule: Pointer; AName: PChar): Pointer;
+  external 'kernel32' name 'GetProcAddress';
+{$ELSE}
+function c_dlopen(APath: PChar; AMode: Int32): Pointer;
+  external 'dl' name 'dlopen';
+function c_dlsym(AHandle: Pointer; AName: PChar): Pointer;
+  external 'dl' name 'dlsym';
+{$ENDIF}
+
+const
+  { RTLD_NOW on Linux, FreeBSD and macOS alike }
+  RTLD_NOW = 2;
+
+  { The libraries tried, in pairs: SslNames[I] with CryptoNames[I]. }
+{$IFDEF WINDOWS}
+  SslNames: array[0..0] of string = ('libssl-3-x64.dll');
+  CryptoNames: array[0..0] of string = ('libcrypto-3-x64.dll');
+{$ELSE}
+{$IFDEF DARWIN}
+  SslNames: array[0..6] of string = (
+    '/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib',
+    '/usr/local/opt/openssl@3/lib/libssl.3.dylib',
+    '/opt/local/lib/libssl.3.dylib',
+    '/opt/homebrew/lib/libssl.3.dylib',
+    '/usr/local/lib/libssl.3.dylib',
+    '/opt/homebrew/opt/openssl@4/lib/libssl.4.dylib',
+    '/usr/local/opt/openssl@4/lib/libssl.4.dylib');
+  CryptoNames: array[0..6] of string = (
+    '/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib',
+    '/usr/local/opt/openssl@3/lib/libcrypto.3.dylib',
+    '/opt/local/lib/libcrypto.3.dylib',
+    '/opt/homebrew/lib/libcrypto.3.dylib',
+    '/usr/local/lib/libcrypto.3.dylib',
+    '/opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib',
+    '/usr/local/opt/openssl@4/lib/libcrypto.4.dylib');
+{$ELSE}
+{$IFDEF FREEBSD}
+  SslNames: array[0..2] of string = ('libssl.so.30', '/usr/local/lib/libssl.so.3', 'libssl.so');
+  CryptoNames: array[0..2] of string = ('libcrypto.so.30', '/usr/local/lib/libcrypto.so.3', 'libcrypto.so');
+{$ELSE}
+  SslNames: array[0..1] of string = ('libssl.so.3', 'libssl.so');
+  CryptoNames: array[0..1] of string = ('libcrypto.so.3', 'libcrypto.so');
+{$ENDIF}
+{$ENDIF}
+{$ENDIF}
+
+var
+  GLoaded: Boolean;
+
+function OpenLibrary(const AName: string): Pointer;
+begin
+  {$IFDEF WINDOWS}
+  Result := c_LoadLibraryA(PChar(AName));
+  {$ELSE}
+  Result := c_dlopen(PChar(AName), RTLD_NOW);
+  {$ENDIF}
+end;
+
+function LibrarySymbol(AHandle: Pointer; const AName: string): Pointer;
+begin
+  {$IFDEF WINDOWS}
+  Result := c_GetProcAddress(AHandle, PChar(AName));
+  {$ELSE}
+  Result := c_dlsym(AHandle, PChar(AName));
+  {$ENDIF}
+end;
+
+{ The symbols each library must export, in the order BindSymbols stores
+  them.  SSL_CTX_get_cert_store, d2i_X509, X509_free and X509_STORE_add_cert
+  are used only on Windows, but every OpenSSL 3 has them. }
+const
+  SslSymbols: array[0..24] of string = (
+    'OPENSSL_init_ssl', 'TLS_client_method', 'TLS_server_method',
+    'SSL_CTX_new', 'SSL_CTX_free', 'SSL_CTX_set_verify',
+    'SSL_CTX_set_default_verify_paths', 'SSL_CTX_load_verify_locations',
+    'SSL_CTX_use_certificate_file', 'SSL_CTX_use_certificate_chain_file',
+    'SSL_CTX_use_PrivateKey_file', 'SSL_new', 'SSL_free', 'SSL_set_bio',
+    'SSL_ctrl', 'SSL_set1_host', 'SSL_set_connect_state',
+    'SSL_set_accept_state', 'SSL_do_handshake', 'SSL_read', 'SSL_write',
+    'SSL_get_error', 'SSL_shutdown', 'SSL_CTX_get_cert_store',
+    'SSL_get_verify_result');
+  CryptoSymbols: array[0..6] of string = (
+    'BIO_new', 'BIO_s_mem', 'BIO_read', 'BIO_write', 'd2i_X509',
+    'X509_free', 'X509_STORE_add_cert');
+
+{ Look every symbol up in ASsl and ACrypto.  On success store them all and
+  return True; otherwise leave the bindings alone and name the first missing
+  symbol in AMissing. }
+function BindSymbols(ASsl, ACrypto: Pointer; out AMissing: string): Boolean;
+var
+  S: array[0..24] of Pointer;
+  C: array[0..6] of Pointer;
+  I: Int;
+begin
+  Result := False;
+  AMissing := '';
+  for I := 0 to High(SslSymbols) do
+  begin
+    S[I] := LibrarySymbol(ASsl, SslSymbols[I]);
+    if S[I] = nil then
+    begin
+      AMissing := SslSymbols[I];
+      Exit;
+    end;
+  end;
+  for I := 0 to High(CryptoSymbols) do
+  begin
+    C[I] := LibrarySymbol(ACrypto, CryptoSymbols[I]);
+    if C[I] = nil then
+    begin
+      AMissing := CryptoSymbols[I];
+      Exit;
+    end;
+  end;
+  r_OPENSSL_init_ssl := TFnOpensslInitSsl(S[0]);
+  c_TLS_client_method := TFnMethod(S[1]);
+  c_TLS_server_method := TFnMethod(S[2]);
+  c_SSL_CTX_new := TFnCtxNew(S[3]);
+  c_SSL_CTX_free := TProcPtr(S[4]);
+  c_SSL_CTX_set_verify := TProcCtxSetVerify(S[5]);
+  r_SSL_CTX_set_default_verify_paths := TFnPtrInt(S[6]);
+  r_SSL_CTX_load_verify_locations := TFnLoadVerifyLocations(S[7]);
+  r_SSL_CTX_use_certificate_file := TFnUseFile(S[8]);
+  r_SSL_CTX_use_certificate_chain_file := TFnUseChainFile(S[9]);
+  r_SSL_CTX_use_PrivateKey_file := TFnUseFile(S[10]);
+  c_SSL_new := TFnPtrPtr(S[11]);
+  c_SSL_free := TProcPtr(S[12]);
+  c_SSL_set_bio := TProcSetBio(S[13]);
+  c_SSL_ctrl := TFnCtrl(S[14]);
+  r_SSL_set1_host := TFnSet1Host(S[15]);
+  c_SSL_set_connect_state := TProcPtr(S[16]);
+  c_SSL_set_accept_state := TProcPtr(S[17]);
+  r_SSL_do_handshake := TFnPtrInt(S[18]);
+  r_SSL_read := TFnReadWrite(S[19]);
+  r_SSL_write := TFnReadWrite(S[20]);
+  r_SSL_get_error := TFnGetError(S[21]);
+  r_SSL_shutdown := TFnPtrInt(S[22]);
+  c_SSL_CTX_get_cert_store := TFnPtrPtr(S[23]);
+  c_SSL_get_verify_result := TFnPtrInt64(S[24]);
+  c_BIO_new := TFnPtrPtr(C[0]);
+  c_BIO_s_mem := TFnMethod(C[1]);
+  r_BIO_read := TFnReadWrite(C[2]);
+  r_BIO_write := TFnReadWrite(C[3]);
+  c_d2i_X509 := TFnD2iX509(C[4]);
+  c_X509_free := TProcPtr(C[5]);
+  r_X509_STORE_add_cert := TFnStoreAddCert(C[6]);
+  Result := True;
+end;
+
+function TryLoadOpenSSLFrom(const ASslNames, ACryptoNames: array of string;
+  out AReason: string): Boolean;
+var
+  I: Int;
+  Ssl, Crypto: Pointer;
+  Missing: string;
+begin
+  Result := False;
+  AReason := '';
+  if Length(ASslNames) <> Length(ACryptoNames) then
+  begin
+    AReason := 'libssl and libcrypto names must come in pairs';
+    Exit;
+  end;
+  for I := 0 to High(ASslNames) do
+  begin
+    { libcrypto first: libssl needs it }
+    Crypto := OpenLibrary(ACryptoNames[I]);
+    if Crypto = nil then
+    begin
+      AReason := AReason + LineEnding + '  ' + ACryptoNames[I] + ': not found';
+      Continue;
+    end;
+    Ssl := OpenLibrary(ASslNames[I]);
+    if Ssl = nil then
+    begin
+      AReason := AReason + LineEnding + '  ' + ASslNames[I] + ': not found';
+      Continue;
+    end;
+    if BindSymbols(Ssl, Crypto, Missing) then
+    begin
+      GLoaded := True;
+      AReason := '';
+      Exit(True);
+    end;
+    AReason := AReason + LineEnding + '  ' + ASslNames[I] + ': no ' + Missing +
+      ' (not OpenSSL 3?)';
+  end;
+  AReason := 'OpenSSL 3 could not be loaded; tried:' + AReason;
+end;
+
+function TryLoadOpenSSL(out AReason: string): Boolean;
+begin
+  AReason := '';
+  if GLoaded then
+    Exit(True);
+  Result := TryLoadOpenSSLFrom(SslNames, CryptoNames, AReason);
+end;
+
+function OpenSSLLoaded(): Boolean;
+begin
+  Result := GLoaded;
+end;
 
 { SSL_set_tlsext_host_name(s, name) macro, replicated over SSL_ctrl.  The name
   string must outlive the call (SSL_ctrl copies it internally). }
@@ -280,15 +587,7 @@ function c_CertEnumCertificatesInStore(AStore, APrevious: Pointer): Pointer;
   external 'crypt32' name 'CertEnumCertificatesInStore';
 function c_CertCloseStore(AStore: Pointer; AFlags: UInt32): Int32;
   external 'crypt32' name 'CertCloseStore';
-{ The length is a C long: 32 bits on Windows. }
-function c_d2i_X509(AOut: Pointer; AInput: Pointer; ALength: Int32): Pointer;
-  external 'crypto' name 'd2i_X509';
-procedure c_X509_free(ACert: Pointer);
-  external 'crypto' name 'X509_free';
-function c_X509_STORE_add_cert(AStore, ACert: Pointer): Int32;
-  external 'crypto' name 'X509_STORE_add_cert';
-function c_SSL_CTX_get_cert_store(ACtx: Pointer): Pointer;
-  external 'ssl' name 'SSL_CTX_get_cert_store';
+{ d2i_X509's length is a C long: 32 bits on Windows (TFnD2iX509). }
 
 const
   { CERT_CONTEXT (wincrypt.h) on x64: dwCertEncodingType at 0,
@@ -337,13 +636,18 @@ begin
 end;
 {$ENDIF}
 
+{ Load and initialise OpenSSL once; raise ETlsUnavailable when it cannot be
+  loaded. }
 procedure EnsureOpenSSLInit;
+var
+  Reason: string;
 begin
-  if not GInited then
-  begin
-    c_OPENSSL_init_ssl(OPENSSL_INIT_DEFAULT, nil);
-    GInited := True;
-  end;
+  if GInited then
+    Exit;
+  if not TryLoadOpenSSL(Reason) then
+    raise ETlsUnavailable.Create(Reason);
+  c_OPENSSL_init_ssl(OPENSSL_INIT_DEFAULT, nil);
+  GInited := True;
 end;
 
 { ---------------------------------------------------------------------------
@@ -624,13 +928,14 @@ end;
 
 constructor TOpenSSLProvider.Create;
 begin
-  EnsureOpenSSLInit();
+  { OpenSSL is loaded when the first context is made }
 end;
 
 function TOpenSSLProvider.CreateClientContext(const AVerify: Boolean): TTlsContext;
 var
   Ctx: Pointer;
 begin
+  EnsureOpenSSLInit();
   Ctx := c_SSL_CTX_new(c_TLS_client_method());
   if Ctx = nil then
     Exit(nil);
@@ -651,6 +956,7 @@ function TOpenSSLProvider.CreateServerContext(const ACertPemPath, AKeyPemPath: s
 var
   Ctx: Pointer;
 begin
+  EnsureOpenSSLInit();
   Ctx := c_SSL_CTX_new(c_TLS_server_method());
   if Ctx = nil then
     Exit(nil);
@@ -669,7 +975,6 @@ end;
 
 procedure InstallOpenSSLProvider;
 begin
-  EnsureOpenSSLInit();
   if GTlsProvider = nil then
     GTlsProvider := TOpenSSLProvider.Create();
 end;
@@ -677,5 +982,6 @@ end;
 initialization
   GTlsProvider := nil;
   GInited := False;
+  GLoaded := False;
 
 end.

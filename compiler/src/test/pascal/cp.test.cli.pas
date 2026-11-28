@@ -28,7 +28,8 @@ interface
 uses
   SysUtils, Classes, Process, blaise.testing,
   blaise.codegen.target,   { TargetImageIsElf / HostTarget: link-mode gating }
-  blaise.pereader, blaise.pewriter, uStrCompat;
+  blaise.pereader, blaise.pewriter, blaise.machoreader, blaise.machowriter,
+  uStrCompat;
 
 type
   { Invokes the compiler binary directly and inspects the CLI contract. }
@@ -78,6 +79,10 @@ type
     procedure TestWindows_OutputGetsExeAndIsPe;
     procedure TestWindows_PthreadBindings_ImportNoDll;
     procedure TestWindows_OpenSSLBindings_ImportVersionedDlls;
+    { Net.Tls.Provider loads OpenSSL on first use, so a program using it
+      starts without OpenSSL installed. }
+    procedure TestWindows_TlsProvider_ImportsNoOpenSSL;
+    procedure TestHost_TlsProvider_LoadsNoOpenSSLAtStart;
     procedure TestWindows_ExceptionDirectory_CoversBlaiseFrames;
     procedure TestWindows_StaticRefused;
     procedure TestWindows_ExternalToolsRefused;
@@ -457,6 +462,82 @@ begin
   finally
     Img.Free();
   end;
+end;
+
+const
+  TlsProviderProgram = 'program tlsondemand;' + LineEnding +
+    'uses Net.Tls.Provider;' + LineEnding +
+    'begin' + LineEnding +
+    '  if ParamCount() > 5 then' + LineEnding +
+    '    InstallOpenSSLProvider();' + LineEnding +
+    'end.';
+
+{ A program that uses Net.Tls.Provider must start on a machine with no
+  OpenSSL: the provider loads libssl and libcrypto when the first TLS
+  context is made, so the image imports neither DLL. }
+procedure TCLIContractTests.TestWindows_TlsProvider_ImportsNoOpenSSL;
+var
+  Src, Out_, Exe, Dlls: string;
+  EC, I: Int;
+  Img: TPeImage;
+begin
+  if not CompilerAvailable() then begin Ignore('<toolchain-missing>'); Exit; end;
+  Src := WriteScratchSource(TlsProviderProgram);
+  Exe := FScratch + 'tlsondemand_win';
+  DeleteFile(Exe + '.exe');
+  EC := RunCompiler(['--source', Src, '--target', 'windows-x86_64',
+    '--output', Exe, '--rtl-src', FRTLPath, '--unit-path', FStdlibPath], Out_);
+  AssertEquals('exit 0: ' + Out_, 0, EC);
+  Img := ReadPeImageFile(Exe + '.exe');
+  try
+    Dlls := '';
+    for I := 0 to Img.Imports.Count - 1 do
+      Dlls := Dlls + ' ' + LowerCase(Img.Imports[I].Dll);
+    AssertTrue('no libssl import:' + Dlls, Pos('libssl', Dlls) < 0);
+    AssertTrue('no libcrypto import:' + Dlls, Pos('libcrypto', Dlls) < 0);
+  finally
+    Img.Free();
+  end;
+end;
+
+{ The same on the host: no LC_LOAD_DYLIB (macOS) or DT_NEEDED (ELF) names
+  libssl or libcrypto. }
+procedure TCLIContractTests.TestHost_TlsProvider_LoadsNoOpenSSLAtStart;
+var
+  Src, Out_, Exe, Deps: string;
+  EC, I: Int;
+  F: TMachOFile;
+  LC: TMoLoadCmd;
+begin
+  if not CompilerAvailable() then begin Ignore('<toolchain-missing>'); Exit; end;
+  Src := WriteScratchSource(TlsProviderProgram);
+  Exe := FScratch + 'tlsondemand_host';
+  DeleteFile(Exe);
+  EC := RunCompiler(['--source', Src, '--output', Exe, '--rtl-src', FRTLPath,
+    '--unit-path', FStdlibPath], Out_);
+  AssertEquals('exit 0: ' + Out_, 0, EC);
+  if ElfHost() then
+  begin
+    Deps := ReadelfDynamic(Exe);
+    if Deps = '' then begin Ignore('readelf unavailable'); Exit; end;
+  end
+  else
+  begin
+    Deps := '';
+    F := ParseMachO(ReadFile(Exe), Exe);
+    try
+      for I := 0 to F.LoadCmds.Count - 1 do
+      begin
+        LC := F.LoadCmds[I];
+        if LC.Cmd = LC_LOAD_DYLIB then
+          Deps := Deps + ' ' + Copy(F.Raw, LC.Offset, LC.CmdSize);
+      end;
+    finally
+      F.Free();
+    end;
+  end;
+  AssertTrue('no libssl dependency:' + Deps, Pos('libssl', Deps) < 0);
+  AssertTrue('no libcrypto dependency:' + Deps, Pos('libcrypto', Deps) < 0);
 end;
 
 { Windows walks a stack with the image's exception directory; a routine

@@ -54,6 +54,7 @@ uses
   AsyncStress.Tests,
   Pool.Tests,
   Uri.Tests,
+  TlsProvider.Tests,
   HttpClient.Tests,
   TcpDial.Tests,
   WebSocketServer.Tests,
