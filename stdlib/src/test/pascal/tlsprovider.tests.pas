@@ -21,6 +21,7 @@ type
   TTlsProviderTests = class(TTestCase)
   published
     procedure TestMissingLibraries_ReportedNotRaised;
+    procedure TestMissingLibraries_SayHowToInstall;
     procedure TestMissingLibraries_LeaveLoadedOpenSSLInPlace;
     procedure TestUnpairedNames_Refused;
     procedure TestHostOpenSSL_Loads;
@@ -40,6 +41,16 @@ begin
   AssertFalse('nothing to load', TryLoadOpenSSLFrom([NoSsl], [NoCrypto], Reason));
   AssertTrue('says what it was loading: ' + Reason, Pos('OpenSSL 3', Reason) >= 0);
   AssertTrue('names the library tried: ' + Reason, Pos(NoCrypto, Reason) >= 0);
+end;
+
+procedure TTlsProviderTests.TestMissingLibraries_SayHowToInstall;
+var
+  Reason: string;
+begin
+  AssertTrue('a hint for this platform', Length(OpenSSLInstallHint) > 0);
+  TryLoadOpenSSLFrom([NoSsl], [NoCrypto], Reason);
+  AssertTrue('ends with the install hint: ' + Reason,
+    Pos(OpenSSLInstallHint, Reason) >= 0);
 end;
 
 procedure TTlsProviderTests.TestMissingLibraries_LeaveLoadedOpenSSLInPlace;

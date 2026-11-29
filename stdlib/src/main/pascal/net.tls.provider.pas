@@ -157,6 +157,30 @@ type
   ETlsUnavailable = class(Exception)
   end;
 
+const
+  { How to install OpenSSL 3 on this platform; ends the reason a load
+    failed with. }
+{$IFDEF WINDOWS}
+  OpenSSLInstallHint = 'Install the x64 OpenSSL 3 DLLs (libssl-3-x64.dll and ' +
+    'libcrypto-3-x64.dll), for example "Win64 OpenSSL Light" from ' +
+    'https://slproweb.com/products/Win32OpenSSL.html, or copy both DLLs ' +
+    'next to the program.';
+{$ELSE}
+{$IFDEF DARWIN}
+  OpenSSLInstallHint = 'Install OpenSSL 3 with Homebrew (brew install ' +
+    'openssl@3) or MacPorts (sudo port install openssl3).';
+{$ELSE}
+{$IFDEF FREEBSD}
+  OpenSSLInstallHint = 'OpenSSL 3 is part of the FreeBSD base system ' +
+    '(libssl.so.30); or install the openssl package with pkg.';
+{$ELSE}
+  OpenSSLInstallHint = 'Install OpenSSL 3 with the package manager ' +
+    '(libssl3 on Debian and Ubuntu, openssl-libs on Fedora and RHEL, ' +
+    'openssl on Arch).';
+{$ENDIF}
+{$ENDIF}
+{$ENDIF}
+
 var
   { The active provider.  nil until installed (InstallOpenSSLProvider or an
     application-supplied provider).  L5 components raise a clear runtime error
@@ -547,7 +571,8 @@ begin
     AReason := AReason + LineEnding + '  ' + ASslNames[I] + ': no ' + Missing +
       ' (not OpenSSL 3?)';
   end;
-  AReason := 'OpenSSL 3 could not be loaded; tried:' + AReason;
+  AReason := 'OpenSSL 3 could not be loaded; tried:' + AReason + LineEnding +
+    OpenSSLInstallHint;
 end;
 
 function TryLoadOpenSSL(out AReason: string): Boolean;
