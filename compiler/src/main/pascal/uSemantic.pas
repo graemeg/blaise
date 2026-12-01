@@ -643,6 +643,7 @@ type
     { AWithResult: an enclosing function's Result is capturable -- true
       for a nested routine, false for an anonymous method, whose captures
       move to a heap environment that a function result cannot live in }
+    function  NestedForwardBody(ABlock: TBlock; AIndex: Int): TMethodDecl;
     procedure CollectCaptures(ADecl: TMethodDecl; AOuterDecl: TMethodDecl;
                               AWithResult: Boolean = True;
                               AWithEnvNames: Boolean = False);
@@ -13792,6 +13793,24 @@ begin
       ADecl.Line, ADecl.Col);
 end;
 
+{ The body that completes ABlock's nested 'forward' declaration at index
+  AIndex: the next routine of the same name declared after it with a body;
+  nil when none does. }
+function TSemanticAnalyser.NestedForwardBody(ABlock: TBlock; AIndex: Int): TMethodDecl;
+var
+  I: Int;
+  Fwd, D: TMethodDecl;
+begin
+  Result := nil;
+  Fwd := TMethodDecl(ABlock.ProcDecls.Items[AIndex]);
+  for I := AIndex + 1 to ABlock.ProcDecls.Count - 1 do
+  begin
+    D := TMethodDecl(ABlock.ProcDecls.Items[I]);
+    if (D.OwnerTypeName = '') and (D.Body <> nil) and SameText(D.Name, Fwd.Name) then
+      Exit(D);
+  end;
+end;
+
 procedure TSemanticAnalyser.AnalyseStandaloneDecls(ABlock: TBlock);
 var
   I, J:    Int;
@@ -13820,6 +13839,34 @@ begin
     begin
       Par              := TMethodParam(ADecl.Params.Items[J]);
       Par.ResolvedType := ResolveParamType(Par, ADecl.Line, ADecl.Col);
+    end;
+
+    { A nested routine's 'forward' declaration: its body follows later in
+      the same block.  Every nested routine's signature is registered here,
+      before any body in the block is analysed, so the forward adds nothing
+      but a duplicate: pair it with that body (same parameters and result,
+      defaults carried over) and register the body alone.  The top-level
+      pairing below goes through FProcIndex, which nested routines stay out
+      of. }
+    if (ADecl.Body = nil) and (not ADecl.IsExternal) and
+       ((FCurrentEnclosingDecl <> nil) or (FCurrentMethodOwner <> nil)) then
+    begin
+      Fwd := NestedForwardBody(ABlock, I);
+      if Fwd <> nil then
+      begin
+        for J := 0 to Fwd.Params.Count - 1 do
+        begin
+          Par              := TMethodParam(Fwd.Params.Items[J]);
+          Par.ResolvedType := ResolveParamType(Par, Fwd.Line, Fwd.Col);
+        end;
+        if ADecl.ReturnTypeName <> '' then
+          ADecl.ResolvedReturnType := FindTypeOrInstantiate(ADecl.ReturnTypeName);
+        if Fwd.ReturnTypeName <> '' then
+          Fwd.ResolvedReturnType := FindTypeOrInstantiate(Fwd.ReturnTypeName);
+        CheckImplMatchesDecl(Fwd, ADecl, MangleParamSig(Fwd));
+        TransferDefaultValues(ADecl, Fwd);
+        Continue;
+      end;
     end;
 
     { Resolve return type for functions }
@@ -13896,6 +13943,11 @@ begin
       routine; arm64 linked against a bare '_Scaled'). }
     if (FCurrentEnclosingDecl <> nil) and (FCurrentEnclosingDecl <> ADecl) then
     begin
+      { Known as nested from the start, not only once its own body is
+        analysed: an EARLIER sibling's body may call it, and the call is
+        resolved through its enclosing routine (AnalyseProcCall,
+        NestedRoutineSym). }
+      ADecl.EnclosingDecl := FCurrentEnclosingDecl;
       if FCurrentEnclosingDecl.ResolvedEmitName <> '' then
         ADecl.ResolvedEmitName :=
           FCurrentEnclosingDecl.ResolvedEmitName + '_' + ADecl.Name
@@ -14045,7 +14097,8 @@ end;
 
 procedure TSemanticAnalyser.AnalyseStandaloneBodies(ABlock: TBlock);
 var
-  I:     Int;
+  I, Before: Int;
+  Grew:  Boolean;
   ADecl: TMethodDecl;
   SavedClass:       TRecordTypeDesc;
   SavedMethodOwner: TRecordTypeDesc;
@@ -14085,6 +14138,29 @@ begin
     else
       AnalyseStandaloneDecl(ADecl);
   end;
+  { Each nested routine took its sibling callees' captures as its body was
+    analysed (CollectCaptures).  A callee declared LATER (a forward call, or
+    one of two mutually recursive routines) had none yet, so collect again
+    until no capture set grows: a caller then forwards every variable its
+    callees reach. }
+  if FCurrentEnclosingDecl <> nil then
+    repeat
+      Grew := False;
+      for I := 0 to ABlock.ProcDecls.Count - 1 do
+      begin
+        ADecl := TMethodDecl(ABlock.ProcDecls.Items[I]);
+        if (ADecl.OwnerTypeName <> '') or (ADecl.TypeParams <> nil) or
+           (ADecl.Body = nil) or (ADecl.EnclosingDecl = nil) then
+          Continue;
+        if ADecl.CapturedVars <> nil then
+          Before := ADecl.CapturedVars.Count
+        else
+          Before := 0;
+        CollectCaptures(ADecl, ADecl.EnclosingDecl);
+        if (ADecl.CapturedVars <> nil) and (ADecl.CapturedVars.Count > Before) then
+          Grew := True;
+      end;
+    until not Grew;
 end;
 
 procedure TSemanticAnalyser.MaybeCaptureName(ADecl: TMethodDecl;

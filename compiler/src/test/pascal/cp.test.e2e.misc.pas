@@ -367,6 +367,15 @@ type
       outer variables' addresses. }
     procedure TestRun_SiblingNestedCall_ForwardsCaptures;
     procedure TestRun_SiblingNestedCall_ForwardsSelfCapture;
+    { A nested routine may call a sibling declared AFTER it, as a top-level
+      routine may: the call resolves to the sibling, and the caller forwards
+      the sibling's captures (a later sibling's capture set is not known
+      when the earlier one is analysed).  Statement and expression calls,
+      and mutually recursive siblings. }
+    procedure TestRun_NestedCall_ToLaterSibling_ForwardsCaptures;
+    { A nested routine's 'forward' declaration pairs with its body, as at
+      top level (it was a duplicate identifier). }
+    procedure TestRun_NestedForwardDecl_PairsWithBody;
     { Inc/Dec on an Int64 target with an Integer-typed step: QBE emitted
       `add l, w` (mixing a w step temp into an l add) and rejected the IR.
       The step must be sign-extended to l first (BUG-20260723-qbe-incdec-wide-narrow-step). }
@@ -3124,6 +3133,105 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '11' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_NestedCall_ToLaterSibling_ForwardsCaptures;
+const
+  Src = '''
+    program p;
+    procedure Run;
+    var
+      Seed, Steps: Int;
+
+      procedure First;
+      begin
+        Second();
+        Seed := Seed + Later(3)
+      end;
+
+      procedure Second;
+      begin
+        Seed := 42
+      end;
+
+      function Later(N: Int): Int;
+      begin
+        Result := N * Seed
+      end;
+
+      function IsEven(N: Int): Boolean;
+      begin
+        Steps := Steps + 1;
+        if N = 0 then
+          Result := True
+        else
+          Result := IsOdd(N - 1)
+      end;
+
+      function IsOdd(N: Int): Boolean;
+      begin
+        Steps := Steps + 1;
+        if N = 0 then
+          Result := False
+        else
+          Result := IsEven(N - 1)
+      end;
+
+    begin
+      Seed := 0;
+      Steps := 0;
+      First();
+      WriteLn(Seed);
+      WriteLn(IsEven(7), ' ', Steps)
+    end;
+    begin
+      Run()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '168' + LE + 'False 8' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_NestedForwardDecl_PairsWithBody;
+const
+  Src = '''
+    program p;
+    procedure Run;
+    var
+      Seed: Int;
+
+      procedure Second; forward;
+      function Scaled(N: Int): Int; forward;
+
+      procedure First;
+      begin
+        Second();
+        Seed := Scaled(Seed)
+      end;
+
+      procedure Second;
+      begin
+        Seed := 42
+      end;
+
+      function Scaled(N: Int): Int;
+      begin
+        Result := N * 2
+      end;
+
+    begin
+      Seed := 0;
+      First();
+      WriteLn(Seed)
+    end;
+    begin
+      Run()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '84' + LE, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_SiblingNestedCall_ForwardsSelfCapture;
