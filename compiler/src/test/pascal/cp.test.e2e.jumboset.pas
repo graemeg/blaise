@@ -45,6 +45,11 @@ type
     procedure TestRun_ClassField_RoundTrips;
     procedure TestRun_VarParam_RoundTrips;
     procedure TestRun_Constant;
+    { Jumbo set constants local to a routine, a nested routine and a method,
+      typed and inferred: x86-64 never emitted their bitmaps, so membership
+      read whatever the dangling label bound to (Linux) or the link failed
+      (Windows) (BUG-20261130-x86-local-jumbo-set-const). }
+    procedure TestRun_LocalConstants_RoutineNestedAndMethod;
     { Regression: a jumbo-set-returning call whose result is assigned back over
       a variable that is ALSO one of its arguments (s := Comp(s)).  The native
       caller memset the sret destination before evaluating the argument list,
@@ -317,6 +322,30 @@ begin
          '  WriteLn(b65 in s, b70 in s, b79 in s, b00 in s)' + LE +  { True True True False }
          'end.';
   AssertRunsOnAll(Src, 'TrueTrueTrueFalse' + LE, 0);
+end;
+
+procedure TE2EJumboSetTests.TestRun_LocalConstants_RoutineNestedAndMethod;
+var Src: string;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  Src := 'program P;' + LE + ENUMHDR + LE +
+         'type TObj = class function Has(K: TBig): Boolean; end;' + LE +
+         'function TObj.Has(K: TBig): Boolean;' + LE +
+         'const InMethod: TBigSet = [b02, b77];' + LE +
+         'begin Result := K in InMethod end;' + LE +
+         'function IsOpener(K: TBig): Boolean;' + LE +
+         'const Openers = [b01, b05, b66];' + LE +
+         '  function Inner(K: TBig): Boolean;' + LE +
+         '  const InNested = [b03, b79];' + LE +
+         '  begin Result := K in InNested end;' + LE +
+         'begin Result := (K in Openers) or Inner(K) end;' + LE +
+         'var O: TObj;' + LE +
+         'begin' + LE +
+         '  O := TObj.Create();' + LE +
+         '  WriteLn(IsOpener(b66), IsOpener(b02), IsOpener(b79), IsOpener(b78));' + LE +  { True False True False }
+         '  WriteLn(O.Has(b77), O.Has(b02), O.Has(b01))' + LE +                         { True True False }
+         'end.';
+  AssertRunsOnAll(Src, 'TrueFalseTrueFalse' + LE + 'TrueTrueFalse' + LE, 0);
 end;
 
 procedure TE2EJumboSetTests.TestRun_SelfAssignedSretReturn_NotAliased;
