@@ -144,6 +144,13 @@ type
     { Native x86-64 control: a distinct destination keeps the direct sret
       form (no aliasing temp memcpy). }
     procedure TestNative_DistinctDestJumboSetCall_KeepsDirectForm;
+    { A jumbo set constant declared in a routine's const section -- and in a
+      nested routine's, and a method's -- has its bitmap emitted on both ISAs.
+      x86-64 emitted only routine-local ARRAY constants, so the set's label
+      was referenced but never defined: wrong membership answers on Linux,
+      an undefined symbol at the Windows link
+      (BUG-20261130-x86-local-jumbo-set-const). }
+    procedure TestNative_LocalJumboSetConst_BitmapEmitted;
 
     { ------------------------------------------------------------------ }
     { 64-bit sets (>32 members)                                            }
@@ -1566,6 +1573,40 @@ begin
   { Non-aliasing: no aliasing temp is staged. }
   AssertTrue('non-aliasing jumbo-set call must not stage an aliasing temp',
     Pos('movq %rsp, %r14', Asm_) < 0);
+end;
+
+procedure TSetTests.TestNative_LocalJumboSetConst_BitmapEmitted;
+const
+  Src = '''
+    program P;
+    type TBig = (b00,b01,b02,b03,b04,b05,b06,b07,b08,b09,b10,b11,b12,b13,b14,b15,
+                 b16,b17,b18,b19,b20,b21,b22,b23,b24,b25,b26,b27,b28,b29,b30,b31,
+                 b32,b33,b34,b35,b36,b37,b38,b39,b40,b41,b42,b43,b44,b45,b46,b47,
+                 b48,b49,b50,b51,b52,b53,b54,b55,b56,b57,b58,b59,b60,b61,b62,b63,
+                 b64,b65,b66,b67,b68,b69);
+      TObj = class
+        function Has(K: TBig): Boolean;
+      end;
+    function TObj.Has(K: TBig): Boolean;
+    const InMethod = [b02, b67];
+    begin Result := K in InMethod end;
+    function IsOpener(K: TBig): Boolean;
+    const Openers = [b01, b05, b66];
+      function Inner(K: TBig): Boolean;
+      const InNested = [b03, b68];
+      begin Result := K in InNested end;
+    begin Result := (K in Openers) or Inner(K) end;
+    begin
+      WriteLn(IsOpener(b66), TObj.Create().Has(b67))
+    end.
+    ''';
+begin
+  AssertEquals('routine-local bitmap defined', '',
+    AsmMissing(Src, '_Openers:', '_Openers:'));
+  AssertEquals('nested-routine bitmap defined', '',
+    AsmMissing(Src, '_InNested:', '_InNested:'));
+  AssertEquals('method-local bitmap defined', '',
+    AsmMissing(Src, '_InMethod:', '_InMethod:'));
 end;
 
 procedure TSetTests.TestSemantic_SetRangeLiteral_AcceptedInEveryContext;

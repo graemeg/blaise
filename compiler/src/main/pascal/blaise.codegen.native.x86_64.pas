@@ -3599,6 +3599,23 @@ var
     for N := 0 to ABody.ConstDecls.Count - 1 do
     begin
       BCD := TConstDecl(ABody.ConstDecls.Items[N]);
+      { A jumbo set constant's bitmap, under the label its references name
+        (ResolvedSetEmitName).  Local, as at program level: never referenced
+        across a .o boundary.  Without this the label was referenced but
+        never defined (BUG-20261130-x86-local-jumbo-set-const). }
+      if (BCD.ConstSetBytes <> nil) and (BCD.ConstSetBytes.Count > 0) then
+      begin
+        if BCD.ResolvedSetEmitName <> '' then
+          BLbl := NativeMangle(BCD.ResolvedSetEmitName)
+        else
+          BLbl := BCD.Name;
+        Self.Emit('.data');
+        Self.Emit('.balign 8');
+        Self.Emit(BLbl + ':');
+        for E := 0 to BCD.ConstSetBytes.Count - 1 do
+          Self.Emit(Format(#9'.byte %s', [BCD.ConstSetBytes[E]]));
+        Continue;
+      end;
       if not BCD.IsArrayConst then Continue;
       if (BCD.ArrayElements = nil) or (BCD.ArrayElements.Count = 0) then Continue;
       if BCD.ResolvedEmitName <> '' then
