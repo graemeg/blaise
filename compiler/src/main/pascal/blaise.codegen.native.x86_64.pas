@@ -1033,6 +1033,10 @@ type
     function  SretUserSlots(ADecl: TMethodDecl; AArgs: TObjectList): Int;
     { True when AExpr is a record-returning function or method call. }
     function  IsNativeRecordCall(AExpr: TASTExpr): Boolean;
+    { True when AExpr is a call whose result comes back through a hidden
+      result buffer: a record (IsNativeRecordCall), a static array or a jumbo
+      set returned by a function, method or inherited call. }
+    function  IsAggregateResultCall(AExpr: TASTExpr): Boolean;
     { A call whose value is an interface, through EmitIntfSretCall: a function
       returning one, or a call through a procedural variable or closure that
       does. }
@@ -7852,6 +7856,24 @@ begin
               (TFuncCallExpr(AExpr).ResolvedProcType <> nil) and
               (AExpr.ResolvedType <> nil) and
               (AExpr.ResolvedType.Kind = tyInterface);
+end;
+
+function TX86_64Backend.IsAggregateResultCall(AExpr: TASTExpr): Boolean;
+var
+  RT: TTypeDesc;
+begin
+  if Self.IsNativeRecordCall(AExpr) then
+    Exit(True);
+  RT := nil;
+  if (AExpr is TFuncCallExpr) and (TFuncCallExpr(AExpr).ResolvedDecl <> nil) then
+    RT := TMethodDecl(TFuncCallExpr(AExpr).ResolvedDecl).ResolvedReturnType
+  else if (AExpr is TMethodCallExpr) and
+          (TMethodCallExpr(AExpr).ResolvedMethod <> nil) then
+    RT := TMethodDecl(TMethodCallExpr(AExpr).ResolvedMethod).ResolvedReturnType
+  else if (AExpr is TInheritedCallExpr) and
+          (TInheritedCallExpr(AExpr).ResolvedMethod <> nil) then
+    RT := TMethodDecl(TInheritedCallExpr(AExpr).ResolvedMethod).ResolvedReturnType;
+  Result := (RT <> nil) and ((RT.Kind = tyStaticArray) or IsJumboSet(RT));
 end;
 
 function TX86_64Backend.IsNativeRecordCall(AExpr: TASTExpr): Boolean;
@@ -18383,6 +18405,43 @@ begin
       Self.Emit(#9'popq %rdi');
       if ArcTypeIsRefClosure(Asgn.ResolvedLhsType) then
         Self.Emit(#9'callq _ClassRelease');
+      Exit;
+    end;
+    { sret assignment into a CAPTURED variable (a closure's or nested
+      routine's, read or written from the declaring routine or from inside
+      the closure): its home is the environment the '_cap_' slot points at.
+      The arms below pick the destination by IsLocal first, so they handed
+      the call the variable's dead frame slot -- or, inside the closure, an
+      unbound global -- and the variable kept zeros
+      (BUG-20261130-x86-record-result-into-captured-local).  The call fills a
+      zeroed per-site scratch (so R := F(R) reads R intact), then the old
+      managed fields are released and the result copied over, its +1
+      references transferring.  EmitAsgnTargetAddr resolves every captured
+      form, a captured var parameter included. }
+    if (Asgn.ResolvedLhsType <> nil) and
+       ((Asgn.ResolvedLhsType.Kind in [tyRecord, tyStaticArray]) or
+        IsJumboSet(Asgn.ResolvedLhsType)) and
+       Self.IsCaptured(Asgn.Name) and
+       Self.IsAggregateResultCall(Asgn.Expr) then
+    begin
+      AliasSz := Asgn.ResolvedLhsType.RawSize();
+      PtrSlot := Self.NewScratchOperand(AliasSz);
+      Self.Emit(Format(#9'leaq %s, %%rdi', [PtrSlot]));
+      Self.Emit(#9'xorl %esi, %esi');
+      Self.Emit(Format(#9'movq $%d, %%rdx', [AliasSz]));
+      Self.Emit(#9'callq memset');
+      Self.EmitRecordCallSretAt(Asgn.Expr, PtrSlot, False);
+      Self.Emit(#9'pushq %rbx');
+      Self.EmitAsgnTargetAddr(Asgn, '%rbx');
+      if (Asgn.ResolvedLhsType.Kind = tyRecord) or
+         ((Asgn.ResolvedLhsType.Kind = tyStaticArray) and
+          ArcTypeHasManagedContent(Asgn.ResolvedLhsType)) then
+        Self.EmitManagedReleaseAt(Asgn.ResolvedLhsType, '%rbx', True);
+      Self.Emit(#9'movq %rbx, %rdi');
+      Self.Emit(Format(#9'leaq %s, %%rsi', [PtrSlot]));
+      Self.Emit(Format(#9'movq $%d, %%rdx', [AliasSz]));
+      Self.Emit(#9'callq memcpy');
+      Self.Emit(#9'popq %rbx');
       Exit;
     end;
     { sret assignment: LHS is a record (or jumbo set) variable; RHS is a

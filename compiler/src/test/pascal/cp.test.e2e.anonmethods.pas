@@ -254,6 +254,15 @@ type
       instantiations: each closure keeps its own iteration's block-scoped
       variables (the compiler failed in CloneStmt) }
     procedure TestRun_BlockVar_InGenericMethod_PerIteration;
+    { A record, jumbo-set or static-array call result assigned to a variable
+      a closure (or nested routine) captures, through every call form -- a
+      function, a method, an interface method, a property getter, inherited,
+      a closure, a call that reads its own destination -- and from inside the
+      closure and the nested routine.  x86-64 passed the captured variable's
+      dead frame slot (or, inside the closure, an unbound global) as the
+      result buffer, so the variable kept zeros and empty strings
+      (BUG-20261130-x86-record-result-into-captured-local). }
+    procedure TestRun_AggregateResult_IntoCapturedVariable;
     { A[I](args); and P^(args); as statements, over a bare procedural type,
       a 'reference to' and a method pointer; a discarded string result is
       released (BUG-20261012-call-element-statement) }
@@ -4646,6 +4655,130 @@ begin
   AssertRunsOnAll(Src,
     '0 0' + LineEnding + '10 20' + LineEnding + '20 40' + LineEnding +
     '0 0' + LineEnding + '10 20' + LineEnding + '20 40' + LineEnding, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_AggregateResult_IntoCapturedVariable;
+const
+  Src = '''
+    program P;
+    type
+      TRes = record Code: Int; Text: string; end;
+      TBig = (b00,b01,b02,b03,b04,b05,b06,b07,b08,b09,b10,b11,b12,b13,b14,b15,
+              b16,b17,b18,b19,b20,b21,b22,b23,b24,b25,b26,b27,b28,b29,b30,b31,
+              b32,b33,b34,b35,b36,b37,b38,b39,b40,b41,b42,b43,b44,b45,b46,b47,
+              b48,b49,b50,b51,b52,b53,b54,b55,b56,b57,b58,b59,b60,b61,b62,b63,
+              b64,b65,b66,b67,b68,b69);
+      TBigSet = set of TBig;
+      TArr = array[0..3] of Int;
+      TProc = reference to procedure;
+      TMakeFn = reference to function(N: Int): TRes;
+      IMaker = interface
+        function Make(N: Int): TRes;
+      end;
+      TBase = class(IMaker)
+        function Make(N: Int): TRes; virtual;
+        function GetProp(): TRes;
+        property Prop: TRes read GetProp;
+      end;
+      TDerived = class(TBase)
+        function Make(N: Int): TRes; override;
+        procedure Probe();
+      end;
+    function MakeRes(N: Int): TRes;
+    begin Result.Code := N; Result.Text := 'r' + IntToStr(N) end;
+    function Bump(const R: TRes): TRes;
+    begin Result.Code := R.Code + 1; Result.Text := R.Text + '+' end;
+    function MakeSet(): TBigSet;
+    begin Result := [b02, b67] end;
+    function MakeArr(): TArr;
+    begin Result[0] := 10; Result[3] := 13 end;
+    function TBase.Make(N: Int): TRes;
+    begin Result.Code := N * 10; Result.Text := 'base' end;
+    function TBase.GetProp(): TRes;
+    begin Result.Code := 42; Result.Text := 'prop' end;
+    function TDerived.Make(N: Int): TRes;
+    begin Result.Code := N * 100; Result.Text := 'derived' end;
+    procedure TDerived.Probe();
+    var R: TRes; P: TProc;
+    begin
+      R := inherited Make(3);
+      P := procedure () begin WriteLn('inherited ', R.Code, ' ', R.Text) end;
+      P();
+    end;
+    procedure Show(const ATag: string; const R: TRes);
+    begin WriteLn(ATag, ' ', R.Code, ' ', R.Text) end;
+    procedure Forms(O: TBase);
+    var R1, R2, R3, R4, R5, R6: TRes; S: TBigSet; A: TArr; P: TProc; I: IMaker; F: TMakeFn;
+    begin
+      I := O;
+      F := function (N: Int): TRes begin Result.Code := N + 1000; Result.Text := 'fn' end;
+      R1 := MakeRes(1);
+      R2 := O.Make(2);
+      R3 := I.Make(4);
+      R4 := O.Prop;
+      R5 := F(5);
+      R6 := MakeRes(6);
+      R6 := Bump(R6);
+      S := MakeSet();
+      A := MakeArr();
+      P := procedure ()
+        begin
+          Show('func', R1); Show('method', R2); Show('intf', R3); Show('prop', R4);
+          Show('closure', R5); Show('alias', R6);
+          WriteLn('set ', b67 in S, ' ', b03 in S);
+          WriteLn('arr ', A[0], ' ', A[3]);
+        end;
+      P();
+    end;
+    procedure Inside;
+    var R: TRes; P: TProc; I: Int;
+      procedure Nested;
+      begin R := MakeRes(8) end;
+    begin
+      R := MakeRes(0);
+      P := procedure () begin R := MakeRes(7) end;
+      P();
+      Show('in-closure', R);
+      Nested();
+      Show('in-nested', R);
+      for I := 1 to 3 do
+        R := MakeRes(I);
+      Show('loop', R);
+    end;
+    procedure ViaVar(var R: TRes);
+      procedure Nested;
+      begin R := MakeRes(9) end;
+    begin
+      Nested();
+      Show('varparam', R);
+    end;
+    var D: TDerived; X: TRes;
+    begin
+      D := TDerived.Create();
+      Forms(D);
+      D.Probe();
+      Inside();
+      ViaVar(X);
+      Show('after-var', X);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    'func 1 r1' + LineEnding +
+    'method 200 derived' + LineEnding +
+    'intf 40 base' + LineEnding +
+    'prop 42 prop' + LineEnding +
+    'closure 1005 fn' + LineEnding +
+    'alias 7 r6+' + LineEnding +
+    'set True False' + LineEnding +
+    'arr 10 13' + LineEnding +
+    'inherited 30 base' + LineEnding +
+    'in-closure 7 r7' + LineEnding +
+    'in-nested 8 r8' + LineEnding +
+    'loop 3 r3' + LineEnding +
+    'varparam 9 r9' + LineEnding +
+    'after-var 9 r9' + LineEnding, 0);
 end;
 
 initialization
