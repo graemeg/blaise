@@ -6093,6 +6093,7 @@ function TSemanticAnalyser.NamedArrayConstType(CD: TConstDecl): TStaticArrayType
 var
   TD, ElemTD: TTypeDesc;
   Expected: Int;
+  Dim: TStaticArrayTypeDesc;
 begin
   TD := LookupDeclaredType(CD.TypeName);
   if TD = nil then
@@ -6102,7 +6103,20 @@ begin
     SemanticError(Format('Type ''%s'' is not a static array in typed constant ''%s''',
       [CD.TypeName, CD.Name]), CD.Line, CD.Col);
   Result := TStaticArrayTypeDesc(TD);
-  Expected := Result.HighBound - Result.LowBound + 1;
+  { A multi-dimensional type (array[0..1, 0..1] of T) is a static array of
+    static arrays, and its value list is flat in row-major order, as the
+    inline form's: it holds the product of every dimension's extent, not
+    the outer one's (it reported "has 4 element(s) but type 'TGrid'
+    expects 2"). }
+  Expected := 1;
+  Dim := Result;
+  while True do
+  begin
+    Expected := Expected * (Dim.HighBound - Dim.LowBound + 1);
+    if Dim.ElementType.Kind <> tyStaticArray then
+      Break;
+    Dim := TStaticArrayTypeDesc(Dim.ElementType);
+  end;
   if CD.ArrayElements.Count <> Expected then
     SemanticError(Format(
       'Array const ''%s'' has %d element(s) but type ''%s'' expects %d',
@@ -6113,16 +6127,32 @@ begin
     float elements failed to assemble and Byte / Int64 ones had the wrong
     width.  Publish the element type and bounds exactly as the inline form
     carries them. }
-  ElemTD := Result.ElementType;
-  if ElemTD.Kind <> tyStaticArray then
+  ElemTD := Dim.ElementType;
+  if ElemTD.Kind = tyString then
+    CD.ArrayElemType := 'string'
+  else
+    CD.ArrayElemType := ElemTD.Name;
+  CD.ArrayIsRangeIndexed := True;
+  CD.ArrayLowBound := Result.LowBound;
+  CD.ArrayHighBound := Result.HighBound;
+  { the dimensions, as the inline form's parser records them }
+  if Dim <> Result then
   begin
-    if ElemTD.Kind = tyString then
-      CD.ArrayElemType := 'string'
-    else
-      CD.ArrayElemType := ElemTD.Name;
-    CD.ArrayIsRangeIndexed := True;
-    CD.ArrayLowBound := Result.LowBound;
-    CD.ArrayHighBound := Result.HighBound;
+    if CD.ArrayDimLows = nil then
+      CD.ArrayDimLows := TStringList.Create();
+    if CD.ArrayDimHighs = nil then
+      CD.ArrayDimHighs := TStringList.Create();
+    CD.ArrayDimLows.Clear();
+    CD.ArrayDimHighs.Clear();
+    Dim := Result;
+    while True do
+    begin
+      CD.ArrayDimLows.Add(IntToStr(Dim.LowBound));
+      CD.ArrayDimHighs.Add(IntToStr(Dim.HighBound));
+      if Dim.ElementType.Kind <> tyStaticArray then
+        Break;
+      Dim := TStaticArrayTypeDesc(Dim.ElementType);
+    end;
   end;
 end;
 
@@ -10923,6 +10953,8 @@ begin
         enum members and Booleans }
       ArrTD := Self.NamedArrayConstType(CD);
       ElemTD := ArrTD.ElementType;
+      while ElemTD.Kind = tyStaticArray do
+        ElemTD := TStaticArrayTypeDesc(ElemTD).ElementType;
     end
     else
     begin

@@ -24,6 +24,10 @@ type
   protected
     procedure SetUp; override;
   published
+    { GH #274: constants of named array types -- a negative first
+      element, a multi-dimensional type in both spellings, string elements
+      and an initialised variable -- hold the values written }
+    procedure TestRun_NamedArrayConsts_NegativeFirstAndMultiDim;
     { element writes through array fields whose element is a static array
       (plain, managed and object rows) or a one-word reference (metaclass,
       plain procedure); each object a row holds is freed once, when replaced }
@@ -2828,6 +2832,38 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '22 55 6 78 34' + LE + 'show 9' + LE + 'show 1' + LE +
     'True' + LE, 0);
+end;
+
+procedure TE2EStaticArrayTests.TestRun_NamedArrayConsts_NegativeFirstAndMultiDim;
+const
+  Src = '''
+    program namedac;
+    type
+      TArr = array[0..1] of Int;
+      TGrid = array[0..1, 0..2] of Int;
+      TNest = array[1..2] of array[0..1] of Byte;
+      TStrs = array[0..1, 0..1] of string;
+    const
+      CNeg: TArr = (-1, 2);
+      G: TGrid = ((1, -2, 3), (-4, 5, 6));
+      N: TNest = ((7, 8), (9, 10));
+      S: TStrs = (('a', 'b'), ('c', 'd'));
+    var
+      V: TArr = (-7, 8);
+      I, J: Int;
+    begin
+      WriteLn(CNeg[0], ' ', CNeg[1], ' ', V[0], ' ', V[1]);
+      for I := 0 to 1 do
+        for J := 0 to 2 do
+          Write(G[I, J], ' ');
+      WriteLn();
+      WriteLn(N[1, 0], ' ', N[2, 1], ' ', S[0, 1], S[1, 0], ' ', SizeOf(G), ' ',
+        SizeOf(N))
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src, '-1 2 -7 8' + #10 + '1 -2 3 -4 5 6 ' + #10 +
+    '7 10 bc 48 4' + #10, 0);
 end;
 
 initialization

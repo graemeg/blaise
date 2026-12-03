@@ -20,6 +20,18 @@ type
     function ParseUnit(const ASrc: string): TUnit;
     function IRContains(const AIR, AFragment: string): Boolean;
   published
+    { a constant of a NAMED array type whose first element is not a single
+      token, (-1, 2), is a value list: only a one-token first element was
+      seen as one, so it was "Expected ')' but got ','" (GH #274) }
+    procedure TestSemantic_NamedArrayConst_NegativeFirstElement;
+    { a constant of a named MULTI-dimensional array type holds the product
+      of its dimensions' extents, as the inline form does; it reported
+      "has 4 element(s) but type 'TGrid' expects 2" }
+    procedure TestSemantic_NamedMultiDimArrayConst_CountsEveryDimension;
+    { a constant of a named type whose value opens with a parenthesised
+      operand, ((1 + 2) * 3), is an expression, not a value list; a lone
+      row, ((1, 2)), is a value list }
+    procedure TestSemantic_NamedConst_ParenOperandVersusRow;
     { const A = UInt64(-1) is a UInt64, Int8(200) an Int8, ...: the
       literal-only cast fast path folded the value and dropped the type, so
       X := A with X: UInt64 was a type mismatch, and a cast of a named
@@ -1175,6 +1187,66 @@ begin
   finally
     Prog.Free();
   end;
+end;
+
+procedure TConstTests.TestSemantic_NamedArrayConst_NegativeFirstElement;
+begin
+  AssertEquals('named type, negative first element', '', SemanticError('''
+    program P;
+    type
+      TArr = array[0..1] of Int;
+    const
+      CNeg: TArr = (-1, 2);
+      CBits: TArr = (1 shl 3, 2);
+    var
+      V: TArr = (-7, 8);
+    begin
+      WriteLn(CNeg[0] + CBits[0] + V[0])
+    end.
+    '''));
+end;
+
+procedure TConstTests.TestSemantic_NamedMultiDimArrayConst_CountsEveryDimension;
+begin
+  AssertEquals('array[0..1, 0..2]', '', SemanticError('''
+    program P;
+    type
+      TGrid = array[0..1, 0..2] of Int;
+      TNest = array[1..2] of array[0..1] of Byte;
+    const
+      G: TGrid = ((1, -2, 3), (-4, 5, 6));
+      N: TNest = ((7, 8), (9, 10));
+    begin
+      WriteLn(G[1, 0] + N[2, 1])
+    end.
+    '''));
+  AssertTrue('a short list is still rejected',
+    Pos('has 4 element(s) but type ''TGrid'' expects 6', SemanticError('''
+    program P;
+    type
+      TGrid = array[0..1, 0..2] of Int;
+    const
+      G: TGrid = ((1, 2), (3, 4));
+    begin
+      WriteLn(G[0, 0])
+    end.
+    ''')) >= 0);
+end;
+
+procedure TConstTests.TestSemantic_NamedConst_ParenOperandVersusRow;
+begin
+  AssertEquals('paren operand and one-row value', '', SemanticError('''
+    program P;
+    type
+      TInt = Int;
+      TRow = array[0..0, 0..1] of Int;
+    const
+      A: TInt = ((1 + 2) * 3);
+      R: TRow = ((4, -5));
+    begin
+      WriteLn(A + R[0, 1])
+    end.
+    '''));
 end;
 
 initialization

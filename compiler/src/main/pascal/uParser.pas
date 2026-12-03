@@ -75,6 +75,13 @@ type
       in the hot matcher path. }
     procedure EnsureAhead(N: Int);
     function  PeekKindAt(N: Int): TTokenKind;
+    { The token AOpen positions ahead is '(': the group it opens holds a
+      comma at its own level, so it is a value list -- Pascal has no comma
+      operator }
+    function  ParenGroupHasTopComma(AOpen: Int): Boolean;
+    { FCurrent is '(': it, or a group opening it directly (a row of a
+      multi-dimensional value), holds a comma at its own level }
+    function  ParenOpensValueList(): Boolean;
     function  PeekValueAt(N: Int): string;
     function  PeekLineAt(N: Int): Int;
     function  PeekColAt(N: Int): Int;
@@ -313,6 +320,47 @@ begin
   end;
   EnsureAhead(N);
   Result := FAhead[N - 3].Kind;
+end;
+
+function TParser.ParenGroupHasTopComma(AOpen: Int): Boolean;
+var
+  N, Depth: Int;
+  K: TTokenKind;
+begin
+  Result := False;
+  Depth := 1;
+  N := AOpen + 1;
+  while True do
+  begin
+    K := PeekKindAt(N);
+    if K = tkEOF then
+      Exit;
+    if (K = tkLParen) or (K = tkLBracket) then
+      Inc(Depth)
+    else if (K = tkRParen) or (K = tkRBracket) then
+    begin
+      Dec(Depth);
+      if Depth = 0 then
+        Exit;
+    end
+    else if (K = tkComma) and (Depth = 1) then
+      Exit(True);
+    Inc(N);
+  end;
+end;
+
+function TParser.ParenOpensValueList(): Boolean;
+var
+  N: Int;
+begin
+  Result := False;
+  N := 0;
+  while PeekKindAt(N) = tkLParen do
+  begin
+    if ParenGroupHasTopComma(N) then
+      Exit(True);
+    Inc(N);
+  end;
 end;
 
 { Value text of the token N positions ahead. }
@@ -2156,10 +2204,14 @@ begin
     end;
     { Named-type array const: const A: TArr = (10, 20, 30).  The type is
       a named alias for a static array.  Detect the value-list shape by
-      lookahead: '(' value ',' must be a comma-separated list (Pascal has
-      no comma operator).  Also catch nested groups: '(' '(' .. }
-    if (CD.TypeName <> '') and Check(tkLParen) and
-       ((PeekKind2() = tkComma) or (PeekKind() = tkLParen)) then
+      lookahead: a comma at the group's own level makes it a
+      comma-separated list (Pascal has no comma operator), whatever the
+      first element is -- only a one-token first element was seen, so
+      (-1, 2) and (1 + 1, 2) failed (GH #274).  A group opening it
+      directly is a row when it is a list itself, as in ((1, 2)) for a
+      one-row array; a parenthesised operand, as in ((1 + 2) * 3), is an
+      expression. }
+    if (CD.TypeName <> '') and Check(tkLParen) and ParenOpensValueList() then
     begin
       CD.IsArrayConst := True;
       CD.ArrayElements := TStringList.Create();
