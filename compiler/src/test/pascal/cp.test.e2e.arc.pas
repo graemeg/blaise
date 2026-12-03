@@ -204,6 +204,12 @@ type
       every iteration: x86-64 took the fused compare-and-branch, which has no
       flush, and kept one reference per iteration. }
     procedure TestRun_HeldReceiver_InLoopCondition_NoLeak;
+    { Free() on a class field of a RECORD that is not its first field --
+      a global, a local, a var parameter, an array element, a record held
+      in a class, through a cast: arm64 read the
+      record's first field as the base and released through it
+      (BUG-20261128-record-field-free-offset) }
+    procedure TestRun_RecordField_Free_NilsTheField;
   end;
 
 implementation
@@ -2797,6 +2803,73 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertLeakFreeOnAll(Src, '7' + LineEnding + 'done');
+end;
+
+procedure TE2EArcTests.TestRun_RecordField_Free_NilsTheField;
+const
+  Src = '''
+    program P;
+    type
+      TC = class
+        destructor Destroy(); override;
+      end;
+      TArgs = record
+        Name: string;
+        Count: Int;
+        List: TC;
+      end;
+      THolder = class
+        R: TArgs;
+      end;
+    var
+      Frees: Int;
+      G: TArgs;
+    destructor TC.Destroy(); begin Frees := Frees + 1; inherited Destroy() end;
+    procedure ViaVar(var R: TArgs);
+    begin
+      R.List.Free();
+      WriteLn('var ', R.List = nil, ' ', R.Name)
+    end;
+    procedure Go();
+    var
+      L: TArgs;
+      A: array[0..1] of TArgs;
+      H: THolder;
+    begin
+      A[1].Name := 'elem';
+      A[1].List := TC.Create();
+      A[1].List.Free();
+      WriteLn('elem ', A[1].List = nil, ' ', A[1].Name);
+      H := THolder.Create();
+      H.R.Name := 'held';
+      H.R.List := TC.Create();
+      H.R.List.Free();
+      WriteLn('held ', H.R.List = nil, ' ', H.R.Name);
+      L.Name := 'local';
+      L.List := TC.Create();
+      L.List.Free();
+      WriteLn('local ', L.List = nil, ' ', L.Name);
+      L.List := TC.Create();
+      ViaVar(L);
+      L.List := TC.Create();
+      TC(L.List).Free();
+      WriteLn('cast ', L.List = nil, ' ', L.Name)
+    end;
+    begin
+      G.Name := 'global';
+      G.List := TC.Create();
+      G.List.Free();
+      WriteLn('global ', G.List = nil, ' ', G.Name);
+      Go();
+      WriteLn('frees ', Frees)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'global True global' + LE + 'elem True elem' + LE +
+    'held True held' + LE + 'local True local' + LE + 'var True local' + LE +
+    'cast True local' + LE + 'frees 6' + LE, 0);
+  AssertLeakFreeOnAll(Src, '');
 end;
 
 initialization

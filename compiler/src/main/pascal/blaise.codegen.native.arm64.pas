@@ -20081,10 +20081,19 @@ begin
       begin
         { chained receiver: the base expression yields the instance.  An
           owned transient base (MakeObj().FChild.Free()) is released at the
-          statement boundary, after its field has been freed and nilled }
-        Self.EmitExprToX0(TFieldAccessExpr(AStmt.ObjExpr).Base);
-        if ArcExprOwnsRef(TFieldAccessExpr(AStmt.ObjExpr).Base) then
-          DeferNativeClassRelease();
+          statement boundary, after its field has been freed and nilled.
+          A RECORD base (A.List.Free(), A a record) is an address: its
+          value is its first field, which the field offset would then index
+          (BUG-20261128-record-field-free-offset) }
+        if (TFieldAccessExpr(AStmt.ObjExpr).Base.ResolvedType <> nil) and
+           (TFieldAccessExpr(AStmt.ObjExpr).Base.ResolvedType.Kind = tyRecord) then
+          EmitRecAddrToX0(TFieldAccessExpr(AStmt.ObjExpr).Base)
+        else
+        begin
+          Self.EmitExprToX0(TFieldAccessExpr(AStmt.ObjExpr).Base);
+          if ArcExprOwnsRef(TFieldAccessExpr(AStmt.ObjExpr).Base) then
+            DeferNativeClassRelease();
+        end;
         Self.Emit(#9'mov x9, x0');
       end
       else if TFieldAccessExpr(AStmt.ObjExpr).IsImplicitSelf then
