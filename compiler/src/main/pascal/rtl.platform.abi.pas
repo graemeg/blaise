@@ -171,6 +171,26 @@ end;
 type
   TFileErrorHook = procedure(APath: Pointer; ACode: Int32);
 
+{ runtime.exc: a fatal runtime error, reported and exited with ACode }
+procedure _RuntimeError(ACode: Int32; const AMsg: string); external name '_RuntimeError';
+
+{ AValue in decimal }
+function DecimalStr(AValue: Int64): string;
+var
+  V: Int64;
+begin
+  Result := '';
+  V := AValue;
+  if V < 0 then
+    V := -V;
+  repeat
+    Result := Chr(48 + (V mod 10)) + Result;
+    V := V div 10;
+  until V = 0;
+  if AValue < 0 then
+    Result := '-' + Result;
+end;
+
 var
   { set once, by SysUtils' initialization; nil without SysUtils }
   GFileErrorHook: Pointer;
@@ -191,13 +211,8 @@ begin
     Hook := TFileErrorHook(GFileErrorHook);
     Hook(Pointer(APath), ACode);
   end;
-  GRtlPlatform.SysWriteStr(2, Pointer('Runtime error 101: cannot write '));
-  GRtlPlatform.SysWriteStr(2, Pointer(APath));
-  GRtlPlatform.SysWriteStr(2, Pointer(' (OS error '));
-  GRtlPlatform.SysWriteInt(2, ACode);
-  GRtlPlatform.SysWriteStr(2, Pointer(')'));
-  GRtlPlatform.SysWriteNewline(2);
-  GRtlPlatform.Halt(101);
+  _RuntimeError(101, 'cannot write ' + APath + ' (OS error ' +
+    DecimalStr(ACode) + ')');
 end;
 
 procedure _WriteFile(const Path, Content: string);

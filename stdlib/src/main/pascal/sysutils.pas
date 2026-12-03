@@ -209,6 +209,8 @@ procedure _SetRangeErrorHook(AHook: Pointer);
   external name '_SetRangeErrorHook';
 procedure _SetFileErrorHook(AHook: Pointer);
   external name '_SetFileErrorHook';
+procedure _SetExceptionMessageHook(AHook: Pointer);
+  external name '_SetExceptionMessageHook';
 { the platform port's CSPRNG: 1 on success, 0 on failure }
 function _RandomBytes(ABuf: Pointer; ACount: Int): Int32;
   external name '_RandomBytes';
@@ -646,6 +648,19 @@ begin
   Result := S1 = S2;
 end;
 
+{ The RTL's unhandled-exception report asks for the message here: an
+  Exception's Message as a borrowed string data pointer, nil for any other
+  object or an empty message. }
+function ExceptionMessageOf(AObj: Pointer): Pointer;
+var
+  O: TObject;
+begin
+  Result := nil;
+  O := TObject(AObj);
+  if O is Exception then
+    Result := Pointer(Exception(O).FMessage);
+end;
+
 initialization
   { From here on the RTL raises EDivByZero, EInvalidCast, EConvertError and
     ERangeError for the runtime errors every unit's code reports to it,
@@ -655,5 +670,6 @@ initialization
   _SetConvertErrorHook(Pointer(@RaiseConvertError));
   _SetRangeErrorHook(Pointer(@RaiseRangeError));
   _SetFileErrorHook(Pointer(@RaiseFileError));
+  _SetExceptionMessageHook(Pointer(@ExceptionMessageOf));
 
 end.

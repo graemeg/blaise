@@ -11411,9 +11411,10 @@ begin
             raises EDivByZero through the hook SysUtils installs, so a unit's
             object does not depend on its program
             (BUG-20261113-unit-object-depends-on-program).  Without the hook
-            it returns, and the divide below traps as an unguarded one does
-            (SIGFPE, STATUS_INTEGER_DIVIDE_BY_ZERO on Windows): the call may
-            have changed %rcx, so the divisor is zeroed again. }
+            it ends the program with runtime error 200 and never returns.
+            Should it ever return, the divide below traps as an unguarded one
+            does: the call may have changed %rcx, so the divisor is zeroed
+            again. }
           DivOkLbl := Self.NewLabel('divok');
           Self.Emit(#9'testq %rcx, %rcx');
           Self.Emit(#9'jne ' + DivOkLbl);

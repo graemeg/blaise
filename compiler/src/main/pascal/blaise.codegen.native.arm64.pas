@@ -7623,8 +7623,9 @@ begin
           through the hook SysUtils installs, whatever is in scope, so the
           object does not depend on its program
           (BUG-20261113-unit-object-depends-on-program).  Without the hook it
-          returns, and since AArch64 sdiv does NOT trap on a zero divisor
-          (it yields 0), a deliberate brk stands in for the trap. }
+          ends the program with runtime error 200 and never returns; the brk
+          after the call is unreachable, kept so a zero divisor can never
+          reach the sdiv, which yields 0 instead of trapping. }
         DivGuardOk := NewLabel('divok');
         Self.Emit(Format(#9'cbnz x1, %s', [DivGuardOk]));
         EmitCallSym('_DivByZero');

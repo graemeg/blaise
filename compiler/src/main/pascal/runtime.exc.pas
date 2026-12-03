@@ -63,13 +63,26 @@ function  _GetItab(Obj: Pointer; IntfTI: Pointer): Pointer;
   stays (docs/language-rationale.adoc, "Integer division by zero"). }
 procedure _SetRuntimeErrorHooks(ADivByZero, AInvalidCast: Pointer);
 { Called by the division guard on a zero divisor: raises EDivByZero through
-  the installed hook.  Returns when none is installed, and the caller then
-  traps as an unguarded divide does (the divide itself on x86-64, brk on
-  arm64). }
+  the installed hook, else runtime error 200.  Never returns; the trap the
+  backends emit after the call is unreachable. }
 procedure _DivByZero;
-{ A failed `as`: EInvalidCast through the installed hook, else a fatal
-  runtime error.  Never returns. }
+{ A failed `as`: EInvalidCast through the installed hook, else runtime
+  error 219.  Never returns. }
 procedure _Raise_InvalidCast;
+{ Fatal runtime errors (docs/language-rationale.adoc, "Fatal runtime
+  errors").  Every fatal error with no exception object to raise ends here:
+  'Runtime error <ACode>: <AMsg>' on standard error, then exit(ACode), so
+  at-exit handlers still run.  ACode is FPC's runtime-error number.  It is
+  also the debugger's hook: pdr sets an internal breakpoint on this symbol,
+  as on _Raise, and reads ACode and AMsg (a string data pointer) from the
+  first two argument registers.  Keep the name and the signature stable.
+  Never returns. }
+procedure _RuntimeError(ACode: Int32; const AMsg: string);
+{ SysUtils installs a routine that returns an Exception's Message as a
+  BORROWED string data pointer, or nil for an object that is not an
+  Exception; the unhandled-exception report appends it.  nil without
+  SysUtils. }
+procedure _SetExceptionMessageHook(AHook: Pointer);
 { The range-error hook has a setter of its own (as the convert-error hook
   does), so _SetRuntimeErrorHooks keeps its signature. }
 procedure _SetRangeErrorHook(AHook: Pointer);
@@ -137,7 +150,6 @@ procedure _blaise_longjmp(Buf: Pointer; Val: Int32); external name '_blaise_long
 
 function  _BlaiseGetMem(Size: Int64): Pointer; external name '_BlaiseGetMem';
 function  _libc_write(Fd: Int32; Buf: Pointer; Count: Int64): Int64; external name 'write';
-procedure _libc_abort; external name 'abort';
 procedure _libc_exit(Code: Int32); external name 'exit';
 
 threadvar
@@ -264,6 +276,7 @@ var
   g_div_by_zero_hook: Pointer;
   g_invalid_cast_hook: Pointer;
   g_range_error_hook: Pointer;
+  g_exc_message_hook: Pointer;
 
 var
   g_unw_start: Pointer;
@@ -487,13 +500,93 @@ begin
   end;
 end;
 
+{ Write AValue in decimal to standard error. }
+procedure ExcWriteDecimal(AValue: Int64);
+var
+  Buf: array[0..23] of Byte;
+  I: Int;
+  V: Int64;
+begin
+  V := AValue;
+  if V < 0 then
+    V := -V;
+  I := 23;
+  repeat
+    Buf[I] := Byte(48 + (V mod 10));
+    V := V div 10;
+    Dec(I);
+  until V = 0;
+  if AValue < 0 then
+  begin
+    Buf[I] := 45;
+    Dec(I);
+  end;
+  _libc_write(2, @Buf[I + 1], Int64(23 - I));
+end;
+
+procedure _RuntimeError(ACode: Int32; const AMsg: string);
+var
+  NL: Byte;
+begin
+  _libc_write(2, 'Runtime error ', 14);
+  ExcWriteDecimal(ACode);
+  _libc_write(2, ': ', 2);
+  _libc_write(2, Pointer(AMsg), Int64(Length(AMsg)));
+  NL := 10;
+  _libc_write(2, @NL, 1);
+  _libc_exit(ACode);
+end;
+
+procedure _SetExceptionMessageHook(AHook: Pointer);
+begin
+  g_exc_message_hook := AHook;
+end;
+
+type
+  { a routine SysUtils installs: Obj's Message, borrowed, or nil }
+  TExceptionMessageHook = function(Obj: Pointer): Pointer;
+
+{ Obj's class name, from its typeinfo: vtable[0] is the typeinfo, whose
+  third word is the name's string data pointer. }
+function ExcClassName(Obj: Pointer): string;
+var
+  Slot: PPointer;
+begin
+  Slot := PPointer(Obj)^;
+  Slot := PPointer(Slot^ + 16);
+  Result := string(PChar(Slot^));
+end;
+
+{ A raise no handler catches: runtime error 217, naming the class and,
+  with SysUtils linked, the Exception's message. }
+procedure UnhandledException(Obj: Pointer);
+var
+  Msg: string;
+  Hook: TExceptionMessageHook;
+  ExcMsg: Pointer;
+begin
+  Msg := 'unhandled exception';
+  if Obj <> nil then
+  begin
+    Msg := Msg + ' ' + ExcClassName(Obj);
+    if g_exc_message_hook <> nil then
+    begin
+      Hook := TExceptionMessageHook(g_exc_message_hook);
+      ExcMsg := Hook(Obj);
+      if ExcMsg <> nil then
+        Msg := Msg + ': ' + string(PChar(ExcMsg));
+    end;
+  end;
+  _RuntimeError(217, Msg);
+end;
+
 procedure _Raise(Obj: Pointer);
 var
   ExcSlot: PPointer;
   SavedObj, SavedTarget: Pointer;
 begin
   if g_exc_top = nil then
-    _libc_abort();
+    UnhandledException(Obj);
   { a raise while another exception's walk runs (a destructor the walk
     released): one that escapes to that walk's handler replaces the
     in-flight exception (D1), which nothing else will release; one caught
@@ -638,16 +731,6 @@ begin
   end;
 end;
 
-procedure DiagAbort(Msg: Pointer; Len: Int);
-var
-  NL: Byte;
-begin
-  _libc_write(2, Msg, Int64(Len));
-  NL := 10;
-  _libc_write(2, @NL, 1);
-  _libc_abort();
-end;
-
 procedure _SetRuntimeErrorHooks(ADivByZero, AInvalidCast: Pointer);
 begin
   g_div_by_zero_hook := ADivByZero;
@@ -663,6 +746,7 @@ begin
     Hook := TRuntimeErrorHook(g_div_by_zero_hook);
     Hook();
   end;
+  _RuntimeError(200, 'division by zero');
 end;
 
 procedure _Raise_InvalidCast;
@@ -674,7 +758,7 @@ begin
     Hook := TRuntimeErrorHook(g_invalid_cast_hook);
     Hook();
   end;
-  DiagAbort('Runtime error: invalid typecast', 31);
+  _RuntimeError(219, 'invalid typecast');
 end;
 
 procedure _SetRangeErrorHook(AHook: Pointer);
@@ -685,23 +769,19 @@ end;
 procedure _Raise_RangeError;
 var
   Hook: TRuntimeErrorHook;
-  NL: Byte;
 begin
   if g_range_error_hook <> nil then
   begin
     Hook := TRuntimeErrorHook(g_range_error_hook);
     Hook();
   end;
-  _libc_write(2, 'Runtime error: range check error', 32);
-  NL := 10;
-  _libc_write(2, @NL, 1);
-  _libc_exit(201);
+  _RuntimeError(201, 'range check error');
 end;
 
 procedure _CheckNil(Obj: Pointer);
 begin
   if Obj = nil then
-    DiagAbort('Runtime error: method call on nil object', 41);
+    _RuntimeError(210, 'method call on nil object');
 end;
 
 end.

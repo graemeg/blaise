@@ -3057,9 +3057,8 @@ Integer `div` and `mod` by zero raise a catchable `EDivByZero` exception
 hardware.  The code generator emits a divisor-equals-zero check before each
 integer divide; when the divisor is zero it calls the runtime routine
 `_DivByZero`, which raises `EDivByZero('Division by zero')` through the
-normal exception machinery when `SysUtils` is in the program.  Both native
-backends emit the guard; on arm64, whose `sdiv` yields 0 instead of
-trapping, the fallback without `SysUtils` is a deliberate `brk` trap.
+normal exception machinery when `SysUtils` is in the program.  Without
+`SysUtils` it is runtime error 200 (see <<fatal-runtime-errors>>).
 
 Whether the zero divisor becomes an exception is decided at run time, not
 at compile time.  The guard is emitted on every division and calls the
@@ -3068,12 +3067,17 @@ runtime routine `_DivByZero`.  `SysUtils`' initialization installs
 calls it.  So the exception is catchable whenever `SysUtils` is part of the
 program, including a division in a unit that does not use `SysUtils` itself
 (`Generics.Collections`, say).  A program without `SysUtils` cannot name the
-exception class anyway: there `_DivByZero` returns, and the code traps
-exactly as an unguarded division does -- the divide itself, given a zero
-divisor (`SIGFPE`, `STATUS_INTEGER_DIVIDE_BY_ZERO` on Windows), on x86-64,
-and a `brk` on arm64.  This mirrors Delphi and FPC, where `SysUtils` turns
-runtime errors into exceptions by installing a hook (`ErrorProc`) in the
-`System` unit.
+exception class anyway: there `_DivByZero` ends the program with
+`Runtime error 200: division by zero` and exit code 200.  This mirrors
+Delphi and FPC, where `SysUtils` turns runtime errors into exceptions by
+installing a hook (`ErrorProc`) in the `System` unit.
+
+Until 2026-12 `_DivByZero` returned without `SysUtils`, and the code trapped
+as an unguarded division does: `SIGFPE` (`STATUS_INTEGER_DIVIDE_BY_ZERO` on
+Windows) from the divide itself on x86-64, and a deliberate `brk` on arm64,
+whose `sdiv` yields 0 instead of trapping.  The same error thus ended the
+program with a different signal per ISA, and with no message.  The
+backends still emit the trap after the call, now unreachable.
 
 The rule used to be decided at compile time: the guard was emitted, calling
 `SysUtils__RaiseDivByZero` directly, only when `EDivByZero` resolved
@@ -3126,12 +3130,86 @@ an instance of the target raises a catchable `EInvalidCast` exception
 the runtime's `_Raise_InvalidCast` when it fails, which raises through the
 hook `SysUtils`' initialization installs (`_RaiseInvalidCast`), exactly as
 for division by zero.  Without `SysUtils` in the program a failed cast
-remains a fatal runtime error (`Runtime error: invalid typecast`).
+remains a fatal runtime error: `Runtime error 219: invalid typecast`, exit
+code 219 (see <<fatal-runtime-errors>>).
 
 `StrToInt` and `StrToInt64` follow the same rule.  They call the runtime's
 validating `_StrToIntChecked`: a string that is not a whole integer
 (`'42abc'`) raises `EConvertError` through `SysUtils`' convert-error hook,
 and without `SysUtils` gives the lenient result (the leading digits, 42).
+
+[#fatal-runtime-errors]
+=== Fatal runtime errors
+
+==== Decision
+
+A fatal error that has no exception object to raise ends the program
+through one runtime routine, `_RuntimeError(ACode, AMsg)` in
+`runtime.exc`.  It writes `Runtime error <code>: <text>` to standard error
+and calls `exit(<code>)`, so at-exit handlers still run.  The code is FPC's
+runtime-error number for the same condition:
+
+[cols="1,3,3",options="header"]
+|===
+| Code | Condition | Message text
+
+| 101 | `WriteFile`/`AppendFile` failed, without `SysUtils`
+| `cannot write <path> (OS error <n>)`
+| 200 | integer `div` or `mod` by zero, without `SysUtils`
+| `division by zero`
+| 201 | dynamic-array index out of range, without `SysUtils`
+| `range check error`
+| 210 | `_CheckNil`: a method called on a nil object
+| `method call on nil object`
+| 211 | an abstract method called
+| `abstract method called`
+| 217 | an exception no handler catches
+| `unhandled exception <Class>`, then `: <Message>` when `SysUtils` is linked
+| 219 | a failed `as`, without `SysUtils`
+| `invalid typecast`
+|===
+
+With `SysUtils` linked, 101, 200, 201 and 219 are exceptions instead
+(`EInOutError`, `EDivByZero`, `ERangeError`, `EInvalidCast`), and reach
+runtime error 217 only when nothing catches them.  For the unhandled
+exception report, `SysUtils` installs a hook
+(`_SetExceptionMessageHook`) that returns an `Exception`'s message.
+Without it, the runtime names only the class, which it reads from the
+type information.
+
+Internal consistency checks are not runtime errors.  A corrupt string header
+in `_StringRelease`, or a double free caught under `BLAISE_MEMDEBUG`, means
+memory is already damaged.  These still call `abort`, which leaves a core
+dump to inspect.
+
+`_RuntimeError` is also the debugger's hook.  pdr sets internal breakpoints
+on `_Raise` (an exception, with an object to inspect) and on
+`_RuntimeError` (a fatal error, with its code and message in the first two
+argument registers).  The name and the signature are a contract with the
+debugger.
+
+==== Rationale
+
+Before this decision each path ended the program its own way.  An
+unhandled exception called `abort` with no message at all (exit status
+134).  A failed cast and an abstract call printed a message and called
+`abort`.  A range error exited with 201.  Division by zero trapped with a
+different signal on each ISA.  A script or a test could not tell these
+apart, a user saw a bare `Abort trap` for the most common one, and a
+debugger needed to break on a growing list of routines.  One routine gives
+one message format, distinct exit codes that match FPC's documentation,
+and a single place to stop in a debugger.
+
+==== Alternatives Rejected
+
+* *Make every path call `_Raise`* -- the runtime has no exception object
+  to raise: `ERangeError`, `EInvalidCast` and the rest are `SysUtils`
+  classes, and the runtime deliberately does not depend on `stdlib`.
+* *Have the debugger break on each routine* -- a new fatal path would
+  silently escape the debugger until it learned another symbol name.
+* *Keep `abort`* -- the core dump matters only for memory damage, which
+  keeps it.  For a user error it hides the cause behind a signal and gives
+  every error the same exit status.
 
 ==== Rationale
 
@@ -10192,8 +10270,8 @@ Every element access of a dynamic array (`tyDynArray`) checks its index against
 the array's current length at run time, in every build. An index outside
 `0..High(A)` raises `ERangeError` with the message `Range check error` when
 SysUtils is linked into the program, and is otherwise a fatal runtime error:
-`Runtime error: range check error` on standard error and exit code 201, FPC's
-range-check runtime error number.
+`Runtime error 201: range check error` on standard error and exit code 201,
+FPC's range-check runtime error number (see <<fatal-runtime-errors>>).
 
 [source,pascal]
 ----

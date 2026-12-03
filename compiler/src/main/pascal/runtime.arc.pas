@@ -166,6 +166,8 @@ function  _libc_write(Fd: Int32; Buf: Pointer; Count: Int64): Int64; external na
 procedure _libc_abort; external name 'abort';
 
 function  _BlaiseGetMem(Size: Int64): Pointer; external name '_BlaiseGetMem';
+{ runtime.exc: a fatal runtime error, reported and exited with ACode }
+procedure _RuntimeError(ACode: Int32; const AMsg: string); external name '_RuntimeError';
 procedure _BlaiseFreeMem(Ptr: Pointer);          external name '_BlaiseFreeMem';
 procedure _WeakZeroSlots(Target: Pointer);       external name '_WeakZeroSlots';
 
@@ -204,7 +206,7 @@ end;
 
 procedure _AbstractMethodError;
 begin
-  DiagAbort('Runtime error: abstract method called.', 39);
+  _RuntimeError(211, 'abstract method called');
 end;
 
 { ------------------------------------------------------------------ }

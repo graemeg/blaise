@@ -1160,7 +1160,7 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   { the harness captures stderr with stdout }
   AssertRunsOnAll(Src,
-    'False' + LE + 'Runtime error: range check error' + LE, 201);
+    'False' + LE + 'Runtime error 201: range check error' + LE, 201);
 end;
 
 initialization
