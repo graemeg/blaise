@@ -691,6 +691,8 @@ type
     procedure RegisterForSlots(AStmt: TASTStmt);
     { the number of hidden for-end slots RegisterForSlots gives AStmt }
     function  CountForSlots(AStmt: TASTStmt): Int;
+    { emit frame AFrame's finally body inline, as at its try statement }
+    procedure EmitInlineFinally(AFrame: Int);
     { THE DARWIN UNDERSCORE RULE — the single seam that applies the Mach-O C
       symbol-prefix convention.  On Darwin EVERY name gets exactly one leading
       '_', with no exceptions and no attempt to classify the name first.
@@ -11314,31 +11316,94 @@ begin
   Self.Emit(ATryLbl + ':');
 end;
 
+procedure TArm64Backend.EmitInlineFinally(AFrame: Int);
+var
+  I, SavedDepth, SavedForN: Int;
+  FinBody: TCompoundStmt;
+  Bodies: TObjectList;
+  ForBase: TList<Int>;
+  Brk, Cont, LoopDepth: TStringList;
+begin
+  { emit frame AFrame's finally body as at its own try statement: at that
+    exception depth, with only the frames and loops around the try.  Left
+    at the exit point's depth, an Exit in the body unwound this frame
+    again and inlined the same body without end, and a Break or Continue
+    bound to a loop inside the try body, the one being left
+    (BUG-20261203-exit-in-inlined-finally-recursion).  The loops around
+    the try were entered at an exception depth no deeper than AFrame; a
+    loop inside the try body was entered deeper.  A for loop in the body
+    takes the hidden end slot registered for it, the one its normal-path
+    emission uses (not yet live: the finally has not run)
+    (BUG-20261128-arm64-for-in-finally-exit) }
+  FinBody := TCompoundStmt(FFinallyBodies.Items[AFrame]);
+  SavedDepth := FExcDepth;
+  SavedForN := FForN;
+  FForN := FFinallyForBase[AFrame];
+  Bodies := TObjectList.Create(False);
+  ForBase := TList<Int>.Create();
+  Brk := TStringList.Create();
+  Cont := TStringList.Create();
+  LoopDepth := TStringList.Create();
+  try
+    for I := AFrame to FFinallyBodies.Count - 1 do
+    begin
+      Bodies.Add(FFinallyBodies.Items[I]);
+      ForBase.Add(FFinallyForBase[I]);
+    end;
+    while FFinallyBodies.Count > AFrame do
+    begin
+      FFinallyBodies.Delete(FFinallyBodies.Count - 1);
+      FFinallyForBase.Delete(FFinallyForBase.Count - 1);
+    end;
+    while (FLoopExcDepth.Count > 0) and
+          (StrToInt(FLoopExcDepth.Strings[FLoopExcDepth.Count - 1]) > AFrame) do
+    begin
+      Brk.Insert(0, FBreakLbls.Strings[FBreakLbls.Count - 1]);
+      Cont.Insert(0, FContLbls.Strings[FContLbls.Count - 1]);
+      LoopDepth.Insert(0, FLoopExcDepth.Strings[FLoopExcDepth.Count - 1]);
+      FBreakLbls.Delete(FBreakLbls.Count - 1);
+      FContLbls.Delete(FContLbls.Count - 1);
+      FLoopExcDepth.Delete(FLoopExcDepth.Count - 1);
+    end;
+    FExcDepth := AFrame;
+    for I := 0 to FinBody.Stmts.Count - 1 do
+      EmitStmt(TASTStmt(FinBody.Stmts.Items[I]));
+    FExcDepth := SavedDepth;
+    for I := 0 to Bodies.Count - 1 do
+    begin
+      FFinallyBodies.Add(Bodies.Items[I]);
+      FFinallyForBase.Add(ForBase[I]);
+    end;
+    for I := 0 to Brk.Count - 1 do
+    begin
+      FBreakLbls.Add(Brk.Strings[I]);
+      FContLbls.Add(Cont.Strings[I]);
+      FLoopExcDepth.Add(LoopDepth.Strings[I]);
+    end;
+    FForN := SavedForN;
+  finally
+    Bodies.Free();
+    ForBase.Free();
+    Brk.Free();
+    Cont.Free();
+    LoopDepth.Free();
+  end;
+end;
+
 procedure TArm64Backend.EmitExcUnwindTo(ATargetDepth: Int);
 var
-  I, J, SavedForN: Int;
-  FinBody: TCompoundStmt;
+  I: Int;
 begin
   { non-local exit (Exit/Break/Continue) crossing try regions: pop each
-    frame and run try/finally bodies inline on the way out.  A for loop in
-    such a body takes the hidden end slot registered for it, the one its
-    normal-path emission uses (not yet live: the finally has not run);
-    numbering on from the current counter shifted every later loop off the
-    registered slots (BUG-20261128-arm64-for-in-finally-exit) }
+    frame and run try/finally bodies inline on the way out
+    (EmitInlineFinally) }
   for I := FExcDepth downto ATargetDepth + 1 do
   begin
     EmitCallSym('_PopExcFrame');
     if I - 1 < FFinallyBodies.Count then
     begin
-      FinBody := TCompoundStmt(FFinallyBodies.Items[I - 1]);
-      if FinBody <> nil then
-      begin
-        SavedForN := FForN;
-        FForN := FFinallyForBase[I - 1];
-        for J := 0 to FinBody.Stmts.Count - 1 do
-          EmitStmt(TASTStmt(FinBody.Stmts.Items[J]));
-        FForN := SavedForN;
-      end;
+      if FFinallyBodies.Items[I - 1] <> nil then
+        EmitInlineFinally(I - 1);
     end;
   end;
 end;

@@ -941,6 +941,8 @@ type
       For try/finally frames, emits the finally body inline.
       For try/except frames, only calls _PopExcFrame. }
     procedure EmitExcUnwind(ATargetDepth: Int);
+    { emit frame AFrame's finally body inline, as at its try statement }
+    procedure EmitInlineFinally(AFrame: Int);
     { Emit the shared try-frame entry sequence: take the next pre-allocated
       512-byte exc-frame slot, _PushExcFrame, bump FExcDepth, push AFinallyBody
       onto FFinallyStack (nil for a try/except frame — keeps the stack index-
@@ -17464,17 +17466,78 @@ end;
 procedure TX86_64Backend.EmitExcUnwind(ATargetDepth: Int);
 var
   I: Int;
-  FinBody: TCompoundStmt;
 begin
   for I := FExcDepth downto ATargetDepth + 1 do
   begin
     Self.Emit(#9'callq _PopExcFrame');
     if I - 1 < FFinallyStack.Count then
+      if FFinallyStack.Get(I - 1) <> nil then
+        Self.EmitInlineFinally(I - 1);
+  end;
+end;
+
+{ Emit frame AFrame's finally body as at its own try statement: at that
+  exception depth, with only the frames and loops around the try.  Left at
+  the exit point's depth, an Exit in the body unwound this frame again and
+  inlined the same body without end, and a Break or Continue bound to a
+  loop inside the try body, the one being left
+  (BUG-20261203-exit-in-inlined-finally-recursion).  The loops around the
+  try were entered at an exception depth no deeper than AFrame; a loop
+  inside the try body was entered deeper. }
+procedure TX86_64Backend.EmitInlineFinally(AFrame: Int);
+var
+  I, SavedDepth: Int;
+  FinBody: TCompoundStmt;
+  Bodies: TList<TCompoundStmt>;
+  BrkLbls, ContLbls: TList<string>;
+  BrkDepths, ContDepths: TList<Int>;
+begin
+  FinBody := FFinallyStack.Get(AFrame);
+  SavedDepth := FExcDepth;
+  Bodies := TList<TCompoundStmt>.Create();
+  BrkLbls := TList<string>.Create();
+  ContLbls := TList<string>.Create();
+  BrkDepths := TList<Int>.Create();
+  ContDepths := TList<Int>.Create();
+  try
+    while FFinallyStack.Count > AFrame do
     begin
-      FinBody := FFinallyStack.Get(I - 1);
-      if FinBody <> nil then
-        Self.EmitStmtList(FinBody.Stmts);
+      Bodies.Add(FFinallyStack.Get(FFinallyStack.Count - 1));
+      FFinallyStack.Delete(FFinallyStack.Count - 1);
     end;
+    while (FBreakExcDepths.Count > 0) and (FBreakExcDepths.Peek() > AFrame) do
+    begin
+      BrkDepths.Add(FBreakExcDepths.Pop());
+      BrkLbls.Add(FBreakLabels.Pop());
+    end;
+    while (FContinueExcDepths.Count > 0) and
+          (FContinueExcDepths.Peek() > AFrame) do
+    begin
+      ContDepths.Add(FContinueExcDepths.Pop());
+      ContLbls.Add(FContinueLabels.Pop());
+    end;
+    FExcDepth := AFrame;
+    Self.EmitStmtList(FinBody.Stmts);
+    FExcDepth := SavedDepth;
+    { the lists hold the popped entries innermost first }
+    for I := Bodies.Count - 1 downto 0 do
+      FFinallyStack.Add(Bodies.Get(I));
+    for I := BrkDepths.Count - 1 downto 0 do
+    begin
+      FBreakExcDepths.Push(BrkDepths.Get(I));
+      FBreakLabels.Push(BrkLbls.Get(I));
+    end;
+    for I := ContDepths.Count - 1 downto 0 do
+    begin
+      FContinueExcDepths.Push(ContDepths.Get(I));
+      FContinueLabels.Push(ContLbls.Get(I));
+    end;
+  finally
+    Bodies.Free();
+    BrkLbls.Free();
+    ContLbls.Free();
+    BrkDepths.Free();
+    ContDepths.Free();
   end;
 end;
 

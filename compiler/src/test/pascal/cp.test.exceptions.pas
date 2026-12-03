@@ -23,6 +23,11 @@ type
     function AnalyseSrc(const ASrc: string): TProgram;
     procedure AnalyseExpectError(const ASrc: string);
   published
+    { an Exit inside a finally body that a non-local exit runs inline
+      compiles on both ISAs: the inline copy unwound its own frame again,
+      and the compiler recursed until it crashed
+      (BUG-20261203-exit-in-inlined-finally-recursion) }
+    procedure TestCodegen_ExitInInlinedFinally_Compiles;
     { ------------------------------------------------------------------ }
     { Lexer                                                                }
     { ------------------------------------------------------------------ }
@@ -786,6 +791,32 @@ begin
   finally
     Prog.Free();
   end;
+end;
+
+procedure TExceptionTests.TestCodegen_ExitInInlinedFinally_Compiles;
+const
+  Src = '''
+    program fprog;
+    function G(N: Int): Int;
+    begin
+      Result := 0;
+      try
+        if N > 0 then
+          Exit;
+        Result := 5;
+      finally
+        if N > 1 then
+          Exit;
+        Result := Result + 1;
+      end;
+    end;
+    begin
+      WriteLn(G(2));
+    end.
+    ''';
+begin
+  AssertEquals('both ISAs emit the routine', '',
+    AsmMissing(Src, #9'callq _PopExcFrame', #9'bl __PopExcFrame'));
 end;
 
 initialization

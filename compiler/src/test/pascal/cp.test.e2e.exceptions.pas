@@ -92,6 +92,12 @@ type
       neither a frame slot nor a global"
       (BUG-20261128-arm64-for-in-finally-exit) }
     procedure TestRun_ForLoopInFinally_NonLocalExit;
+    { a finally body run inline on a non-local exit is emitted as at its
+      own try statement: an Exit in it unwound the same frame again and the
+      compiler recursed until it crashed, and a Break or Continue in it
+      bound to a loop INSIDE the try body, the one the exit left
+      (BUG-20261203-exit-in-inlined-finally-recursion) }
+    procedure TestRun_NonLocalExitInsideInlinedFinally;
   end;
 
 implementation
@@ -1074,6 +1080,94 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '32' + LineEnding + '232' + LineEnding + '1232' +
     LineEnding + '6' + LineEnding + '104' + LineEnding, 0);
+end;
+
+procedure TE2EExceptionTests.TestRun_NonLocalExitInsideInlinedFinally;
+const
+  Src = '''
+    program finex;
+    function G(N: Int): Int;
+    begin
+      Result := 0;
+      try
+        if N > 0 then
+          Exit;
+        Result := 5;
+      finally
+        if N > 1 then
+          Exit;
+        Result := Result + 1;
+      end;
+    end;
+    function BreakOut(): Int;
+    var I, J: Int;
+    begin
+      Result := 0;
+      for I := 0 to 2 do
+      begin
+        try
+          for J := 0 to 5 do
+          begin
+            Result := Result + 1;
+            if J = 1 then
+              Exit;
+          end;
+        finally
+          Result := Result + 10;
+          if I = 0 then
+            Break;
+        end;
+      end;
+      Result := Result + 100;
+    end;
+    function ContinueOn(): Int;
+    var I, J: Int;
+    begin
+      Result := 0;
+      for I := 0 to 2 do
+      begin
+        try
+          for J := 0 to 5 do
+          begin
+            Result := Result + 1;
+            Exit;
+          end;
+        finally
+          Result := Result + 10;
+          if I < 2 then
+            Continue;
+        end;
+      end;
+      Result := Result + 100;
+    end;
+    function Nested(N: Int): Int;
+    begin
+      Result := 0;
+      try
+        if N > 0 then
+          Exit;
+        Result := 1;
+      finally
+        try
+          Result := Result + 10;
+          if N > 1 then
+            Exit;
+          Result := Result + 20;
+        finally
+          Result := Result + 100;
+        end;
+      end;
+    end;
+    begin
+      WriteLn(G(0), ' ', G(1), ' ', G(2));
+      WriteLn(BreakOut());
+      WriteLn(ContinueOn());
+      WriteLn(Nested(0), ' ', Nested(1), ' ', Nested(2));
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    '6 1 0' + #10 + '112' + #10 + '33' + #10 + '131 130 110' + #10, 0);
 end;
 
 initialization
