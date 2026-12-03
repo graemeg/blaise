@@ -3217,6 +3217,46 @@ begin
     Result := AType.Name;
 end;
 
+{ A type as a diagnostic names it: its declared name, or for an unnamed
+  procedural type (an '@Routine' value, an inline signature) the signature
+  written out -- an empty name read "got ''". }
+function ShownTypeName(AType: TTypeDesc): string;
+var
+  PT: TProceduralTypeDesc;
+  Info: TProcParamInfo;
+  I: Int;
+begin
+  if AType = nil then
+    Exit('untyped');
+  if (AType.Name <> '') or (AType.Kind <> tyProcedural) then
+    Exit(AType.Name);
+  PT := TProceduralTypeDesc(AType);
+  Result := '';
+  if PT.IsReference then
+    Result := 'reference to ';
+  if PT.ReturnType <> nil then
+    Result := Result + 'function'
+  else
+    Result := Result + 'procedure';
+  Result := Result + '(';
+  for I := 0 to PT.Params.Count - 1 do
+  begin
+    Info := TProcParamInfo(PT.Params.Items[I]);
+    if I > 0 then
+      Result := Result + '; ';
+    if Info.IsVarParam then
+      Result := Result + 'var '
+    else if Info.IsConstParam then
+      Result := Result + 'const ';
+    Result := Result + ShownTypeName(Info.TypeDesc);
+  end;
+  Result := Result + ')';
+  if PT.ReturnType <> nil then
+    Result := Result + ': ' + ShownTypeName(PT.ReturnType);
+  if PT.IsMethodPtr then
+    Result := Result + ' of object';
+end;
+
 procedure TSemanticAnalyser.CheckTypesMatch(AExpected, AActual: TTypeDesc;
   const AContext: string; ALine, ACol: Int);
 begin
@@ -3377,9 +3417,21 @@ begin
         'object'' value does not keep its receiver or captures alive)',
         [AContext, AExpected.Name]), ALine, ACol);
   end;
+  { a routine's address is a procedural value, not a Pointer: say how to
+    get one, rather than naming a type that has no name (it read "got ''") }
+  if (AExpected.Kind = tyPointer) and
+     (TPointerTypeDesc(AExpected).BaseType = nil) and
+     (AActual.Kind = tyProcedural) and
+     (TProceduralTypeDesc(AActual).RoutineName <> '') then
+    SemanticError(
+      Format('Type mismatch in %s: ''@%s'' is a procedural value, not a ' +
+        'Pointer; convert it with Pointer(@%s)',
+        [AContext, TProceduralTypeDesc(AActual).RoutineName,
+         TProceduralTypeDesc(AActual).RoutineName]),
+      ALine, ACol);
   SemanticError(
     Format('Type mismatch in %s: expected ''%s'' but got ''%s''',
-      [AContext, AExpected.Name, AActual.Name]),
+      [AContext, ShownTypeName(AExpected), ShownTypeName(AActual)]),
     ALine, ACol);
 end;
 

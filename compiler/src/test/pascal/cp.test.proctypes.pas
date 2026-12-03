@@ -151,6 +151,9 @@ type
     { parameter modes are part of the encoded signature: var differs from
       value, and a var-param inline type accepts a matching routine }
     procedure TestSemantic_InlineProcVar_ParamMode_Distinguished;
+    { a mismatch names an unnamed procedural type by its signature (it read
+      "got ''"), and '@Routine' into a Pointer says to cast }
+    procedure TestSemantic_ProcMismatch_NamesTheSignature;
   end;
 
 implementation
@@ -1230,6 +1233,29 @@ begin
   finally
     Prog.Free();
   end;
+end;
+
+procedure TProcTypesTests.TestSemantic_ProcMismatch_NamesTheSignature;
+const
+  Decls = '''
+    program P;
+    type TF = function(X: Int): Int;
+    procedure Q(const S: string; var N: Int); begin end;
+    var F: TF; G: function(): string; Ptr: Pointer;
+    ''';
+var
+  Msg: string;
+begin
+  Msg := SemanticError(Decls + 'begin F := @Q end.');
+  AssertTrue('named target, signature source: ' + Msg,
+    Pos('expected ''TF'' but got ''procedure(const string; var Int64)''',
+      Msg) >= 0);
+  Msg := SemanticError(Decls + 'begin G := @Q end.');
+  AssertTrue('unnamed target: ' + Msg,
+    Pos('expected ''function(): string''', Msg) >= 0);
+  Msg := SemanticError(Decls + 'begin Ptr := @Q end.');
+  AssertTrue('Pointer target: ' + Msg,
+    Pos('convert it with Pointer(@Q)', Msg) >= 0);
 end;
 
 initialization
