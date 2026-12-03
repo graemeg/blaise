@@ -368,6 +368,11 @@ type
       pre-count saw (finally bodies are emitted more than once). }
     FFrameBottom: Int;
     FFinallyStack: TList<TCompoundStmt>;
+    { Finally bodies running on the exception path, innermost last: each
+      runs with the exception pushed on the machine stack.  Holds
+      FBreakLabels.Count when each began; a non-local exit leaving one
+      releases the exception it pushed (EmitNonLocalLeave). }
+    FHeldLoops: TList<Int>;
     FHandlerVars: TStringList; { one entry per open exception handler,
                                innermost last -- the variable it binds, ''
                                for none; '<routine>' opens each routine's
@@ -943,6 +948,11 @@ type
     procedure EmitExcUnwind(ATargetDepth: Int);
     { emit frame AFrame's finally body inline, as at its try statement }
     procedure EmitInlineFinally(AFrame: Int);
+    { leave for a target outside every exception-path finally body begun
+      with FBreakLabels.Count at or above ALoopCount (0: all of them, for
+      Exit): release the exception each pushed, then unwind the exception
+      frames down to ATargetDepth }
+    procedure EmitNonLocalLeave(ALoopCount, ATargetDepth: Int);
     { Emit the shared try-frame entry sequence: take the next pre-allocated
       512-byte exc-frame slot, _PushExcFrame, bump FExcDepth, push AFinallyBody
       onto FFinallyStack (nil for a try/except frame — keeps the stack index-
@@ -1983,6 +1993,7 @@ begin
   FBreakExcDepths     := TStack<Int>.Create();
   FContinueExcDepths  := TStack<Int>.Create();
   FFinallyStack       := TList<TCompoundStmt>.Create();
+  FHeldLoops := TList<Int>.Create();
   FOALFrames          := TList<TOALCallFrame>.Create();
   FFrame          := nil;
   FFrameTypes     := nil;
@@ -2084,6 +2095,7 @@ begin
   FUnitInitNames.Free();
   FOALFrames.Free();
   FFinallyStack.Free();
+  FHeldLoops.Free();
   FHandlerVars.Free();
   FContinueExcDepths.Free();
   FBreakExcDepths.Free();
@@ -7355,6 +7367,7 @@ begin
   FForEndNext   := 0;
   FFinallyStack.Free();
   FFinallyStack := TList<TCompoundStmt>.Create();
+  FHeldLoops.Clear();
 end;
 
 { ------------------------------------------------------------------ }
@@ -17476,6 +17489,38 @@ begin
   end;
 end;
 
+{ A finally body on the exception path the jump leaves began after the
+  target loop was entered (or, for Exit, is any such body).  The exception
+  it pushed is the top of the machine stack, innermost first, and is
+  released: an Exit, Break or Continue out of that finally discards the
+  exception.  Left behind, it leaked and the stack stayed 8 bytes deeper
+  (BUG-20261203-nonlocal-exit-leaves-saved-exception).  The entries are
+  taken off while the frames unwind, so a finally body run inline there
+  does not release them again.  The caller emits the jump and then puts
+  FSPDepth back, since the code after the jump still has them pushed. }
+procedure TX86_64Backend.EmitNonLocalLeave(ALoopCount, ATargetDepth: Int);
+var
+  I: Int;
+  Loops: TList<Int>;
+begin
+  Loops := TList<Int>.Create();
+  try
+    while (FHeldLoops.Count > 0) and
+          (FHeldLoops.Get(FHeldLoops.Count - 1) >= ALoopCount) do
+    begin
+      Self.Emit(#9'popq %rdi');
+      Self.Emit(#9'callq _ClassRelease');
+      Loops.Add(FHeldLoops.Get(FHeldLoops.Count - 1));
+      FHeldLoops.Delete(FHeldLoops.Count - 1);
+    end;
+    Self.EmitExcUnwind(ATargetDepth);
+    for I := Loops.Count - 1 downto 0 do
+      FHeldLoops.Add(Loops.Get(I));
+  finally
+    Loops.Free();
+  end;
+end;
+
 { Emit frame AFrame's finally body as at its own try statement: at that
   exception depth, with only the frames and loops around the try.  Left at
   the exit point's depth, an Exit in the body unwound this frame again and
@@ -17628,7 +17673,9 @@ begin
   Self.Emit(#9'callq _CurrentException');
   Self.Emit(#9'pushq %rax');   { save exception pointer across finally body }
   Self.EmitPopExcFrame();
+  FHeldLoops.Add(FBreakLabels.Count);
   Self.EmitStmtList(AStmt.FinallyBody.Stmts);
+  FHeldLoops.Delete(FHeldLoops.Count - 1);
   Self.Emit(#9'popq %rdi');    { restore saved exception }
   Self.Emit(#9'callq _Reraise');
   Self.Emit(#9'jmp ' + LblEnd);  { unreachable; satisfies assembler block exit }
@@ -17891,6 +17938,7 @@ end;
 
 procedure TX86_64Backend.EmitStmtBody(AStmt: TASTStmt);
 var
+  SavedSP: Int;
   PC:    TProcCall;
   Comp:  TCompoundStmt;
   IfS:   TIfStmt;
@@ -19995,8 +20043,10 @@ begin
   begin
     if FBreakLabels.Count = 0 then
       raise ENativeCodeGenError.Create('break outside loop');
-    Self.EmitExcUnwind(FBreakExcDepths.Peek());
+    SavedSP := FSPDepth;
+    Self.EmitNonLocalLeave(FBreakLabels.Count, FBreakExcDepths.Peek());
     Self.Emit(#9'jmp ' + FBreakLabels.Peek());
+    FSPDepth := SavedSP;
     Exit;
   end;
 
@@ -20004,8 +20054,10 @@ begin
   begin
     if FContinueLabels.Count = 0 then
       raise ENativeCodeGenError.Create('continue outside loop');
-    Self.EmitExcUnwind(FContinueExcDepths.Peek());
+    SavedSP := FSPDepth;
+    Self.EmitNonLocalLeave(FContinueLabels.Count, FContinueExcDepths.Peek());
     Self.Emit(#9'jmp ' + FContinueLabels.Peek());
+    FSPDepth := SavedSP;
     Exit;
   end;
 
@@ -20026,7 +20078,8 @@ begin
       Self.Emit(#9'jmp ' + FInlineEndLbl);
       Exit;
     end;
-    Self.EmitExcUnwind(0);
+    SavedSP := FSPDepth;
+    Self.EmitNonLocalLeave(0, 0);
     if FExitLabel <> '' then
       Self.Emit(#9'jmp ' + FExitLabel)
     else
@@ -20035,6 +20088,7 @@ begin
       Self.Emit(#9'leave');
       Self.Emit(#9'ret');
     end;
+    FSPDepth := SavedSP;
     Exit;
   end;
 
@@ -29261,6 +29315,7 @@ begin
   FForEndNext   := 0;
   FFinallyStack.Free();
   FFinallyStack := TList<TCompoundStmt>.Create();
+  FHeldLoops.Clear();
   { Program-level vars are globals (always pinned as const args), so the
     blocklist only needs to be free of stale entries from the last function. }
   FConstArgUnsafe.Clear();
@@ -29553,6 +29608,7 @@ begin
     FForEndNext   := 0;
     FFinallyStack.Free();
   FFinallyStack := TList<TCompoundStmt>.Create();
+  FHeldLoops.Clear();
     Self.Emit('.text');
     Self.Emit('.globl ' + NativeMangle(AUnit.Name) + '_init');
     Self.Emit(NativeMangle(AUnit.Name) + '_init:');
@@ -29597,6 +29653,7 @@ begin
     FForEndNext := 0;
     FFinallyStack.Free();
     FFinallyStack := TList<TCompoundStmt>.Create();
+    FHeldLoops.Clear();
     Self.Emit('.text');
     { An RTL (unmangled) unit's <Unit>_fini must be WEAK: the RTL Makefile
       builds each RTL object whole-program-per-unit, so a dependency RTL

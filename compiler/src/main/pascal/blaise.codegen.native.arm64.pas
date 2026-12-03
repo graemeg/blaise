@@ -76,6 +76,9 @@ const
     emitted while another's handler is open (a closure thunk) does not
     inherit that handler }
   HANDLER_ROUTINE_MARK = '<routine>';
+  { FHeldKinds: what a body running with a pushed 16-byte slot holds }
+  HELD_DROP = 0;   { a copy: dropped }
+  HELD_EXC = 1;    { an owned in-flight exception: released }
 
 type
   TArm64Backend = class(TNativeBackend)
@@ -192,6 +195,13 @@ type
                                    start at, so an inline run on a non-local
                                    exit reuses the finally's own slots }
     FForCountOnly: Boolean;      { RegisterForSlots counts, adds no slots }
+    { Bodies running with 16 bytes of state pushed on the machine stack,
+      innermost last: a finally body on the exception path (the exception,
+      HELD_EXC) or a handler body (a copy of it, HELD_DROP).  FHeldLoops
+      holds FBreakLbls.Count when each began; a non-local exit leaving one
+      drops what it pushed (EmitNonLocalLeave). }
+    FHeldKinds: TList<Int>;
+    FHeldLoops: TList<Int>;
     FLoopExcDepth: TStringList;  { FExcDepth at each enclosing loop's entry —
                                    break/continue unwind to it }
     FDynLocals:   TStringList;   { dyn-array locals — released at scope exit }
@@ -693,6 +703,13 @@ type
     function  CountForSlots(AStmt: TASTStmt): Int;
     { emit frame AFrame's finally body inline, as at its try statement }
     procedure EmitInlineFinally(AFrame: Int);
+    { a body that runs with 16 bytes pushed begins / ends (FHeldKinds) }
+    procedure PushHeld(AKind: Int);
+    procedure PopHeld;
+    { leave for a target outside every held body begun with FBreakLbls.Count
+      at or above ALoopCount (0: all of them, for Exit): drop what each
+      pushed, then unwind the exception frames down to ATargetDepth }
+    procedure EmitNonLocalLeave(ALoopCount, ATargetDepth: Int);
     { THE DARWIN UNDERSCORE RULE — the single seam that applies the Mach-O C
       symbol-prefix convention.  On Darwin EVERY name gets exactly one leading
       '_', with no exceptions and no attempt to classify the name first.
@@ -1218,6 +1235,8 @@ begin
   FIntfGlobals := TStringList.Create();
   FFinallyBodies := TObjectList.Create(False);
   FFinallyForBase := TList<Int>.Create();
+  FHeldKinds := TList<Int>.Create();
+  FHeldLoops := TList<Int>.Create();
   FLoopExcDepth := TStringList.Create();
   FDynLocals := TStringList.Create();
   FDynGlobals := TStringList.Create();
@@ -1283,6 +1302,8 @@ begin
   FIntfGlobals.Free();
   FFinallyBodies.Free();
   FFinallyForBase.Free();
+  FHeldKinds.Free();
+  FHeldLoops.Free();
   FLoopExcDepth.Free();
   FDynLocals.Free();
   FDynGlobals.Free();
@@ -9391,9 +9412,8 @@ begin
     if FBreakLbls.Count = 0 then
       InternalError('break outside a loop (the front end rejects it)',
         AStmt);
-    if FLoopExcDepth.Count > 0 then
-      EmitExcUnwindTo(StrToInt(
-        FLoopExcDepth.Strings[FLoopExcDepth.Count - 1]));
+    EmitNonLocalLeave(FBreakLbls.Count,
+      StrToInt(FLoopExcDepth.Strings[FLoopExcDepth.Count - 1]));
     Self.Emit(Format(#9'b %s', [FBreakLbls.Strings[FBreakLbls.Count - 1]]));
     Exit;
   end;
@@ -9402,9 +9422,8 @@ begin
     if FContLbls.Count = 0 then
       InternalError('continue outside a loop (the front end rejects it)',
         AStmt);
-    if FLoopExcDepth.Count > 0 then
-      EmitExcUnwindTo(StrToInt(
-        FLoopExcDepth.Strings[FLoopExcDepth.Count - 1]));
+    EmitNonLocalLeave(FContLbls.Count,
+      StrToInt(FLoopExcDepth.Strings[FLoopExcDepth.Count - 1]));
     Self.Emit(Format(#9'b %s', [FContLbls.Strings[FContLbls.Count - 1]]));
     Exit;
   end;
@@ -11390,6 +11409,62 @@ begin
   end;
 end;
 
+procedure TArm64Backend.PushHeld(AKind: Int);
+begin
+  FHeldKinds.Add(AKind);
+  FHeldLoops.Add(FBreakLbls.Count);
+end;
+
+procedure TArm64Backend.PopHeld;
+begin
+  FHeldKinds.Delete(FHeldKinds.Count - 1);
+  FHeldLoops.Delete(FHeldLoops.Count - 1);
+end;
+
+procedure TArm64Backend.EmitNonLocalLeave(ALoopCount, ATargetDepth: Int);
+var
+  I: Int;
+  Kinds, Loops: TList<Int>;
+begin
+  { A held body the jump leaves began after the target loop was entered
+    (or, for Exit, is any held body).  Its pushed slot is the top of the
+    machine stack, innermost first: a discarded exception is released (an
+    Exit, Break or Continue out of a finally on the exception path drops
+    the exception), a handler's copy is dropped.  Left behind, the slot
+    leaked the exception and grew the stack on every loop iteration
+    (BUG-20261203-nonlocal-exit-leaves-saved-exception).  The entries are
+    taken off while the frames unwind, so a finally body run inline there
+    does not drop them again. }
+  Kinds := TList<Int>.Create();
+  Loops := TList<Int>.Create();
+  try
+    while (FHeldLoops.Count > 0) and
+          (FHeldLoops[FHeldLoops.Count - 1] >= ALoopCount) do
+    begin
+      if FHeldKinds[FHeldKinds.Count - 1] = HELD_EXC then
+      begin
+        Self.Emit(#9'ldr x0, [sp], #16');
+        EmitCallSym('_ClassRelease');
+      end
+      else
+        Self.Emit(#9'add sp, sp, #16');
+      Kinds.Add(FHeldKinds[FHeldKinds.Count - 1]);
+      Loops.Add(FHeldLoops[FHeldLoops.Count - 1]);
+      PopHeld();
+    end;
+    if ATargetDepth < FExcDepth then
+      EmitExcUnwindTo(ATargetDepth);
+    for I := Kinds.Count - 1 downto 0 do
+    begin
+      FHeldKinds.Add(Kinds[I]);
+      FHeldLoops.Add(Loops[I]);
+    end;
+  finally
+    Kinds.Free();
+    Loops.Free();
+  end;
+end;
+
 procedure TArm64Backend.EmitExcUnwindTo(ATargetDepth: Int);
 var
   I: Int;
@@ -11458,8 +11533,10 @@ begin
   FFinallyBodies.Delete(FFinallyBodies.Count - 1);
   FFinallyForBase.Delete(FFinallyForBase.Count - 1);
   FForN := FinForN;   { reuse the normal-path finally's for-slot numbers }
+  PushHeld(HELD_EXC);
   for I := 0 to AStmt.FinallyBody.Stmts.Count - 1 do
     EmitStmt(TASTStmt(AStmt.FinallyBody.Stmts.Items[I]));
+  PopHeld();
   Self.Emit(#9'ldr x0, [sp], #16');
   EmitCallSym('_Reraise');
   Self.Emit(EndL + ':');
@@ -11515,8 +11592,10 @@ begin
         EmitStoreSlot('x0', H.VarName);
       end;
       FHandlerVars.Add(H.VarName);
+      PushHeld(HELD_DROP);
       for J := 0 to H.Body.Stmts.Count - 1 do
         EmitStmt(TASTStmt(H.Body.Stmts.Items[J]));
+      PopHeld();
       FHandlerVars.Delete(FHandlerVars.Count - 1);
       { A handler with NO variable disposes of the exception: it drops the
         in-flight reference (BUG-20260720-exception-object-leak; the pointer
@@ -11533,8 +11612,10 @@ begin
     if AStmt.ElseBody <> nil then
     begin
       FHandlerVars.Add('');
+      PushHeld(HELD_DROP);
       for J := 0 to AStmt.ElseBody.Stmts.Count - 1 do
         EmitStmt(TASTStmt(AStmt.ElseBody.Stmts.Items[J]));
+      PopHeld();
       FHandlerVars.Delete(FHandlerVars.Count - 1);
       { else HANDLES without a variable — drop the in-flight reference (the
         re-raise path below forwards it and must NOT). }
@@ -11558,8 +11639,10 @@ begin
     Self.Emit(#9'str x0, [sp, #-16]!');
     EmitCallSym('_PopExcFrame');
     FHandlerVars.Add('');
+    PushHeld(HELD_DROP);
     for I := 0 to AStmt.ExceptBody.Stmts.Count - 1 do
       EmitStmt(TASTStmt(AStmt.ExceptBody.Stmts.Items[I]));
+    PopHeld();
     FHandlerVars.Delete(FHandlerVars.Count - 1);
     Self.Emit(#9'ldr x0, [sp]');
     EmitCallSym('_ClassRelease');
@@ -14036,7 +14119,7 @@ begin
     InternalError('Exit with a value but no Result assignment (the front ' +
       'end builds one for every function)', AStmt);
   { leaving through try regions runs their finally bodies on the way out }
-  EmitExcUnwindTo(0);
+  EmitNonLocalLeave(0, 0);
   Self.Emit(Format(#9'b %s', [FExitLabel]));
 end;
 
@@ -16239,6 +16322,8 @@ begin
   FExcSlotN := 0;
   FFinallyBodies.Clear();
   FFinallyForBase.Clear();
+  FHeldKinds.Clear();
+  FHeldLoops.Clear();
   FLoopExcDepth.Clear();
   { spill register args to their slots.  Integer and float parameters
     consume INDEPENDENT register sequences (x0.. / d0..) per AAPCS64;
@@ -21020,6 +21105,8 @@ begin
   FExcSlotN := 0;
   FFinallyBodies.Clear();
   FFinallyForBase.Clear();
+  FHeldKinds.Clear();
+  FHeldLoops.Clear();
   FLoopExcDepth.Clear();
   EmitCallSym('_SetArgs');
   EmitCallSym('_BlaiseInit');
@@ -21606,6 +21693,8 @@ begin
   FExcSlotN := 0;
   FFinallyBodies.Clear();
   FFinallyForBase.Clear();
+  FHeldKinds.Clear();
+  FHeldLoops.Clear();
   FLoopExcDepth.Clear();
   TvArmMark();
   { a unit init registers the managed static vars of the generic instances

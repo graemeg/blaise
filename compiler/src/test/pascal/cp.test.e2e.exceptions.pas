@@ -98,6 +98,13 @@ type
       bound to a loop INSIDE the try body, the one the exit left
       (BUG-20261203-exit-in-inlined-finally-recursion) }
     procedure TestRun_NonLocalExitInsideInlinedFinally;
+    { Exit, Break or Continue out of a body that runs with state saved on
+      the machine stack drops that state: a finally body on the exception
+      path discards the exception (it leaked), and the stack no longer
+      grows by one slot per iteration (a million handled exceptions with
+      Continue in the handler overflowed the arm64 stack)
+      (BUG-20261203-nonlocal-exit-leaves-saved-exception) }
+    procedure TestRun_NonLocalExitFromExceptionPath_DropsSavedState;
   end;
 
 implementation
@@ -1168,6 +1175,125 @@ const
 begin
   AssertRunsOnAll(Src,
     '6 1 0' + #10 + '112' + #10 + '33' + #10 + '131 130 110' + #10, 0);
+end;
+
+procedure TE2EExceptionTests.TestRun_NonLocalExitFromExceptionPath_DropsSavedState;
+const
+  Src = '''
+    program exdrop;
+    uses SysUtils;
+    type
+      EMy = class(Exception)
+        destructor Destroy(); override;
+      end;
+    var
+      Freed: Int;
+    destructor EMy.Destroy();
+    begin
+      Freed := Freed + 1;
+      inherited Destroy();
+    end;
+    function FinBreak(): Int;
+    var I: Int;
+    begin
+      Result := 0;
+      for I := 0 to 2 do
+      begin
+        try
+          raise EMy.Create('x');
+        finally
+          Result := Result + 1;
+          Break;
+        end;
+      end;
+      Result := Result + 10;
+    end;
+    function FinContinue(): Int;
+    var I: Int;
+    begin
+      Result := 0;
+      for I := 0 to 2 do
+      begin
+        try
+          raise EMy.Create('x');
+        finally
+          Result := Result + 1;
+          Continue;
+        end;
+      end;
+      Result := Result + 10;
+    end;
+    function FinExit(): Int;
+    begin
+      Result := 1;
+      try
+        try
+          raise EMy.Create('x');
+        finally
+          Exit;
+        end;
+      finally
+        Result := Result + 1;
+      end;
+    end;
+    function FinLoopInside(): Int;
+    var I: Int;
+    begin
+      Result := 0;
+      try
+        raise EMy.Create('x');
+      finally
+        for I := 0 to 5 do
+        begin
+          Result := Result + 1;
+          if I = 2 then
+            Break;
+        end;
+        Exit;
+      end;
+    end;
+    function Many(): Int;
+    var I: Int;
+    begin
+      Result := 0;
+      for I := 0 to 999999 do
+      begin
+        try
+          raise EMy.Create('x');
+        except
+          Result := Result + 1;
+          Continue;
+        end;
+      end;
+      for I := 0 to 999999 do
+      begin
+        try
+          raise EMy.Create('x');
+        finally
+          Result := Result + 1;
+          Continue;
+        end;
+      end;
+    end;
+    procedure Show(const S: string; N: Int);
+    begin
+      WriteLn(S, ' ', N, ' freed ', Freed);
+      Freed := 0;
+    end;
+    begin
+      Show('finbreak', FinBreak());
+      Show('fincont', FinContinue());
+      Show('finexit', FinExit());
+      Show('loopinside', FinLoopInside());
+      Show('many', Many());
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    'finbreak 11 freed 1' + #10 + 'fincont 13 freed 3' + #10 +
+    'finexit 2 freed 1' + #10 + 'loopinside 3 freed 1' + #10 +
+    'many 2000000 freed 2000000' + #10, 0);
+  AssertLeakFreeOnAll(Src, 'many 2000000');
 end;
 
 initialization
