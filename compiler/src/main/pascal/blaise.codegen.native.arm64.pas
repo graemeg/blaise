@@ -187,6 +187,11 @@ type
     FExcSlotN:    Int;       { next _excf_N frame slot ordinal }
     FFinallyBodies: TObjectList; { not owned — TCompoundStmt per frame (nil =
                                    except frame); mirrors the runtime stack }
+    FFinallyForBase: TList<Int>; { per FFinallyBodies entry: the hidden
+                                   __for_end ordinal its body's for loops
+                                   start at, so an inline run on a non-local
+                                   exit reuses the finally's own slots }
+    FForCountOnly: Boolean;      { RegisterForSlots counts, adds no slots }
     FLoopExcDepth: TStringList;  { FExcDepth at each enclosing loop's entry —
                                    break/continue unwind to it }
     FDynLocals:   TStringList;   { dyn-array locals — released at scope exit }
@@ -684,6 +689,8 @@ type
     function  MaxManagedRecRet(AStmt: TASTStmt): Int;
     procedure RegisterFrameSlots(ADecl: TMethodDecl; ABody: TBlock);
     procedure RegisterForSlots(AStmt: TASTStmt);
+    { the number of hidden for-end slots RegisterForSlots gives AStmt }
+    function  CountForSlots(AStmt: TASTStmt): Int;
     { THE DARWIN UNDERSCORE RULE — the single seam that applies the Mach-O C
       symbol-prefix convention.  On Darwin EVERY name gets exactly one leading
       '_', with no exceptions and no attempt to classify the name first.
@@ -1208,6 +1215,7 @@ begin
   FIntfLocals  := TStringList.Create();
   FIntfGlobals := TStringList.Create();
   FFinallyBodies := TObjectList.Create(False);
+  FFinallyForBase := TList<Int>.Create();
   FLoopExcDepth := TStringList.Create();
   FDynLocals := TStringList.Create();
   FDynGlobals := TStringList.Create();
@@ -1272,6 +1280,7 @@ begin
   FIntfLocals.Free();
   FIntfGlobals.Free();
   FFinallyBodies.Free();
+  FFinallyForBase.Free();
   FLoopExcDepth.Free();
   FDynLocals.Free();
   FDynGlobals.Free();
@@ -11300,11 +11309,15 @@ end;
 
 procedure TArm64Backend.EmitExcUnwindTo(ATargetDepth: Int);
 var
-  I, J: Int;
+  I, J, SavedForN: Int;
   FinBody: TCompoundStmt;
 begin
   { non-local exit (Exit/Break/Continue) crossing try regions: pop each
-    frame and run try/finally bodies inline on the way out }
+    frame and run try/finally bodies inline on the way out.  A for loop in
+    such a body takes the hidden end slot registered for it, the one its
+    normal-path emission uses (not yet live: the finally has not run);
+    numbering on from the current counter shifted every later loop off the
+    registered slots (BUG-20261128-arm64-for-in-finally-exit) }
   for I := FExcDepth downto ATargetDepth + 1 do
   begin
     EmitCallSym('_PopExcFrame');
@@ -11312,8 +11325,13 @@ begin
     begin
       FinBody := TCompoundStmt(FFinallyBodies.Items[I - 1]);
       if FinBody <> nil then
+      begin
+        SavedForN := FForN;
+        FForN := FFinallyForBase[I - 1];
         for J := 0 to FinBody.Stmts.Count - 1 do
           EmitStmt(TASTStmt(FinBody.Stmts.Items[J]));
+        FForN := SavedForN;
+      end;
     end;
   end;
 end;
@@ -11323,6 +11341,9 @@ var
   I, FinForN: Int;
   FrameSlot, ExcL, TryL, EndL: string;
 begin
+  { the finally body's for loops follow the try body's in registration
+    order: known now, for a non-local exit that runs it inline first }
+  FinForN := FForN + CountForSlots(AStmt.TryBody);
   { a temporary open across this try belongs to the statement around it,
     which a handler here lets carry on }
   if FUnw <> nil then FUnw.NoteTry();
@@ -11333,11 +11354,13 @@ begin
   EmitExcPrologue(FrameSlot, ExcL, TryL);
   FExcDepth := FExcDepth + 1;
   FFinallyBodies.Add(AStmt.FinallyBody);
+  FFinallyForBase.Add(FinForN);
   for I := 0 to AStmt.TryBody.Stmts.Count - 1 do
     EmitStmt(TASTStmt(AStmt.TryBody.Stmts.Items[I]));
   EmitCallSym('_PopExcFrame');
   FExcDepth := FExcDepth - 1;
   FFinallyBodies.Delete(FFinallyBodies.Count - 1);
+  FFinallyForBase.Delete(FFinallyForBase.Count - 1);
   { the finally body is emitted TWICE — normal path here, exception path
     below.  Both emissions of a for-loop inside the finally must consume
     the SAME hidden __for_end slot (registration allocated only one per
@@ -11346,7 +11369,7 @@ begin
     emissions reuse the same slots (they are mutually exclusive at run
     time).  Without this the second emission runs off the end of the
     registered slots — an unregistered-slot store (BUG). }
-  FinForN := FForN;
+  FForN := FinForN;
   for I := 0 to AStmt.FinallyBody.Stmts.Count - 1 do
     EmitStmt(TASTStmt(AStmt.FinallyBody.Stmts.Items[I]));
   Self.Emit(Format(#9'b %s', [EndL]));
@@ -11354,12 +11377,14 @@ begin
     depth bookkeeping balances independently per path. }
   FExcDepth := FExcDepth + 1;
   FFinallyBodies.Add(AStmt.FinallyBody);
+  FFinallyForBase.Add(FinForN);
   Self.Emit(ExcL + ':');
   EmitCallSym('_CurrentException');
   Self.Emit(#9'str x0, [sp, #-16]!');
   EmitCallSym('_PopExcFrame');
   FExcDepth := FExcDepth - 1;
   FFinallyBodies.Delete(FFinallyBodies.Count - 1);
+  FFinallyForBase.Delete(FFinallyForBase.Count - 1);
   FForN := FinForN;   { reuse the normal-path finally's for-slot numbers }
   for I := 0 to AStmt.FinallyBody.Stmts.Count - 1 do
     EmitStmt(TASTStmt(AStmt.FinallyBody.Stmts.Items[I]));
@@ -11382,11 +11407,13 @@ begin
   EmitExcPrologue(FrameSlot, ExcL, TryL);
   FExcDepth := FExcDepth + 1;
   FFinallyBodies.Add(nil);
+  FFinallyForBase.Add(0);
   for I := 0 to AStmt.TryBody.Stmts.Count - 1 do
     EmitStmt(TASTStmt(AStmt.TryBody.Stmts.Items[I]));
   EmitCallSym('_PopExcFrame');
   FExcDepth := FExcDepth - 1;
   FFinallyBodies.Delete(FFinallyBodies.Count - 1);
+  FFinallyForBase.Delete(FFinallyForBase.Count - 1);
   Self.Emit(Format(#9'b %s', [EndL]));
   Self.Emit(ExcL + ':');
   if AStmt.Handlers.Count > 0 then
@@ -15167,7 +15194,8 @@ begin
   end;
   if AStmt is TForStmt then
   begin
-    AddLocal('__for_end_' + IntToStr(FForN), 8);
+    if not FForCountOnly then
+      AddLocal('__for_end_' + IntToStr(FForN), 8);
     FForN := FForN + 1;
     RegisterForSlots(TForStmt(AStmt).Body);
     Exit;
@@ -15219,6 +15247,21 @@ begin
     RegisterForSlots(TTryExceptStmt(AStmt).ElseBody);
     RegisterForSlots(TTryExceptStmt(AStmt).ExceptBody);
   end;
+end;
+
+function TArm64Backend.CountForSlots(AStmt: TASTStmt): Int;
+var
+  SavedN: Int;
+  SavedOnly: Boolean;
+begin
+  SavedN := FForN;
+  SavedOnly := FForCountOnly;
+  FForN := 0;
+  FForCountOnly := True;
+  RegisterForSlots(AStmt);
+  Result := FForN;
+  FForN := SavedN;
+  FForCountOnly := SavedOnly;
 end;
 
 function TArm64Backend.MaxManagedRecRet(AStmt: TASTStmt): Int;
@@ -16123,6 +16166,7 @@ begin
   FExcDepth := 0;
   FExcSlotN := 0;
   FFinallyBodies.Clear();
+  FFinallyForBase.Clear();
   FLoopExcDepth.Clear();
   { spill register args to their slots.  Integer and float parameters
     consume INDEPENDENT register sequences (x0.. / d0..) per AAPCS64;
@@ -20903,6 +20947,7 @@ begin
   FExcDepth := 0;
   FExcSlotN := 0;
   FFinallyBodies.Clear();
+  FFinallyForBase.Clear();
   FLoopExcDepth.Clear();
   EmitCallSym('_SetArgs');
   EmitCallSym('_BlaiseInit');
@@ -21488,6 +21533,7 @@ begin
   FExcDepth := 0;
   FExcSlotN := 0;
   FFinallyBodies.Clear();
+  FFinallyForBase.Clear();
   FLoopExcDepth.Clear();
   TvArmMark();
   { a unit init registers the managed static vars of the generic instances

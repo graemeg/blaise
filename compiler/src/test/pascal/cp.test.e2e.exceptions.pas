@@ -86,6 +86,12 @@ type
       reference), with no variable, and twice up the chain.  The exception
       is destroyed exactly once, after its last use, and nothing leaks. }
     procedure TestRun_ReraiseFromBoundHandler_OwnsItsReference;
+    { for loops in finally bodies that Exit, Break and Continue run inline
+      before the finally's own emissions: arm64 numbered those loops past
+      the registered hidden end slots, "store to '__for_end_N', which is
+      neither a frame slot nor a global"
+      (BUG-20261128-arm64-for-in-finally-exit) }
+    procedure TestRun_ForLoopInFinally_NonLocalExit;
   end;
 
 implementation
@@ -992,6 +998,82 @@ begin
   AssertLeakFreeOnAll(Src, 'same [a] 1' + LE + 'destroy 1' + LE +
     'other [b] 2' + LE + 'destroy 2' + LE + 'novar [c]' + LE + 'destroy 3' +
     LE + 'chain [d] 4' + LE + 'destroy 4' + LE + 'end' + LE);
+end;
+
+procedure TE2EExceptionTests.TestRun_ForLoopInFinally_NonLocalExit;
+const
+  Src = '''
+    program fin2;
+    uses SysUtils;
+    function Run(N: Int): Int;
+    var I, J, K: Int;
+    begin
+      Result := 0;
+      try
+        for I := 1 to N do
+          if I > 2 then
+            Exit;
+        try
+          for J := 1 to 3 do
+            if N = 2 then
+              Exit;
+          Result := 1000;
+        finally
+          for K := 1 to 2 do
+            Result := Result + 100;
+        end;
+      finally
+        for K := 1 to 3 do
+          Result := Result + 10;
+        for J := 1 to 2 do
+          Result := Result + 1;
+      end;
+    end;
+    function InLoop(): Int;
+    var I, K: Int;
+    begin
+      Result := 0;
+      for I := 1 to 5 do
+      begin
+        try
+          if I = 3 then
+            Break;
+          if I = 1 then
+            Continue;
+        finally
+          for K := 1 to I do
+            Result := Result + 1;
+        end;
+      end;
+    end;
+    function Raises(): Int;
+    var K: Int;
+    begin
+      Result := 0;
+      try
+        try
+          raise Exception.Create('x');
+        finally
+          for K := 1 to 4 do
+            Result := Result + 1;
+        end;
+      except
+        on E: Exception do
+          Result := Result + 100;
+      end;
+    end;
+    begin
+      WriteLn(Run(5));
+      WriteLn(Run(2));
+      WriteLn(Run(0));
+      WriteLn(InLoop());
+      WriteLn(Raises());
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '32' + LineEnding + '232' + LineEnding + '1232' +
+    LineEnding + '6' + LineEnding + '104' + LineEnding, 0);
 end;
 
 initialization
