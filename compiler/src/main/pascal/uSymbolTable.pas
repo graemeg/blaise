@@ -741,6 +741,10 @@ type
       depth at which the instantiation was entered; 0 when no view is active. }
     FGenericViewUnit: string;
     FGenericViewFloor: Int;
+    { Pushed scopes with an index in [FHideFrom, FHideTo) are not searched
+      (see HideScopes).  FHideFrom >= FHideTo hides nothing. }
+    FHideFrom: Int;
+    FHideTo: Int;
     [Unretained] FGenericViewPins: TStringList;  { type-argument spelling ->
                                                    TSymbol, owned by the analyser }
     FSuppressVisibility: Int;  { > 0: GH #248 visibility not enforced }
@@ -886,6 +890,15 @@ type
     property GenericViewUnit: string read FGenericViewUnit;
     property GenericViewFloor: Int read FGenericViewFloor;
     property GenericViewPins: TStringList read FGenericViewPins;
+    { Lookup skips the pushed scopes with an index in [AFrom, ATo).  A
+      generic routine's instance is analysed on top of the scopes of the
+      routine that instantiated it, whose locals the body must not see
+      (BUG-20261203-generic-func-inherits-method-context): hide from the
+      innermost program/unit scope up to ScopeDepth, then restore the
+      previous range (HideFrom/HideTo) afterwards. }
+    procedure HideScopes(AFrom, ATo: Int);
+    property HideFrom: Int read FHideFrom;
+    property HideTo: Int read FHideTo;
 
     { While > 0, names of units outside the uses chain resolve as before GH
       #248.  Used when re-resolving the type arguments of an instance that a
@@ -2967,6 +2980,8 @@ begin
   begin
     for I := FScopeStack.Count - 1 downto FGenericViewFloor do
     begin
+      if (I >= FHideFrom) and (I < FHideTo) then
+        Continue;
       Result := TScope(FScopeStack.Items[I]).LookupLocal(AName);
       if Result <> nil then
       begin
@@ -3015,6 +3030,8 @@ begin
   { Layer 1. }
   for I := Top downto 1 do
   begin
+    if (I >= FHideFrom) and (I < FHideTo) then
+      Continue;
     Result := TScope(FScopeStack.Items[I]).LookupLocal(AName);
     if Result <> nil then
     begin
@@ -3150,6 +3167,12 @@ begin
             (B = Ord('_'))) then
       Exit(False);
   end;
+end;
+
+procedure TSymbolTable.HideScopes(AFrom, ATo: Int);
+begin
+  FHideFrom := AFrom;
+  FHideTo := ATo;
 end;
 
 procedure TSymbolTable.SetGenericView(const AUnit: string; AFloor: Int;

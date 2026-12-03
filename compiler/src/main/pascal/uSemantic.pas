@@ -92,6 +92,9 @@ type
       (BUG-008) — CollectCaptures lists it in the outer-vars set and the
       hidden by-pointer capture params thread it into the nested routine. }
     FInNestedOfMethod: Boolean;
+    { FTable.ScopeDepth just after the innermost program/unit scope was
+      pushed (NoteUnitScope): the scopes from here up belong to routines }
+    FModuleScopeDepth: Int;
     FPendingGenericRecordInstances: TObjectList; { TGenericRecordInstance — not owned }
     FPendingGenericIntfInstances:   TObjectList; { TGenericInterfaceInstance — not owned }
     { One collector (a TGenericInstanceBase) per instantiation in progress,
@@ -3756,6 +3759,9 @@ var
   I: Int;
 begin
   FProg := AProg;
+  { No module scope is pushed yet: every scope above the global one belongs
+    to a routine (NoteUnitScope raises this at the program-top push). }
+  FModuleScopeDepth := FTable.ScopeDepth;
   FlushPendingGenericInstances();
   FCurrentUnitName := AProg.Name;
   BuildUsesChain(AProg.UsedUnits);
@@ -4165,6 +4171,7 @@ end;
 
 procedure TSemanticAnalyser.NoteUnitScope;
 begin
+  FModuleScopeDepth := FTable.ScopeDepth;
   if FXrefUnitScopes <> nil then
     FXrefUnitScopes.Add(FTable.CurrentScope);
 end;
@@ -4490,6 +4497,9 @@ begin
     returns (ExportUnitInterface -> GenericDepHashes), so it must describe
     THIS unit alone, not everything analysed so far this run. }
   FGenericSourceUnits.Clear();
+  { The interface part pushes no scope, and the previous unit's
+    implementation scope is gone: reset the depth NoteUnitScope recorded. }
+  FModuleScopeDepth := FTable.ScopeDepth;
   FlushPendingGenericInstances();
   BuildUsesChain(AUnit.UsedUnits);
   RegisterUnitChain(AUnit.Name, AUnit.UsedUnits, AUnit.ImplUsedUnits);
@@ -8340,6 +8350,19 @@ var
   Sym:         TSymbol;
   GFI:         TGenericFuncInstance;
   Instances:   TObjectList;
+  SavedHideFrom: Int;
+  SavedHideTo: Int;
+  SavedClass:  TRecordTypeDesc;
+  SavedOwner:  TRecordTypeDesc;
+  SavedMethod: TMethodDecl;
+  SavedEncl:   TMethodDecl;
+  SavedNested: Boolean;
+  SavedLoopDepth: Int;
+  SavedShared: TStringList;
+  SavedForIn:  TStringList;
+  SavedSite: TObject;
+  ArgSyms: TObjectList;
+  ArgSym: TSymbol;
 begin
   Result := nil;
 
@@ -8469,17 +8492,75 @@ begin
       without them TBox<T> was instantiated over a literal T. }
     { another instance's bound static-var names must not leak into these
       bodies (BindInstanceStaticVars) }
+    { The body is analysed where the template is declared, not where this
+      instantiation was written: the instantiating routine's scopes, its
+      type (a bare name bound to that type's member, an instance method's
+      implicit Self) and its enclosing loops are all hidden
+      (BUG-20261203-generic-func-inherits-method-context). }
     HiddenStatics := Self.HideBoundStatics();
+    SavedHideFrom := FTable.HideFrom;
+    SavedHideTo := FTable.HideTo;
+    SavedClass := FCurrentClass;
+    SavedOwner := FCurrentMethodOwner;
+    SavedMethod := FCurrentMethodDecl;
+    SavedEncl := FCurrentEnclosingDecl;
+    SavedNested := FInNestedOfMethod;
+    SavedLoopDepth := FLoopDepth;
+    SavedShared := FLoopSharedNames;
+    SavedForIn := FForInLoopVars;
+    SavedSite := FCurrentBlockFirstSite;
+    FCurrentClass := nil;
+    FCurrentMethodOwner := nil;
+    FCurrentMethodDecl := nil;
+    FCurrentEnclosingDecl := nil;
+    FInNestedOfMethod := False;
+    FCurrentBlockFirstSite := nil;
+    FLoopDepth := 0;
+    FLoopSharedNames := TStringList.Create();
+    FLoopSharedNames.CaseSensitive := False;
+    FForInLoopVars := TStringList.Create();
+    FForInLoopVars.CaseSensitive := False;
     FTable.PushScope();
     for I := 0 to Templ.TypeParams.Count - 1 do
       FActiveTypeParams.Add(Templ.TypeParams.Strings[I]);
+    ArgSyms := TObjectList.Create(False);
     try
+      { The type arguments are resolved where the instantiation was written,
+        before its scopes are hidden: a type local to the instantiating
+        routine is a legal argument.  The body's local declarations carry
+        the argument's spelling (SubstTypeParam above), so an argument the
+        hiding would make invisible is re-declared under that spelling in
+        the instance's own scope. }
       BindTypeParams(Templ.TypeParams, Args);
+      for I := 0 to Args.Count - 1 do
+        ArgSyms.Add(FTable.Lookup(Args.Strings[I]));
+      FTable.HideScopes(FModuleScopeDepth, FTable.ScopeDepth - 1);
+      for I := 0 to Args.Count - 1 do
+      begin
+        ArgSym := TSymbol(ArgSyms.Items[I]);
+        if (ArgSym <> nil) and (ArgSym.Kind = skType)
+           and (FTable.Lookup(Args.Strings[I]) <> ArgSym) then
+          FTable.Define(TSymbol.Create(Args.Strings[I], skType,
+            ArgSym.TypeDesc));
+      end;
       AnalyseStandaloneDecl(NewMDecl);
     finally
       for I := 0 to Templ.TypeParams.Count - 1 do
         FActiveTypeParams.Delete(FActiveTypeParams.Count - 1);
+      ArgSyms.Free();
       FTable.PopScope();
+      FCurrentBlockFirstSite := SavedSite;
+      FLoopSharedNames.Free();
+      FLoopSharedNames := SavedShared;
+      FForInLoopVars.Free();
+      FForInLoopVars := SavedForIn;
+      FLoopDepth := SavedLoopDepth;
+      FInNestedOfMethod := SavedNested;
+      FCurrentEnclosingDecl := SavedEncl;
+      FCurrentMethodDecl := SavedMethod;
+      FCurrentMethodOwner := SavedOwner;
+      FCurrentClass := SavedClass;
+      FTable.HideScopes(SavedHideFrom, SavedHideTo);
       Self.RestoreBoundStatics(HiddenStatics);
     end;
 

@@ -113,6 +113,16 @@ type
     { a RECORD may declare generic methods too, instance and static (its
       method pre-pass resolved their params eagerly: "Unknown type 'T'") }
     procedure TestSemantic_GenericMethod_OnRecord;
+    { A generic routine's instance is analysed in the template's own
+      context, not the caller's (BUG-20261203-generic-func-inherits-method-
+      context): the caller's locals, its type's static members and its
+      enclosing loop are not visible in the body }
+    procedure TestSemantic_Instance_CallerLocalNotVisible;
+    procedure TestSemantic_Instance_CallerStaticMemberNotVisible;
+    procedure TestSemantic_Instance_CallerLoopDoesNotAllowBreak;
+    { ...but a type local to the caller is still a legal type argument:
+      the body's locals of type T name it after substitution }
+    procedure TestSemantic_Instance_CallerLocalTypeAsArgument;
   end;
 
 implementation
@@ -1110,6 +1120,100 @@ begin
     AssertEquals('one instance', 1, Prog.GenericMethodInstances.Count);
     AssertEquals('inferred from the argument', 'Conv<string>',
       TGenericMethodInstance(Prog.GenericMethodInstances[0]).InstName);
+  finally
+    Prog.Free();
+  end;
+end;
+
+procedure TGenericFuncTests.TestSemantic_Instance_CallerLocalNotVisible;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    procedure Show<T>(X: T); begin WriteLn(Hidden) end;
+    procedure Caller();
+    var Hidden: Int;
+    begin
+      Hidden := 1;
+      Show<Int>(2)
+    end;
+    begin
+      Caller()
+    end.
+    ''');
+  AssertTrue('the caller''s local is not in scope: ' + Msg,
+    Pos('Hidden', Msg) >= 0);
+end;
+
+procedure TGenericFuncTests.TestSemantic_Instance_CallerStaticMemberNotVisible;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    type
+      TFoo = class
+      public
+        static procedure Helper();
+        static procedure Go();
+      end;
+    procedure Apply<T>(X: T); begin Helper() end;
+    static procedure TFoo.Helper(); begin end;
+    static procedure TFoo.Go(); begin Apply<Int>(1) end;
+    begin
+      TFoo.Go()
+    end.
+    ''');
+  AssertTrue('the caller''s static member is not in scope: ' + Msg,
+    Pos('Helper', Msg) >= 0);
+end;
+
+procedure TGenericFuncTests.TestSemantic_Instance_CallerLoopDoesNotAllowBreak;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    procedure Stop<T>(X: T); begin Break end;
+    var I: Int;
+    begin
+      for I := 0 to 2 do
+        Stop<Int>(I)
+    end.
+    ''');
+  AssertTrue('the caller''s loop does not enclose the body: ' + Msg,
+    Pos('''break'' is not inside a loop', Msg) >= 0);
+end;
+
+procedure TGenericFuncTests.TestSemantic_Instance_CallerLocalTypeAsArgument;
+var
+  Prog: TProgram;
+begin
+  Prog := Analyse('''
+    program P;
+    function Id<T>(X: T): T;
+    var V: T;
+    begin
+      V := X;
+      Result := V
+    end;
+    procedure Caller();
+    type
+      TLoc = record
+        A: Int;
+      end;
+    var R: TLoc;
+    begin
+      R.A := 5;
+      R := Id<TLoc>(R)
+    end;
+    begin
+      Caller()
+    end.
+    ''');
+  try
+    AssertEquals('one generic instance made', 1, Prog.GenericFuncInstances.Count);
   finally
     Prog.Free();
   end;

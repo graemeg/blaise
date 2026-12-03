@@ -51,6 +51,11 @@ type
       another generic's bodies analysed meanwhile: TOther<U>.Peek's bare
       Count is the global constant, not TCnt<T>.Count }
     procedure TestRun_GenericStaticVar_BareNamesDoNotLeak;
+    { a generic routine's bare names resolve where the template is declared,
+      whoever instantiates it: a caller's same-named local, its static
+      method and its instance method do not shadow the globals
+      (BUG-20261203-generic-func-inherits-method-context) }
+    procedure TestRun_GenericFunc_BareNamesFromTemplateContext;
     { A constraint violation on a template declared in a unit is reported
       at the program's line, in the program -- not at that line "in" the
       template's unit (BUG-20261120-constraint-error-no-location) }
@@ -2489,6 +2494,55 @@ begin
       WriteLn(TCnt<Int>.Bump(), ' ', TCnt<Int>.Count)
     end.
     ''', '7 100' + LE, 0);
+end;
+
+procedure TE2EGenericsTests.TestRun_GenericFunc_BareNamesFromTemplateContext;
+const
+  Src = '''
+    program P;
+    type
+      TFoo = class
+      public
+        static procedure Log(const S: string);
+        static procedure Go();
+      end;
+      TBar = class
+      public
+        procedure Log(const S: string);
+        procedure Run();
+      end;
+    var
+      N: Int;
+    procedure Log(const S: string); begin WriteLn('global ', S) end;
+    procedure Apply<T>(X: T); begin Log('direct'); WriteLn(N) end;
+    static procedure TFoo.Log(const S: string); begin WriteLn('TFoo ', S) end;
+    static procedure TFoo.Go();
+    var N: Int;
+    begin
+      N := 99;
+      Apply<Int>(1)
+    end;
+    procedure TBar.Log(const S: string); begin WriteLn('TBar ', S) end;
+    procedure TBar.Run(); begin Apply<string>('x') end;
+    procedure Caller();
+    var N: Int;
+    begin
+      N := 98;
+      Apply<Boolean>(True)
+    end;
+    var B: TBar;
+    begin
+      N := 5;
+      TFoo.Go();
+      B := TBar.Create();
+      B.Run();
+      Caller()
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    'global direct' + LE + '5' + LE + 'global direct' + LE + '5' + LE +
+    'global direct' + LE + '5' + LE, 0);
 end;
 
 initialization
