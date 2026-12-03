@@ -23599,6 +23599,14 @@ begin
         AAccess.ResolvedType      := MDecl.ResolvedReturnType;
         Exit(MDecl.ResolvedReturnType);
       end;
+      { TFoo.Method without () names a routine: say so, as for an instance
+        method, rather than sending the reader looking for a typo
+        (BUG-20261128-static-noparen-diagnostic) }
+      if FindMethodDecl(RT.Name, AAccess.FieldName) <> nil then
+        SemanticError(
+          Format('Bare reference to ''%s'' requires () for a call',
+            [AAccess.FieldName]),
+          AAccess.Line, AAccess.Col);
       SemanticError(
         Format('Unknown static member ''%s'' on type ''%s''',
           [AAccess.FieldName, RT.Name]),
@@ -24033,6 +24041,13 @@ begin
         AAccess.ResolvedType    := MDecl.ResolvedReturnType;
         Exit(MDecl.ResolvedReturnType);
       end;
+      { TFoo.Method without (): see BUG-20261128-static-noparen-diagnostic }
+      if FindMethodDecl(TRecordTypeDesc(RecSym.TypeDesc).Name,
+           AAccess.FieldName) <> nil then
+        SemanticError(
+          Format('Bare reference to ''%s'' requires () for a call',
+            [AAccess.FieldName]),
+          AAccess.Line, AAccess.Col);
       SemanticError(
         Format('Unknown class method ''%s'' on type ''%s''',
           [AAccess.FieldName, AAccess.RecordName]),

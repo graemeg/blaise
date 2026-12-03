@@ -738,6 +738,10 @@ type
     procedure TestSem_StaticVar_AcceptsClassType;
     procedure TestSem_StaticMethod_NoSelf_CannotTouchInstanceField;
     procedure TestSem_StaticMethod_CanReadStaticVar;
+    { TFoo.F without () -- F a static function -- asks for the () as for an
+      instance method, directly and as the base of a field read; it read as
+      an unknown member (BUG-20261128-static-noparen-diagnostic) }
+    procedure TestSem_StaticFunction_NoParens_AsksForThem;
   end;
 
 function TStaticMembersSemTests.AnalyseSrc(const ASrc: string): TProgram;
@@ -1514,6 +1518,29 @@ begin
   finally
     Prog.Free();
   end;
+end;
+
+procedure TStaticMembersSemTests.TestSem_StaticFunction_NoParens_AsksForThem;
+const
+  Decls = '''
+    program P;
+    type
+      TB = class
+        Name: string;
+      end;
+      TUtils = class
+        static function GetPath(): string;
+        static function GetBackend(): TB;
+      end;
+    static function TUtils.GetPath(): string; begin Result := 'x' end;
+    static function TUtils.GetBackend(): TB; begin Result := TB.Create() end;
+    var S: string;
+    ''';
+begin
+  AnalyseExpectErrorMsg(Decls + 'begin S := TUtils.GetPath; end.',
+    'Bare reference to ''GetPath'' requires () for a call');
+  AnalyseExpectErrorMsg(Decls + 'begin S := TUtils.GetBackend.Name; end.',
+    'Bare reference to ''GetBackend'' requires () for a call');
 end;
 
 initialization
