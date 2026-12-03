@@ -8818,6 +8818,7 @@ procedure TSemanticAnalyser.AnalyseBlock(ABlock: TBlock; AIsProgramTop: Boolean 
 var
   I: Int;
   TD: TTypeDecl;
+  MD: TMethodDecl;
 begin
   { A routine's own type section may declare records, enums, aliases and
     interfaces, but not a type with METHODS: the method bodies are never
@@ -8837,6 +8838,20 @@ begin
         SemanticError(Format('A record with methods declared inside a ' +
           'routine is not supported: declare ''%s'' at program or unit level',
           [TD.Name]), TD.Line, TD.Col);
+    end;
+  { Nor a generic routine: its template was emitted as an ordinary routine,
+    and code generation failed on a parameter of type T.  An instance is
+    analysed at program or unit level, out of reach of the enclosing
+    routine's locals, so a local template would gain nothing from being
+    local. }
+  if (FCurrentEnclosingDecl <> nil) or (FCurrentMethodDecl <> nil) then
+    for I := 0 to ABlock.ProcDecls.Count - 1 do
+    begin
+      MD := TMethodDecl(ABlock.ProcDecls.Items[I]);
+      if MD.TypeParams <> nil then
+        SemanticError(Format('A generic routine declared inside a routine ' +
+          'is not supported: declare ''%s'' at program or unit level',
+          [MD.Name]), MD.Line, MD.Col);
     end;
   { Type declarations are registered in the outer scope so they remain visible
     after the block scope is popped — needed for var declarations and the

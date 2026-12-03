@@ -120,6 +120,10 @@ type
     procedure TestSemantic_Instance_CallerLocalNotVisible;
     procedure TestSemantic_Instance_CallerStaticMemberNotVisible;
     procedure TestSemantic_Instance_CallerLoopDoesNotAllowBreak;
+    { a generic routine declared inside a routine or method is rejected with
+      a diagnostic: its template was emitted as an ordinary routine, and
+      code generation failed on a parameter of type T }
+    procedure TestSemantic_NestedGenericRoutine_Rejected;
     { ...but a type local to the caller is still a legal type argument:
       the body's locals of type T name it after substitution }
     procedure TestSemantic_Instance_CallerLocalTypeAsArgument;
@@ -1217,6 +1221,44 @@ begin
   finally
     Prog.Free();
   end;
+end;
+
+procedure TGenericFuncTests.TestSemantic_NestedGenericRoutine_Rejected;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    procedure Outer();
+      procedure Inner<T>(X: T); begin WriteLn(X) end;
+    begin
+      Inner<Int>(1)
+    end;
+    begin
+      Outer()
+    end.
+    ''');
+  AssertTrue('inside a routine: ' + Msg,
+    Pos('A generic routine declared inside a routine is not supported: ' +
+      'declare ''Inner'' at program or unit level', Msg) >= 0);
+  Msg := SemanticError('''
+    program P;
+    type
+      TFoo = class
+      public
+        procedure Run();
+      end;
+    procedure TFoo.Run();
+      procedure Inner<T>(X: T); begin WriteLn(X) end;
+    begin
+      Inner<Int>(1)
+    end;
+    begin
+      TFoo.Create().Run()
+    end.
+    ''');
+  AssertTrue('inside a method: ' + Msg,
+    Pos('A generic routine declared inside a routine', Msg) >= 0);
 end;
 
 initialization
