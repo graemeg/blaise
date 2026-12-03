@@ -21,6 +21,25 @@ type
     function AnalyseSrc(const ASrc: string): TProgram;
     procedure AnalyseExpectError(const ASrc: string);
   published
+    { overloads of a routine nested in a routine get distinct symbols
+      (with the signature, as at top level), and each call reaches the one
+      its arguments fit; both were given 'Outer_Show', a duplicate label
+      (GH #274) }
+    procedure TestCodegen_NestedOverloads_DistinctSymbols;
+    { a call to a nested routine has its value arguments checked: a string
+      passed for an Int parameter was accepted, and the callee read the
+      string's address (GH #274) }
+    procedure TestSemantic_NestedRoutine_ArgumentTypeChecked;
+    { an anonymous method's body sees a nested overload set whole: only the
+      first overload of the name was recorded for its thunk, so P('s') was
+      matched against P(Int) alone }
+    procedure TestSemantic_AnonMethod_CallsNestedOverload;
+    { a nested overload's forward declaration pairs with the body of its
+      own signature, not merely the next body of its name }
+    procedure TestSemantic_NestedOverload_ForwardPairsBySignature;
+    { a nested FUNCTION call has its value arguments checked, and takes a
+      '->' argument, as a nested procedure call does }
+    procedure TestSemantic_NestedFunction_ArgumentsCheckedAndArrow;
     { a float argument never converts to an integer formal (Trunc / Round are
       explicit), and Int64 / UInt64 need a cast -- for procedures, functions and
       methods alike; the message names the argument and both types }
@@ -848,6 +867,133 @@ begin
   { every candidate narrows an Int32: the smaller loss (Int16) wins }
   AssertEquals('all candidates narrow: the closest', '',
     SemanticError(Head + 'S := H(I); end.'));
+end;
+
+procedure TOverloadTests.TestCodegen_NestedOverloads_DistinctSymbols;
+const
+  Src = '''
+    program P;
+    procedure Outer();
+      procedure Show(const A: Int); overload; begin WriteLn(A) end;
+      procedure Show(const A: string); overload; begin WriteLn(A) end;
+    begin
+      Show(1);
+      Show('a')
+    end;
+    begin
+      Outer()
+    end.
+    ''';
+begin
+  AssertEquals('Int overload', '',
+    AsmMissing(Src, 'Outer_Show_D_l:', '_Outer_Show_D_l:'));
+  AssertEquals('string overload', '',
+    AsmMissing(Src, 'Outer_Show_D_S:', '_Outer_Show_D_S:'));
+  AssertEquals('Show(1) calls the Int overload', '',
+    AsmMissing(Src, 'callq Outer_Show_D_l', 'bl _Outer_Show_D_l'));
+  AssertEquals('Show(''a'') calls the string overload', '',
+    AsmMissing(Src, 'callq Outer_Show_D_S', 'bl _Outer_Show_D_S'));
+end;
+
+procedure TOverloadTests.TestSemantic_NestedRoutine_ArgumentTypeChecked;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    procedure Outer();
+      procedure Inner(A: Int); begin WriteLn(A) end;
+    begin
+      Inner('s')
+    end;
+    begin
+      Outer()
+    end.
+    ''');
+  AssertTrue('type mismatch reported: ' + Msg,
+    Pos('Type mismatch in argument 1 of ''Inner''', Msg) >= 0);
+end;
+
+procedure TOverloadTests.TestSemantic_AnonMethod_CallsNestedOverload;
+begin
+  AssertEquals('both overloads reach the thunk', '', SemanticError('''
+    program P;
+    procedure Outer();
+      procedure Q(A: Int = 1); overload; begin WriteLn(A) end;
+      procedure Q(const S: string); overload; begin WriteLn(S) end;
+    var
+      L: reference to procedure;
+    begin
+      L := procedure
+        begin
+          Q();
+          Q('s')
+        end;
+      L()
+    end;
+    begin
+      Outer()
+    end.
+    '''));
+end;
+
+procedure TOverloadTests.TestSemantic_NestedOverload_ForwardPairsBySignature;
+begin
+  AssertEquals('each forward meets its own body', '', SemanticError('''
+    program P;
+    procedure Outer();
+      procedure Q(A: Int = 1); overload; forward;
+      procedure Q(const S: string); overload; forward;
+      procedure R();
+      begin
+        Q();
+        Q('r')
+      end;
+      procedure Q(A: Int); overload; begin WriteLn(A) end;
+      procedure Q(const S: string); overload; begin WriteLn(S) end;
+    begin
+      R()
+    end;
+    begin
+      Outer()
+    end.
+    '''));
+end;
+
+procedure TOverloadTests.TestSemantic_NestedFunction_ArgumentsCheckedAndArrow;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    procedure Outer();
+      function F(A: Int): Int; begin Result := A end;
+    begin
+      WriteLn(F('s'))
+    end;
+    begin
+      Outer()
+    end.
+    ''');
+  AssertTrue('type mismatch reported: ' + Msg,
+    Pos('Type mismatch in argument 1 of ''F''', Msg) >= 0);
+  AssertEquals('a ''->'' argument takes its parameter''s type', '',
+    SemanticError('''
+    program P;
+    type
+      TIntFn = reference to function(X: Int): Int;
+    procedure Outer();
+      function Twice(G: TIntFn; V: Int = 2): Int;
+      begin
+        Result := G(G(V))
+      end;
+    begin
+      WriteLn(Twice(X -> X * X), ' ', Twice(X -> X + 1, 5))
+    end;
+    begin
+      Outer()
+    end.
+    '''));
 end;
 
 initialization

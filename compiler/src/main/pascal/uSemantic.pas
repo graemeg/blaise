@@ -742,6 +742,16 @@ type
     function  ResolveStandaloneOverload(const AName: string;
       AArity: Int; AArgs: TObjectList;
       ALine, ACol: Int; const AQualUnit: string = ''): TMethodDecl;
+    { ResolveStandaloneOverload's scoring over the candidates AGrp (a list
+      of TMethodDecl); AWinUnit, when set, admits only that unit's }
+    function  ResolveOverloadInGroup(AGrp: TObjectList; const AName: string;
+      AArity: Int; AArgs: TObjectList; ALine, ACol: Int;
+      const AWinUnit: string): TMethodDecl;
+    { The routine a call to the nested routine ASym names, its arguments
+      analysed: the overload of ASym's chain (TSymbol.NextOverload) the
+      arguments fit, scored as for any other call }
+    function  ResolveNestedOverload(ASym: TSymbol; AArgs: TObjectList;
+      const AName: string; ALine, ACol: Int): TMethodDecl;
     { Class-method overload resolution.  Walks the inheritance chain
       starting at ATypeName, collecting candidates whose method name
       matches AMethodName.  Filters by arity, scores by argument type
@@ -962,7 +972,7 @@ type
     function  BareMemberOwner: TRecordTypeDesc;
     function  NestedRoutineSym(const AName, AQualifierUnit: string): TSymbol;
     function  AnalyseDirectFuncCall(AExpr: TFuncCallExpr;
-      MDecl: TMethodDecl): TTypeDesc;
+      ASym: TSymbol): TTypeDesc;
     function  BareStaticCallExpr(AOwner: TRecordTypeDesc; AMDecl: TMethodDecl;
       AExpr: TFuncCallExpr): TMethodCallExpr;
     function  BareStaticCallStmt(AOwner: TRecordTypeDesc; AMDecl: TMethodDecl;
@@ -13978,8 +13988,9 @@ end;
   nil when none does. }
 function TSemanticAnalyser.NestedForwardBody(ABlock: TBlock; AIndex: Int): TMethodDecl;
 var
-  I: Int;
+  I, J: Int;
   Fwd, D: TMethodDecl;
+  Par: TMethodParam;
 begin
   Result := nil;
   Fwd := TMethodDecl(ABlock.ProcDecls.Items[AIndex]);
@@ -13987,7 +13998,22 @@ begin
   begin
     D := TMethodDecl(ABlock.ProcDecls.Items[I]);
     if (D.OwnerTypeName = '') and (D.Body <> nil) and SameText(D.Name, Fwd.Name) then
+    begin
+      { an overload's forward pairs with the body of its own signature, not
+        merely the next of its name (GH #274) }
+      if Fwd.IsOverload then
+      begin
+        for J := 0 to D.Params.Count - 1 do
+        begin
+          Par := TMethodParam(D.Params.Items[J]);
+          if Par.ResolvedType = nil then
+            Par.ResolvedType := ResolveParamType(Par, D.Line, D.Col);
+        end;
+        if MangleParamSig(D) <> MangleParamSig(Fwd) then
+          Continue;
+      end;
       Exit(D);
+    end;
   end;
 end;
 
@@ -14045,6 +14071,9 @@ begin
           Fwd.ResolvedReturnType := FindTypeOrInstantiate(Fwd.ReturnTypeName);
         CheckImplMatchesDecl(Fwd, ADecl, MangleParamSig(Fwd));
         TransferDefaultValues(ADecl, Fwd);
+        { the body may omit the directive, as at the top level }
+        if ADecl.IsOverload then
+          Fwd.IsOverload := True;
         Continue;
       end;
     end;
@@ -14121,6 +14150,10 @@ begin
       -- from an anonymous method's thunk, which arm64 emits ahead of class
       methods -- names the right symbol (BUG-20261022-anon-calls-nested-
       routine; arm64 linked against a bare '_Scaled'). }
+    { a nested routine's symbol carries an overload's signature too, so two
+      overloads of one nested name get distinct symbols (GH #274) }
+    if (FCurrentEnclosingDecl <> nil) or (FCurrentMethodOwner <> nil) then
+      ADecl.NestedEmitName := ADecl.ResolvedEmitName;
     if (FCurrentEnclosingDecl <> nil) and (FCurrentEnclosingDecl <> ADecl) then
     begin
       { Known as nested from the start, not only once its own body is
@@ -14130,9 +14163,10 @@ begin
       ADecl.EnclosingDecl := FCurrentEnclosingDecl;
       if FCurrentEnclosingDecl.ResolvedEmitName <> '' then
         ADecl.ResolvedEmitName :=
-          FCurrentEnclosingDecl.ResolvedEmitName + '_' + ADecl.Name
+          FCurrentEnclosingDecl.ResolvedEmitName + '_' + ADecl.NestedEmitName
       else
-        ADecl.ResolvedEmitName := FCurrentEnclosingDecl.Name + '_' + ADecl.Name;
+        ADecl.ResolvedEmitName :=
+          FCurrentEnclosingDecl.Name + '_' + ADecl.NestedEmitName;
     end;
 
     { Index for call resolution — overloaded names appear multiple times.
@@ -19807,6 +19841,44 @@ function TSemanticAnalyser.ResolveStandaloneOverload(const AName: string;
   AArity: Int; AArgs: TObjectList; ALine, ACol: Int;
   const AQualUnit: string): TMethodDecl;
 var
+  WinUnit: string;
+begin
+  { once AName has been shadowed, only the winning unit's routines answer a
+    bare call -- the shadowed unit's are reached as Unit.Name }
+  if AQualUnit <> '' then
+    WinUnit := AQualUnit
+  else
+    WinUnit := ShadowWinnerUnit(AName);
+  Result := Self.ResolveOverloadInGroup(GroupOf(FProcGroups, AName), AName,
+    AArity, AArgs, ALine, ACol, WinUnit);
+end;
+
+function TSemanticAnalyser.ResolveNestedOverload(ASym: TSymbol;
+  AArgs: TObjectList; const AName: string; ALine, ACol: Int): TMethodDecl;
+var
+  Grp: TObjectList;
+  S: TSymbol;
+begin
+  Grp := TObjectList.Create(False);
+  try
+    S := ASym;
+    while S <> nil do
+    begin
+      if S.Decl is TMethodDecl then
+        Grp.Add(S.Decl);
+      S := S.NextOverload;
+    end;
+    Result := Self.ResolveOverloadInGroup(Grp, AName, AArgs.Count, AArgs,
+      ALine, ACol, '');
+  finally
+    Grp.Free();
+  end;
+end;
+
+function TSemanticAnalyser.ResolveOverloadInGroup(AGrp: TObjectList;
+  const AName: string; AArity: Int; AArgs: TObjectList; ALine, ACol: Int;
+  const AWinUnit: string): TMethodDecl;
+var
   I, J:        Int;
   Cand:        TMethodDecl;
   Grp:         TObjectList;
@@ -19830,15 +19902,10 @@ var
 begin
   Result    := nil;
   TotalCnt  := 0;
-  { once AName has been shadowed, only the winning unit's routines answer a
-    bare call -- the shadowed unit's are reached as Unit.Name }
-  if AQualUnit <> '' then
-    WinUnit := AQualUnit
-  else
-    WinUnit := ShadowWinnerUnit(AName);
+  WinUnit := AWinUnit;
   ArityMatch := TObjectList.Create(False);
   try
-    Grp := GroupOf(FProcGroups, AName);
+    Grp := AGrp;
     if Grp <> nil then
       for I := 0 to Grp.Count - 1 do
       begin
@@ -20451,19 +20518,27 @@ begin
      (Sym.Decl <> nil) and
      (TMethodDecl(Sym.Decl).EnclosingDecl <> nil) then
   begin
-    MDecl := TMethodDecl(Sym.Decl);
-    if ACall.Args.Count <> MDecl.Params.Count then
-      SemanticError(
-        Format('Nested procedure ''%s'' expects %d argument(s), got %d',
-          [ACall.Name, MDecl.Params.Count, ACall.Args.Count]),
-        ACall.Line, ACall.Col);
     for I := 0 to ACall.Args.Count - 1 do
       Self.AnalyseArgSlot(ACall.Args, I);
+    { an overloaded nested routine is chosen by its arguments, and a
+      parameter with a default may be left out, as for any other routine
+      (GH #274) }
+    MDecl := Self.ResolveNestedOverload(Sym, ACall.Args, ACall.Name,
+      ACall.Line, ACall.Col);
+    if MDecl = nil then
+      SemanticError(
+        Format('No matching overload for ''%s'' with %d argument(s)',
+          [ACall.Name, ACall.Args.Count]),
+        ACall.Line, ACall.Col);
     ResolveDeferredArrowArgs(ACall.Args, MDecl);
+    ValidateMethodVarArgs(ACall.Args, MDecl, ACall.Name, ACall.Line,
+      ACall.Col);
     { a bracket literal takes the formal's type, as for any other call: an
       'array of Int' literal bound for 'array of Integer' was laid out at 8
       bytes an element on x86-64 }
     RetypeSetLiteralArgs(ACall.Args, MDecl);
+    CheckConstArgsInRange(ACall.Args, MDecl, ACall.Line, ACall.Col);
+    AppendDefaultArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
     ACall.ResolvedDecl := MDecl;
     { a nested SetLength is this routine, not the built-in the backends
       lower by name }
@@ -20939,15 +21014,34 @@ end;
   index -- a nested routine, or a scoped one: check and bind the arguments
   against MDecl alone. }
 function TSemanticAnalyser.AnalyseDirectFuncCall(AExpr: TFuncCallExpr;
-  MDecl: TMethodDecl): TTypeDesc;
+  ASym: TSymbol): TTypeDesc;
 var
   I:       Int;
   Par:     TMethodParam;
   ArgType: TTypeDesc;
+  MDecl:   TMethodDecl;
 begin
   HintBareEnumArgs(AExpr.Name, AExpr.Args);
+  { a '->' argument waits for its parameter's type, as in a procedure
+    call to a nested routine }
   for I := 0 to AExpr.Args.Count - 1 do
-    Self.AnalyseListSlot(AExpr.Args, I);
+    Self.AnalyseArgSlot(AExpr.Args, I);
+  { a nested function is chosen, and its arguments checked, by the shared
+    scorer, as a nested procedure is: an overload by its arguments (GH #274),
+    and a lone one rejects an argument of the wrong type, which was passed
+    through unchecked (a string's address for an Int parameter) }
+  if (ASym.NextOverload <> nil) or
+     (TMethodDecl(ASym.Decl).EnclosingDecl <> nil) then
+    MDecl := Self.ResolveNestedOverload(ASym, AExpr.Args, AExpr.Name,
+      AExpr.Line, AExpr.Col)
+  else
+    MDecl := TMethodDecl(ASym.Decl);
+  if MDecl = nil then
+    SemanticError(
+      Format('No matching overload for ''%s'' with %d argument(s)',
+        [AExpr.Name, AExpr.Args.Count]),
+      AExpr.Line, AExpr.Col);
+  ResolveDeferredArrowArgs(AExpr.Args, MDecl);
   if (AExpr.Args.Count < MinArity(MDecl)) or
      (AExpr.Args.Count > MDecl.Params.Count) then
     SemanticError(
@@ -21026,7 +21120,7 @@ begin
   begin
     NoteNameXref(AExpr.Line, AExpr.Col, AExpr.Name, Sym, True);
     AExpr.ResolvesToUserRoutine := True;
-    Exit(Self.AnalyseDirectFuncCall(AExpr, TMethodDecl(Sym.Decl)));
+    Exit(Self.AnalyseDirectFuncCall(AExpr, Sym));
   end;
   { HasClassAttribute(AClass, AAttrClass): Boolean — runtime query of the custom
     attribute RTTI stored in slot 7 of the class's typeinfo.  Both arguments
@@ -22173,7 +22267,7 @@ begin
     against that single decl rather than the overload group. }
   if (FProcIndex.IndexOf(AExpr.Name) < 0) and (Sym <> nil) and
      (Sym.Decl <> nil) and (Sym.Decl is TMethodDecl) then
-    Exit(Self.AnalyseDirectFuncCall(AExpr, TMethodDecl(Sym.Decl)));
+    Exit(Self.AnalyseDirectFuncCall(AExpr, Sym));
 
   Idx := FProcIndex.IndexOf(AExpr.Name);
   if Idx < 0 then
@@ -26748,22 +26842,33 @@ var
   E:     TMethodDecl;
   ND:    TMethodDecl;
   Seen:  TStringList;
+  Level: TStringList;
   I:     Int;
 begin
   Entry := nil;
   Seen := TStringList.Create();
   Seen.CaseSensitive := False;
+  Level := TStringList.Create();
+  Level.CaseSensitive := False;
   try
     E := FCurrentEnclosingDecl;
     while E <> nil do
     begin
+      { a name shadows only the outer routines' routines of that name, not
+        its own overloads at the same level (GH #274): an overload set is
+        recorded whole }
+      Level.Clear();
       if E.Body <> nil then
         for I := 0 to E.Body.ProcDecls.Count - 1 do
         begin
           ND := TMethodDecl(E.Body.ProcDecls.Items[I]);
           if ND.IsAnonThunk or (Seen.IndexOf(ND.Name) >= 0) then
             Continue;
-          Seen.Add(ND.Name);
+          { a forward declaration is its body, recorded where it stands }
+          if (ND.Body = nil) and (not ND.IsExternal) and
+             (Self.NestedForwardBody(E.Body, I) <> nil) then
+            Continue;
+          Level.Add(ND.Name);
           if Entry = nil then
           begin
             Entry := TAnonNestedRoutines.Create(AThunk);
@@ -26771,9 +26876,11 @@ begin
           end;
           Entry.Routines.Add(ND);
         end;
+      Seen.AddStrings(Level);
       E := E.EnclosingDecl;
     end;
   finally
+    Level.Free();
     Seen.Free();
   end;
 end;

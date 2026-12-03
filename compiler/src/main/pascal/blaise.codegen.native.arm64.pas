@@ -16233,10 +16233,11 @@ begin
       if ADecl.ResolvedEmitName <> '' then
         TMethodDecl(ADecl.Body.ProcDecls.Items[I]).ResolvedEmitName :=
           ADecl.ResolvedEmitName + '_' +
-          TMethodDecl(ADecl.Body.ProcDecls.Items[I]).Name
+          NestedOwnEmitName(TMethodDecl(ADecl.Body.ProcDecls.Items[I]))
       else
         TMethodDecl(ADecl.Body.ProcDecls.Items[I]).ResolvedEmitName :=
-          ADecl.Name + '_' + TMethodDecl(ADecl.Body.ProcDecls.Items[I]).Name;
+          ADecl.Name + '_' +
+          NestedOwnEmitName(TMethodDecl(ADecl.Body.ProcDecls.Items[I]));
       Self.EmitFunctionDef(
         TMethodDecl(ADecl.Body.ProcDecls.Items[I]), AWeakBind);
     end;

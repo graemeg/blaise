@@ -1292,6 +1292,12 @@ type
                                      literal of one): that method's type, whose
                                      static members the body names bare, as
                                      the method itself may.  No Self. }
+    { A nested routine's own part of its symbol, after its enclosing
+      routine's and an underscore: its Name, or Name plus '$' and its
+      parameter signature for an overload, so two overloads of one nested
+      name get distinct symbols (GH #274).  Set by uSemantic; '' means
+      Name. }
+    NestedEmitName: string;
     IsRoutineAdapter: Boolean;     { set by uSemantic — the literal (and its
                                      THUNK) is the forwarding adapter built
                                      for '@Routine' into a 'reference to'
@@ -1677,6 +1683,9 @@ function IsComparisonOp(AOp: TBinaryOp): Boolean;
 function OperatorKindFromName(const AName: string): TOperatorKind;
 function OperatorKindName(AKind: TOperatorKind): string;
 function OperatorKindArity(AKind: TOperatorKind): Int;
+{ A nested routine's own part of its symbol (TMethodDecl.NestedEmitName,
+  or its Name when that is unset) }
+function NestedOwnEmitName(ADecl: TMethodDecl): string;
 function BinaryOpToOperatorKind(AOp: TBinaryOp): TOperatorKind;
 
 { Deep-clone helpers for generic-instance method body re-analysis.
@@ -3618,6 +3627,15 @@ function IsBuiltinWrite(ACall: TProcCall): Boolean;
 begin
   Result := (ACall.ResolvedDecl = nil) and not ACall.IsImplicitSelfMethod and
     not ACall.IsIndirectCall and not ACall.IsProcFieldCall;
+end;
+
+
+function NestedOwnEmitName(ADecl: TMethodDecl): string;
+begin
+  if ADecl.NestedEmitName <> '' then
+    Result := ADecl.NestedEmitName
+  else
+    Result := ADecl.Name;
 end;
 
 end.

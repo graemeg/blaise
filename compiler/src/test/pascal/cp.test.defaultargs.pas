@@ -40,6 +40,11 @@ type
     { [Weak] on a generic class field whose instance type is not a class or
       interface is rejected at instantiation, at the field's position }
     procedure TestSemantic_WeakGenericField_NonClassInstanceRejected;
+    { a routine nested in a routine or method may leave out a parameter
+      with a default, as a top-level one may; a nested procedure call
+      reported "Nested procedure 'Inner' expects 1 argument(s), got 0"
+      (GH #274) }
+    procedure TestSemantic_NestedRoutine_DefaultArgsFilled;
   end;
 
 implementation
@@ -154,6 +159,41 @@ begin
   AssertTrue('rejected: ' + Msg,
     Pos('[Weak] can only be applied to class or interface fields', Msg) >= 0);
   AssertTrue('at the field: ' + Msg, Pos('line 5', Msg) >= 0);
+end;
+
+procedure TDefaultArgsTests.TestSemantic_NestedRoutine_DefaultArgsFilled;
+begin
+  AssertEquals('nested procedure', '', SemanticError('''
+    program P;
+    procedure Outer();
+      procedure Inner(const A: Int = 0; B: Int = 1); begin WriteLn(A + B) end;
+    begin
+      Inner();
+      Inner(2);
+      Inner(2, 3)
+    end;
+    begin
+      Outer()
+    end.
+    '''));
+  AssertEquals('nested in a method', '', SemanticError('''
+    program P;
+    type
+      TFoo = class
+      public
+        procedure Run();
+      end;
+    procedure TFoo.Run();
+      procedure Inner(A: Int = 0); begin WriteLn(A) end;
+      function Twice(A: Int = 4): Int; begin Result := A * 2 end;
+    begin
+      Inner();
+      WriteLn(Twice())
+    end;
+    begin
+      TFoo.Create().Run()
+    end.
+    '''));
 end;
 
 initialization

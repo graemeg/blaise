@@ -23,6 +23,9 @@ type
   protected
     procedure SetUp; override;
   published
+    { GH #274: routines nested in a routine or a method take default
+      arguments and may be overloaded, functions and procedures alike }
+    procedure TestRun_NestedRoutines_DefaultsAndOverloads;
     { BUG-20261128-x86-interface-result-from-class: a method call through an
       interface Result (returned by hidden pointer) used the pointer as Self
       and the saved frame pointer as the itab on x86-64 }
@@ -5756,6 +5759,54 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'foo 42' + LE + 'foo' + LE + 'foo' + LE + '10' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_NestedRoutines_DefaultsAndOverloads;
+const
+  Src = '''
+    program nestov;
+    type
+      TFoo = class
+      public
+        procedure Run();
+      end;
+    procedure TFoo.Run();
+      procedure Show(const A: Int); overload; begin WriteLn('m int ', A) end;
+      procedure Show(const A: string; B: Int = 7); overload;
+      begin
+        WriteLn('m str ', A, ' ', B)
+      end;
+    begin
+      Show(3);
+      Show('x');
+      Show('y', 1)
+    end;
+    procedure Outer();
+      function Twice(A: Int): Int; overload; begin Result := A * 2 end;
+      function Twice(const A: string): string; overload; begin Result := A + A end;
+      function Def(A: Int = 5; B: Int = 6): Int; begin Result := A * 10 + B end;
+      procedure P(var X: Int; Y: Int = 1); begin X := X + Y end;
+      procedure Inner(const A: Int = 0); begin WriteLn(A) end;
+    var N: Int;
+    begin
+      WriteLn(Twice(21), ' ', Twice('ab'), ' ', Def(), ' ', Def(1), ' ', Def(1, 2));
+      N := 0;
+      P(N);
+      P(N, 10);
+      WriteLn(N);
+      Inner()
+    end;
+    var F: TFoo;
+    begin
+      Outer();
+      F := TFoo.Create();
+      F.Run()
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    '42 abab 56 16 12' + #10 + '11' + #10 + '0' + #10 + 'm int 3' + #10 +
+    'm str x 7' + #10 + 'm str y 1' + #10, 0);
 end;
 
 initialization

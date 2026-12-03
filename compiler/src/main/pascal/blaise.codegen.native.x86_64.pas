@@ -27952,9 +27952,11 @@ begin
         composes to 'L1_L2_L3'.  Un-mangled name-space; platform prefix added
         downstream. }
       if ADecl.ResolvedEmitName <> '' then
-        NestedDecl.ResolvedEmitName := ADecl.ResolvedEmitName + '_' + NestedDecl.Name
+        NestedDecl.ResolvedEmitName := ADecl.ResolvedEmitName + '_' +
+          NestedOwnEmitName(NestedDecl)
       else
-        NestedDecl.ResolvedEmitName := ADecl.Name + '_' + NestedDecl.Name;
+        NestedDecl.ResolvedEmitName := ADecl.Name + '_' +
+          NestedOwnEmitName(NestedDecl);
       FDbgOuterDecl := ADecl;
       Self.EmitFunctionDef(NestedDecl, False);
     end;
