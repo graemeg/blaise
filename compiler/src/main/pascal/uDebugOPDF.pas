@@ -162,6 +162,8 @@ const
   { TRuntimeHelperKind ordinals (mirror opdf_types.TRuntimeHelperKind) }
   RHK_STRING_RELEASE   = 0;
   RHK_DYNARRAY_RELEASE = 1;
+  RHK_RAISE            = 2;
+  RHK_RUNTIME_ERROR    = 3;
 
   SK_INTEGER = 0;
   SK_BOOLEAN = 1;
@@ -810,6 +812,12 @@ begin
     image as the OPDF section, so the ASLR slide applies uniformly. }
   EmitRuntimeHelper(RHK_STRING_RELEASE,   '_StringRelease');
   EmitRuntimeHelper(RHK_DYNARRAY_RELEASE, '_DynArrayRelease');
+  { The debugger's hooks, which it breaks on rather than injects: every
+    raise enters _Raise(Obj), and every fatal runtime error without an
+    exception object enters _RuntimeError(ACode, AMsg) (runtime.exc;
+    docs/language-rationale.adoc, "Fatal runtime errors"). }
+  EmitRuntimeHelper(RHK_RAISE,         '_Raise');
+  EmitRuntimeHelper(RHK_RUNTIME_ERROR, '_RuntimeError');
 end;
 
 procedure TOPDFEmitter.EmitParameters(AMethod: TMethodDecl);

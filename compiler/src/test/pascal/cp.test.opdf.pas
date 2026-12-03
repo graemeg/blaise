@@ -97,6 +97,11 @@ type
     procedure TestOPDF_RuntimeHelper_StringRelease;
     procedure TestOPDF_RuntimeHelper_DynArrayRelease;
     procedure TestOPDF_RuntimeHelper_KindOrdinals;
+    { the two debugger hooks: pdr breaks on _Raise (kind 2) and on
+      _RuntimeError (kind 3) to stop where an exception is raised or a
+      fatal runtime error ends the program }
+    procedure TestOPDF_RuntimeHelper_Raise;
+    procedure TestOPDF_RuntimeHelper_RuntimeError;
     { GH #253: every symbol a unit's OPDF section references must be one the
       unit's own codegen defines -- a generic instance's vtable and property
       accessors are bare (unit-independent), and arm64 spells a dotted
@@ -953,6 +958,30 @@ begin
   AssertTrue('rhkDynArrayRelease kind byte = 1', Contains(IR, '.byte 1  # Kind'));
 end;
 
+procedure TOPDFTests.TestOPDF_RuntimeHelper_Raise;
+var
+  IR: string;
+begin
+  IR := GenOPDF('program P; begin end.');
+  AssertTrue('recRuntimeHelper comment for _Raise',
+    Contains(IR, '# recRuntimeHelper: _Raise'));
+  AssertTrue('rhkRaise kind byte = 2', Contains(IR, '.byte 2  # Kind'));
+  AssertTrue('_Raise address quad (linker-resolved)',
+    Contains(IR, '.quad _Raise  # Address (linker-resolved)'));
+end;
+
+procedure TOPDFTests.TestOPDF_RuntimeHelper_RuntimeError;
+var
+  IR: string;
+begin
+  IR := GenOPDF('program P; begin end.');
+  AssertTrue('recRuntimeHelper comment for _RuntimeError',
+    Contains(IR, '# recRuntimeHelper: _RuntimeError'));
+  AssertTrue('rhkRuntimeError kind byte = 3', Contains(IR, '.byte 3  # Kind'));
+  AssertTrue('_RuntimeError address quad (linker-resolved)',
+    Contains(IR, '.quad _RuntimeError  # Address (linker-resolved)'));
+end;
+
 procedure TOPDFTests.TestOPDF_MethodScope_Emitted;
 var O: string;
 begin
@@ -1327,7 +1356,9 @@ begin
       if (Sym = '') or ((StrAt(Sym, 0) >= 48) and (StrAt(Sym, 0) <= 57)) or
          (Copy(Sym, 0, 2) = '.L') or
          (Pos('_StringRelease', Sym) >= 0) or
-         (Pos('_DynArrayRelease', Sym) >= 0) then
+         (Pos('_DynArrayRelease', Sym) >= 0) or
+         (Sym = '_Raise') or (Sym = '__Raise') or
+         (Sym = '_RuntimeError') or (Sym = '__RuntimeError') then
         Continue;
       if Pos(LineEnding + Sym + ':', AsmText) < 0 then
         Result := Result + Sym + LineEnding;
