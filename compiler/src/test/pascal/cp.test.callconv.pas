@@ -63,6 +63,11 @@ type
     procedure TestInlineCdeclType_Matches;
     procedure TestGenericProcTypeCdecl_Matches;
     procedure TestNil_IsAnyConvention;
+    { a narrow result of a call through a cdecl type is extended to its
+      declared width after the call, as after a direct foreign call: arm64
+      kept x0's undefined upper half
+      (BUG-20261128-arm64-indirect-int32-result-not-extended) }
+    procedure TestCdeclProcTypeCall_NarrowResultExtended;
   end;
 
 implementation
@@ -342,6 +347,26 @@ procedure TCallConvTests.TestNil_IsAnyConvention;
 begin
   AssertClean('program P; type TCb = procedure(X: Int32); cdecl; ' +
     'var F: TCb; begin F := nil; end.');
+end;
+
+procedure TCallConvTests.TestCdeclProcTypeCall_NarrowResultExtended;
+const
+  Src = '''
+    program indasm;
+    type
+      TI32 = function(): Int32; cdecl;
+    var
+      F: TI32;
+      N: Int;
+    begin
+      N := F();
+      WriteLn(N);
+    end.
+    ''';
+begin
+  AssertEquals('result extended after the call', '',
+    AsmMissing(Src, #9'callq *%r10' + LineEnding + #9'movslq %eax, %rax',
+      #9'blr x9' + LineEnding + #9'sxtw x0, w0'));
 end;
 
 initialization

@@ -4595,6 +4595,13 @@ begin
       SretDest := Scratch;
     end;
     EmitCall(Decl, '', AArgs, SretDest, AIsFat, VIRT_INDIRECT, ASretSpOff);
+    { a cdecl routine is foreign code: AAPCS64 leaves the bits of x0 above a
+      narrow result undefined, so normalise it to its declared width as
+      EmitCall does after a direct external call -- an Int32 -1 read back
+      as 4294967295 (BUG-20261128-arm64-indirect-int32-result-not-extended) }
+    if (not AIsFat) and (AProcType.CallingConv = 'cdecl') and (RT <> nil) and
+       (RT.RawSize() < 8) then
+      EmitNarrowX0(RT);
     if Scratch <> '' then
     begin
       if RT.Kind = tyInterface then

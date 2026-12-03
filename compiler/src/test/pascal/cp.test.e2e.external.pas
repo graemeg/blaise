@@ -84,6 +84,11 @@ type
     procedure TestRun_CdeclProcType_CallsBlaiseRoutines;
     procedure TestRun_CdeclProcType_CallsCRoutine;
     procedure TestRun_CdeclCallback_FromCLibrary;
+    { a narrow result of a call through a cdecl type is its declared width,
+      whatever the callee left above it in the register: the callee here
+      returns an Int64 whose low half is the narrow value
+      (BUG-20261128-arm64-indirect-int32-result-not-extended) }
+    procedure TestRun_CdeclProcType_NarrowResultExtended;
   end;
 
 implementation
@@ -649,6 +654,54 @@ const Src = '''
     ''';
 begin
   AssertRunsOnAll(Src, '2147483647 7 3 0 -1 -2147483648 ' + Chr(10), 0);
+end;
+
+procedure TE2EExternalTests.TestRun_CdeclProcType_NarrowResultExtended;
+const
+  Src = '''
+    program ind;
+    type
+      TI32 = function(): Int32; cdecl;
+      TU32 = function(): UInt32; cdecl;
+      TI16 = function(A: Int): Int16; cdecl;
+      TB8 = function(): Byte; cdecl;
+    function Wide(): Int64; cdecl;
+    begin
+      Result := $5FFFFFFFF;
+    end;
+    function WideArg(A: Int): Int64; cdecl;
+    begin
+      Result := $7000FFFF + A - A;
+    end;
+    var
+      F: TI32;
+      U: TU32;
+      H: TI16;
+      B: TB8;
+      P: Pointer;
+      N: Int;
+    begin
+      P := Pointer(@Wide);
+      F := TI32(P);
+      N := F();
+      WriteLn(N);
+      WriteLn(F() < 0);
+      U := TU32(P);
+      N := U();
+      WriteLn(N);
+      B := TB8(P);
+      N := B();
+      WriteLn(N);
+      P := Pointer(@WideArg);
+      H := TI16(P);
+      N := H(3);
+      WriteLn(N);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '-1' + Chr(10) + 'True' + Chr(10) + '4294967295' +
+    Chr(10) + '255' + Chr(10) + '-1' + Chr(10), 0);
 end;
 
 initialization
