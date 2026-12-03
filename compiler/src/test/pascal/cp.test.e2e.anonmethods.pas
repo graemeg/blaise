@@ -349,6 +349,11 @@ type
       garbage Self and a segfault outside it
       (BUG-20261106-captured-property-getter). }
     procedure TestRun_PropertyOnCapturedLocal;
+    { A literal in a STATIC method calls the type's static methods and reads
+      its static vars bare, as the method itself may -- directly, from a
+      literal nested in it, and from a nested routine's literal
+      (BUG-20261128-static-call-in-closure). }
+    procedure TestRun_StaticMethodClosure_BareStaticMembers;
   end;
 
 implementation
@@ -4779,6 +4784,58 @@ begin
     'loop 3 r3' + LineEnding +
     'varparam 9 r9' + LineEnding +
     'after-var 9 r9' + LineEnding, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_StaticMethodClosure_BareStaticMembers;
+const
+  Src = '''
+    program sc2;
+    uses SysUtils;
+    type
+      TProc = reference to procedure();
+      TFunc = reference to function(X: Int): Int;
+      TU = class
+        static var Count: Int;
+        static procedure Say(const S: string);
+        static function Twice(X: Int): Int;
+        static procedure Run();
+      end;
+    static procedure TU.Say(const S: string); begin Count := Count + 1; WriteLn(S); end;
+    static function TU.Twice(X: Int): Int; begin Result := X * 2; end;
+    static procedure TU.Run();
+    var
+      P: TProc;
+      F: TFunc;
+      Tag: string;
+      procedure Nested();
+      var Q: TProc;
+      begin
+        Q := procedure() begin Say('nested ' + IntToStr(Twice(4))); end;
+        Q();
+      end;
+    begin
+      Tag := 'tag';
+      P := procedure()
+           var Inner: TProc;
+           begin
+             Say('closure ' + Tag);
+             Inner := procedure() begin Say('inner ' + IntToStr(Count)); end;
+             Inner();
+           end;
+      P();
+      F := function(X: Int): Int begin Result := Twice(X) + Count; end;
+      WriteLn(F(10));
+      Nested();
+    end;
+    begin
+      TU.Run();
+      WriteLn(TU.Count);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'closure tag' + LineEnding + 'inner 1' + LineEnding +
+    '22' + LineEnding + 'nested 8' + LineEnding + '3' + LineEnding, 0);
 end;
 
 initialization

@@ -1286,6 +1286,12 @@ type
     [Unretained] RecordSelfType: TObject; { TRecordTypeDesc — not owned; that
                                      method's record type, the implicit-Self
                                      context the thunk body is analysed in }
+    [Unretained] StaticOwnerType: TObject; { TRecordTypeDesc — not owned; set
+                                     by uSemantic on a THUNK lifted from a
+                                     STATIC method (or a nested routine or
+                                     literal of one): that method's type, whose
+                                     static members the body names bare, as
+                                     the method itself may.  No Self. }
     IsRoutineAdapter: Boolean;     { set by uSemantic — the literal (and its
                                      THUNK) is the forwarding adapter built
                                      for '@Routine' into a 'reference to'

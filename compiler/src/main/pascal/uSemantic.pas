@@ -14023,6 +14023,13 @@ begin
       record's context so a member use resolves and is reported as such }
     FCurrentClass       := TRecordTypeDesc(ADecl.RecordSelfType);
     FCurrentMethodOwner := TRecordTypeDesc(ADecl.RecordSelfType);
+  end
+  else if ADecl.IsAnonThunk and (ADecl.StaticOwnerType <> nil) then
+  begin
+    { lifted from a STATIC method: no Self, but the type's static members
+      resolve bare (BUG-20261128-static-call-in-closure) }
+    FCurrentClass := nil;
+    FCurrentMethodOwner := TRecordTypeDesc(ADecl.StaticOwnerType);
   end;
   FTable.PushScope();
   Inc(FScopeDepth);
@@ -25942,6 +25949,13 @@ begin
     AThunk.RecordSelfType := FCurrentClass;
     InMethod := False;
   end;
+  { a literal in a STATIC method (directly, or in a nested routine or literal
+    of one) names the type's static members bare, as the method may: the
+    body is analysed with the type as its Self-less member owner
+    (BUG-20261128-static-call-in-closure) }
+  if (FCurrentClass = nil) and (FCurrentMethodOwner <> nil) and
+     (AThunk.RecordSelfType = nil) then
+    AThunk.StaticOwnerType := FCurrentMethodOwner;
 
   CollectCaptures(AThunk, Encl, False, Encl.IsAnonThunk);
   { An anonymous method inside a CLASSIC NESTED ROUTINE of a method cannot

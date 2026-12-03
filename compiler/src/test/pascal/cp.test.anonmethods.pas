@@ -211,6 +211,10 @@ type
       Code word as the address) }
     procedure TestCodegen_FatCastArg_PassesPairAddress;
     procedure TestSemantic_UnretainedLocal_Constraints;
+    { a literal in a STATIC method names the type's static methods bare; an
+      instance method is still refused, there being no Self
+      (BUG-20261128-static-call-in-closure) }
+    procedure TestSemantic_StaticMethodClosure_BareStaticCall;
     { Phase 10 gate — a generic METHOD with its own type param on a generic
       class monomorphises and runs (TBox<T>.MapTo<R>, two different R's). }
   end;
@@ -2230,6 +2234,48 @@ begin
     'for I := 0 to 2 do N := I; ' +
     'A[0] := procedure begin WriteLn(I + N) end;' + WarnLoopTail);
   AssertEquals('a closure made after the loop', '', W);
+end;
+
+procedure TAnonMethodTests.TestSemantic_StaticMethodClosure_BareStaticCall;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program Prg;
+    type
+      TProc = reference to procedure();
+      TU = class
+        static procedure Say(const S: string);
+        static procedure Run();
+      end;
+    static procedure TU.Say(const S: string); begin WriteLn(S) end;
+    static procedure TU.Run();
+    var P: TProc;
+    begin
+      P := procedure() begin Say('closure') end;
+      P()
+    end;
+    begin TU.Run() end.
+    ''');
+  AssertEquals('bare static call accepted', '', Msg);
+  Msg := SemanticError('''
+    program Prg;
+    type
+      TProc = reference to procedure();
+      TU = class
+        procedure Inst();
+        static procedure Run();
+      end;
+    procedure TU.Inst(); begin end;
+    static procedure TU.Run();
+    var P: TProc;
+    begin
+      P := procedure() begin Inst() end
+    end;
+    begin end.
+    ''');
+  AssertTrue('instance method refused: ' + Msg,
+    Pos('is an instance method', Msg) >= 0);
 end;
 
 initialization
