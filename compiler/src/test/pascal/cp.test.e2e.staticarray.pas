@@ -24,6 +24,15 @@ type
   protected
     procedure SetUp; override;
   published
+    { BUG-20261203-member-multidim-const-outer-index: a multi-dimensional
+      const array declared in a class or record honours every subscript --
+      the outer one was ignored (arm64) or its row loaded as a pointer
+      (x86-64) -- in an element read, an open-array argument and a for-in }
+    procedure TestRun_MemberMultiDimConst_EverySubscript;
+    { a member const array, or one row of a multi-dimensional one, copied
+      into a record or class field (Rc.R := TK.K1, H.S := TK.KS[I]): arm64
+      stopped with 'address of a field access with no field' }
+    procedure TestRun_MemberConstArray_CopiedIntoField;
     { GH #274: constants of named array types -- a negative first
       element, a multi-dimensional type in both spellings, string elements
       and an initialised variable -- hold the values written }
@@ -2864,6 +2873,89 @@ const
 begin
   AssertRunsOnAll(Src, '-1 2 -7 8' + #10 + '1 -2 3 -4 5 6 ' + #10 +
     '7 10 bc 48 4' + #10, 0);
+end;
+
+procedure TE2EStaticArrayTests.TestRun_MemberMultiDimConst_EverySubscript;
+const
+  Src = '''
+    program memmd;
+    type
+      TGrid = array[1..2, -1..0] of Byte;
+      TK = class
+      public
+        const KG: array[0..1, 0..2] of Int = (10, 20, 30, 40, 50, 60);
+        const KN: TGrid = (1, 2, 3, 4);
+        const K3: array[0..1, 0..1, 0..1] of Int16 = (1, 2, 3, 4, 5, 6, 7, -8);
+        const KS: array[0..1, 0..1] of string = ('a', 'b', 'c', 'd');
+      end;
+      TR = record
+        const RG: array[0..1, 0..1] of Int = (7, 8, 9, 10);
+      end;
+    procedure ShowOpen(const A: array of Int);
+    var X: Int;
+    begin
+      for X in A do Write(X, ' ');
+      WriteLn()
+    end;
+    var I, X: Int;
+    begin
+      I := 1;
+      WriteLn(TK.KG[1, 0], ' ', TK.KG[I, 2], ' ', TK.KG[0, 1]);
+      WriteLn(TK.KN[2, -1], ' ', TK.KN[I + 1, 0], ' ', TK.KN[1, 0]);
+      WriteLn(TK.K3[1, 1, 1], ' ', TK.K3[1, 0, 1], ' ', TK.K3[0, I, 0]);
+      WriteLn(TK.KS[1, 0], TK.KS[0, I], ' ', TR.RG[1, 1], ' ', TR.RG[I, 0]);
+      ShowOpen(TK.KG[1]);
+      for X in TK.KG[I] do Write(X, ' ');
+      WriteLn()
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src, '40 60 20' + #10 + '3 4 2' + #10 + '-8 6 3' + #10 +
+    'cb 10 9' + #10 + '40 50 60 ' + #10 + '40 50 60 ' + #10, 0);
+end;
+
+procedure TE2EStaticArrayTests.TestRun_MemberConstArray_CopiedIntoField;
+const
+  Src = '''
+    program memfld;
+    type
+      TRow = array[0..2] of Int;
+      TSRow = array[0..1] of string;
+      TGrid = array[0..1] of TRow;
+      TSGrid = array[0..1] of TSRow;
+      TK = class
+      public
+        const K1: TRow = (7, 8, 9);
+        const KN: TGrid = ((1, 2, 3), (4, 5, 6));
+        const KS: TSGrid = (('a', 'b'), ('c', 'd'));
+      end;
+      THold = class
+        R: TRow;
+        S: TSRow;
+      end;
+      TRec = record
+        R: TRow;
+        S: TSRow;
+      end;
+    var H: THold; I: Int; Rc: TRec;
+    begin
+      I := 1;
+      H := THold.Create();
+      Rc.R := TK.K1;
+      WriteLn(Rc.R[0], ' ', Rc.R[2]);
+      Rc.R := TK.KN[I];
+      Rc.S := TK.KS[I];
+      WriteLn(Rc.R[0], ' ', Rc.R[2], ' ', Rc.S[0], Rc.S[1]);
+      H.R := TK.KN[0];
+      H.S := TK.KS[I - 1];
+      WriteLn(H.R[1], ' ', H.S[0], H.S[1]);
+      H.R := TK.K1;
+      WriteLn(H.R[1])
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src, '7 9' + #10 + '4 6 cd' + #10 + '2 ab' + #10 +
+    '8' + #10, 0);
 end;
 
 initialization

@@ -905,6 +905,9 @@ type
       offset: subtract the (non-zero) low bound, then multiply by the element
       size.  The read-path subscript sites all spell this the same way. }
     procedure EmitStaticElemScale(ASAT: TStaticArrayTypeDesc);
+    { %rax := the address a member const ARRAY access names: the data blob,
+      or with a folded subscript (PropIndexExpr) the element's address }
+    procedure EmitMemberConstArrayAddrToRax(AFA: TFieldAccessExpr);
     { After an sret interface call whose argument hoist left AHoistTotal bytes
       of hoist region BELOW the 16-byte return buffer at (%rsp): reclaim the
       hoist region and leave the fat pointer (obj, itab) re-pushed at (%rsp) so
@@ -11707,11 +11710,11 @@ begin
        (FAE.ConstArrayType <> nil) then
     begin
       SCAT := TStaticArrayTypeDesc(FAE.ConstArrayType);
-      Self.EmitExprToEax(FAE.PropIndexExpr);          { index -> %rax }
-      Self.EmitStaticElemScale(SCAT);
-      Self.Emit(Format(#9'leaq %s(%%rip), %%rcx',
-        [NativeMangle(FAE.ConstArraySymbol)]));
-      Self.Emit(#9'addq %rcx, %rax');
+      Self.EmitMemberConstArrayAddrToRax(FAE);
+      { a row of a multi-dimensional const (TK.KG[I, J]: the outer
+        subscript is folded here) is an aggregate: its value is its address }
+      if SCAT.ElementType.Kind in [tyStaticArray, tyRecord] then
+        Exit;
       if (SCAT.ElementType <> nil) and IsFloatFamily(SCAT.ElementType) then
         Self.EmitLoadFloat('(%rax)', SCAT.ElementType)
       else if (SCAT.ElementType <> nil) and SCAT.ElementType.IsString() then
@@ -13837,11 +13840,11 @@ begin
       Exit;
     end;
     { a member const ARRAY (ShowOpen(TFoo.Names)): its storage is the data
-      blob's label -- it has no FieldInfo either }
+      blob's label -- it has no FieldInfo either.  A folded outer subscript
+      (TK.KG[I]) names one row of it }
     if FAE.ConstArraySymbol <> '' then
     begin
-      Self.Emit(Format(#9'leaq %s(%%rip), %%rax',
-        [NativeMangle(FAE.ConstArraySymbol)]));
+      Self.EmitMemberConstArrayAddrToRax(FAE);
       Exit;
     end;
     if FAE.FieldInfo = nil then
@@ -17892,6 +17895,21 @@ begin
   if AList = nil then Exit;
   for I := 0 to AList.Count - 1 do
     Self.EmitStmt(TASTStmt(AList.Items[I]));
+end;
+
+procedure TX86_64Backend.EmitMemberConstArrayAddrToRax(AFA: TFieldAccessExpr);
+begin
+  if (AFA.PropIndexExpr <> nil) and (AFA.ConstArrayType <> nil) then
+  begin
+    Self.EmitExprToEax(AFA.PropIndexExpr);
+    Self.EmitStaticElemScale(TStaticArrayTypeDesc(AFA.ConstArrayType));
+    Self.Emit(Format(#9'leaq %s(%%rip), %%rcx',
+      [NativeMangle(AFA.ConstArraySymbol)]));
+    Self.Emit(#9'addq %rcx, %rax');
+    Exit;
+  end;
+  Self.Emit(Format(#9'leaq %s(%%rip), %%rax',
+    [NativeMangle(AFA.ConstArraySymbol)]));
 end;
 
 procedure TX86_64Backend.EmitStaticElemScale(ASAT: TStaticArrayTypeDesc);

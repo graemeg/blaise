@@ -435,6 +435,9 @@ type
     procedure EmitSlotAddr(const AReg, AName: string);
     procedure EmitRecIdentAddr(const AReg: string; AE: TIdentExpr);
     procedure EmitRecFieldAddrToX0(AFA: TFieldAccessExpr);
+    { x0 := the address a member const ARRAY access names: the data blob,
+      or with a folded subscript (PropIndexExpr) the element's address }
+    procedure EmitMemberConstArrayAddrToX0(AFA: TFieldAccessExpr);
     procedure EmitRecAddrToX0(AExpr: TASTExpr);
     procedure EmitRecCallToRret(AExpr: TASTExpr);
     function EmitRecCallToRretSlot(AExpr: TASTExpr): string;
@@ -2413,6 +2416,32 @@ begin
   EmitSlotAddr(AReg, AE.Name);
 end;
 
+procedure TArm64Backend.EmitMemberConstArrayAddrToX0(AFA: TFieldAccessExpr);
+var
+  SAT: TStaticArrayTypeDesc;
+begin
+  if (AFA.PropIndexExpr <> nil) and (AFA.ConstArrayType <> nil) then
+  begin
+    SAT := TStaticArrayTypeDesc(AFA.ConstArrayType);
+    Self.EmitExprToX0(AFA.PropIndexExpr);
+    if SAT.LowBound <> 0 then
+    begin
+      EmitIntLiteral('x9', SAT.LowBound);
+      Self.Emit(#9'sub x0, x0, x9');
+    end;
+    EmitIntLiteral('x9', SAT.ElementType.RawSize());
+    Self.Emit(#9'mul x0, x0, x9');
+    Self.Emit(Format(#9'adrp x9, %s@PAGE', [CodegenMangle(AFA.ConstArraySymbol)]));
+    Self.Emit(Format(#9'add x9, x9, %s@PAGEOFF',
+      [CodegenMangle(AFA.ConstArraySymbol)]));
+    Self.Emit(#9'add x0, x9, x0');
+    Exit;
+  end;
+  Self.Emit(Format(#9'adrp x0, %s@PAGE', [CodegenMangle(AFA.ConstArraySymbol)]));
+  Self.Emit(Format(#9'add x0, x0, %s@PAGEOFF',
+    [CodegenMangle(AFA.ConstArraySymbol)]));
+end;
+
 procedure TArm64Backend.EmitRecFieldAddrToX0(AFA: TFieldAccessExpr);
 begin
   { x0 := ADDRESS of the record VALUE named by a field access — the
@@ -2437,6 +2466,14 @@ begin
   begin
     { TFoo.StaticVar.F: the record is the one shared global }
     EmitSlotAddr('x0', AFA.ClassVarEmitName);
+    Exit;
+  end;
+  if AFA.ConstArraySymbol <> '' then
+  begin
+    { a member const ARRAY, or one row of a multi-dimensional one, as the
+      source of an aggregate copy (Rec.R := TK.K1, Obj.R := TK.KG[I]): its
+      storage is the data blob -- it has no field }
+    EmitMemberConstArrayAddrToX0(AFA);
     Exit;
   end;
   if AFA.FieldInfo = nil then
@@ -8276,29 +8313,15 @@ begin
       folds the subscript into the node (PropIndexExpr) and names the data
       blob (ConstArraySymbol) -- element load, or the blob's address }
     FA := TFieldAccessExpr(AExpr);
-    if (FA.PropIndexExpr <> nil) and (FA.ConstArrayType <> nil) then
-    begin
-      Self.EmitExprToX0(FA.PropIndexExpr);
-      if TStaticArrayTypeDesc(FA.ConstArrayType).LowBound <> 0 then
-      begin
-        EmitIntLiteral('x9', TStaticArrayTypeDesc(FA.ConstArrayType).LowBound);
-        Self.Emit(#9'sub x0, x0, x9');
-      end;
-      EmitIntLiteral('x9',
-        TStaticArrayTypeDesc(FA.ConstArrayType).ElementType.RawSize());
-      Self.Emit(#9'mul x0, x0, x9');
-      Self.Emit(Format(#9'adrp x9, %s@PAGE', [CodegenMangle(FA.ConstArraySymbol)]));
-      Self.Emit(Format(#9'add x9, x9, %s@PAGEOFF',
-        [CodegenMangle(FA.ConstArraySymbol)]));
-      Self.Emit(#9'add x0, x9, x0');
-      { a float element loads as its bit pattern, the integer-context
-        contract for floats (EmitExprToD0's field arm moves it to d0) }
+    EmitMemberConstArrayAddrToX0(FA);
+    { a float element loads as its bit pattern, the integer-context
+      contract for floats (EmitExprToD0's field arm moves it to d0).  A row
+      of a multi-dimensional const (TK.KG[I, J]: the outer subscript is
+      folded here) is an aggregate, so its value is its address }
+    if (FA.PropIndexExpr <> nil) and (FA.ConstArrayType <> nil) and
+       not (TStaticArrayTypeDesc(FA.ConstArrayType).ElementType.Kind in
+         [tyStaticArray, tyRecord]) then
       EmitElemLoad(TStaticArrayTypeDesc(FA.ConstArrayType).ElementType);
-      Exit;
-    end;
-    Self.Emit(Format(#9'adrp x0, %s@PAGE', [CodegenMangle(FA.ConstArraySymbol)]));
-    Self.Emit(Format(#9'add x0, x0, %s@PAGEOFF',
-      [CodegenMangle(FA.ConstArraySymbol)]));
     Exit;
   end;
   if (AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant then
@@ -14828,11 +14851,9 @@ begin
      (TFieldAccessExpr(AExpr).ConstArraySymbol <> '') then
   begin
     { a member const ARRAY (ShowOpen(TFoo.Names), for X in TFoo.Names): its
-      storage is the data blob's label -- it has no field to address }
-    Self.Emit(Format(#9'adrp x0, %s@PAGE',
-      [CodegenMangle(TFieldAccessExpr(AExpr).ConstArraySymbol)]));
-    Self.Emit(Format(#9'add x0, x0, %s@PAGEOFF',
-      [CodegenMangle(TFieldAccessExpr(AExpr).ConstArraySymbol)]));
+      storage is the data blob's label -- it has no field to address.  A
+      folded outer subscript (TK.KG[I, J]) names one row of it }
+    EmitMemberConstArrayAddrToX0(TFieldAccessExpr(AExpr));
     Exit;
   end;
   if AExpr is TFieldAccessExpr then

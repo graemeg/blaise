@@ -26,6 +26,11 @@ type
       source analysed cleanly. }
     function SemanticErrMsg(const ASrc: string): string;
   published
+    { BUG-20261203-member-multidim-const-outer-index: TK.KG[I, J] on a
+      member const array[0..1, 0..2] scales the outer index by the row's
+      24 bytes; arm64 dropped it, x86-64 loaded the row's first element as
+      its address }
+    procedure TestCodegen_MemberMultiDimConst_OuterIndexScaledByRow;
     { O.Rows[I] := Row on an array-of-static-array field copies the row's
       bytes (arm64 stopped with 'field array element of this type') }
     procedure TestCodegen_FieldArrayOfRows_ElementStoreCopies;
@@ -2011,6 +2016,26 @@ const
 begin
   AssertEquals('the row is copied in', '',
     AsmMissing(Src, 'callq memcpy', 'bl _memcpy'));
+end;
+
+procedure TStaticArrayTests.TestCodegen_MemberMultiDimConst_OuterIndexScaledByRow;
+const
+  Src = '''
+    program P;
+    type
+      TK = class
+      public
+        const KG: array[0..1, 0..2] of Int = (10, 20, 30, 40, 50, 60);
+      end;
+    var I: Int;
+    begin
+      I := 1;
+      WriteLn(TK.KG[I, 2])
+    end.
+    ''';
+begin
+  AssertEquals('outer index scaled by the row size', '',
+    AsmMissing(Src, 'imulq $24, %rax', 'movz x9, #24'));
 end;
 
 initialization
