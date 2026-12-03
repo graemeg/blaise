@@ -9974,7 +9974,28 @@ ordinary routine, so code generation stopped with an internal error on its
 parameter of type `T`.
 Every instance of a generic routine is analysed at program or unit level,
 where the enclosing routine's locals are out of reach, so a local template
-would gain nothing from being local.  Declare it at program or unit level.
+would gain nothing from being local.  Declare it at program or unit level,
+or, when only one class needs it, as a private generic method of that class:
+
+[source,pascal]
+----
+type
+  TExample = class
+  private
+    function FirstOr<T>(Items: TList<T>; ADefault: T): T;
+  public
+    procedure Process();
+  end;
+
+procedure TExample.Process();
+begin
+  WriteLn(FirstOr<string>(Names, ''));
+end;
+----
+
+Java takes the same position: a generic method may be declared only in a
+class, interface, record or enum body, never inside a method, and the
+accepted workaround is the same private helper method.
 
 == Nested Types — a Type as a Namespace
 
