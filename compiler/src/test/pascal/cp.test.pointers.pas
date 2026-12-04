@@ -33,6 +33,10 @@ type
     procedure TestParse_WriteThroughChainedDeref;
     { P^.Arr[I].F := X and P^.Arr[I][J] := X parse as writes }
     procedure TestParse_WriteThroughDerefFieldElement;
+    { TRec(P^), TRec(L[0]^), TRec(A[1]): a same-type record cast of a
+      dereference or an element generates on both ISAs (arm64 stopped with
+      "record address of an expression that is not a variable ...") }
+    procedure TestAsm_RecordCastOfDerefAndElement;
     { An Int32 variable is read at its own 4-byte width with sign extension
       (x86-64 movslq, arm64 ldrsw), never as its whole 8-byte slot: a write
       through a pointer or by Move leaves the slot's upper half stale. }
@@ -1480,6 +1484,35 @@ begin
   finally
     Prog.Free();
   end;
+end;
+
+procedure TPointerTests.TestAsm_RecordCastOfDerefAndElement;
+const
+  Src =
+    '''
+    program RecCast;
+    type
+      TRec = record S: string; N: Int32; end;
+      PRec = ^TRec;
+    var
+      A: array[0..1] of TRec;
+      P: PRec;
+      V: TRec;
+    function Get(): PRec;
+    begin
+      Result := P;
+    end;
+    begin
+      New(P);
+      V := TRec(P^);
+      V := TRec(Get()^);
+      V := TRec(A[1]);
+      WriteLn(V.N, TRec(P^).N);
+    end.
+    ''';
+begin
+  AssertTrue('x86-64', GenAsm(Src, TargetX86_64) <> '');
+  AssertTrue('arm64', GenAsm(Src, TargetArm64) <> '');
 end;
 
 initialization

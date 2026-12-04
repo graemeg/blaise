@@ -3044,13 +3044,12 @@ begin
      (TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType.RawSize() =
         AExpr.ResolvedType.RawSize()) and
      (TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType.Kind = tyRecord) and
-     ((TFuncCallExpr(AExpr).Args.Items[0] is TIdentExpr) or
-      (TFuncCallExpr(AExpr).Args.Items[0] is TFieldAccessExpr)) then
+     not IsAggCallValue(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])) then
   begin
-    if TFuncCallExpr(AExpr).Args.Items[0] is TIdentExpr then
-      EmitRecIdentAddr('x0', TIdentExpr(TFuncCallExpr(AExpr).Args.Items[0]))
-    else
-      EmitRecFieldAddrToX0(TFieldAccessExpr(TFuncCallExpr(AExpr).Args.Items[0]));
+    { TRec(R), TRec(P^), TRec(L[0]^), TRec(A[1]): a same-sized record
+      cast of a record that has storage lives at that record's address,
+      whatever its shape (a call operand is below) }
+    Self.EmitRecAddrToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
     Exit;
   end;
   if (AExpr is TFuncCallExpr) and

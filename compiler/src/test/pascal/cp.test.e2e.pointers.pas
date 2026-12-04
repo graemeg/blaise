@@ -111,6 +111,9 @@ type
     { P^.Arr[I].F := V and P^.Arr[I][J] := V: the chain goes on past a
       field's element (a parse error, "Expected ':=' but got '.'") }
     procedure TestRun_WriteThroughDerefFieldElement;
+    { a same-type record cast of a dereference, a getter's dereference, a
+      call's dereference and an array element }
+    procedure TestRun_RecordCastOfDerefAndElement;
   end;
 
 implementation
@@ -1624,6 +1627,49 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRTLRunsOnAll(Src, 'n2 20 7' + LineEnding, 0);
+end;
+
+procedure TE2EPointersTests.TestRun_RecordCastOfDerefAndElement;
+const
+  Src =
+    '''
+    program RecCast;
+    uses Generics.Collections;
+    type
+      TRec = record S: string; N: Int32; end;
+      PRec = ^TRec;
+    var
+      L: TList<PRec>;
+      A: array[0..1] of TRec;
+      P: PRec;
+      V: TRec;
+    function Get(): PRec;
+    begin
+      Result := P;
+    end;
+    begin
+      New(P);
+      P^.S := 'p' + IntToStr(1);
+      P^.N := 7;
+      A[1].S := 'a' + IntToStr(2);
+      A[1].N := 9;
+      L := TList<PRec>.Create();
+      L.Add(P);
+      V := TRec(P^);
+      WriteLn(V.S, ' ', V.N);
+      V := TRec(L[0]^);
+      WriteLn(V.S, ' ', V.N);
+      V := TRec(Get()^);
+      WriteLn(V.S, ' ', V.N);
+      V := TRec(A[1]);
+      WriteLn(V.S, ' ', V.N, ' ', TRec(P^).N);
+      Dispose(P);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRTLRunsOnAll(Src, 'p1 7' + LineEnding + 'p1 7' + LineEnding +
+    'p1 7' + LineEnding + 'a2 9 7' + LineEnding, 0);
 end;
 
 initialization
