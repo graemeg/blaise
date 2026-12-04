@@ -514,16 +514,26 @@ if S[1] = '😀' then  { Error: literal '😀' is 4 bytes; cannot coerce to Byte
 
 ==== Decision
 
-`#N` (where N is a decimal integer in 0..255) produces a `Byte` value
-equal to N. There is no separate `Char` type for these literals.
+`#N` (decimal) and `#$H` (hexadecimal) denote a Unicode code point and
+contribute its UTF-8 encoding to the string they are part of: `#65` is
+`'A'`, `#$E9` is the two bytes C3 A9, `#$20AC` the three bytes of the euro
+sign.  The literal is always a string, and adjacent literals merge into one
+constant (`#72#73'!'` is `'HI!'`).  A value outside 0..U+10FFFF, or in the
+surrogate range U+D800..U+DFFF, is a compile error, so a string constant is
+always valid UTF-8.
 
-==== Implementation note
+==== Rationale
 
-Standalone `#N` literals work without any additional machinery. The lexer's
-`UnescapeString` already converts `#N` to the actual byte value (as it does
-for `#N` embedded inside string literals). When a `#N` literal appears in a
-comparison with a string subscript result, the existing `CoerceToCharOrd`
-path validates the byte length and emits `copy N` in the QBE IR.
+Blaise has no `Char` type and its strings are UTF-8, so a code point is the
+one meaning of `#N` that holds for every value: FPC's byte reading of `#233`
+depends on the source code page, and a byte above 127 on its own is not valid
+UTF-8.  An earlier version of this section said `#N` was the byte N (0..255);
+the code-point form replaced it (commit 09c2d1a0) and the section was not
+updated with it.
+
+A raw byte above 127 is written `Chr(N)`, which is the one byte N.  Code ported
+from FPC that builds binary data with `#N` literals must switch to `Chr(N)` or
+an `array of Byte`.
 
 ---
 
