@@ -5007,6 +5007,10 @@ begin
         FldNode            := InnerFld;
         Advance();
       end;
+      { Ident^.A^.B := V, Ident^.A^.M(): another dereference continues the
+        chain, which the general postfix path ends in a write or a call }
+      if Check(tkCaret) then
+        Exit(Self.ChainTailStmt(FldNode, Name, Line, Col));
       if not Check(tkLBracket) and not Check(tkAssign) then
       begin
         { Ident^.Method(args) / Ident^.A.Method: a method call on the
@@ -5454,6 +5458,22 @@ begin
         MCall.Name       := SecondIdent;
         MCall.MemberLine := SecondLine;
         MCall.MemberCol := SecondCol;
+        if Check(tkCaret) then
+        begin
+          { Name.Field^.X := V, Name.Field^.M(): the field is a pointer and
+            the dereference continues the chain, which the general postfix
+            path ends in a write or a call }
+          MCall.Free();
+          MCall := nil;
+          FldNode            := TFieldAccessExpr.Create();
+          FldNode.Line       := Line;
+          FldNode.Col        := Col;
+          FldNode.RecordName := Name;
+          FldNode.FieldName  := SecondIdent;
+          FldNode.MemberLine := SecondLine;
+          FldNode.MemberCol  := SecondCol;
+          Exit(Self.ChainTailStmt(FldNode, Name, Line, Col));
+        end;
         if Check(tkLParen) then
         begin
           Advance();

@@ -104,6 +104,10 @@ type
       Pointer and PChar keep stepping bytes }
     procedure TestRun_PointerDifference_Issue262;
     procedure TestRun_TypedPointerArithmetic_ScalesByElementSize;
+    { a write through a second dereference, P^.Inner^.V := V and
+      O.Inner^.V := V, and a call or a deeper chain after it (the statement
+      parser stopped at the second '^' and reported a bare reference) }
+    procedure TestRun_WriteThroughChainedDeref;
   end;
 
 implementation
@@ -1535,6 +1539,55 @@ begin
   Ok := CompileAndRunWithUnits(U1, U2, PSrc2, Output, RCode);
   AssertTrue('ru first: ' + Output, Ok);
   AssertEquals('ru first', '7 42' + LE, Output);
+end;
+
+procedure TE2EPointersTests.TestRun_WriteThroughChainedDeref;
+const
+  Src =
+    '''
+    program ChainDeref;
+    type
+      PLeaf = ^TLeaf;
+      TLeaf = record N: Int32; end;
+      PInner = ^TInner;
+      TInner = record V: Int32; Leaf: PLeaf; end;
+      POuter = ^TOuter;
+      TOuter = record Inner: PInner; end;
+      TBox = class
+        Inner: PInner;
+        procedure Show();
+      end;
+    procedure TBox.Show();
+    begin
+      WriteLn('box ', Inner^.V);
+    end;
+    var
+      O: TOuter;
+      P: POuter;
+      I: TInner;
+      L: TLeaf;
+      B: TBox;
+      PB: ^TBox;
+    begin
+      P := @O;
+      O.Inner := @I;
+      I.Leaf := @L;
+      P^.Inner^.V := 7;
+      WriteLn(P^.Inner^.V, ' ', I.V);
+      O.Inner^.V := 8;
+      P^.Inner^.Leaf^.N := 9;
+      WriteLn(I.V, ' ', L.N);
+      B := TBox.Create();
+      B.Inner := @I;
+      PB := @B;
+      PB^.Inner^.V := 10;
+      PB^.Show();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src, '7 7' + LineEnding + '8 9' + LineEnding +
+    'box 10' + LineEnding, 0);
 end;
 
 initialization

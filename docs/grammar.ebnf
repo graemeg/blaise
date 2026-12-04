@@ -1369,7 +1369,10 @@ DerefSubscriptStmt
 (* Statements through a dereferenced pointer: a field write or a method call
  * on the pointee, P^.Field := Expr, P^.Method(...), GetP()^.Field := Expr,
  * GetP()^.Method(...).  The same postfix chain applies in expressions, so
- * P^.Method() is a call, never a field read followed by a call. *)
+ * P^.Method() is a call, never a field read followed by a call.  A further
+ * dereference continues the chain, as it does in an expression:
+ * P^.Inner^.V := Expr and R.Inner^.V := Expr write through the second
+ * pointer (until 2026-12-04 both were reported as a bare reference). *)
 DerefStmt
     = IDENT [ LPAREN [ ArgList ] RPAREN ] CARET DOT IDENT { Selector }
       ( ASSIGN Expr | [ LPAREN [ ArgList ] RPAREN ] )

@@ -28,6 +28,9 @@ type
       AScale: Int);
     procedure AnalyseExpectError(const ASrc: string);
   published
+    { P^.Inner^.V := X and R.Inner^.V := X are writes through the second
+      pointer: the last statement of each is a pointer or field write }
+    procedure TestParse_WriteThroughChainedDeref;
     { An Int32 variable is read at its own 4-byte width with sign extension
       (x86-64 movslq, arm64 ldrsw), never as its whole 8-byte slot: a write
       through a pointer or by Move leaves the slot's upper half stale. }
@@ -1411,6 +1414,40 @@ begin
     #9'add x0, x0, _g_G@PAGEOFF' + #10 + #9'ldrsw x0, [x0]'));
   AssertEquals('local', '', AsmMissing(SrcLocal,
     #9'movslq', #9'sub x0, x29, #8' + #10 + #9'ldrsw x0, [x0]'));
+end;
+
+procedure TPointerTests.TestParse_WriteThroughChainedDeref;
+const
+  Src =
+    '''
+    program X;
+    type
+      PInner = ^TInner;
+      TInner = record V: Int32; end;
+      POuter = ^TOuter;
+      TOuter = record Inner: PInner; end;
+    var
+      O: TOuter;
+      P: POuter;
+    begin
+      P^.Inner^.V := 1;
+      O.Inner^.V := 2;
+    end.
+    ''';
+var
+  Prog: TProgram;
+  I: Int;
+begin
+  Prog := AnalyseSrc(Src);
+  try
+    AssertEquals('two statements', 2, Prog.Block.Stmts.Count);
+    for I := 0 to 1 do
+      AssertTrue('statement ' + IntToStr(I) + ' is a write',
+        (TObject(Prog.Block.Stmts.Items[I]) is TFieldAssignment) or
+        (TObject(Prog.Block.Stmts.Items[I]) is TPointerWriteStmt));
+  finally
+    Prog.Free();
+  end;
 end;
 
 initialization
