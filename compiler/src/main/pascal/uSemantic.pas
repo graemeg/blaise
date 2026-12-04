@@ -683,6 +683,12 @@ type
     { A record constant declared in a routine: storage in a hidden global,
       copied into the routine's own read-only local on entry. }
     procedure LowerLocalTypedConst(ABlock: TBlock; ADecl: TVarDecl);
+    { New(P) / Dispose(P) on a typed pointer, lowered to statements the
+      backends already emit (ACall.LoweredCall) }
+    procedure LowerNewDispose(ACall: TProcCall);
+    { A hidden global of type AType, never written, so always zero: the
+      value Dispose assigns to release a pointee's managed content }
+    function ZeroGlobalOf(AType: TTypeDesc; ALine, ACol: Int): string;
     function  SynthAnonEnum(const AMemberList: string): TEnumTypeDesc;
     procedure AnalyseStmts(ABlock: TBlock);
     { for X in C over a record or interface collection, or a class whose
@@ -15726,6 +15732,173 @@ begin
   ABlock.Stmts.Insert(0, CopyStmt);
 end;
 
+function TSemanticAnalyser.ZeroGlobalOf(AType: TTypeDesc; ALine, ACol: Int): string;
+var
+  Hidden: TVarDecl;
+  HSym: TSymbol;
+  Top: TBlock;
+begin
+  Inc(FTypedConstSeq);
+  Result := Format('_dz%d', [FTypedConstSeq]);
+  Hidden := TVarDecl.Create();
+  Hidden.Line := ALine;
+  Hidden.Col := ACol;
+  Hidden.Names.Add(Result);
+  Hidden.TypeName := AType.Name;
+  Hidden.ResolvedType := AType;
+  Hidden.IsGlobal := True;
+  HSym := TSymbol.Create(Result, skVariable, AType);
+  HSym.IsGlobal := True;
+  if not FTable.DefineGlobal(HSym) then
+    SemanticError(Format('Duplicate identifier ''%s''', [Result]), ALine, ACol);
+  { emitted with the program's or the unit's own globals }
+  if FCurrentUnit <> nil then
+    Top := FCurrentUnit.ImplBlock
+  else
+    Top := FProg.Block;
+  Top.Decls.Add(Hidden);
+end;
+
+procedure TSemanticAnalyser.LowerNewDispose(ACall: TProcCall);
+var
+  IsNew: Boolean;
+  Arg: TASTExpr;
+  ArgType: TTypeDesc;
+  Pointee: TTypeDesc;
+  Block: TCompoundStmt;
+  Write: TPointerWriteStmt;
+  Addr: TAddrOfExpr;
+  Alloc: TFuncCallExpr;
+  Size: TIntLiteral;
+  Call: TProcCall;
+  Zero: TIdentExpr;
+  Managed: Boolean;
+  Frame: TMethodDecl;
+  Temp: TVarDeclStmt;
+  TempName: string;
+begin
+  IsNew := SameText(ACall.Name, 'New');
+  if ACall.Args.Count <> 1 then
+    SemanticError(Format('%s requires exactly 1 argument (a typed pointer)',
+      [ACall.Name]), ACall.Line, ACall.Col);
+  { the lowering evaluates its own copies; the argument itself is analysed
+    once here for its type }
+  Arg := CloneExpr(TASTExpr(ACall.Args.Items[0]));
+  try
+    ArgType := Self.AnalyseListSlot(ACall.Args, 0);
+    Pointee := nil;
+    if (ArgType <> nil) and (ArgType is TPointerTypeDesc) then
+      Pointee := TPointerTypeDesc(ArgType).BaseType;
+    if Pointee = nil then
+      SemanticError(Format('%s needs a typed pointer (^T), not ''%s''',
+        [ACall.Name, ArgType.Name]), ACall.Line, ACall.Col);
+    Managed := Pointee.HasManagedContent();
+    { New stores the new pointer, so it needs somewhere to store it }
+    if IsNew and not Self.IsVarArgLValue(TASTExpr(ACall.Args.Items[0])) then
+      SemanticError('New needs a variable, field or element to store the ' +
+        'pointer in', ACall.Line, ACall.Col);
+
+    Block := TCompoundStmt.Create();
+    Block.Line := ACall.Line;
+    Block.Col := ACall.Col;
+    { Dispose of a managed pointee uses the pointer twice (release, then
+      free): any argument but a variable is evaluated once, into a
+      block-scoped temporary -- Dispose(PRec(List[I])) }
+    if (not IsNew) and Managed and
+       not Self.IsVarArgLValue(TASTExpr(ACall.Args.Items[0])) then
+    begin
+      Frame := FCurrentEnclosingDecl;
+      if Frame = nil then
+        Frame := FCurrentMethodDecl;
+      if (Frame = nil) or Frame.IsUnitSection then
+        SemanticError('Dispose of a pointer to managed data needs a ' +
+          'variable holding the pointer outside a routine',
+          ACall.Line, ACall.Col);
+      Inc(FTypedConstSeq);
+      TempName := Format('__dp%d', [FTypedConstSeq]);
+      Temp := TVarDeclStmt.Create();
+      Temp.Line := ACall.Line;
+      Temp.Col := ACall.Col;
+      Temp.Decl := TVarDecl.Create();
+      Temp.Decl.Line := ACall.Line;
+      Temp.Decl.Col := ACall.Col;
+      Temp.Decl.Names.Add(TempName);
+      Temp.Decl.TypeName := ArgType.Name;
+      Temp.Decl.IsBlockScoped := True;
+      Temp.DeclOwned := True;
+      Temp.InitExpr := Arg;
+      Block.Stmts.Add(Temp);
+      Arg := TIdentExpr.Create();
+      Arg.Line := ACall.Line;
+      Arg.Col := ACall.Col;
+      TIdentExpr(Arg).Name := TempName;
+    end;
+    if IsNew then
+    begin
+      { (@P)^ := GetMem(SizeOf(T)); ZeroMem(P, SizeOf(T)) -- zero is a
+        valid start for every managed field }
+      Size := TIntLiteral.Create();
+      Size.Line := ACall.Line;
+      Size.Col := ACall.Col;
+      Size.Value := Pointee.ByteSize();
+      Alloc := TFuncCallExpr.Create();
+      Alloc.Line := ACall.Line;
+      Alloc.Col := ACall.Col;
+      Alloc.Name := 'GetMem';
+      Alloc.Args.Add(Size);
+      Addr := TAddrOfExpr.Create();
+      Addr.Line := ACall.Line;
+      Addr.Col := ACall.Col;
+      Addr.Expr := CloneExpr(Arg);
+      Write := TPointerWriteStmt.Create();
+      Write.Line := ACall.Line;
+      Write.Col := ACall.Col;
+      Write.PtrExpr := Addr;
+      Write.ValExpr := Alloc;
+      Block.Stmts.Add(Write);
+      Size := TIntLiteral.Create();
+      Size.Line := ACall.Line;
+      Size.Col := ACall.Col;
+      Size.Value := Pointee.ByteSize();
+      Call := TProcCall.Create();
+      Call.Line := ACall.Line;
+      Call.Col := ACall.Col;
+      Call.Name := 'ZeroMem';
+      Call.Args.Add(CloneExpr(Arg));
+      Call.Args.Add(Size);
+      Block.Stmts.Add(Call);
+    end
+    else
+    begin
+      { P^ := <zero T> releases what the pointee holds, as any assignment
+        does; then FreeMem(P) }
+      if Managed then
+      begin
+        Zero := TIdentExpr.Create();
+        Zero.Line := ACall.Line;
+        Zero.Col := ACall.Col;
+        Zero.Name := Self.ZeroGlobalOf(Pointee, ACall.Line, ACall.Col);
+        Write := TPointerWriteStmt.Create();
+        Write.Line := ACall.Line;
+        Write.Col := ACall.Col;
+        Write.PtrExpr := CloneExpr(Arg);
+        Write.ValExpr := Zero;
+        Block.Stmts.Add(Write);
+      end;
+      Call := TProcCall.Create();
+      Call.Line := ACall.Line;
+      Call.Col := ACall.Col;
+      Call.Name := 'FreeMem';
+      Call.Args.Add(CloneExpr(Arg));
+      Block.Stmts.Add(Call);
+    end;
+  finally
+    Arg.Free();
+  end;
+  ACall.LoweredCall := Block;
+  Self.AnalyseStmt(ACall.LoweredCall);
+end;
+
 { True when AStmt is, or holds, a try/except statement. }
 function StmtHasTryExcept(AStmt: TASTStmt): Boolean;
 var
@@ -21013,6 +21186,11 @@ begin
   end
   else
   begin
+    if SameText(ACall.Name, 'New') or SameText(ACall.Name, 'Dispose') then
+    begin
+      Self.LowerNewDispose(ACall);
+      Exit;
+    end;
     { GetMem / ReallocMem are FUNCTIONS in Blaise (BUG-035): the classic
       Delphi/FPC procedure forms — GetMem(P, N), ReallocMem(P, N) — are
       deliberately not supported, and calling either in statement position

@@ -2575,6 +2575,10 @@ begin
   Define(Sym);
   Sym := TSymbol.Create('FreeMem',    skProcedure, nil);
   Define(Sym);
+  Sym := TSymbol.Create('New',        skProcedure, nil);
+  Define(Sym);
+  Sym := TSymbol.Create('Dispose',    skProcedure, nil);
+  Define(Sym);
 
   { Built-in string operations }
   Sym := TSymbol.Create('Format',    skFunction, FTypeString);

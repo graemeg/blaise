@@ -353,29 +353,6 @@ The `var`-parameter assignment can be emitted as a string copy into `S`.
 
 *Effort.* Trivial.
 
-=== `New()` and `Dispose()` built-ins for typed pointers
-
-*What.* `New(P)` allocates `SizeOf(P^)` bytes and returns a typed pointer;
-`Dispose(P)` frees it.  Both are traditional Pascal alternatives to manual
-`GetMem` / `FreeMem` with explicit `SizeOf`.
-
-*Why it matters.* In the original punit every record allocation uses `New` and
-every deallocation uses `Dispose`.  Without them the port must call
-`GetMem(SizeOf(TFoo))` and `ZeroMem` manually, and the developer must remember
-to `FreeMem` at every exit path.
-
-*Current workaround in punit.* All uses replaced with `GetMem(SizeOf(T))` +
-`ZeroMem(ptr, SizeOf(T))` + `FreeMem(ptr)`.
-
-*Implementation notes.* `New(P)` is a thin wrapper over `GetMem(SizeOf(P^))`
-with the type deduced from the pointer's declared type at the call site.
-`Dispose(P)` calls `FreeMem(P)` after invoking the destructor if the pointed-to
-type is a class (for record pointers, no destructor call is needed under ARC
-provided string fields have been properly finalised first).
-
-*Effort.* Small — semantic pass extracts element type, codegen emits the
-appropriate `malloc` / `free` sequence.
-
 === `Default(T)` expression
 
 *What.* `Default(T)` returns the zero value for any type `T` — zero for

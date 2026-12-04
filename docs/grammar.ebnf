@@ -1622,6 +1622,10 @@ ArrayLiteral
  *   WriteLn  ( [ WriteArg { "," WriteArg } ] )  — print with trailing newline
  *   Write    ( WriteArg { "," WriteArg } )      — print without newline
  *   FreeMem  ( Pointer )    — calls libc free()
+ *   New      ( var P: ^T )  — P := zeroed storage for one T
+ *   Dispose  ( P: ^T )      — release T's managed content, then free P
+ *            (procedure forms only; FPC's function form P := New(PT) and
+ *            the constructor forms New(P, Init) are not supported)
  *   Move     ( Source, Dest, Count )
  *            — copy Count bytes from the variable Source to the variable
  *              Dest, overlap-safe (memmove); Count <= 0 copies nothing.
