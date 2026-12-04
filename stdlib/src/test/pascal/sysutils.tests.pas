@@ -39,6 +39,7 @@ type
     procedure TestTryStrToInt_Range;
     procedure TestTryStrToUInt64_FullRange;
     procedure TestTryStrToFloat;
+    procedure TestBoolToStr_OwnWords;
     { WriteFile and AppendFile fail loudly: a file that cannot be written
       raises EInOutError naming it, rather than being skipped in silence }
     procedure TestWriteFile_MissingDirectoryRaises;
@@ -300,6 +301,12 @@ begin
   AssertFalse('junk', TryStrToFloat('abc', V));
   AssertFalse('trailing junk', TryStrToFloat('1.5x', V));
   AssertTrue('0 on failure', V = 0.0);
+end;
+
+procedure TSysUtilsTests.TestBoolToStr_OwnWords;
+begin
+  AssertEquals('true', 'active', BoolToStr(True, 'active', 'inactive'));
+  AssertEquals('false', 'inactive', BoolToStr(False, 'active', 'inactive'));
 end;
 
 procedure TSysUtilsTests.TestIntToHex_NegativeAndUnsigned;

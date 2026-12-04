@@ -127,7 +127,9 @@ function _StrToIntChecked(const S: string): Int;
 function _StrToInt64Checked(const S: string): Int64;
 
 { BoolToStr — not a compiler built-in; pure Pascal implementation }
-function BoolToStr(B: Boolean; AUseBoolStrs: Boolean = False): string;
+function BoolToStr(B: Boolean; AUseBoolStrs: Boolean = False): string; overload;
+{ ATrueS when B, else AFalseS }
+function BoolToStr(B: Boolean; const ATrueS, AFalseS: string): string; overload;
 
 { AValue in upper-case hexadecimal, zero-padded to at least ADigits digits.
   A negative Int64 gives its 64-bit two's complement (16 digits), as in FPC. }
@@ -776,6 +778,14 @@ begin
   until V = 0;
   while Length(Result) < ADigits do
     Result := '0' + Result;
+end;
+
+function BoolToStr(B: Boolean; const ATrueS, AFalseS: string): string;
+begin
+  if B then
+    Result := ATrueS
+  else
+    Result := AFalseS;
 end;
 
 function BoolToStr(B: Boolean; AUseBoolStrs: Boolean): string;
