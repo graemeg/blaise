@@ -34,6 +34,7 @@ type
     procedure TestFloatToStrF_Fixed;
     procedure TestFloatToStrF_Number;
     procedure TestFloatToStrF_NanAndInfinity;
+    procedure TestFloatToStr_IsGeneral15;
     { WriteFile and AppendFile fail loudly: a file that cannot be written
       raises EInOutError naming it, rather than being skipped in silence }
     procedure TestWriteFile_MissingDirectoryRaises;
@@ -213,6 +214,15 @@ begin
   AssertEquals('nan', 'Nan', FloatToStrF(Zero / Zero, ffGeneral, 15, 0));
   AssertEquals('inf', 'Inf', FloatToStrF(1.0 / Zero, ffFixed, 15, 2));
   AssertEquals('-inf', '-Inf', FloatToStrF(-1.0 / Zero, ffNumber, 15, 2));
+end;
+
+procedure TSysUtilsTests.TestFloatToStr_IsGeneral15;
+begin
+  AssertEquals('pi', '3.14159265358979', FloatToStr(3.14159265358979));
+  AssertEquals('0.1', '0.1', FloatToStr(0.1));
+  AssertEquals('1E20', '1E20', FloatToStr(1e20));
+  AssertEquals('-2.25', '-2.25', FloatToStr(-2.25));
+  AssertEquals('0.3 + eps', '0.3', FloatToStr(0.30000000000000004));
 end;
 
 procedure TSysUtilsTests.TestIntToHex_NegativeAndUnsigned;

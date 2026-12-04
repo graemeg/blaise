@@ -140,6 +140,9 @@ type
 function FloatToStrF(AValue: Float64; AFormat: TFloatFormat;
   APrecision, ADigits: Int): string;
 
+{ AValue in the shortest general form: FloatToStrF(AValue, ffGeneral, 15, 0) }
+function FloatToStr(AValue: Float64): string;
+
 { ExtractFileDrive — the drive part of APath: 'C:' for 'C:\dir' or 'C:dir',
   '\\server\share' for a UNC path, '' otherwise.  Only where the target's
   DirectorySeparator is '\' (Windows): elsewhere 'C:' is an ordinary file
@@ -639,6 +642,11 @@ begin
     Inc(N);
   end;
   Result := Copy(S, 0, Start) + Result;
+end;
+
+function FloatToStr(AValue: Float64): string;
+begin
+  Result := FloatToStrF(AValue, ffGeneral, 15, 0);
 end;
 
 function FloatToStrF(AValue: Float64; AFormat: TFloatFormat;
