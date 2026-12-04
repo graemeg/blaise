@@ -1,0 +1,130 @@
+= Debugging the Blaise Compiler
+:toc: left
+:toclevels: 2
+:sectnums:
+:source-highlighter: rouge
+
+== Scope
+
+This document describes techniques for diagnosing crashes in the compiler, the
+test runner and compiled programs.  The preferred source-level debugger is
+`pdr`, the OPDF reference debugger.  GDB is used for what `pdr` does not yet
+cover: threads, raw disassembly and memory forensics.
+
+The GDB, `setarch` and `readelf` commands below apply to Linux.
+
+== Test crashes
+
+Disabling ASLR gives reproducible addresses for a crash backtrace:
+
+[source,bash]
+----
+setarch -R gdb -batch \
+    -ex "run" \
+    -ex "bt 25" \
+    compiler/target/TestRunner
+----
+
+The test runner accepts the following options:
+
+[cols="1,2"]
+|===
+| Option | Effect
+
+| _(none)_
+| Summary line, failures and errors only
+
+| `--verbose`
+| One result line per test
+
+| `--suite ClassName`
+| Run all tests in one class
+
+| `--suite ClassName.MethodName`
+| Run a single test method
+|===
+
+== Layout-sensitive native crashes
+
+A crash that appears and disappears across rebuilds (passes under GDB or
+valgrind, fails only in a stripped release build, or fails only after an
+apparently unrelated commit) is almost always a deterministic code generation
+bug with a layout-sensitive manifestation, not a heap race.  Whether it faults
+depends on where a corrupt value lands in memory, which any change perturbs.
+
+A deterministic exit code 139 is not a flaky result and is to be bisected.  The
+techniques below are listed fastest first.
+
+=== Compare x86-64 and arm64 behaviour
+
+Run the failing program on both instruction sets (the Linux VM through
+`scripts/linux-vm.sh`, macOS on the device).  If one passes and the other fails
+from the same source, the bug is in instruction-set-specific code generation and
+the two lowerings can be compared.  The split can itself be an effect of layout,
+so each side is to be run five to ten times.
+
+=== Compare the emitted assembly
+
+`--emit-asm` prints the generated code.  Adding `--target linux-x86_64` or
+`--target macos-arm64` shows the other instruction set from any host.  Compare
+the function of interest, or the relocations and symbols of the per-unit object.
+Typical findings are:
+
+* a wrong symbol
+* a 32-bit `mov` where a 64-bit `movq` is required (a truncated pointer, as seen
+  with `Ord(S[i])` and `StrAt`)
+* a symbol reported by `nm` as undefined (`U`) that should be defined (`D`)
+
+NOTE: `--emit-asm` takes the whole-program path, whereas an `--output` build
+compiles units separately.  To inspect what a binary actually contains,
+disassemble it with `objdump -d` or build with `--no-incremental`.
+
+=== Add trace output
+
+Temporary `WriteLn(StdErr, '[DBG] ...')` statements in the suspect path, in
+either the runtime or the compiler back end, are often the quickest way to
+locate a fault.  For a teardown crash, print progress markers down the call
+chain; the last marker printed identifies the faulting statement.  Within the
+compiler, print the results of `FindType`, `Lookup` and `ClassSymName` and the
+value of `DefineOwningUnit`.
+
+The added statements move the layout and can change the pass or fail outcome.
+Such a change indicates a layout-sensitive bug; a subsequent pass is not a fix.
+
+=== Symbolicate a stripped crash
+
+With ASLR disabled (`setarch -R gdb`) the crash address is stable.  Subtract the
+load base (`0x555555554000`) to obtain a file offset, disassemble around it with
+`objdump -d`, and identify the function from the instruction pattern and nearby
+string constant references.  Walk `%rbp` and `%rsp` for return addresses to find
+the caller.  `readelf -SW` maps an address to its section; a data pointer that
+resolves into `.text` is a dangling symbol.
+
+=== Inspect object symbols
+
+`nm <unit>.o | grep typeinfo` and `readelf -rW <unit>.o` show whether a symbol is
+defined or only referenced.  A reference where a definition is expected means
+the definition was silently skipped during emission, and the linker binds the
+reference to an invalid address.  See the `DefineOwningUnit` guard in
+`EmitClassSection`.
+
+== Self-hosting crashes
+
+Run the failing compiler stage under GDB with ASLR disabled:
+
+[source,bash]
+----
+setarch -R gdb -batch \
+    -ex "run --source compiler/src/main/pascal/Blaise.pas \
+             --unit-path compiler/src/main/pascal \
+             --unit-path stdlib/src/main/pascal --emit-asm" \
+    -ex "bt 30" /tmp/fpn_blaise2
+----
+
+* Locate the function named in the backtrace in the `--emit-asm` output, or in
+  the `objdump -d` listing of the binary.
+* Compare that function between the stage-2 and stage-3 assembly.  Differences
+  identify the code generation gap.
+* Common causes are a missing `_ClassAddRef` on a field stored without ARC, a
+  parameterless constructor call that does not emit the `Create` body, and an
+  ABI mismatch for a `var` parameter or a record return.
