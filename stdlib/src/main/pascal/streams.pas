@@ -121,11 +121,18 @@ type
     procedure Close; virtual; abstract;
   end;
 
-  { TFileInputStream — reads bytes from a file on disk. }
+  { TFileInputStream — reads bytes from a file on disk, or from a handle the
+    program already holds (FromHandle). }
   TFileInputStream = class(TInputStream, IInputStream, ICloseable, ISeekable)
     FFd:     Int32;     // file descriptor; -1 once closed
     FClosed: Boolean;
+    { Create opened the handle, so Close and Destroy close it }
+    FOwnsHandle: Boolean;
     constructor Create(const APath: string);
+    { Reads from AHandle, an open file descriptor (a HANDLE on Windows),
+      as FPC's THandleStream: the stream borrows the handle, and Close and
+      Destroy leave it open. }
+    constructor FromHandle(AHandle: Int32);
     destructor Destroy; override;
     function Read(Buf: Pointer; Count: Int): Int; override;
     procedure Close; override;
@@ -134,12 +141,17 @@ type
     function Position: Int64;
   end;
 
-  { TFileOutputStream — writes bytes to a file on disk. }
+  { TFileOutputStream — writes bytes to a file on disk, or to a handle the
+    program already holds (FromHandle). }
   TFileOutputStream = class(TOutputStream, IOutputStream, ICloseable, ISeekable)
     FFd:     Int32;
     FClosed: Boolean;
+    FOwnsHandle: Boolean;
     constructor Create(const APath: string); overload;
     constructor Create(const APath: string; AMode: TFileMode); overload;
+    { Writes to AHandle, which the stream borrows: Close and Destroy leave
+      it open (see TFileInputStream.FromHandle). }
+    constructor FromHandle(AHandle: Int32);
     destructor Destroy; override;
     function Write(Buf: Pointer; Count: Int): Int; override;
     procedure Flush; override;
@@ -413,6 +425,7 @@ constructor TFileInputStream.Create(const APath: string);
 begin
   Self.FFd := _FdOpenRead(Pointer(APath));
   Self.FClosed := False;
+  Self.FOwnsHandle := True;
   if Self.FFd < 0 then
   begin
     Self.FClosed := True;
@@ -420,11 +433,19 @@ begin
   end
 end;
 
+constructor TFileInputStream.FromHandle(AHandle: Int32);
+begin
+  Self.FFd := AHandle;
+  Self.FClosed := False;
+  Self.FOwnsHandle := False
+end;
+
 destructor TFileInputStream.Destroy;
 begin
   if not Self.FClosed then
   begin
-    _FdClose(Self.FFd);
+    if Self.FOwnsHandle then
+      _FdClose(Self.FFd);
     Self.FClosed := True
   end
 end;
@@ -447,7 +468,8 @@ procedure TFileInputStream.Close;
 begin
   if not Self.FClosed then
   begin
-    _FdClose(Self.FFd);
+    if Self.FOwnsHandle then
+      _FdClose(Self.FFd);
     Self.FClosed := True
   end
 end;
@@ -484,6 +506,7 @@ begin
     else      Self.FFd := -1
   end;
   Self.FClosed := False;
+  Self.FOwnsHandle := True;
   if Self.FFd < 0 then
   begin
     Self.FClosed := True;
@@ -491,11 +514,19 @@ begin
   end
 end;
 
+constructor TFileOutputStream.FromHandle(AHandle: Int32);
+begin
+  Self.FFd := AHandle;
+  Self.FClosed := False;
+  Self.FOwnsHandle := False
+end;
+
 destructor TFileOutputStream.Destroy;
 begin
   if not Self.FClosed then
   begin
-    _FdClose(Self.FFd);
+    if Self.FOwnsHandle then
+      _FdClose(Self.FFd);
     Self.FClosed := True
   end
 end;
@@ -525,7 +556,8 @@ procedure TFileOutputStream.Close;
 begin
   if not Self.FClosed then
   begin
-    _FdClose(Self.FFd);
+    if Self.FOwnsHandle then
+      _FdClose(Self.FFd);
     Self.FClosed := True
   end
 end;

@@ -44,6 +44,9 @@ type
     procedure TestRun_InterfaceArg_AsExpr;
     procedure TestRun_CopyStream_MemoryToMemory;
     procedure TestRun_CopyStream_FileToFile;
+    { a stream over a handle the program already holds, which Close and
+      release leave open }
+    procedure TestRun_FromHandle_BorrowsTheHandle;
   end;
 
 implementation
@@ -98,6 +101,40 @@ const
   { Round-trip 5 bytes through TFileOutputStream and TFileInputStream
     via the system temp directory (the GetTempDir builtin, so the program
     runs on any target and needs no SysUtils). }
+  SrcFromHandle = '''
+    program P;
+    uses Streams;
+    function c_open(APath: PChar; AFlags: Int32): Int32; cdecl;
+      external 'c' name 'open';
+    var
+      O: TFileOutputStream;
+      I: TFileInputStream;
+      Fd: Int32;
+      Buf: array[0..7] of Byte;
+      N: Int;
+      Msg: string;
+    begin
+      O := TFileOutputStream.FromHandle(1);
+      Msg := 'raw' + #10;
+      O.Write(Pointer(Msg), 4);
+      O.Close();
+      O := nil;
+      O := TFileOutputStream.Create(GetTempDir() + 'blaise_streams_fd.txt');
+      Msg := 'ABCDEF';
+      O.Write(Pointer(Msg), 6);
+      O.Close();
+      Fd := c_open(PChar(GetTempDir() + 'blaise_streams_fd.txt'), 0);
+      I := TFileInputStream.FromHandle(Fd);
+      N := I.Read(@Buf[0], 3);
+      I.Close();
+      I := TFileInputStream.FromHandle(Fd);
+      N := N + I.Read(@Buf[3], 3);
+      I := nil;
+      I := TFileInputStream.FromHandle(Fd);
+      WriteLn(N, ' ', Buf[0], ' ', Buf[5], ' ', I.Read(@Buf[0], 1));
+    end.
+    ''';
+
   SrcFileRoundTrip = '''
     program P;
     uses Streams;
@@ -766,6 +803,17 @@ begin
   AssertEquals('exit code', 0, RCode);
   AssertEquals('CopyStream file→file',
     '10' + LE + 'ABCDEFGHIJ' + LE, Output)
+end;
+
+procedure TE2EStreamsTests.TestRun_FromHandle_BorrowsTheHandle;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run', CompileAndRunWithRTL(SrcFromHandle, Output, RCode));
+  AssertEquals('exit code', 0, RCode);
+  { fd 1 still writes after the stream over it closed; the file handle
+    reads on after a Close and a release, then reaches the end }
+  AssertEquals('borrowed handles', 'raw' + LE + '6 65 70 0' + LE, Output)
 end;
 
 initialization
