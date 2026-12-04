@@ -31,6 +31,8 @@ type
     { P^.Inner^.V := X and R.Inner^.V := X are writes through the second
       pointer: the last statement of each is a pointer or field write }
     procedure TestParse_WriteThroughChainedDeref;
+    { P^.Arr[I].F := X and P^.Arr[I][J] := X parse as writes }
+    procedure TestParse_WriteThroughDerefFieldElement;
     { An Int32 variable is read at its own 4-byte width with sign extension
       (x86-64 movslq, arm64 ldrsw), never as its whole 8-byte slot: a write
       through a pointer or by Move leaves the slot's upper half stale. }
@@ -1445,6 +1447,36 @@ begin
       AssertTrue('statement ' + IntToStr(I) + ' is a write',
         (TObject(Prog.Block.Stmts.Items[I]) is TFieldAssignment) or
         (TObject(Prog.Block.Stmts.Items[I]) is TPointerWriteStmt));
+  finally
+    Prog.Free();
+  end;
+end;
+
+procedure TPointerTests.TestParse_WriteThroughDerefFieldElement;
+const
+  Src =
+    '''
+    program X;
+    type
+      TItem = record Value: Int32; end;
+      PTable = ^TTable;
+      TTable = record
+        Items: array[0..2] of TItem;
+        Grid: array[0..1] of array[0..1] of Int32;
+      end;
+    var
+      P: PTable;
+    begin
+      P^.Items[1].Value := 1;
+      P^.Grid[1][0] := 2;
+    end.
+    ''';
+var
+  Prog: TProgram;
+begin
+  Prog := AnalyseSrc(Src);
+  try
+    AssertEquals('two statements', 2, Prog.Block.Stmts.Count);
   finally
     Prog.Free();
   end;

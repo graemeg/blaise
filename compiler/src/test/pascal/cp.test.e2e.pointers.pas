@@ -108,6 +108,9 @@ type
       O.Inner^.V := V, and a call or a deeper chain after it (the statement
       parser stopped at the second '^' and reported a bare reference) }
     procedure TestRun_WriteThroughChainedDeref;
+    { P^.Arr[I].F := V and P^.Arr[I][J] := V: the chain goes on past a
+      field's element (a parse error, "Expected ':=' but got '.'") }
+    procedure TestRun_WriteThroughDerefFieldElement;
   end;
 
 implementation
@@ -1588,6 +1591,39 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRunsOnAll(Src, '7 7' + LineEnding + '8 9' + LineEnding +
     'box 10' + LineEnding, 0);
+end;
+
+procedure TE2EPointersTests.TestRun_WriteThroughDerefFieldElement;
+const
+  Src =
+    '''
+    program DerefElem;
+    type
+      TItem = record Name: string; Value: Int32; end;
+      PTable = ^TTable;
+      TTable = record
+        Items: array of TItem;
+        Grid: array[0..1] of array[0..1] of Int32;
+      end;
+    var
+      T: TTable;
+      P: PTable;
+      I: Int32;
+    begin
+      P := @T;
+      SetLength(P^.Items, 3);
+      for I := 0 to 2 do
+      begin
+        P^.Items[I].Name := 'n' + IntToStr(I);
+        P^.Items[I].Value := I * 10;
+      end;
+      P^.Grid[1][0] := 7;
+      WriteLn(T.Items[2].Name, ' ', T.Items[2].Value, ' ', T.Grid[1][0]);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRTLRunsOnAll(Src, 'n2 20 7' + LineEnding, 0);
 end;
 
 initialization

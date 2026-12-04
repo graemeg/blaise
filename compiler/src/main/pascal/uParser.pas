@@ -4401,7 +4401,8 @@ end;
 function TParser.FieldIndexChainStmt(AAssign: TFieldAssignment;
   const ARootName: string; ALine, ACol: Int): TASTStmt;
 { A field statement whose bracket goes on past its first index
-  (R.G[I, J] := V, O.Rows[I, J].Run();), the parser standing on the ','.
+  (R.G[I, J] := V, O.Rows[I, J].Run();, P^.F[I].G := V), the parser standing
+  on the ',' or on a ']' that more of the chain follows.
   AAssign holds the field (RecordName or ObjExpr) and the first index; the
   field node is rebuilt with that index, the remaining indices desugar as in
   an expression and the rest of the statement is an ordinary chain.  Takes
@@ -5053,7 +5054,10 @@ begin
       begin
         Advance();
         FldAssign.PropIndexExpr := ParseExpr();
-        if Check(tkComma) then
+        { Ident^.F[I, J] := V, Ident^.F[I].G := V, Ident^.F[I][J] := V: the
+          chain goes on past the element, as an ordinary chain }
+        if Check(tkComma) or (Check(tkRBracket) and
+           (PeekKind() in [tkDot, tkLBracket, tkCaret, tkLParen])) then
           Exit(Self.FieldIndexChainStmt(FldAssign, Name, Line, Col));
         Expect(tkRBracket);
       end;

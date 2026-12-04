@@ -1372,7 +1372,8 @@ DerefSubscriptStmt
  * P^.Method() is a call, never a field read followed by a call.  A further
  * dereference continues the chain, as it does in an expression:
  * P^.Inner^.V := Expr and R.Inner^.V := Expr write through the second
- * pointer (until 2026-12-04 both were reported as a bare reference). *)
+ * pointer, and so does an element, P^.Arr[I].F := Expr or
+ * P^.Arr[I][J] := Expr (until 2026-12-04 these were parse errors). *)
 DerefStmt
     = IDENT [ LPAREN [ ArgList ] RPAREN ] CARET DOT IDENT { Selector }
       ( ASSIGN Expr | [ LPAREN [ ArgList ] RPAREN ] )
