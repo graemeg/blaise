@@ -43,6 +43,10 @@ type
     procedure TestParse_RecordNestedType_Record;
     procedure TestParse_RecordNestedType_KeepsOuterMembers;
     procedure TestParse_RecordNestedType_TakesSectionVisibility;
+    { SizeOf, High and Low of a bare nested type name inside the enclosing
+      type's method, at run time and in a constant: each looked the name
+      up flat and reported it undeclared or unknown }
+    procedure TestSemantic_NestedTypeIntrinsics_InMethod_OK;
     procedure TestParse_VarOfRecordType;
     procedure TestParse_FieldAssignment;
     procedure TestParse_FieldAccessInExpr;
@@ -1117,6 +1121,30 @@ begin
         WriteLn(B.Peek());
         P.X.A := -1;
         WriteLn(P.Sum(), ' ', P.X.A)
+      end.
+      '''));
+end;
+
+procedure TRecordTests.TestSemantic_NestedTypeIntrinsics_InMethod_OK;
+begin
+  AssertEquals('accepted', '', SemanticError('''
+      program NI;
+      type
+        TMap = class
+        private
+          type
+            TSmall = UInt16;
+            TSlot = record Key: UInt32; Occupied: Boolean; end;
+        public
+          procedure Run();
+        end;
+      procedure TMap.Run();
+      const
+        N = SizeOf(TSlot) + High(TSmall) + Low(TSmall);
+      begin
+        WriteLn(SizeOf(TSlot), High(TSmall), Low(TSmall), N);
+      end;
+      begin
       end.
       '''));
 end;

@@ -1587,6 +1587,10 @@ type
       bare name rejected at program scope (GH #175 Stage 3). }
     function LookupMemberType(AFromClass: TRecordTypeDesc;
                               const AName: string): TSymbol;
+    { A bare name an intrinsic takes as a type (SizeOf, High, Low): the
+      flat symbol, else a nested type of the enclosing type, as
+      FindTypeOrInstantiate resolves a declared type name }
+    function LookupIntrinsicArgName(const AName: string): TSymbol;
 
     { Register a type's nested `type` section under QUALIFIED names
       (TOuter.TInner), so the enclosing type acts as a namespace.  Runs
@@ -5563,6 +5567,13 @@ begin
   end;
 end;
 
+function TSemanticAnalyser.LookupIntrinsicArgName(const AName: string): TSymbol;
+begin
+  Result := FTable.Lookup(AName);
+  if Result = nil then
+    Result := LookupMemberType(FCurrentClass, AName);
+end;
+
 function TSemanticAnalyser.LookupMemberType(AFromClass: TRecordTypeDesc;
                                             const AName: string): TSymbol;
 var
@@ -9107,7 +9118,7 @@ begin
   Result := nil;
   if not (AArg is TIdentExpr) then
     Exit;
-  Sym := FTable.Lookup(TIdentExpr(AArg).Name);
+  Sym := Self.LookupIntrinsicArgName(TIdentExpr(AArg).Name);
   if (Sym <> nil) and (Sym.Kind in [skType, skConstant]) then
     Result := Sym.TypeDesc;
 end;
@@ -21645,7 +21656,7 @@ begin
       SemanticError('SizeOf requires exactly one argument', AExpr.Line, AExpr.Col);
     Sym := nil;
     if AExpr.Args.Items[0] is TIdentExpr then
-      Sym := FTable.Lookup(TIdentExpr(AExpr.Args.Items[0]).Name);
+      Sym := Self.LookupIntrinsicArgName(TIdentExpr(AExpr.Args.Items[0]).Name);
     if (Sym <> nil) and (Sym.Kind = skType) then
       TIdentExpr(AExpr.Args.Items[0]).ResolvedType := Sym.TypeDesc
     else
@@ -21730,7 +21741,7 @@ begin
       on the argument node so codegen can read ResolvedType directly. }
     Sym := nil;
     if AExpr.Args.Items[0] is TIdentExpr then
-      Sym := FTable.Lookup(TIdentExpr(AExpr.Args.Items[0]).Name);
+      Sym := Self.LookupIntrinsicArgName(TIdentExpr(AExpr.Args.Items[0]).Name);
     if (Sym <> nil) and (Sym.Kind = skType) then
     begin
       ArgType := Sym.TypeDesc;

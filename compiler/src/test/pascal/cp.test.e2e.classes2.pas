@@ -201,6 +201,9 @@ type
     procedure TestRun_NestedRoutine_EnclosingResult;
     procedure TestRun_BareRecordFieldReceiver_InMethod;
     procedure TestRun_NestedPointerAlias_ToLaterRecord;
+    { SizeOf, High and Low of a bare nested type inside a method and in
+      a method's constant }
+    procedure TestRun_NestedTypeIntrinsics_InMethod;
     { var Double param (pointer arrives in an int register, not xmm) and
       captured float read/write through the _cap_ slot. }
     procedure TestRun_VarParamFloat_CapturedFloat;
@@ -4263,6 +4266,42 @@ begin
   AssertRunsOnAll(Src,
     'own write 7' + LE + 'own writeln x3' + LE + 'static write 14' + LE +
     'builtin 1' + LE, 0);
+end;
+
+procedure TE2EClasses2Tests.TestRun_NestedTypeIntrinsics_InMethod;
+const
+  Src =
+    '''
+    program NI;
+    type
+      TMap = class
+      private
+        type
+          TSmall = UInt16;
+          TSlot = record Key: UInt32; Occupied: Boolean; end;
+        var
+          FSlots: array of TSlot;
+      public
+        procedure Run();
+      end;
+    procedure TMap.Run();
+    const
+      N = SizeOf(TSlot) + High(TSmall);
+    begin
+      SetLength(FSlots, 3);
+      WriteLn(SizeOf(TSlot), ' ', High(TSmall), ' ', Low(TSmall), ' ', N, ' ',
+        Length(FSlots) * SizeOf(TSlot));
+    end;
+    var
+      M: TMap;
+    begin
+      M := TMap.Create();
+      M.Run();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src, '8 65535 0 65543 24' + LineEnding, 0);
 end;
 
 initialization
