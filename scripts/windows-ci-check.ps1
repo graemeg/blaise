@@ -48,7 +48,6 @@ foreach ($Name in 'm3rtl', 'm7unwind', 'l3ffi') {
 
 # D7: a fault is reported, and its NTSTATUS code is the exit code.
 foreach ($F in @(@('nil', 'access violation', 'C0000005'),
-                 @('div', 'integer division by zero', 'C0000094'),
                  @('stack', 'stack overflow', 'C00000FD'))) {
   Write-Host "=== m3fault $($F[0]) ==="
   $Err = & "$Bin/m3fault.exe" $F[0] 2>&1 | Out-String
@@ -58,6 +57,16 @@ foreach ($F in @(@('nil', 'access violation', 'C0000005'),
   elseif (-not $Err.Contains("Runtime error: $($F[1]) (0x$($F[2]))")) {
     Fail "m3fault $($F[0]) did not report '$($F[1])'"
   }
+}
+
+# Division by zero never faults: the guard before the divide ends a program
+# without SysUtils with runtime error 200, as on every other target.
+Write-Host '=== m3fault div ==='
+$Err = & "$Bin/m3fault.exe" div 2>&1 | Out-String
+Write-Host "$($Err.Trim()) (exit $LASTEXITCODE)"
+if ($LASTEXITCODE -ne 200) { Fail "m3fault div exited $LASTEXITCODE, want 200" }
+elseif (-not $Err.Contains('Runtime error 200: division by zero')) {
+  Fail "m3fault div did not report 'Runtime error 200: division by zero'"
 }
 
 # The self-hosting gate.

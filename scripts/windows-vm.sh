@@ -291,7 +291,6 @@ case "$cmd" in
     fi
     # D7: a fault is reported and its NTSTATUS code is the exit code
     for f in "nil:access violation:0xC0000005" \
-             "div:integer division by zero:0xC0000094" \
              "stack:stack overflow:0xC00000FD"; do
       mode=${f%%:*}; rest=${f#*:}; what=${rest%%:*}; code=${rest#*:}
       echo "=== m3fault $mode ==="
@@ -302,6 +301,15 @@ case "$cmd" in
         *) echo "FAIL: m3fault $mode, want '$what' and exit code $code"; fail=1 ;;
       esac
     done
+    # Division by zero never faults: the guard before the divide ends a
+    # program without SysUtils with runtime error 200, as everywhere else
+    echo "=== m3fault div ==="
+    err=$(run_in_vm "$OUT/m3fault.exe" div 2>&1 >/dev/null | tr -d '\r') || true
+    echo "$err"
+    case "$err" in
+      *"Runtime error 200: division by zero"*"exit code 0x000000C8"*) ;;
+      *) echo "FAIL: m3fault div, want runtime error 200 and exit code 200"; fail=1 ;;
+    esac
     [ $fail -eq 0 ] || exit 1
     echo "WINDOWS_CROSSCHECK_OK"
     ;;

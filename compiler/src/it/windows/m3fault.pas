@@ -2,10 +2,11 @@ program m3fault;
 
 { Windows milestone M3 program under test: the fault handler of
   runtime.start.windows (design decision D7).  The first argument picks the
-  fault -- nil (an access violation), div (integer division by zero) or
-  stack (unbounded recursion) -- and scripts/windows-vm.sh crosscheck
-  expects the report on standard error and the NTSTATUS code as the exit
-  code. }
+  fault -- nil (an access violation) or stack (unbounded recursion) -- and
+  scripts/windows-vm.sh crosscheck expects the report on standard error and
+  the NTSTATUS code as the exit code.  div (integer division by zero) does
+  not fault: the guard before the divide ends the program with runtime
+  error 200, as on every target. }
 type
   PInt = ^Int;
 
