@@ -113,6 +113,11 @@ function _StrToInt64Checked(const S: string): Int64;
 { BoolToStr — not a compiler built-in; pure Pascal implementation }
 function BoolToStr(B: Boolean; AUseBoolStrs: Boolean = False): string;
 
+{ AValue in upper-case hexadecimal, zero-padded to at least ADigits digits.
+  A negative Int64 gives its 64-bit two's complement (16 digits), as in FPC. }
+function IntToHex(AValue: Int64; ADigits: Int): string; overload;
+function IntToHex(AValue: UInt64; ADigits: Int): string; overload;
+
 { ExtractFileDrive — the drive part of APath: 'C:' for 'C:\dir' or 'C:dir',
   '\\server\share' for a UNC path, '' otherwise.  Only where the target's
   DirectorySeparator is '\' (Windows): elsewhere 'C:' is an ordinary file
@@ -501,6 +506,27 @@ begin
   if not IsValidIntStr(S) then
     raise EConvertError.Create('"' + S + '" is not a valid integer value');
   Result := StrToInt64(S);
+end;
+
+function IntToHex(AValue: Int64; ADigits: Int): string;
+begin
+  Result := IntToHex(UInt64(AValue), ADigits);
+end;
+
+function IntToHex(AValue: UInt64; ADigits: Int): string;
+const
+  HexDigits = '0123456789ABCDEF';
+var
+  V: UInt64;
+begin
+  Result := '';
+  V := AValue;
+  repeat
+    Result := Copy(HexDigits, Int(V and 15), 1) + Result;
+    V := V shr 4;
+  until V = 0;
+  while Length(Result) < ADigits do
+    Result := '0' + Result;
 end;
 
 function BoolToStr(B: Boolean; AUseBoolStrs: Boolean): string;

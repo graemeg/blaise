@@ -20,6 +20,11 @@ type
     procedure TestIsTerminal_InvalidHandles;
     { GetUserDir: the home directory, with a trailing separator }
     procedure TestGetUserDir_IsHomeWithSeparator;
+    { IntToHex: upper case, zero-padded to at least Digits; a negative Int64
+      in 16 digits of two's complement; a UInt64 above High(Int64) as
+      itself (the values are FPC 3.2.2's) }
+    procedure TestIntToHex_PadsToDigits;
+    procedure TestIntToHex_NegativeAndUnsigned;
     { WriteFile and AppendFile fail loudly: a file that cannot be written
       raises EInOutError naming it, rather than being skipped in silence }
     procedure TestWriteFile_MissingDirectoryRaises;
@@ -107,6 +112,37 @@ begin
   AssertFalse('negative', IsTerminal(-1));
   AssertFalse('never opened', IsTerminal(100000));
   AssertFalse('beyond Int32', IsTerminal(Int(High(Int32)) + 1));
+end;
+
+procedure TSysUtilsTests.TestIntToHex_PadsToDigits;
+var
+  V: Int64;
+begin
+  V := 255;
+  AssertEquals('00FF', IntToHex(V, 4));
+  AssertEquals('FF', IntToHex(V, 1));
+  V := $123456789;
+  AssertEquals('123456789', IntToHex(V, 0));
+  V := 0;
+  AssertEquals('0', IntToHex(V, 0));
+  AssertEquals('000', IntToHex(V, 3));
+  V := $ABCDEF;
+  AssertEquals('ABCDEF', IntToHex(V, 2));
+end;
+
+procedure TSysUtilsTests.TestIntToHex_NegativeAndUnsigned;
+var
+  V: Int64;
+  U: UInt64;
+begin
+  V := -1;
+  AssertEquals('FFFFFFFFFFFFFFFF', IntToHex(V, 4));
+  U := $FFFFFFFFFFFFFFFF;
+  AssertEquals('FFFFFFFFFFFFFFFF', IntToHex(U, 2));
+  U := $8000000000000000;
+  AssertEquals('8000000000000000', IntToHex(U, 1));
+  U := $10;
+  AssertEquals('00000010', IntToHex(U, 8));
 end;
 
 procedure TSysUtilsTests.TestGetUserDir_IsHomeWithSeparator;
