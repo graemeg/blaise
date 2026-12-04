@@ -276,6 +276,7 @@ TFuncCallExpr.HasClassAttrAttr  safe
 TFuncCallExpr.AttrRTTIBuiltin  safe
 TFuncCallExpr.IsProcFieldCall  safe
 TFuncCallExpr.IsIntfConversion  safe
+TFuncCallExpr.IsTypeCast  safe
 TFuncCallExpr.LoweredCall  safe
 
 # TIndirectFuncCallExpr (uAST.pas:709)
@@ -371,6 +372,7 @@ TConstEntry.TypeRef  serialise
 TVarEntry.Name  serialise
 TVarEntry.TypeRef  serialise
 TVarEntry.IsThreadVar  serialise
+TVarEntry.IsTypedConst  serialise
 
 # TUnitInterface (uUnitInterface.pas:191)
 TUnitInterface.Name  serialise

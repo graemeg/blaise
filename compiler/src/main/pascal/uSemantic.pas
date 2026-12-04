@@ -22125,6 +22125,7 @@ begin
   { Type cast: TypeName(Expr) — single-argument call to a type name }
   if Sym.Kind = skType then
   begin
+    AExpr.IsTypeCast := True;
     if AExpr.Args.Count <> 1 then
       SemanticError(
         Format('Type cast ''%s'' expects exactly one argument', [AExpr.Name]),

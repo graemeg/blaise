@@ -124,6 +124,10 @@ type
       expression.  Ordinal casts of ordinals and Double(I) still compile. }
     procedure TestSemantic_OrdinalCastOfFloat_Rejected;
     procedure TestSemantic_OrdOfFloat_Rejected;
+    { TypeName(X) is marked as a cast on the node, so a backend need not
+      re-resolve the name (an alias declared in a unit's implementation
+      section is invisible to its table) }
+    procedure TestSemantic_TypeCast_MarkedOnNode;
     { a value-returning builtin called as a statement (result discarded) is
       lowered to its expression form, so it gets the expression path's
       argument checks and every backend's existing expression lowering }
@@ -1056,6 +1060,33 @@ begin
   AssertEquals('valid statement forms still compile', '', SemanticError(
     'program P; var S: string; begin Exec(''true''); Length(S); ' +
     'Pos(''a'', S); FileExists(S); GetTempDir(); ExtractFileName(S) end.'));
+end;
+
+procedure TSemanticTests.TestSemantic_TypeCast_MarkedOnNode;
+var
+  Prog: TProgram;
+  Asn: TAssignment;
+begin
+  Prog := Analyse('''
+    program C;
+    type
+      TAddr = UInt64;
+    var
+      P: Pointer;
+      V: UInt64;
+    begin
+      V := TAddr(P);
+      V := Length('ab');
+    end.
+    ''');
+  try
+    Asn := TAssignment(Prog.Block.Stmts.Items[0]);
+    AssertTrue('TAddr(P) is a cast', TFuncCallExpr(Asn.Expr).IsTypeCast);
+    Asn := TAssignment(Prog.Block.Stmts.Items[1]);
+    AssertFalse('Length() is not', TFuncCallExpr(Asn.Expr).IsTypeCast);
+  finally
+    Prog.Free();
+  end;
 end;
 
 initialization

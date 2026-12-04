@@ -280,6 +280,10 @@ type
       EmitAddrOfExpr tested IsClassAccess before IsImplicitSelf, loading a
       nonexistent %_var_<field> (BUG-20260723-qbe-addrof-implicitself-classfield-elem). }
     procedure TestRun_AddrOf_ImplicitSelf_ClassFieldElem;
+    { a cast through an alias declared in a unit's implementation section:
+      arm64 re-resolved the cast's name in the program's table, found
+      nothing, and stopped with an internal error }
+    procedure TestRun_CastThroughImplSectionAlias;
   end;
 
 implementation
@@ -4302,6 +4306,56 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRunsOnAll(Src, '8 65535 0 65543 24' + LineEnding, 0);
+end;
+
+procedure TE2EClasses2Tests.TestRun_CastThroughImplSectionAlias;
+const
+  UnitSrc =
+    '''
+    unit CastU;
+    interface
+    function Check(ABuf: Pointer): string;
+    implementation
+    uses SysUtils;
+    type
+      TAddr = UInt64;
+      TSmall = Int16;
+      TObj = class
+        function Addr(ABuf: Pointer): TAddr;
+      end;
+    function TObj.Addr(ABuf: Pointer): TAddr;
+    begin
+      Result := TAddr(ABuf);
+    end;
+    function Check(ABuf: Pointer): string;
+    var
+      O: TObj;
+    begin
+      O := TObj.Create();
+      Result := BoolToStr(O.Addr(ABuf) = UInt64(ABuf), True) + ' ' +
+        IntToStr(TSmall(70000));
+    end;
+    end.
+    ''';
+  Src =
+    '''
+    program CastP;
+    uses CastU;
+    var
+      X: Int32;
+    begin
+      WriteLn(Check(@X));
+    end.
+    ''';
+var
+  Outp: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compiles and runs',
+    CompileAndRunWithUnit('CastU', UnitSrc, Src, Outp, Rc));
+  AssertEquals('exit code', 0, Rc);
+  AssertEquals('stdout', 'True 4464' + LineEnding, Outp);
 end;
 
 initialization

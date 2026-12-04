@@ -731,6 +731,11 @@ type
     IsIntfConversion:      Boolean; { set by uSemantic — IFoo(X), a checked
                                       conversion to an interface; the slot
                                       unwrap replaces the node by X }
+    IsTypeCast:            Boolean; { set by uSemantic — Name(X) with Name
+                                      a type: a value cast.  The backends
+                                      read it rather than re-resolving
+                                      Name, which they cannot for a type
+                                      local to a unit's implementation }
     { set by uSemantic: Name(X) inside a method, Name a GETTER-backed
       procedural property -- the TIndirectFuncCallExpr calling the value the
       getter returns; the slot unwrap replaces the node by it }
