@@ -702,6 +702,11 @@ type
       class (Slots[I] := V, Pt.X := V) stores to the shared global, not to a
       symbol under the declared name, which bound to nothing }
     procedure TestCodegen_StaticVar_BareElemAndFieldWrite_SharedGlobal;
+    { a method called on a BARE static var inside a method of its class
+      (FList.Add(S); and N := FList.Add(S)) loads the receiver from the
+      shared global: the receiver kept its declared name, an undefined
+      symbol at link time }
+    procedure TestCodegen_StaticVar_BareMethodCallReceiver_SharedGlobal;
     { a static method called through an INSTANCE (H.M()) is a static call,
       no Self -- x86-64 passed the instance as a first argument }
     procedure TestSem_StaticMethodThroughInstance_IsStaticCall;
@@ -1031,6 +1036,54 @@ begin
   AssertTrue('arm64: no bare Pt symbol', Pos('_g_Pt@', A64) < 0);
   AssertTrue('x86-64: stores through TC_Slots', Pos('TC_Slots(%rip)', X86) >= 0);
   AssertTrue('arm64: stores through TC_Slots', Pos('_g_TC_Slots@', A64) >= 0);
+end;
+
+procedure TStaticMembersSemTests.TestCodegen_StaticVar_BareMethodCallReceiver_SharedGlobal;
+const
+  Src = '''
+    program P;
+    type
+      TBox = class
+        N: Int;
+        procedure Bump();
+        function Next(): Int;
+      end;
+      TC = class
+      private static var
+        Box: TBox;
+      public
+        static procedure Stmt();
+        static function Expr(): Int;
+      end;
+    procedure TBox.Bump();
+    begin
+      N := N + 1;
+    end;
+    function TBox.Next(): Int;
+    begin
+      Result := N + 1;
+    end;
+    static procedure TC.Stmt();
+    begin
+      Box.Bump();
+    end;
+    static function TC.Expr(): Int;
+    begin
+      Result := Box.Next();
+    end;
+    begin
+      TC.Stmt();
+    end.
+    ''';
+var
+  X86, A64: string;
+begin
+  X86 := GenAsm(Src, TargetX86_64);
+  A64 := GenAsm(Src, TargetArm64);
+  AssertTrue('x86-64: no bare Box symbol', Pos(' Box(%rip)', X86) < 0);
+  AssertTrue('arm64: no bare Box symbol', Pos('_g_Box@', A64) < 0);
+  AssertTrue('x86-64: loads TC_Box', Pos('TC_Box(%rip)', X86) >= 0);
+  AssertTrue('arm64: loads TC_Box', Pos('_g_TC_Box@', A64) >= 0);
 end;
 
 

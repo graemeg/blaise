@@ -16944,6 +16944,10 @@ begin
     SemanticError(
       Format('''%s'' is not a variable', [ACall.ObjectName]),
       ACall.Line, ACall.Col);
+  { A bare static var receiver (FList.Add(S) inside a method of its class)
+    is the one shared global under its mangled GlobalEmitName, as for an
+    identifier read; the declared name bound to no symbol at all. }
+  ACall.ObjectName := StorageName(ObjSym, ACall.Line, ACall.Col);
   { Metaclass-var constructor dispatch in statement position. }
   if (ObjSym.TypeDesc.Kind = tyMetaClass) and
      Self.CallsConstructor(TMetaClassTypeDesc(ObjSym.TypeDesc).BaseClass,
@@ -22830,6 +22834,9 @@ begin
     SemanticError(
       Format('''%s'' is not a variable', [AExpr.ObjectName]),
       AExpr.Line, AExpr.Col);
+  { A bare static var receiver (N := FList.Add(S)): its storage is the
+    mangled GlobalEmitName, as in statement position. }
+  AExpr.ObjectName := StorageName(ObjSym, AExpr.Line, AExpr.Col);
 
   { Built-in InheritsFrom on a Pointer/metaclass receiver.
     Called as AClass.InheritsFrom(BClass) where both sides are typeinfo

@@ -40,6 +40,11 @@ type
       symbol under the declared name: an undefined-symbol link error on
       macOS, a libc lookup and exit 255 on Linux. }
     procedure TestRun_StaticVar_BareWritesInsideMethods;
+    { a method called on a BARE static var inside a method of its class, in
+      statement and expression position, from a static and an instance
+      method, in a program and in a unit.  The receiver was loaded under its
+      declared name: an undefined-symbol link error. }
+    procedure TestRun_StaticVar_BareMethodCallReceiver;
     { a static method called through an instance, in expression and
       statement position: x86-64 passed the instance as a first argument,
       so the method read it as its first parameter }
@@ -842,6 +847,82 @@ begin
       'program P;' + LE + 'uses SHost;' + LE + Main, RunOut, Code));
   AssertEquals('unit form exit code', 0, Code);
   AssertEquals('unit form stdout', '9' + LE + '59' + LE, RunOut);
+end;
+
+procedure TE2EStaticMembersTests.TestRun_StaticVar_BareMethodCallReceiver;
+const
+  Decls = '''
+    type
+      TBox = class
+        N: Int;
+        procedure Bump();
+        function Next(): Int;
+      end;
+      THost = class
+      private static var
+        FBox: TBox;
+      public
+        static procedure Note();
+        static function Peek(): Int;
+        procedure Twice();
+        function Count(): Int;
+      end;
+    ''';
+  Impl = '''
+    procedure TBox.Bump();
+    begin
+      N := N + 1;
+    end;
+    function TBox.Next(): Int;
+    begin
+      Result := N + 1;
+    end;
+    static procedure THost.Note();
+    begin
+      if FBox = nil then
+        FBox := TBox.Create();
+      FBox.Bump();
+    end;
+    static function THost.Peek(): Int;
+    begin
+      Result := FBox.Next();
+    end;
+    procedure THost.Twice();
+    begin
+      FBox.Bump();
+      FBox.Bump();
+    end;
+    function THost.Count(): Int;
+    begin
+      Result := FBox.Next() - 1;
+    end;
+    ''';
+  Main = '''
+    var
+      H: THost;
+    begin
+      THost.Note();
+      WriteLn(THost.Peek());
+      H := THost.Create();
+      H.Twice();
+      WriteLn(H.Count());
+    end.
+    ''';
+var
+  LE: string;
+  RunOut: string;
+  Code: Int;
+begin
+  LE := LineEnding;
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll('program P;' + LE + Decls + Impl + Main, '2' + LE + '3' + LE, 0);
+  AssertTrue('unit form compile+run: ' + RunOut,
+    CompileAndRunWithUnit('SBoxHost',
+      'unit SBoxHost;' + LE + 'interface' + LE + Decls + 'implementation' + LE +
+      Impl + 'end.' + LE,
+      'program P;' + LE + 'uses SBoxHost;' + LE + Main, RunOut, Code));
+  AssertEquals('unit form exit code', 0, Code);
+  AssertEquals('unit form stdout', '2' + LE + '3' + LE, RunOut);
 end;
 
 procedure TE2EStaticMembersTests.TestRun_BareStaticCall_EveryForm;
