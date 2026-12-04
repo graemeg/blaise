@@ -48,10 +48,10 @@ full source-level debugging of incrementally-compiled multi-unit programs.
 == 🚀 Project Status
 
 * **Self-Hosting:** Yes. Blaise bootstraps and recompiles itself with byte-for-byte fixpoint. FPC is no longer required — the entire toolchain runs on Blaise alone.
-* **Testing:** 6022+ compiler tests and 689 stdlib tests, and growing (Test-Driven Development from day one). The test suite itself compiles under Blaise, and runs in CI on Linux, FreeBSD and macOS; on Windows, CI runs the fixtures and the self-hosting gate.
+* **Testing:** 6068+ compiler tests and 695 stdlib tests, and growing (Test-Driven Development from day one). The test suite itself compiles under Blaise, and runs in CI on Linux, FreeBSD and macOS; on Windows, CI runs the fixtures and the self-hosting gate.
 * **Backends:** A direct native code generator for x86-64 and arm64.  Blaise started out on https://c9x.me/compile/[QBE], which got it running with the least effort while the native backend was built; as planned, QBE was removed in v0.15.0 once the native backend had caught up (see link:docs/toolchain-independence.adoc[docs/toolchain-independence.adoc]).
 * **Targets:** Four targets — macOS arm64 (the primary development host since v0.15.0), Linux x86_64, FreeBSD x86_64 and Windows x86_64 (since v0.16.0) — with cross-compilation between them using no external tools or packages: the internal assembler and linker produce the foreign binary directly, and the self-hosting fixpoint is verified on all four operating systems.
-* **Debugger:** The macOS, Linux and FreeBSD release archives include `pdr`, the OPDF debugger (and `pdr-dap`, its Debug Adapter Protocol server for IDEs): build with `--debug-opdf` and run `pdr <program>`.
+* **Debugger:** The macOS, Linux and FreeBSD release archives include `pdr`, the OPDF debugger (and `pdr-dap`, its Debug Adapter Protocol server for IDEs), from https://github.com/graemeg/opdebugger/releases[opdebugger] v0.5.0: build with `--debug-opdf` and run `pdr <program>`. pdr stops where a program raises an exception or ends with a runtime error.
 * **Standard library:** A growing opt-in stdlib — generics collections, JSON (DOM + parser + writer), SHA-1 and Base64, RFC 4122 UUIDs, TCP sockets, WebSockets, a minimal HTTP/1.1 server, and a `blaise.testing` unit-test framework.
 
 
