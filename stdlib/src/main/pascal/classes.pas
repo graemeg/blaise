@@ -38,6 +38,10 @@ interface
 uses
   runtime.arc, runtime.thread, StrUtils;
 
+const
+  { TEvent.WaitFor without a time limit }
+  INFINITE = UInt32($FFFFFFFF);
+
 type
   TDuplicates = (dupAccept, dupIgnore, dupError);
 
@@ -84,6 +88,35 @@ type
     destructor Destroy; override;
     procedure Enter;
     procedure Leave;
+  end;
+
+  { ------------------------------------------------------------------ }
+  { TEvent                                                               }
+  { ------------------------------------------------------------------ }
+
+  TWaitResult = (wrSignaled, wrTimeout, wrAbandoned, wrError);
+
+  { An event threads wait on until another thread sets it, as SyncObjs'
+    TEvent in Delphi and FPC, without the Windows-only security attributes
+    and name.  A manual-reset event stays set, releasing every waiter, until
+    ResetEvent; an auto-reset event releases one wait and clears itself.
+
+    The lock guards the state; the waiter parks on Generation, which every
+    SetEvent advances, so a set that lands between the waiter's check and
+    its park is not lost: the park returns at once when the word has moved. }
+  TEvent = class
+  private
+    FLock: TCriticalSection;
+    FManualReset: Boolean;
+    FSignalled: Boolean;
+    FGeneration: Int32;
+  public
+    constructor Create(AManualReset, AInitialState: Boolean);
+    procedure SetEvent;
+    procedure ResetEvent;
+    { Waits until the event is set or ATimeout milliseconds pass; INFINITE
+      waits without a limit.  wrSignaled, or wrTimeout. }
+    function WaitFor(ATimeout: UInt32): TWaitResult;
   end;
 
   { ------------------------------------------------------------------ }
@@ -1244,6 +1277,97 @@ var P: Pointer;
 begin
   P := Pointer(Self) + 8;
   pthread_mutex_unlock(P)
+end;
+
+{ ================================================================== }
+{ TEvent                                                               }
+{ ================================================================== }
+
+{ The per-OS park seam from rtl.platform.layout.<os> (futex, _umtx_op,
+  a condition variable, WaitOnAddress): _ParkWait blocks while the 32-bit
+  word at AAddr equals AExpected, at most for the relative timespec at ATs,
+  and may return early. }
+procedure _ParkWait(AAddr: Pointer; AExpected: Int32; ATs: Pointer);
+  external name '_ParkWait';
+procedure _ParkWake(AAddr: Pointer; ACount: Int32);
+  external name '_ParkWake';
+function _ClockMonotonicId: Int32; external name '_ClockMonotonicId';
+function _EventClockGetTime(AClockId: Int32; ATs: Pointer): Int32;
+  external name 'clock_gettime';
+
+type
+  TEventTimeSpec = record
+    Sec: Int64;
+    NSec: Int64;
+  end;
+
+function EventNowNs: Int64;
+var
+  Ts: TEventTimeSpec;
+begin
+  Ts.Sec := 0;
+  Ts.NSec := 0;
+  _EventClockGetTime(_ClockMonotonicId(), @Ts);
+  Result := Ts.Sec * Int64(1000000000) + Ts.NSec
+end;
+
+constructor TEvent.Create(AManualReset, AInitialState: Boolean);
+begin
+  Self.FLock := TCriticalSection.Create();
+  Self.FManualReset := AManualReset;
+  Self.FSignalled := AInitialState
+end;
+
+procedure TEvent.SetEvent;
+begin
+  Self.FLock.Enter();
+  Self.FSignalled := True;
+  Self.FGeneration := Self.FGeneration + 1;
+  Self.FLock.Leave();
+  _ParkWake(@Self.FGeneration, High(Int32))
+end;
+
+procedure TEvent.ResetEvent;
+begin
+  Self.FLock.Enter();
+  Self.FSignalled := False;
+  Self.FLock.Leave()
+end;
+
+function TEvent.WaitFor(ATimeout: UInt32): TWaitResult;
+var
+  Seen: Int32;
+  Deadline, Left: Int64;
+  Ts: TEventTimeSpec;
+begin
+  Deadline := 0;
+  if ATimeout <> INFINITE then
+    Deadline := EventNowNs() + Int64(ATimeout) * Int64(1000000);
+  while True do
+  begin
+    Self.FLock.Enter();
+    if Self.FSignalled then
+    begin
+      if not Self.FManualReset then
+        Self.FSignalled := False;
+      Self.FLock.Leave();
+      Exit(wrSignaled)
+    end;
+    Seen := Self.FGeneration;
+    Self.FLock.Leave();
+    if ATimeout = INFINITE then
+      { a park is always bounded; an unlimited wait parks a second at a time }
+      Left := Int64(1000000000)
+    else
+    begin
+      Left := Deadline - EventNowNs();
+      if Left <= 0 then
+        Exit(wrTimeout)
+    end;
+    Ts.Sec := Left div Int64(1000000000);
+    Ts.NSec := Left mod Int64(1000000000);
+    _ParkWait(@Self.FGeneration, Seen, @Ts)
+  end
 end;
 
 { ================================================================== }
