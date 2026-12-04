@@ -9132,6 +9132,17 @@ begin
     [TIdentExpr(AFC.Args.Items[0]).Name, AFC.Name]), ALine, ACol);
 end;
 
+{ True when AOperand, the folded value of the unsigned constant AExpr, is
+  2^63 or more: its negation is below Low(Int64), and negating the 64-bit
+  pattern wraps (-9223372036854775809 folded to 9223372036854775807).
+  -9223372036854775808 itself is one literal, folded by the parser. }
+function NegatesPastInt64Min(AExpr: TASTExpr; AOperand: Int64): Boolean;
+begin
+  Result := (AOperand < 0) and
+    (((AExpr is TIntLiteral) and TIntLiteral(AExpr).IsUInt64) or
+     ((AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyUInt64)));
+end;
+
 function TSemanticAnalyser.EvalConstIntExpr(AExpr: TASTExpr;
                                             ALine, ACol: Int): Int64;
 var
@@ -9192,7 +9203,12 @@ begin
     Exit(not EvalConstIntExpr(TNotExpr(AExpr).Expr, ALine, ACol));
   end;
   if AExpr is TNegExpr then
-    Exit(-EvalConstIntExpr(TNegExpr(AExpr).Expr, ALine, ACol));
+  begin
+    L := EvalConstIntExpr(TNegExpr(AExpr).Expr, ALine, ACol);
+    if NegatesPastInt64Min(TNegExpr(AExpr).Expr, L) then
+      SemanticError('Negated constant is below Low(Int64)', ALine, ACol);
+    Exit(-L);
+  end;
 
   { An ordinal TYPECAST — `UInt64(1)`, `Byte(300)` — parses as a one-argument
     call whose name is a type, not as a distinct cast node.  Without this arm,
@@ -9734,6 +9750,8 @@ begin
   if AExpr is TNegExpr then
   begin
     if not Self.TryEvalConstIntExpr(TNegExpr(AExpr).Expr, L) then Exit;
+    { no Int64 value: left to the type check, which sees a UInt64 }
+    if NegatesPastInt64Min(TNegExpr(AExpr).Expr, L) then Exit;
     AValue := -L;
     Exit(True);
   end;

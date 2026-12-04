@@ -158,6 +158,12 @@ type
     procedure ParseConstArrayScalar(CD: TConstDecl);
     procedure ParseConstArrayGroup(CD: TConstDecl);
     procedure ParseConstValue(CD: TConstDecl);
+    { The integer literal S written after a unary minus, negated.  Its
+      magnitude may be 2^63, whose negation Low(Int64) is the one Int64 value
+      with no Int64 magnitude; anything larger is a parse error. }
+    function  NegatedIntLiteral(const S: string): Int64;
+    { The integer literal S, negated when ANegative }
+    function  SignedIntLiteral(const S: string; ANegative: Boolean): Int64;
     function  TryParseConstIntTypecast(out AValue: Int64): Boolean;
     function  IsConstExprOp(AKind: TTokenKind): Boolean;
     function  ConstRhsStartsIntExpr: Boolean;
@@ -886,8 +892,7 @@ begin
     raise EParseError.Create(Format(
       'Expected integer literal as subrange lower bound at line %d col %d in %s',
       [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-  Lo := ParseIntLiteral(FCurrent.Value);
-  if Neg then Lo := -Lo;
+  Lo := Self.SignedIntLiteral(FCurrent.Value, Neg);
   Advance();
   Expect(tkDotDot);
   Neg := False;
@@ -896,8 +901,7 @@ begin
     raise EParseError.Create(Format(
       'Expected integer literal as subrange upper bound at line %d col %d in %s',
       [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-  Hi := ParseIntLiteral(FCurrent.Value);
-  if Neg then Hi := -Hi;
+  Hi := Self.SignedIntLiteral(FCurrent.Value, Neg);
   Advance();
   if Hi < Lo then
     raise EParseError.Create(Format(
@@ -1703,8 +1707,7 @@ begin
     raise EParseError.Create(Format(
       'Expected integer literal inside ''%s(...)'' const cast at line %d col %d in %s',
       [TypeName, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-  Raw := ParseIntLiteral(FCurrent.Value);
-  if Negate then Raw := -Raw;
+  Raw := Self.SignedIntLiteral(FCurrent.Value, Negate);
   Advance();
   Expect(tkRParen);
   { No truncation needed for 64-bit targets — the literal already fits. }
@@ -1860,8 +1863,7 @@ begin
       end
       else if Check(tkIntLit) then
       begin
-        Raw := ParseIntLiteral(FCurrent.Value);
-        if Sign < 0 then Raw := -Raw;
+        Raw := Self.SignedIntLiteral(FCurrent.Value, Sign < 0);
         Result.AddObject(IntToStr(Raw), nil);
         Advance();
       end
@@ -2275,6 +2277,42 @@ begin
   Expect(tkRParen);
 end;
 
+function TParser.NegatedIntLiteral(const S: string): Int64;
+var
+  V: Int64;
+  IsU: Boolean;
+begin
+  try
+    ParseIntOrUInt64Literal(S, V, IsU);
+  except
+    on E: EConvertError do
+      raise EParseError.Create(Format('%s at line %d col %d in %s',
+        [E.Message, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+  end;
+  if IsU and (V <> Low(Int64)) then
+    raise EParseError.Create(Format(
+      'Integer literal -%s is below Low(Int64) at line %d col %d in %s',
+      [S, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+  { the bit pattern of 2^63 is Low(Int64) already }
+  if IsU then
+    Result := V
+  else
+    Result := -V;
+end;
+
+function TParser.SignedIntLiteral(const S: string; ANegative: Boolean): Int64;
+begin
+  if ANegative then
+    Exit(Self.NegatedIntLiteral(S));
+  try
+    Result := ParseIntLiteral(S);
+  except
+    on E: EConvertError do
+      raise EParseError.Create(Format('%s at line %d col %d in %s',
+        [E.Message, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+  end;
+end;
+
 procedure TParser.ParseConstValue(CD: TConstDecl);
 var
   FirstOperand: string;
@@ -2343,7 +2381,7 @@ begin
         if not Check(tkIntLit) then
           raise EParseError.Create(Format('Expected numeric literal after minus in const at line %d col %d in %s',
             [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-        CD.IntVal   := -ParseIntLiteral(FCurrent.Value);
+        CD.IntVal   := Self.NegatedIntLiteral(FCurrent.Value);
         CD.IsString := False;
         Advance();
         if CurrentIsConstBitOp() then
@@ -2523,8 +2561,7 @@ begin
       if not Check(tkIntLit) then
         raise EParseError.Create(Format('Expected integer after ''='' in enum at line %d col %d in %s',
           [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-      ExplicitVal := ParseIntLiteral(FCurrent.Value);
-      if Negative then ExplicitVal := -ExplicitVal;
+      ExplicitVal := Self.SignedIntLiteral(FCurrent.Value, Negative);
       Advance();
       NextVal := ExplicitVal;
     end;
@@ -2550,8 +2587,7 @@ begin
         if not Check(tkIntLit) then
           raise EParseError.Create(Format('Expected integer after ''='' in enum at line %d col %d in %s',
             [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-        ExplicitVal := ParseIntLiteral(FCurrent.Value);
-        if Negative then ExplicitVal := -ExplicitVal;
+        ExplicitVal := Self.SignedIntLiteral(FCurrent.Value, Negative);
         Advance();
         NextVal := ExplicitVal;
       end;
@@ -6975,6 +7011,18 @@ begin
       end;
     tkMinus:
       begin
+        { -9223372036854775808 is the literal Low(Int64): its magnitude is a
+          UInt64, so negating it as an expression would be a UInt64 }
+        if (PeekKind() = tkIntLit) and IsInt64MinMagnitude(FLookahead.Value) then
+        begin
+          IntNode       := TIntLiteral.Create();
+          IntNode.Line  := FCurrent.Line;
+          IntNode.Col   := FCurrent.Col;
+          Advance();  { consume '-' }
+          IntNode.Value := Self.NegatedIntLiteral(FCurrent.Value);
+          Advance();
+          Exit(IntNode);
+        end;
         { Unary minus: its own node, never 0 - Factor -- IEEE negation flips
           the sign bit, and 0.0 - 0.0 is +0.0 }
         NegNode      := TNegExpr.Create();

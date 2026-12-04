@@ -1712,6 +1712,12 @@ Decimals      = Expr ;
  *     to Int64.
  *   - Literal in (MaxInt64..MaxUInt64] resolves to UInt64.  The bit
  *     pattern is preserved; signedness is selected by the type.
+ *   - A minus sign followed by the literal 9223372036854775808 (2^63) is
+ *     the single Int64 literal Low(Int64), wherever a literal is written:
+ *     expressions, constants, subrange bounds and casts.  Without the rule
+ *     its magnitude would be a UInt64 and the negation a UInt64.
+ *   - Negating any other UInt64 constant of 2^63 or more has no Int64
+ *     value and is an error; it is never folded by wrapping the pattern.
  *   - Mixing Int64 and UInt64 in an arithmetic or comparison expression
  *     requires an explicit cast (UInt64(x) / Int64(x)).  All other
  *     integer types widen implicitly into both.

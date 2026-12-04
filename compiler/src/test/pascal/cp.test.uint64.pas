@@ -37,6 +37,11 @@ type
     procedure TestSemantic_PtrUInt_IsUInt64;
     procedure TestSemantic_UInt64_Plus_Int64_IsError;
     procedure TestSemantic_LargeLiteralResolvesAsUInt64;
+    { -9223372036854775808 is Low(Int64): an Int64 in an expression (it was
+      a UInt64 literal negated, a type mismatch) and in a constant (it was a
+      parse error); one more is still out of range }
+    procedure TestSemantic_NegatedInt64MinLiteral_IsInt64;
+    procedure TestSemantic_NegatedLiteralBeyondInt64Min_Rejected;
   end;
 
   [Threaded]
@@ -51,6 +56,10 @@ type
     procedure TestRun_UInt64_Arithmetic;
     procedure TestRun_UInt64_UnsignedCompare;
     procedure TestRun_Int64_MinValue;
+    { the literal -9223372036854775808 in every place a literal is parsed:
+      expression, typed and untyped constant, array and record constant,
+      variable initialiser, subrange bound, bit-op constant, cast }
+    procedure TestRun_Int64_MinLiteral_EveryForm;
     { Regression: a const declared with the value-cast form
       cMax = Int64(922337203685477580) must lower the large literal with the
       'l' (64-bit) type — through const folding, arithmetic, and argument
@@ -227,6 +236,39 @@ var
 begin
   Prog := AnalyseSrc(Src);
   Prog.Free();
+end;
+
+procedure TUInt64Tests.TestSemantic_NegatedInt64MinLiteral_IsInt64;
+const
+  Src =
+    '''
+        program P;
+        const C: Int64 = -9223372036854775808;
+        var X: Int64;
+        begin
+          X := -9223372036854775808;
+          X := C
+        end.
+        ''';
+var
+  Prog: TProgram;
+begin
+  Prog := AnalyseSrc(Src);
+  Prog.Free();
+end;
+
+procedure TUInt64Tests.TestSemantic_NegatedLiteralBeyondInt64Min_Rejected;
+var
+  Raised: Boolean;
+begin
+  Raised := False;
+  try
+    AnalyseSrc('program P; const C: Int64 = -9223372036854775809; begin end.').Free();
+  except
+    on E: EParseError do Raised := True;
+  end;
+  AssertTrue('constant below Low(Int64) rejected', Raised);
+  AnalyseExpectError('program P; var X: Int64; begin X := -9223372036854775809 end.');
 end;
 
 { -------------- e2e -------------- }
@@ -437,6 +479,40 @@ begin
   AssertEquals('exit code 0', 0, RCode);
   AssertEquals('Low(Int64) prints in full',
     '-9223372036854775808' + LE, Output);
+end;
+
+procedure TUInt64E2ETests.TestRun_Int64_MinLiteral_EveryForm;
+const
+  Src =
+    '''
+    program P;
+    type
+      TLow = -9223372036854775808..-9223372036854775800;
+      TPair = record A: Int64; end;
+    const
+      C: Int64 = -9223372036854775808;
+      U = -9223372036854775808;
+      K: array[0..1] of Int64 = (-9223372036854775808, 9223372036854775807);
+      R: TPair = (A: -9223372036854775808);
+      M = -9223372036854775808 or 1;
+    var
+      V: Int64 = -9223372036854775808;
+      X: Int64;
+      L: TLow;
+    begin
+      X := -9223372036854775808;
+      L := Low(TLow);
+      WriteLn(C, ' ', U, ' ', K[0], ' ', R.A, ' ', V, ' ', X);
+      WriteLn(X = Low(Int64), ' ', SizeOf(TLow), ' ', L, ' ', M, ' ',
+        Int64(-9223372036854775808));
+    end.
+    ''';
+  Min = '-9223372036854775808';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    Min + ' ' + Min + ' ' + Min + ' ' + Min + ' ' + Min + ' ' + Min + LE +
+    'True 8 ' + Min + ' -9223372036854775807 ' + Min + LE, 0);
 end;
 
 procedure TUInt64E2ETests.TestRun_Int64_LargeLiteralCast;

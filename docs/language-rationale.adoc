@@ -746,6 +746,16 @@ not an expression built from it: `Length(S) - 1` may be negative.  `Pos`,
 `PosEx` and `High` return `-1` for "none", so they, `Ord` of a signed
 value and every other non-constant `Int64` still need the cast.
 
+`-9223372036854775808` is read as one literal, `Low(Int64)`, wherever a
+literal is written.  Read as a minus applied to `9223372036854775808`, its
+magnitude is above `High(Int64)` and so a `UInt64`, and the negation of a
+`UInt64` is a `UInt64`: the most negative `Int64` could not be written at
+all, in a constant (a parse error) or an expression (a type mismatch).  FPC,
+Rust and Swift all accept it.  Negating any other `UInt64` constant of 2^63
+or more has no `Int64` value and is an error; the constant folder used to
+negate the 64-bit pattern instead, so `-9223372036854775809` silently became
+`9223372036854775807`.
+
 ==== 16-bit integer types: Int16 / UInt16
 
 `Int16` (16-bit signed, range −32768..32767) and `UInt16` (16-bit

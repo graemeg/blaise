@@ -50,6 +50,8 @@ function StripUnderscores(const S: string): string;
 { ParseIntLiteral: convert a Pascal integer-literal token value to Int64.
   Accepts decimal, $hex, %binary, &octal, with optional _ separators.
   Raises EConvertError on invalid input or on values that overflow Int64. }
+{ True when the integer literal S is 2^63, the magnitude of Low(Int64) }
+function IsInt64MinMagnitude(const S: string): Boolean;
 function ParseIntLiteral(const S: string): Int64;
 
 { Like ParseIntLiteral but tolerant of UInt64-range values.  AValue holds
@@ -212,6 +214,21 @@ begin
   { When the bit pattern's sign bit is set the unsigned interpretation
     exceeds MaxInt64, so the literal should be treated as UInt64. }
   AIsUInt64 := AValue < 0;
+end;
+
+function IsInt64MinMagnitude(const S: string): Boolean;
+var
+  V:   Int64;
+  IsU: Boolean;
+begin
+  Result := False;
+  try
+    ParseIntOrUInt64Literal(S, V, IsU);
+  except
+    on E: EConvertError do
+      Exit;
+  end;
+  Result := IsU and (V = Low(Int64));
 end;
 
 function ParseIntLiteral(const S: string): Int64;
