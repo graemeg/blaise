@@ -60,6 +60,7 @@ type
       the precision as the least number of digits and the width
       space-padded, as FPC's Format }
     procedure TestRun_StringOps_Format_Hex;
+    procedure TestRun_StringOps_Format_PrecisionOnIntegersAndStrings;
     { A conversion letter in upper case (%D, %S, %U) is the same conversion,
       and consumes its argument }
     procedure TestRun_StringOps_Format_UpperCaseConversions;
@@ -636,6 +637,24 @@ begin
   AssertRunsOnAll(SrcFormatHex,
     '[FF] [FF] [FF] [000000FF] [00000000000000FF] [      FF] [  FF] [FF  ] [0]' + LE +
     '[FFFFFFFFFFFFFFFF] [FFFFFFFFFFFFFFFF] [123456789ABC]' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_StringOps_Format_PrecisionOnIntegersAndStrings;
+const
+  { A precision on d and u is the least number of digits, zero-filled after
+    any sign; on s, the most characters taken.  Expected output is FPC
+    3.2.2's for the same program, and Delphi documents the same. }
+  Src = '''
+    program P;
+    uses SysUtils;
+    begin
+      WriteLn(Format('[%.3d|%.3d|%.3d|%5.3d|%.2s|%-6.2s|%.0d|%.3u]',
+        [7, -7, 12345, 7, 'abcdef', 'xyz', 0, 7]));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '[007|-007|12345|  007|ab|xy    |0|007]' + LE, 0);
 end;
 
 procedure TE2EStringOpsTests.TestRun_StringOps_Format_UpperCaseConversions;

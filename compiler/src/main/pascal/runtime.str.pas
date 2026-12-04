@@ -1237,6 +1237,7 @@ var
   FStr: Pointer;
   V:    Float64;
   VP:   ^Float64;
+  Sign, Pad, K: Int64;
 begin
   OutFree := True;
   if Tag = 2 then
@@ -1256,10 +1257,14 @@ begin
   end;
   if Tag = 1 then
   begin
-    { String — alias its data pointer, no copy, no free. }
+    { String — alias its data pointer, no copy, no free.  A precision is the
+      most characters taken. }
     OutFree := False;
     OutBuf := PChar(Pointer(Val));
-    Exit(StrLen(Pointer(Val)));
+    N := StrLen(Pointer(Val));
+    if (Prec >= 0) and (Prec < N) then
+      N := Prec;
+    Exit(N);
   end;
   { Integer (Tag = 0) — render decimal into a small heap buffer.  %u reads
     the 64-bit argument as unsigned, so a UInt64 above High(Int64) prints
@@ -1278,11 +1283,31 @@ begin
     OutBuf := Buf;
     Exit(N);
   end;
-  Buf := PChar(_BlaiseGetMem(24));
+  if Prec > 20 then
+    Buf := PChar(_BlaiseGetMem(Prec + 2))
+  else
+    Buf := PChar(_BlaiseGetMem(24));
   if Conv = 117 then
     N := WriteDecimalU(UInt64(Val), Buf)
   else
     N := WriteDecimal(Val, Buf);
+  { a precision is the least number of digits: zero-fill after the sign }
+  Sign := 0;
+  if Buf[0] = 45 then  { '-' }
+    Sign := 1;
+  if Prec > N - Sign then
+  begin
+    Pad := Prec - (N - Sign);
+    K := N - 1;
+    while K >= Sign do
+    begin
+      Buf[K + Pad] := Buf[K];
+      Dec(K);
+    end;
+    for K := Sign to Sign + Pad - 1 do
+      Buf[K] := 48;  { '0' }
+    N := N + Pad;
+  end;
   Buf[N] := 0;
   OutBuf := Buf;
   Result := N;
