@@ -98,6 +98,10 @@ type
     procedure TestImports_LibraryLessExternal_NoSection;
     procedure TestImports_UnitInterfaceExternal_RecordedInUnit;
     procedure TestImports_PairsSortedAndDeduplicated;
+    { an external without a name clause, declared in a unit, binds its own
+      Pascal name: the unit prefix belongs to Blaise routines, not foreign
+      ones (the call went to _ExtU_getpid, which no library exports) }
+    procedure TestCodegen_UnitExternalWithoutName_CallsBareName;
   end;
 
 implementation
@@ -837,6 +841,35 @@ begin
     Pos('Interface function ''Foo'' has no implementation', Err) >= 0);
   AssertTrue('names the string overload''s line: ' + Err,
     Pos('line 4', Err) >= 0);
+end;
+
+procedure TExternalTests.TestCodegen_UnitExternalWithoutName_CallsBareName;
+const
+  USrc =
+    '''
+        unit ExtU;
+        interface
+        function getppid(): Int32; cdecl; external 'c';
+        function Pid(): Int32;
+        implementation
+        function getpid(): Int32; cdecl; external 'c';
+        function Pid(): Int32;
+        begin
+          Result := getpid() + getppid();
+        end;
+        end.
+        ''';
+var
+  A: string;
+begin
+  A := GenUnitAsm(USrc, TargetX86_64);
+  AssertTrue('x86-64 calls getpid', Pos('callq getpid', A) >= 0);
+  AssertTrue('x86-64 calls getppid', Pos('callq getppid', A) >= 0);
+  AssertTrue('x86-64 no prefixed symbol', Pos('ExtU_get', A) < 0);
+  A := GenUnitAsm(USrc, TargetArm64);
+  AssertTrue('arm64 calls _getpid', Pos('bl _getpid', A) >= 0);
+  AssertTrue('arm64 calls _getppid', Pos('bl _getppid', A) >= 0);
+  AssertTrue('arm64 no prefixed symbol', Pos('ExtU_get', A) < 0);
 end;
 
 initialization

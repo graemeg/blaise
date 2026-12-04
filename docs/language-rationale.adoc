@@ -1511,6 +1511,14 @@ or one that names its library with `external '<lib>'` (which implies the C
 convention).  A library-less `external name 'sym'` binding a C variadic such
 as `fcntl` or `open` must write `cdecl`.
 
+An `external` routine without a `name` clause binds the C symbol of its own
+Pascal name, wherever it is declared.  The unit prefix and overload signature
+that Blaise routines take are part of Blaise's own symbol scheme, and a
+foreign symbol has neither: `function getpid(): Int32; cdecl; external 'c';`
+in a unit calls `getpid`, as it does in a program.  (Until 2026-12 the unit
+form called a unit-prefixed symbol that no library exports, and the link
+failed.)
+
 The directive is recorded on the declaration (`TMethodDecl.CallingConv`),
 carried into the exported interface signature (`TRoutineSig.CallingConv`) and
 persisted in the `.bif` interface metadata.

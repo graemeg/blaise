@@ -1356,6 +1356,7 @@ type
       via AnalyseUnitForExport (FProg=nil), '' otherwise.  Used by
       ResolvedEmitName generation to prefix cross-unit symbol names. }
     function  CurrentUnitPrefix: string;
+    function  RoutineEmitName(ADecl: TMethodDecl): string;
     { Push an imported free routine into FProcIndex (the call-site
       lookup table used by AnalyseFuncCall et al.).  Used by
       uSemanticImport when materialising symbols from a .bif —
@@ -3559,6 +3560,22 @@ begin
   end;
 end;
 
+{ The symbol a routine declaration is emitted or called as.  A Blaise
+  routine takes the unit prefix, and an overload its parameter signature.
+  A foreign (external) routine is neither: without a name clause it binds
+  its own Pascal name (a name clause the backends use verbatim), so a
+  unit's `function getpid(): Int32; external 'c';` calls getpid, not a
+  unit-prefixed symbol that no library exports. }
+function TSemanticAnalyser.RoutineEmitName(ADecl: TMethodDecl): string;
+begin
+  if ADecl.IsExternal then
+    Result := ADecl.Name
+  else if ADecl.IsOverload then
+    Result := CurrentUnitPrefix() + ADecl.Name + '$' + MangleParamSig(ADecl)
+  else
+    Result := CurrentUnitPrefix() + ADecl.Name;
+end;
+
 function TSemanticAnalyser.CurrentUnitPrefix: string;
 begin
   { Program-scope routines (compiled via Analyse(AProg) with FProg
@@ -3952,10 +3969,7 @@ begin
       end;
 
       { Compute mangled symbol name for overloaded forward decls. }
-      if MDecl.IsOverload then
-        MDecl.ResolvedEmitName := CurrentUnitPrefix() + MDecl.Name + '$' + MangleParamSig(MDecl)
-      else
-        MDecl.ResolvedEmitName := CurrentUnitPrefix() + MDecl.Name;
+      MDecl.ResolvedEmitName := RoutineEmitName(MDecl);
 
       CheckOverloadUnique(MDecl);
       RegisterProcDecl(MDecl.Name, MDecl);
@@ -4125,10 +4139,7 @@ begin
       begin
         { Impl-only declaration — register symbol and index it }
         ImplDecl.IsImplOnly := True;
-        if ImplDecl.IsOverload then
-          ImplDecl.ResolvedEmitName := CurrentUnitPrefix() + ImplDecl.Name + '$' + MangleParamSig(ImplDecl)
-        else
-          ImplDecl.ResolvedEmitName := CurrentUnitPrefix() + ImplDecl.Name;
+        ImplDecl.ResolvedEmitName := RoutineEmitName(ImplDecl);
         RegisterProcDecl(ImplDecl.Name, ImplDecl);
         if ImplDecl.ReturnTypeName <> '' then
           Sym := TSymbol.Create(ImplDecl.Name, skFunction, ImplDecl.ResolvedReturnType)
@@ -4634,10 +4645,7 @@ begin
       MDecl.ResolvedReturnType := ParType;
     end;
 
-    if MDecl.IsOverload then
-      MDecl.ResolvedEmitName := CurrentUnitPrefix() + MDecl.Name + '$' + MangleParamSig(MDecl)
-    else
-      MDecl.ResolvedEmitName := CurrentUnitPrefix() + MDecl.Name;
+    MDecl.ResolvedEmitName := RoutineEmitName(MDecl);
 
     CheckOverloadUnique(MDecl);
     RegisterProcDecl(MDecl.Name, MDecl);
@@ -4862,10 +4870,7 @@ begin
       begin
         { Impl-only declaration — register in impl scope (does not persist) }
         ImplDecl.IsImplOnly := True;
-        if ImplDecl.IsOverload then
-          ImplDecl.ResolvedEmitName := CurrentUnitPrefix() + ImplDecl.Name + '$' + MangleParamSig(ImplDecl)
-        else
-          ImplDecl.ResolvedEmitName := CurrentUnitPrefix() + ImplDecl.Name;
+        ImplDecl.ResolvedEmitName := RoutineEmitName(ImplDecl);
         RegisterProcDecl(ImplDecl.Name, ImplDecl);
         if ImplDecl.ReturnTypeName <> '' then
           Sym := TSymbol.Create(ImplDecl.Name, skFunction, ImplDecl.ResolvedReturnType)
@@ -14207,7 +14212,7 @@ begin
 
     { Compute the emit name.  Phase B: overloads get a type-code
       suffix ('$<codes>'); non-overloaded decls keep their plain name. }
-    if ADecl.IsOverload then
+    if ADecl.IsOverload and not ADecl.IsExternal then
       ADecl.ResolvedEmitName := ADecl.Name + '$' + MangleParamSig(ADecl)
     else
       ADecl.ResolvedEmitName := ADecl.Name;

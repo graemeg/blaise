@@ -25,6 +25,10 @@ type
   published
     { Basic external call — strlen via external name }
     procedure TestRun_ExternalName_Strlen;
+    { a unit's external 'c' routines without a name clause, in the
+      interface and the implementation, link to the C symbols of their own
+      names }
+    procedure TestRun_UnitExternalWithoutName;
 
     { Library-qualified external — external 'c' name 'strlen': the bare library
       name is parsed and recorded (propagated via the unit's LinkLibs) while the
@@ -702,6 +706,41 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '-1' + Chr(10) + 'True' + Chr(10) + '4294967295' +
     Chr(10) + '255' + Chr(10) + '-1' + Chr(10), 0);
+end;
+
+procedure TE2EExternalTests.TestRun_UnitExternalWithoutName;
+const
+  UnitSrc =
+    '''
+    unit ExtNoNameU;
+    interface
+    function labs(X: Int64): Int64; cdecl; external 'c';
+    function Twice(X: Int64): Int64;
+    implementation
+    function llabs(X: Int64): Int64; cdecl; external 'c';
+    function Twice(X: Int64): Int64;
+    begin
+      Result := llabs(X) * 2;
+    end;
+    end.
+    ''';
+  Src =
+    '''
+    program ExtNoNameP;
+    uses ExtNoNameU;
+    begin
+      WriteLn(labs(-7), ' ', Twice(-21));
+    end.
+    ''';
+var
+  Outp: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compiles and runs',
+    CompileAndRunWithUnit('ExtNoNameU', UnitSrc, Src, Outp, Rc));
+  AssertEquals('exit code', 0, Rc);
+  AssertEquals('stdout', '7 42' + LineEnding, Outp);
 end;
 
 initialization
