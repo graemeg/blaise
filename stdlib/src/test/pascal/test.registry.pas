@@ -31,6 +31,7 @@ uses
   Classes.Tests,
   Contnrs.Tests,
   Base64.Tests,
+  Utf16.Tests,
   PlatformInfo.Tests,
   Crypto.Tests,
   Compression.Tests,
