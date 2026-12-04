@@ -5830,6 +5830,15 @@ begin
       EmitIntLiteral('x0', OrdAt(TStringLiteral(AValueExpr).Value, 0));
     Exit;
   end;
+  { a named one-character string constant -> its ordinal, as for the
+    literal it names (the front end admits only length 1) }
+  if (AValueExpr is TIdentExpr) and TIdentExpr(AValueExpr).IsConstant and
+     (AValueExpr.ResolvedType <> nil) and
+     (AValueExpr.ResolvedType.Kind = tyString) then
+  begin
+    EmitIntLiteral('x0', OrdAt(TIdentExpr(AValueExpr).ConstString, 0));
+    Exit;
+  end;
   { Chr(N) -> N directly, WITHOUT the _Chr allocation: a strb of a _Chr result
     would store the low byte of the returned heap pointer. }
   if (AValueExpr is TFuncCallExpr) then

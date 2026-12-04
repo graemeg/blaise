@@ -66,6 +66,10 @@ type
     procedure TestRun_StringOps_Format_FloatMixedWithIntStr;
     procedure TestRun_StringSubscript_ReadByte;
     procedure TestRun_StringSubscript_Write;
+    { A named one-character string constant stored into a string or PChar
+      element writes its character: it wrote the low byte of the constant's
+      string pointer.  Chr(N) and a literal alongside, for contrast. }
+    procedure TestRun_ByteElementWrite_NamedCharConst;
     procedure TestRun_StringSubscript_WriteCOW;
     procedure TestRun_StringSubscript_WriteVarParam;
     { BUG-20260726-arm64-field-characcess-dropped — a subscript on a STRING
@@ -653,6 +657,31 @@ begin
   AssertTrue('compile+run', CompileAndRun(SrcStringSubscript, Output, RCode));
   AssertEquals('exit code 0', 0, RCode);
   AssertEquals('65 66 67', '65' + LE + '66' + LE + '67' + LE, Output);
+end;
+
+procedure TE2EStringOpsTests.TestRun_ByteElementWrite_NamedCharConst;
+const
+  Src = '''
+    program Q;
+    const C = 'x'; D = 'Q';
+    var S: string; P: PChar;
+    procedure Loc(var V: string);
+    begin
+      V[2] := D
+    end;
+    begin
+      S := 'abcd';
+      S[0] := C;
+      S[1] := Chr(89);
+      Loc(S);
+      P := PChar(S);
+      P[3] := C;
+      WriteLn(S)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src, 'xYQx' + LineEnding, 0);
 end;
 
 procedure TE2EStringOpsTests.TestRun_StringSubscript_Write;

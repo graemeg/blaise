@@ -207,10 +207,21 @@ workable in practice.
 ==== Writable subscript — `S[N] := <byte>`
 
 `S[N]` is also assignable: it overwrites the Nth byte of the string in
-place.  The right-hand side is a single byte ordinal — a numeric value, a
-`Chr(n)` call, or a one-character string literal (Blaise has no `Char`
-type, so these are the byte-shaped forms used in its place), symmetric with
-what the read side yields.
+place.  The right-hand side is a single byte ordinal — an integer value, a
+`Chr(n)` call, or a one-character string literal or named constant (Blaise
+has no `Char` type, so these are the byte-shaped forms used in its place),
+symmetric with what the read side yields.  A `PChar` element write
+`P[N] := V` takes the same forms.
+
+Any other string value is rejected: `S[0] := UpCase(S[0])`, a string
+variable, `''` or `'ab'`.  Each is a string pointer, not a byte, and storing
+it kept only the pointer's low byte, silently.  Code ported from FPC, where
+`S[N]` is a `Char` and `UpCase` returns one, writes exactly this, so the
+compile error is what tells the porter to change it.  Converting a
+one-character string value to its byte at run time was considered and
+rejected: it would hide a length that is only checked at run time, and the
+byte forms say what is meant.  A float, accepted before by the same oversight,
+is rejected as well.
 
 Because Blaise strings are reference-counted and string literals are
 immortal (RefCount = −1, stored in read-only memory), an in-place byte

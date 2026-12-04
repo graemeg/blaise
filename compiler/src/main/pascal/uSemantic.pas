@@ -699,6 +699,10 @@ type
     { The index and value of a byte write S[I] := B into a string: a numeric
       index, and a byte -- a numeric ordinal, Chr(n) or a one-character
       string, the forms Blaise uses in place of a Char type. }
+    { The value of a byte-element write (S[I] := V, P[I] := V): an integer,
+      or a string only in a form the lowering stores as a byte }
+    procedure AnalyseByteElemValue(AValue: TASTExpr; const AWhat: string;
+      ALine, ACol: Int);
     procedure AnalyseStrByteWrite(AIndex, AValue: TASTExpr; ALine, ACol: Int);
     function  TryAnalyseFieldElemWrite(AAssign: TFieldAssignment;
       AFieldType: TTypeDesc): Boolean;
@@ -17960,16 +17964,52 @@ procedure TSemanticAnalyser.AnalyseStrByteWrite(AIndex, AValue: TASTExpr;
   ALine, ACol: Int);
 var
   IdxType: TTypeDesc;
-  ValType: TTypeDesc;
 begin
   IdxType := Self.AnalyseExprSlot(AIndex);
   if not IdxType.IsNumeric() or IdxType.IsFloat() then
     SemanticError('String subscript index must be an integer', ALine, ACol);
+  Self.AnalyseByteElemValue(AValue, 'String', ALine, ACol);
+end;
+
+{ True when AValue, a string-typed expression, is one the byte-store lowering
+  turns into a byte: a one-character literal, a named one-character string
+  constant, or Chr(N).  Any other string value is a pointer, and storing it
+  in a byte keeps only the pointer's low byte. }
+function IsByteShapedString(AValue: TASTExpr): Boolean;
+begin
+  Result := False;
+  if AValue is TStringLiteral then
+    Exit(Length(TStringLiteral(AValue).Value) = 1);
+  if (AValue is TIdentExpr) and TIdentExpr(AValue).IsConstant then
+    Exit(Length(TIdentExpr(AValue).ConstString) = 1);
+  if AValue is TFuncCallExpr then
+    Result := IsBuiltinCall(TFuncCallExpr(AValue), 'Chr') and
+              (TFuncCallExpr(AValue).Args.Count = 1);
+end;
+
+procedure TSemanticAnalyser.AnalyseByteElemValue(AValue: TASTExpr;
+  const AWhat: string; ALine, ACol: Int);
+var
+  ValType: TTypeDesc;
+begin
   ValType := Self.AnalyseExprSlot(AValue);
-  if not (ValType.IsNumeric() or (ValType.Kind = tyString)) then
-    SemanticError(
-      'String element assignment requires a byte, Chr(...), or ' +
-      'single-character value', ALine, ACol);
+  if (ValType <> nil) and (ValType.Kind = tyString) then
+  begin
+    if IsByteShapedString(AValue) then
+      Exit;
+    SemanticError(Format(
+      '%s element assignment needs a byte, not a string value: assign a ' +
+      'byte such as T[J], Chr(N), or a one-character literal or constant',
+      [AWhat]), ALine, ACol);
+  end;
+  if ValType = nil then
+    SemanticError(Format('%s element assignment: the value has no type',
+      [AWhat]), ALine, ACol);
+  if not ValType.IsNumeric() or ValType.IsFloat() then
+    SemanticError(Format(
+      '%s element assignment requires a byte, Chr(...), or ' +
+      'single-character value, got ''%s''', [AWhat, ValType.Name]),
+      ALine, ACol);
 end;
 
 function TSemanticAnalyser.TryAnalyseFieldElemWrite(AAssign: TFieldAssignment;
@@ -27792,7 +27832,8 @@ begin
       if not IdxType.IsNumeric() or IdxType.IsFloat() then
         SemanticError('PChar subscript index must be an integer',
           AStmt.Line, AStmt.Col);
-      Self.AnalyseExprSlot(AStmt.ValueExpr);
+      Self.AnalyseByteElemValue(AStmt.ValueExpr, 'PChar', AStmt.Line,
+        AStmt.Col);
       Exit;
     end;
     if AStmt.ResolvedArrayType = nil then
@@ -28041,7 +28082,7 @@ begin
     IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
     if not IdxType.IsNumeric() or IdxType.IsFloat() then
       SemanticError('PChar subscript index must be an integer', AStmt.Line, AStmt.Col);
-    Self.AnalyseExprSlot(AStmt.ValueExpr);
+    Self.AnalyseByteElemValue(AStmt.ValueExpr, 'PChar', AStmt.Line, AStmt.Col);
     Exit;
   end;
   { String subscript write: S[I] := <byte> — storeb at data_ptr + I.

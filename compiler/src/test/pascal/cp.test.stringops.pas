@@ -27,6 +27,12 @@ type
       "Undeclared variable") and copy-on-write in the field's own slot; a
       getter property is still rejected }
     procedure TestSemCodegen_ByteWriteIntoStringField;
+    { A byte element write (S[I] := V, P[I] := V) takes a string value only
+      when the lowering stores it as a byte: a one-character literal or
+      named constant, or Chr(N).  Any other string -- UpCase(S[0]), a
+      variable, '' or 'ab' -- stored its POINTER's low byte; a PChar write
+      took any value at all, a float included. }
+    procedure TestSemantic_ByteElementWrite_StringValueMustBeByteShaped;
     { ------------------------------------------------------------------ }
     { Length                                                               }
     { ------------------------------------------------------------------ }
@@ -804,6 +810,39 @@ begin
   end;
   AssertTrue('a getter property is not storage: ' + Msg,
     Pos('read through a method', Msg) >= 0);
+end;
+
+function ByteWriteProg(const AStmt: string): string;
+begin
+  Result := 'program Q;' + LineEnding +
+    'const C = ''x''; CC = ''xy'';' + LineEnding +
+    'var S, T: string; P: PChar;' + LineEnding +
+    'begin' + LineEnding +
+    '  S := ''abc''; T := ''q''; P := PChar(S);' + LineEnding +
+    '  ' + AStmt + LineEnding +
+    'end.' + LineEnding;
+end;
+
+procedure TStringOpsTests.TestSemantic_ByteElementWrite_StringValueMustBeByteShaped;
+const
+  Bad: array[0..8] of string = ('S[0] := UpCase(S[0]);', 'S[0] := T;',
+    'S[0] := '''';', 'S[0] := ''ab'';', 'S[0] := CC;', 'P[0] := T;',
+    'P[0] := UpCase(T);', 'P[0] := 1.5;', 'S[0] := 1.5;');
+  Good: array[0..7] of string = ('S[0] := ''z'';', 'S[0] := C;',
+    'S[0] := Chr(65);', 'S[0] := T[0];', 'S[0] := 65;', 'P[0] := C;',
+    'P[0] := ''z'';', 'P[1] := Chr(66);');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Bad) do
+  begin
+    Msg := cp.test.harness.SemanticError(ByteWriteProg(Bad[I]));
+    AssertTrue(Bad[I] + ' is rejected (got: ' + Msg + ')',
+      Pos('element assignment', Msg) >= 0);
+  end;
+  for I := 0 to High(Good) do
+    SemanticOK(ByteWriteProg(Good[I]));
 end;
 
 initialization

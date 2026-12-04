@@ -7522,6 +7522,15 @@ begin
       [StrAt(TStringLiteral(AExpr).Value, 0)]));
     Exit;
   end;
+  { a named one-character string constant: its ordinal, as for the literal
+    it names (the front end admits only length 1) }
+  if (AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant and
+     (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyString) then
+  begin
+    Self.Emit(Format(#9'movl $%d, %%eax',
+      [StrAt(TIdentExpr(AExpr).ConstString, 0)]));
+    Exit;
+  end;
   Self.EmitExprToEax(AExpr);
 end;
 
