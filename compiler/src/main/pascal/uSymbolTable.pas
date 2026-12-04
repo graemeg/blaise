@@ -530,6 +530,9 @@ type
                                 defines the variable.  OwningUnit stays empty so
                                 a backend uses the name verbatim, while this
                                 tells it the storage belongs to that unit. }
+    IsTypedConst: Boolean;    { a record constant: a read-only global variable
+                                with an initialiser.  The semantic pass rejects
+                                every write to its storage. }
     IsThreadVar: Boolean;     { true for threadvar declarations; codegen emits
                                 TLS storage instead of plain global data }
     [Unretained] BlockSite: TObject; { TVarDeclStmt — non-owning; set for a

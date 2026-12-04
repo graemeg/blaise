@@ -14426,14 +14426,54 @@ end;
 procedure TArm64Backend.RegisterGlobalInit(const ASym: string; AVD: TVarDecl);
 var
   SAT: TStaticArrayTypeDesc;
-  ElemDir, Lines, ElemSym: string;
-  J: Int;
+  ElemDir, Lines, ElemSym, Value: string;
+  J, At, Off, Kind, Size: Int;
 begin
   { Integer, float, string and static-array initialisers become .data
     entries; const-expression initialisers stay honest holes. }
   if AVD.InitConst.ConstParts <> nil then
     InternalError('initialised global with named-constant string parts (the ' +
       'front end rejects them on variables)', AVD);
+  { a record initialiser: the folded image, each entry at its offset and the
+    bytes between them zero; a string field points at its own immortal blob,
+    as an element of a string array does }
+  if AVD.InitConst.RecordImage <> nil then
+  begin
+    Lines := '';
+    At := 0;
+    for J := 0 to AVD.InitConst.RecordImage.Count - 1 do
+    begin
+      DecodeRecordImageEntry(AVD.InitConst.RecordImage[J], Off, Kind, Size,
+        Value);
+      if Off > At then
+        Lines := Lines + #10 + Format(#9'.zero %d', [Off - At]);
+      if Kind = Ord('s') then
+      begin
+        ElemSym := Format('%s_f%d', [ASym, J]);
+        FGlobalStrInits.Add(ElemSym);
+        FGlobalStrVals.Add(Value);
+        Lines := Lines + #10 + Format(#9'.quad __gi_%s_d', [ElemSym]);
+      end
+      else if Kind = Ord('b') then
+        Lines := Lines + #10#9'.byte ' + Value
+      else if Kind = Ord('h') then
+        Lines := Lines + #10#9'.hword ' + Value
+      else if Kind = Ord('w') then
+        Lines := Lines + #10#9'.word ' + Value
+      else if Kind = Ord('f') then
+        Lines := Lines + #10#9'.float ' + Value
+      else if Kind = Ord('d') then
+        Lines := Lines + #10#9'.double ' + Value
+      else
+        Lines := Lines + #10#9'.quad ' + Value;
+      At := Off + Size;
+    end;
+    if AVD.ResolvedType.RawSize() > At then
+      Lines := Lines + #10 + Format(#9'.zero %d', [AVD.ResolvedType.RawSize() - At]);
+    { every line was written after a newline }
+    FGlobalInits.Add(ASym, Copy(Lines, 1, Length(Lines) - 1));
+    Exit;
+  end;
   if AVD.InitConst.IsArrayConst then
   begin
     if (AVD.ResolvedType = nil) or

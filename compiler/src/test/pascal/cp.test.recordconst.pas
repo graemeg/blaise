@@ -1,0 +1,250 @@
+{
+  Blaise - An Object Pascal Compiler
+  Copyright (c) 2026 Graeme Geldenhuys
+  SPDX-License-Identifier: Apache-2.0 WITH Swift-exception
+  Licensed under the Apache License v2.0 with Runtime Library Exception.
+  See LICENSE file in the project root for full license terms.
+}
+
+unit cp.test.recordconst;
+
+{ Front-end and data-layout tests for record constants and record variable
+  initialisers:
+
+    const C: TRec = (A: 1; B: 'x'; Inner: (X: 2; Y: 3));
+    var   V: TRec = (A: 1);
+
+  Fields are named in declaration order; a field left out is zero.  A record
+  constant is read-only storage: writing a field, passing it as a var
+  argument or assigning the whole constant is rejected.  Run-time behaviour
+  lives in cp.test.e2e.recordconst.pas. }
+
+interface
+
+uses
+  blaise.testing, SysUtils, uAST, cp.test.harness;
+
+type
+  TRecordConstTests = class(TTestCase)
+  private
+    procedure AssertAccepted(const AWhat, ABody: string);
+    procedure AssertRejected(const AWhat, ABody, AFragment: string);
+  published
+    procedure TestSemantic_RecordConst_Accepted;
+    procedure TestSemantic_NestedRecordAndArrayFields_Accepted;
+    procedure TestSemantic_OmittedFields_Accepted;
+    procedure TestSemantic_TrailingSemicolon_Accepted;
+    procedure TestSemantic_RecordVarInit_Accepted;
+    procedure TestSemantic_LocalRecordConst_Accepted;
+    procedure TestSemantic_FieldOutOfOrder_Rejected;
+    procedure TestSemantic_UnknownField_Rejected;
+    procedure TestSemantic_DuplicateField_Rejected;
+    procedure TestSemantic_FieldTypeMismatch_Rejected;
+    procedure TestSemantic_ArrayFieldWrongCount_Rejected;
+    procedure TestSemantic_AggregateForNonRecord_Rejected;
+    procedure TestSemantic_ManagedFieldNonNil_Rejected;
+    { a record constant is read-only storage }
+    procedure TestSemantic_AssignField_Rejected;
+    procedure TestSemantic_AssignWhole_Rejected;
+    procedure TestSemantic_PassAsVarArg_Rejected;
+    procedure TestSemantic_AssignNestedArrayElement_Rejected;
+    { an element of an array constant is read-only too: the assignment
+      reached the backends, which reported an internal error }
+    procedure TestSemantic_AssignArrayConstElement_Rejected;
+    procedure TestSemantic_ArrayConstElementAsVarArg_Rejected;
+    { data layout: each field at its offset, padding zeroed, both ISAs }
+    procedure TestAsm_FieldsAtTheirOffsets;
+  end;
+
+implementation
+
+const
+  Decls =
+    '''
+    type
+      TEn = (eA, eB, eC);
+      TPt = record X, Y: Int32; end;
+      TRec = record
+        A: Byte;
+        B: Int32;
+        S: string;
+        P: TPt;
+        Arr: array[0..2] of Int16;
+        E: TEn;
+        D: Float64;
+      end;
+    ''';
+
+function ErrorOf(const ABody: string): string;
+begin
+  Result := SemanticError('program X;' + LineEnding + Decls + ABody);
+end;
+
+procedure TRecordConstTests.AssertAccepted(const AWhat, ABody: string);
+var
+  Msg: string;
+begin
+  Msg := ErrorOf(ABody);
+  AssertEquals(AWhat, '', Msg);
+end;
+
+procedure TRecordConstTests.AssertRejected(const AWhat, ABody, AFragment: string);
+var
+  Msg: string;
+begin
+  Msg := ErrorOf(ABody);
+  AssertTrue(AWhat + ': expected an error containing "' + AFragment +
+    '", got "' + Msg + '"', Pos(AFragment, Msg) >= 0);
+end;
+
+procedure TRecordConstTests.TestSemantic_RecordConst_Accepted;
+begin
+  AssertAccepted('record const',
+    'const C: TRec = (A: 1; B: -2; S: ''hi''; E: eC; D: 2.5); ' +
+    'begin WriteLn(C.A, C.B, C.S, C.D); end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_NestedRecordAndArrayFields_Accepted;
+begin
+  AssertAccepted('nested',
+    'const C: TRec = (A: 1; P: (X: 3; Y: 4); Arr: (7, 8, 9)); ' +
+    'begin WriteLn(C.P.Y, C.Arr[2]); end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_OmittedFields_Accepted;
+begin
+  AssertAccepted('omitted', 'const C: TRec = (B: 5; D: 1.0); begin end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_TrailingSemicolon_Accepted;
+begin
+  AssertAccepted('trailing ;', 'const C: TPt = (X: 1; Y: 2;); begin end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_RecordVarInit_Accepted;
+begin
+  AssertAccepted('var init',
+    'var V: TRec = (A: 1; P: (X: 2)); begin V.A := 3; end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_LocalRecordConst_Accepted;
+begin
+  AssertAccepted('local const',
+    'procedure Q; const L: TPt = (X: 1; Y: 2); begin WriteLn(L.X); end; ' +
+    'begin Q(); end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_FieldOutOfOrder_Rejected;
+begin
+  AssertRejected('order', 'const C: TPt = (Y: 1; X: 2); begin end.',
+    'declaration order');
+end;
+
+procedure TRecordConstTests.TestSemantic_UnknownField_Rejected;
+begin
+  AssertRejected('unknown', 'const C: TPt = (X: 1; Z: 2); begin end.',
+    'no field ''Z''');
+end;
+
+procedure TRecordConstTests.TestSemantic_DuplicateField_Rejected;
+begin
+  AssertRejected('duplicate', 'const C: TPt = (X: 1; X: 2); begin end.',
+    'more than once');
+end;
+
+procedure TRecordConstTests.TestSemantic_FieldTypeMismatch_Rejected;
+begin
+  AssertRejected('mismatch', 'const C: TPt = (X: ''text''); begin end.',
+    'incompatible');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayFieldWrongCount_Rejected;
+begin
+  AssertRejected('count', 'const C: TRec = (Arr: (1, 2)); begin end.',
+    'needs 3');
+end;
+
+procedure TRecordConstTests.TestSemantic_AggregateForNonRecord_Rejected;
+begin
+  AssertRejected('not a record', 'const C: Int32 = (X: 1); begin end.',
+    'not a record');
+end;
+
+procedure TRecordConstTests.TestSemantic_ManagedFieldNonNil_Rejected;
+begin
+  AssertRejected('managed',
+    'type TD = record L: array of Int32; end; ' +
+    'const C: TD = (L: 5); begin end.', 'nil');
+end;
+
+procedure TRecordConstTests.TestSemantic_AssignField_Rejected;
+begin
+  AssertRejected('field write',
+    'const C: TPt = (X: 1); begin C.X := 2; end.', 'constant');
+end;
+
+procedure TRecordConstTests.TestSemantic_AssignWhole_Rejected;
+begin
+  AssertRejected('whole write',
+    'const C: TPt = (X: 1); var V: TPt; begin C := V; end.', 'constant');
+end;
+
+procedure TRecordConstTests.TestSemantic_PassAsVarArg_Rejected;
+begin
+  AssertRejected('var arg',
+    'const C: TPt = (X: 1); procedure Bump(var N: Int32); begin end; ' +
+    'begin Bump(C.X); end.', 'must be a variable');
+end;
+
+procedure TRecordConstTests.TestSemantic_AssignNestedArrayElement_Rejected;
+begin
+  AssertRejected('element write',
+    'const C: TRec = (A: 1); begin C.Arr[1] := 4; end.', 'constant');
+end;
+
+procedure TRecordConstTests.TestSemantic_AssignArrayConstElement_Rejected;
+begin
+  AssertRejected('array const element',
+    'const K: array[0..2] of Int32 = (1, 2, 3); begin K[1] := 9; end.',
+    'constant');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayConstElementAsVarArg_Rejected;
+begin
+  AssertRejected('array const var arg',
+    'const K: array[0..2] of Int32 = (1, 2, 3); ' +
+    'procedure Bump(var N: Int32); begin end; begin Bump(K[2]); end.',
+    'must be a variable');
+end;
+
+procedure TRecordConstTests.TestAsm_FieldsAtTheirOffsets;
+const
+  Src =
+    '''
+    program X;
+    type
+      TL = record A: Byte; B: Int32; C: Int16; D: Int64; end;
+    const
+      C: TL = (A: 7; B: -3; D: 99);
+    begin
+      WriteLn(C.A);
+    end.
+    ''';
+  X86Layout = #9'.byte 7' + #10 + #9'.skip 3' + #10 + #9'.long -3' + #10 +
+    #9'.skip 8' + #10 + #9'.quad 99';
+  Arm64Layout = #9'.byte 7' + #10 + #9'.zero 3' + #10 + #9'.word -3' + #10 +
+    #9'.zero 8' + #10 + #9'.quad 99';
+var
+  Code: string;
+begin
+  { A at 0, three padding bytes, B at 4, C (omitted) at 8, padding, D at 16 }
+  Code := GenAsm(Src, TargetX86_64);
+  AssertTrue('x86-64 layout in ' + Code, Pos(X86Layout, Code) >= 0);
+  Code := GenAsm(Src, TargetArm64);
+  AssertTrue('arm64 layout in ' + Code, Pos(Arm64Layout, Code) >= 0);
+end;
+
+initialization
+  RegisterTest(TRecordConstTests);
+
+end.

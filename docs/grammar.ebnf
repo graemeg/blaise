@@ -780,6 +780,36 @@ ConstRhs
     = ConstExpr                                           (* scalar value *)
     | ConstArrayValue                                     (* array value list *)
     | LBRACKET [ IDENT { COMMA IDENT } ] RBRACKET         (* set value: [a, b] or [] *)
+    | RecordValue                                         (* record constant *)
+    ;
+
+(* Record value: the fields of a record type, named, in declaration order.
+ * A field left out is zero.  A ';' may follow the last field.  A field of a
+ * record type takes a nested RecordValue; a field of a static-array type
+ * takes a parenthesised list of AggregateValue (one element per index, so an
+ * array of records works); a managed field other than a string takes only
+ * nil.  The opening LPAREN IDENT COLON is what tells a RecordValue from an
+ * array value list or a parenthesised expression.
+ *
+ * Accepted wherever a typed constant or a variable initialiser is: at
+ * program or unit level, and in a routine (where its storage is static, as
+ * for any typed constant).  Not in a class or record body.
+ *   const Origin: TPoint = (X: 0; Y: 0);
+ *         Route: TRoute = (Name: 'r1'; Start: (X: 1; Y: 2); Steps: (3, 4, 5));
+ *   var   Cfg: TConfig = (Port: 8080);
+ * A record constant is read-only storage: writing a field or element of it,
+ * assigning it, or passing any part of it as a var or out argument is an
+ * error.  Taking its address is allowed. *)
+RecordValue
+    = LPAREN IDENT COLON AggregateValue
+             { SEMICOLON IDENT COLON AggregateValue } [ SEMICOLON ] RPAREN
+    ;
+
+AggregateValue
+    = RecordValue
+    | LPAREN AggregateValue COMMA AggregateValue { COMMA AggregateValue } RPAREN
+    | NIL
+    | ConstRhs
     ;
 
 (* Array value list.  A multi-dimensional const nests one parenthesised group
@@ -893,13 +923,14 @@ ThreadVarSection
 
 (* A variable declaration may carry an initialiser ( = ConstValue ).  The
  * initialiser uses the same value grammar as a typed constant (scalar,
- * string, set, or parenthesised aggregate list) and is folded at compile
+ * string, set, parenthesised aggregate list, or RecordValue) and is folded at compile
  * time, then emitted into the data section.  An initialised declaration may
  * declare only a single name (IdentList must be one IDENT).  NIL initialises
  * a pointer, PChar, class, interface, metaclass, procedural or dynamic-array
  * variable; it is checked and emits nothing, as every variable starts zeroed. *)
 VarDecl
-    = IdentList COLON TypeName [ EQUALS ( ConstValue | NIL ) ] SEMICOLON
+    = IdentList COLON TypeName [ EQUALS ( ConstValue | RecordValue | NIL ) ]
+      SEMICOLON
     ;
 
 

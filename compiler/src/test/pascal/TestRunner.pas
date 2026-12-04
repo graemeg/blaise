@@ -95,6 +95,8 @@ uses
   cp.test.rangecheck,
   cp.test.varinit,
   cp.test.e2e.varinit,
+  cp.test.recordconst,
+  cp.test.e2e.recordconst,
   cp.test.inlineset,
   cp.test.e2e.inlineset,
   cp.test.arrayofconst,

@@ -3208,11 +3208,52 @@ procedure TX86_64Backend.EmitGlobalInitData(const AName: string;
   AType: TTypeDesc; CD: TConstDecl);
 var
   J:        Int;
+  At, Off, Kind, Size: Int;
+  Value:    string;
   ElemKind: TTypeKind;
   ElemDir:  string;
   Idx:      Int;
   SAT:      TStaticArrayTypeDesc;
 begin
+  { Record initialiser: the folded image, each entry at its offset and the
+    bytes between them zero. }
+  if (AType.Kind = tyRecord) and (CD.RecordImage <> nil) then
+  begin
+    Self.Emit('.balign 8');
+    if Copy(AName, 0, 2) <> '.L' then
+      Self.Emit(Self.GlobalBindDir(AName) + AName);
+    Self.Emit(AName + ':');
+    At := 0;
+    for J := 0 to CD.RecordImage.Count - 1 do
+    begin
+      DecodeRecordImageEntry(CD.RecordImage[J], Off, Kind, Size, Value);
+      if Off > At then
+        Self.Emit(Format(#9'.skip %d', [Off - At]));
+      if Kind = Ord('s') then
+      begin
+        if FStrLits.IndexOf(Value) < 0 then
+          FStrLits.Add(Value);
+        Self.Emit(Format(#9'.quad __s%d + %d',
+          [FStrLits.IndexOf(Value), STR_LIT_HDR]));
+      end
+      else if Kind = Ord('b') then
+        Self.Emit(#9'.byte ' + Value)
+      else if Kind = Ord('h') then
+        Self.Emit(#9'.word ' + Value)
+      else if Kind = Ord('w') then
+        Self.Emit(#9'.long ' + Value)
+      else if Kind = Ord('f') then
+        Self.Emit(#9'.float ' + Value)
+      else if Kind = Ord('d') then
+        Self.Emit(#9'.double ' + Value)
+      else
+        Self.Emit(#9'.quad ' + Value);
+      At := Off + Size;
+    end;
+    if AType.RawSize() > At then
+      Self.Emit(Format(#9'.skip %d', [AType.RawSize() - At]));
+    Exit;
+  end;
   { Static array initialiser: inline element list. }
   if (AType.Kind = tyStaticArray) and CD.IsArrayConst then
   begin

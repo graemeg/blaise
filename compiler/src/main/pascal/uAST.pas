@@ -11,7 +11,7 @@ unit uAST;
 interface
 
 uses
-  Classes, SysUtils, contnrs, uSymbolTable;
+  Classes, SysUtils, contnrs, uSymbolTable, uStrCompat;
 
 type
   { Base node — all AST nodes carry source position. }
@@ -934,6 +934,21 @@ type
       other separately-compiled .o files and must be emitted with .globl/
       export — set by uSemantic. }
     IsExportedConst: Boolean;
+    { Record aggregate value, (Field: value; ...), set by the parser for a
+      record constant or a record variable initialiser.  Items holds one
+      carrier TConstDecl per named field, in source order, its Name the field
+      name.  A carrier's value is a nested record aggregate (IsRecordConst),
+      a parenthesised value list for an array field (IsValueList, Items the
+      elements, unnamed) or a scalar parsed by ParseConstValue. }
+    IsRecordConst: Boolean;
+    IsValueList: Boolean;
+    Items: TObjectList;       { owned TConstDecl carriers; nil otherwise }
+    { The folded record image, set by uSemantic: one entry per initialised
+      scalar, ascending by offset, as '<offset> <kind> <value>'.  Kind is
+      b/h/w/q (1/2/4/8-byte integer), f (Float32), d (Float64) or s (a string
+      literal, the value its text).  Unlisted bytes are zero.  Codegen emits
+      the data from it. }
+    RecordImage: TStringList;
     destructor Destroy; override;
   end;
 
@@ -958,6 +973,10 @@ type
                                   registry.  See TFieldInfo.IsUnretained. }
     IsGlobal:     Boolean;      { set by uSemantic when this is a program-level global variable }
     IsThreadVar:  Boolean;      { set by parser when declared in a threadvar section }
+    { set by the parser for a record constant, const C: TRec = (F: v; ...),
+      which is lowered to this read-only, initialised variable: it has the
+      storage of a variable and the write rules of a constant }
+    IsTypedConst: Boolean;
     InitConst:    TConstDecl;   { owned — optional initialiser for an initialised
                                   variable (var G: T = value).  nil when the
                                   declaration has no initialiser.  Reuses the
@@ -1702,6 +1721,10 @@ function CloneBlock(ABlock: TBlock): TBlock;
   Same deep-copy semantics as CloneBlock: structural + raw textual
   fields are copied, semantic Resolved* annotations are NOT. }
 function CloneTypeDecl(ASrc: TTypeDecl): TTypeDecl;
+{ Decode one TConstDecl.RecordImage entry, '<offset> <kind> <value>'.  ASize
+  is the entry's byte size; AKind its kind letter as a byte. }
+procedure DecodeRecordImageEntry(const AEntry: string; out AOffset: Int;
+  out AKind: Int; out ASize: Int; out AValue: string);
 function CloneConstDecl(ASrc: TConstDecl): TConstDecl;
 function CloneMethodDecl(ASrc: TMethodDecl): TMethodDecl;
 function CloneMethodParam(ASrc: TMethodParam): TMethodParam;
@@ -3132,6 +3155,7 @@ begin
     Result.Names.Add(ASrc.Names.Strings[I]);
   for I := 0 to ASrc.Attributes.Count - 1 do
     Result.Attributes.Add(ASrc.Attributes.Strings[I]);
+  Result.IsTypedConst := ASrc.IsTypedConst;
   if ASrc.InitConst <> nil then
     Result.InitConst := CloneConstDecl(ASrc.InitConst);
 end;
@@ -3191,6 +3215,25 @@ begin
   Result.Visibility := ASrc.Visibility;
 end;
 
+procedure DecodeRecordImageEntry(const AEntry: string; out AOffset: Int;
+  out AKind: Int; out ASize: Int; out AValue: string);
+var
+  Sp: Int;
+begin
+  Sp := Pos(' ', AEntry);
+  AOffset := StrToInt(Copy(AEntry, 0, Sp));
+  AKind := StrAt(AEntry, Sp + 1);
+  AValue := Copy(AEntry, Sp + 3, Length(AEntry) - Sp - 3);
+  if AKind = Ord('b') then
+    ASize := 1
+  else if AKind = Ord('h') then
+    ASize := 2
+  else if (AKind = Ord('w')) or (AKind = Ord('f')) then
+    ASize := 4
+  else
+    ASize := 8;
+end;
+
 function CloneConstDecl(ASrc: TConstDecl): TConstDecl;
 var
   I: Int;
@@ -3248,6 +3291,14 @@ begin
   end;
   if ASrc.IntValueExpr <> nil then
     Result.IntValueExpr := CloneExpr(ASrc.IntValueExpr);
+  Result.IsRecordConst := ASrc.IsRecordConst;
+  Result.IsValueList := ASrc.IsValueList;
+  if ASrc.Items <> nil then
+  begin
+    Result.Items := TObjectList.Create(True);
+    for I := 0 to ASrc.Items.Count - 1 do
+      Result.Items.Add(CloneConstDecl(TConstDecl(ASrc.Items.Items[I])));
+  end;
   Result.IsSet := ASrc.IsSet;
   if ASrc.SetElements <> nil then
   begin

@@ -1507,6 +1507,7 @@ begin
     Sym := TSymbol.Create(Entry.Name, skVariable, TypeDesc);
     Sym.IsGlobal    := True;
     Sym.IsThreadVar := Entry.IsThreadVar;
+    Sym.IsTypedConst := Entry.IsTypedConst;
     Sym.OwningUnit  := AIface.Name;
     if not ATable.Define(Sym) then
     begin

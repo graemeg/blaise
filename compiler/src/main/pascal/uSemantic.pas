@@ -207,6 +207,7 @@ type
                                            declaration took from another unit's
                                            (DefineRoutineLastWins): only the
                                            winner's own routines are candidates }
+    FTypedConstSeq:        Int;          { numbers the hidden globals of local record constants }
     FForInLoopVars:        TStringList;  { stack of active for-in loop-variable names (nested loops
                                            push/pop); a write to one of these is diagnosed — the
                                            mutation goes to a per-iteration copy and is discarded }
@@ -669,6 +670,19 @@ type
                                           const ADecl: TMethodDecl): Boolean;
     procedure AnalyseVarDecls(ABlock: TBlock);
     procedure AnalyseVarInitializer(ADecl: TVarDecl; AIsInterface: Boolean = False);
+    { Fold and check a scalar, string, set or nil initialiser value CD against
+      ATyp.  False for nil, which has nothing to emit. }
+    function  FoldScalarInit(CD: TConstDecl; ATyp: TTypeDesc;
+      const ATypeName: string; AIsInterface: Boolean): Boolean;
+    { Fold the record aggregate CD of record type ARec, at byte offset ABase,
+      into AImage (see TConstDecl.RecordImage). }
+    procedure FoldRecordImage(CD: TConstDecl; ARec: TRecordTypeDesc;
+      ABase: Int; AImage: TStringList; AIsInterface: Boolean);
+    procedure FoldAggregateItem(CD: TConstDecl; ATyp: TTypeDesc; AOffset: Int;
+      AImage: TStringList; AIsInterface: Boolean);
+    { A record constant declared in a routine: storage in a hidden global,
+      copied into the routine's own read-only local on entry. }
+    procedure LowerLocalTypedConst(ABlock: TBlock; ADecl: TVarDecl);
     function  SynthAnonEnum(const AMemberList: string): TEnumTypeDesc;
     procedure AnalyseStmts(ABlock: TBlock);
     { for X in C over a record or interface collection, or a class whose
@@ -900,6 +914,16 @@ type
     procedure NoteLoopAssigned(ASym: TSymbol);
     procedure WarnLoopSharedCaptures(AThunk: TMethodDecl);
     function  ForInCopyRoot(AExpr: TASTExpr): string;
+    { The variable whose own storage AExpr is part of: AExpr itself, or a
+      field or static-array element of a record or static array reached
+      through no class, pointer, property or call.  '' when there is none. }
+    function  ValueStorageRoot(AExpr: TASTExpr): string;
+    { True when AName is a constant that has storage: a record constant or an
+      array constant.  Its storage is read-only. }
+    function  IsConstStorageName(const AName: string): Boolean;
+    { True when AExpr is part of the storage of a record or array constant }
+    function  IsConstStorage(AExpr: TASTExpr): Boolean;
+    procedure RejectConstStorageWrite(const AName: string; ALine, ACol: Int);
     procedure WarnIfForInElementWrite(AStmt: TStaticSubscriptAssign);
     { Enforce the lvalue constraint on every var/out actual of a resolved method
       call, and emit the BUG-001 for-in warning for each.  Method-call paths
@@ -3875,6 +3899,7 @@ begin
           skVariable, ParType);
         Sym.IsGlobal    := True;
         Sym.IsThreadVar := TVarDecl(AUnit.IntfBlock.Decls.Items[I]).IsThreadVar;
+        Sym.IsTypedConst := TVarDecl(AUnit.IntfBlock.Decls.Items[I]).IsTypedConst;
         if not FTable.Define(Sym) then
         begin
           Sym.Free();
@@ -3973,6 +3998,7 @@ begin
           skVariable, ParType);
         Sym.IsGlobal    := True;
         Sym.IsThreadVar := TVarDecl(AUnit.ImplBlock.Decls.Items[I]).IsThreadVar;
+        Sym.IsTypedConst := TVarDecl(AUnit.ImplBlock.Decls.Items[I]).IsTypedConst;
         if not FTable.Define(Sym) then
         begin
           Sym.Free();
@@ -4558,6 +4584,7 @@ begin
       Sym := TSymbol.Create(VDecl.Names.Strings[J], skVariable, ParType);
       Sym.IsGlobal    := True;
       Sym.IsThreadVar := VDecl.IsThreadVar;
+      Sym.IsTypedConst := VDecl.IsTypedConst;
       DefineGlobalLastWins(Sym, VDecl.Line, VDecl.Col);
     end;
     { fold and check the initialiser, as AnalyseUnit does: without this an
@@ -4719,6 +4746,7 @@ begin
         Sym := TSymbol.Create(VDecl.Names.Strings[J], skVariable, ParType);
         Sym.IsGlobal    := True;
         Sym.IsThreadVar := VDecl.IsThreadVar;
+        Sym.IsTypedConst := VDecl.IsTypedConst;
         if not FTable.Define(Sym) then
         begin
           Sym.Free();
@@ -15253,6 +15281,7 @@ begin
       Sym.IsUnretained := Decl.IsUnretained;
       Sym.IsGlobal    := Decl.IsGlobal;
       Sym.IsThreadVar := Decl.IsThreadVar;
+      Sym.IsTypedConst := Decl.IsTypedConst;
       if not FTable.Define(Sym) then
       begin
         Sym.Free();
@@ -15261,7 +15290,9 @@ begin
           Decl.Line, Decl.Col);
       end;
     end;
-    if Decl.InitConst <> nil then
+    if (Decl.InitConst <> nil) and Decl.IsTypedConst and not Decl.IsGlobal then
+      Self.LowerLocalTypedConst(ABlock, Decl)
+    else if Decl.InitConst <> nil then
       Self.AnalyseVarInitializer(Decl);
   end;
   SetUsePos(0, 0);
@@ -15271,8 +15302,8 @@ end;
   is carried as a TConstDecl (Decl.InitConst) reusing the const value pipeline.
   Scalar/string values are folded and type-checked against the declared type;
   array values derive their element type and bounds from the declared static
-  array type, fold their elements, and mint a data label.  Record initialisers
-  are not yet supported (no record-const machinery). }
+  array type, fold their elements, and mint a data label.  A record aggregate
+  is folded field by field into CD.RecordImage. }
 procedure TSemanticAnalyser.AnalyseVarInitializer(ADecl: TVarDecl;
   AIsInterface: Boolean);
 var
@@ -15329,6 +15360,29 @@ begin
     Exit;
   end;
 
+  { Record aggregate, (Field: value; ...): fold it into the data image }
+  if CD.IsRecordConst then
+  begin
+    if Typ.Kind <> tyRecord then
+      SemanticError(Format(
+        'A (Field: value) initialiser needs a record type; ''%s'' is not a record',
+        [ADecl.TypeName]), CD.Line, CD.Col);
+    CD.RecordImage := TStringList.Create();
+    Self.FoldRecordImage(CD, TRecordTypeDesc(Typ), 0, CD.RecordImage,
+      AIsInterface);
+    Exit;
+  end;
+  if not Self.FoldScalarInit(CD, Typ, ADecl.TypeName, AIsInterface) then
+    ADecl.InitConst := nil;
+end;
+
+function TSemanticAnalyser.FoldScalarInit(CD: TConstDecl; ATyp: TTypeDesc;
+  const ATypeName: string; AIsInterface: Boolean): Boolean;
+var
+  Typ: TTypeDesc;
+begin
+  Result := True;
+  Typ := ATyp;
   { `= nil`: allowed wherever nil may be assigned.  Every variable starts
     zeroed, so once checked the initialiser has nothing to emit. }
   if CD.IntValueExpr is TNilLiteral then
@@ -15336,16 +15390,15 @@ begin
     if not (Typ.Kind in [tyPointer, tyPChar, tyClass, tyInterface,
                          tyMetaClass, tyProcedural, tyDynArray]) then
       SemanticError(Format(
-        'nil cannot initialise a variable of type ''%s''', [ADecl.TypeName]),
+        'nil cannot initialise a variable of type ''%s''', [ATypeName]),
         CD.Line, CD.Col);
-    ADecl.InitConst := nil;
-    Exit;
+    Exit(False);
   end;
 
   if Typ.Kind = tyRecord then
-    SemanticError(
-      'Record variable initialisers are not yet supported',
-      CD.Line, CD.Col);
+    SemanticError(Format(
+      'A record of type ''%s'' is initialised with (Field: value; ...)',
+      [ATypeName]), CD.Line, CD.Col);
 
   { Set initialiser: the value a set constant would have (ResolveSetConstValue,
     without defining a constant symbol, which would clash with the variable);
@@ -15354,7 +15407,7 @@ begin
   begin
     if Typ.Kind <> tySet then
       SemanticError(Format(
-        'A set initialiser needs a set type, not ''%s''', [ADecl.TypeName]),
+        'A set initialiser needs a set type, not ''%s''', [ATypeName]),
         CD.Line, CD.Col);
     Self.ResolveSetConstValue(CD, AIsInterface, Typ);
     Exit;
@@ -15388,14 +15441,14 @@ begin
   begin
     if not Typ.IsString() then
       SemanticError(Format(
-        'String initialiser is incompatible with type ''%s''', [ADecl.TypeName]),
+        'String initialiser is incompatible with type ''%s''', [ATypeName]),
         CD.Line, CD.Col);
   end
   else if CD.IsFloat then
   begin
     if not (Typ.Kind in [tyDouble, tySingle]) then
       SemanticError(Format(
-        'Real initialiser is incompatible with type ''%s''', [ADecl.TypeName]),
+        'Real initialiser is incompatible with type ''%s''', [ATypeName]),
         CD.Line, CD.Col);
   end
   else
@@ -15404,7 +15457,7 @@ begin
     if not (Typ.IsNumeric() or (Typ.Kind in [tyBoolean, tyEnum,
             tyPointer, tyPChar])) then
       SemanticError(Format(
-        'Numeric initialiser is incompatible with type ''%s''', [ADecl.TypeName]),
+        'Numeric initialiser is incompatible with type ''%s''', [ATypeName]),
         CD.Line, CD.Col);
     { Range-check the folded value against a subrange/enum declared type.
       This path never builds an assignment, so the store-site checks cannot
@@ -15414,6 +15467,234 @@ begin
     else
       Self.CheckConstIntInRange(Typ, CD.IntVal, CD.Line, CD.Col);
   end;
+end;
+
+{ Append one image entry, '<offset> <kind> <value>', keeping the image in
+  ascending offset order: fields are folded in declaration order, so an
+  entry that starts before the previous one ends overlaps it, which only a
+  variant part can cause. }
+procedure AddImageEntry(AImage: TStringList; AOffset, ASize: Int;
+  const AKind, AValue: string);
+var
+  LastOff, LastKind, LastSize: Int;
+  LastValue: string;
+begin
+  if AImage.Count > 0 then
+  begin
+    DecodeRecordImageEntry(AImage[AImage.Count - 1], LastOff, LastKind,
+      LastSize, LastValue);
+    if AOffset < LastOff + LastSize then
+      raise ESemanticError.Create(
+        'Overlapping fields of a variant record cannot both be initialised');
+  end;
+  AImage.Add(IntToStr(AOffset) + ' ' + AKind + ' ' + AValue);
+end;
+
+{ The integer AValue as the ASize-byte value it is stored as, written
+  signed, so the image is the same whatever the value's declared sign. }
+function TruncSigned(AValue: Int64; ASize: Int): Int64;
+begin
+  case ASize of
+    1: Result := Int8(AValue and $FF);
+    2: Result := Int16(AValue and $FFFF);
+    4: Result := Int32(AValue and $FFFFFFFF);
+  else
+    Result := AValue;
+  end;
+end;
+
+procedure TSemanticAnalyser.FoldRecordImage(CD: TConstDecl;
+  ARec: TRecordTypeDesc; ABase: Int; AImage: TStringList;
+  AIsInterface: Boolean);
+var
+  I, J, FIdx, Next: Int;
+  Item: TConstDecl;
+  Fld: TFieldInfo;
+  Given: array of Boolean;
+begin
+  if not CD.IsRecordConst then
+    SemanticError(Format(
+      'A value of record type ''%s'' is written (Field: value; ...)',
+      [ARec.Name]), CD.Line, CD.Col);
+  SetLength(Given, ARec.Fields.Count);
+  Next := 0;
+  for I := 0 to CD.Items.Count - 1 do
+  begin
+    Item := TConstDecl(CD.Items.Items[I]);
+    FIdx := -1;
+    for J := 0 to ARec.Fields.Count - 1 do
+      if SameText(TFieldInfo(ARec.Fields.Items[J]).Name, Item.Name) then
+      begin
+        FIdx := J;
+        Break;
+      end;
+    if FIdx < 0 then
+      SemanticError(Format('Record ''%s'' has no field ''%s''',
+        [ARec.Name, Item.Name]), Item.Line, Item.Col);
+    if Given[FIdx] then
+      SemanticError(Format('Field ''%s'' is given more than once',
+        [Item.Name]), Item.Line, Item.Col);
+    if FIdx < Next then
+      SemanticError(Format(
+        'Field ''%s'' is out of order: fields are given in declaration order',
+        [Item.Name]), Item.Line, Item.Col);
+    Given[FIdx] := True;
+    Next := FIdx + 1;
+    Fld := TFieldInfo(ARec.Fields.Items[FIdx]);
+    try
+      Self.FoldAggregateItem(Item, Fld.TypeDesc, ABase + Fld.Offset, AImage,
+        AIsInterface);
+    except
+      on E: ESemanticError do
+      begin
+        { AddImageEntry raises without a position }
+        if Pos(' at line ', E.Message) < 0 then
+          SemanticError(E.Message, Item.Line, Item.Col);
+        raise;
+      end;
+    end;
+  end;
+end;
+
+procedure TSemanticAnalyser.FoldAggregateItem(CD: TConstDecl;
+  ATyp: TTypeDesc; AOffset: Int; AImage: TStringList; AIsInterface: Boolean);
+var
+  SAT: TStaticArrayTypeDesc;
+  Count, Stride, Size, J: Int;
+  Bits: Int64;
+begin
+  if ATyp.Kind = tyRecord then
+  begin
+    Self.FoldRecordImage(CD, TRecordTypeDesc(ATyp), AOffset, AImage,
+      AIsInterface);
+    Exit;
+  end;
+  if ATyp.Kind = tyStaticArray then
+  begin
+    SAT := TStaticArrayTypeDesc(ATyp);
+    Count := SAT.HighBound - SAT.LowBound + 1;
+    Stride := SAT.ElementType.ByteSize();
+    if not CD.IsValueList then
+    begin
+      { (V) is a parenthesised value, so a one-element array takes it bare }
+      if (Count = 1) and not CD.IsRecordConst then
+      begin
+        Self.FoldAggregateItem(CD, SAT.ElementType, AOffset, AImage,
+          AIsInterface);
+        Exit;
+      end;
+      SemanticError(Format('An array of type ''%s'' is written (v, v, ...)',
+        [ATyp.Name]), CD.Line, CD.Col);
+    end;
+    if CD.Items.Count <> Count then
+      SemanticError(Format(
+        'The value has %d element(s) but the array needs %d',
+        [CD.Items.Count, Count]), CD.Line, CD.Col);
+    for J := 0 to Count - 1 do
+      Self.FoldAggregateItem(TConstDecl(CD.Items.Items[J]), SAT.ElementType,
+        AOffset + J * Stride, AImage, AIsInterface);
+    Exit;
+  end;
+  if CD.IsRecordConst or CD.IsValueList then
+    SemanticError(Format('A value of type ''%s'' cannot be a list',
+      [ATyp.Name]), CD.Line, CD.Col);
+  { a managed reference other than a string has no constant value: only the
+    nil it starts as }
+  if ATyp.Kind in [tyDynArray, tyClass, tyInterface, tyMetaClass,
+                   tyProcedural] then
+  begin
+    if not (CD.IntValueExpr is TNilLiteral) then
+      SemanticError(Format(
+        'A field of type ''%s'' in a constant can only be nil', [ATyp.Name]),
+        CD.Line, CD.Col);
+    Exit;
+  end;
+  if not Self.FoldScalarInit(CD, ATyp, ATyp.Name, AIsInterface) then
+    Exit;
+  if CD.IsString then
+  begin
+    AddImageEntry(AImage, AOffset, 8, 's', CD.StrVal);
+    Exit;
+  end;
+  if CD.IsFloat then
+  begin
+    if ATyp.Kind = tySingle then
+      AddImageEntry(AImage, AOffset, 4, 'f', CD.StrVal)
+    else
+      AddImageEntry(AImage, AOffset, 8, 'd', CD.StrVal);
+    Exit;
+  end;
+  { a jumbo set's bitmap, byte by byte }
+  if CD.ConstSetBytes <> nil then
+  begin
+    for J := 0 to CD.ConstSetBytes.Count - 1 do
+      AddImageEntry(AImage, AOffset + J, 1, 'b',
+        IntToStr(TruncSigned(StrToInt64(CD.ConstSetBytes[J]), 1)));
+    Exit;
+  end;
+  Size := ATyp.ByteSize();
+  Bits := CD.IntVal;
+  case Size of
+    1: AddImageEntry(AImage, AOffset, 1, 'b', IntToStr(TruncSigned(Bits, 1)));
+    2: AddImageEntry(AImage, AOffset, 2, 'h', IntToStr(TruncSigned(Bits, 2)));
+    4: AddImageEntry(AImage, AOffset, 4, 'w', IntToStr(TruncSigned(Bits, 4)));
+    8: AddImageEntry(AImage, AOffset, 8, 'q', IntToStr(Bits));
+  else
+    { an odd-sized small set: its bytes, low first }
+    for J := 0 to Size - 1 do
+      AddImageEntry(AImage, AOffset + J, 1, 'b',
+        IntToStr(TruncSigned((Bits shr (J * 8)) and $FF, 1)));
+  end;
+end;
+
+procedure TSemanticAnalyser.LowerLocalTypedConst(ABlock: TBlock;
+  ADecl: TVarDecl);
+var
+  Hidden: TVarDecl;
+  HName: string;
+  HSym: TSymbol;
+  CopyStmt: TAssignment;
+  Ref: TIdentExpr;
+  Top: TBlock;
+begin
+  Inc(FTypedConstSeq);
+  HName := Format('_tc%d_%s', [FTypedConstSeq, ADecl.Names.Strings[0]]);
+  Hidden := TVarDecl.Create();
+  Hidden.Line := ADecl.Line;
+  Hidden.Col := ADecl.Col;
+  Hidden.Names.Add(HName);
+  Hidden.TypeName := ADecl.TypeName;
+  Hidden.ResolvedType := ADecl.ResolvedType;
+  Hidden.IsGlobal := True;
+  Hidden.IsTypedConst := True;
+  Hidden.InitConst := ADecl.InitConst;
+  Hidden.InitConst.Name := HName;
+  ADecl.InitConst := nil;
+  HSym := TSymbol.Create(HName, skVariable, ADecl.ResolvedType);
+  HSym.IsGlobal := True;
+  HSym.IsTypedConst := True;
+  if not FTable.DefineGlobal(HSym) then
+    SemanticError(Format('Duplicate identifier ''%s''', [HName]),
+      ADecl.Line, ADecl.Col);
+  Self.AnalyseVarInitializer(Hidden);
+  { the storage is emitted with the program's or the unit's own globals }
+  if FCurrentUnit <> nil then
+    Top := FCurrentUnit.ImplBlock
+  else
+    Top := FProg.Block;
+  Top.Decls.Add(Hidden);
+  { L := _tcN_L as the routine's first statement }
+  Ref := TIdentExpr.Create();
+  Ref.Line := ADecl.Line;
+  Ref.Col := ADecl.Col;
+  Ref.Name := HName;
+  CopyStmt := TAssignment.Create();
+  CopyStmt.Line := ADecl.Line;
+  CopyStmt.Col := ADecl.Col;
+  CopyStmt.Name := ADecl.Names.Strings[0];
+  CopyStmt.Expr := Ref;
+  CopyStmt.IsSynthetic := True;
+  ABlock.Stmts.Insert(0, CopyStmt);
 end;
 
 { True when AStmt is, or holds, a try/except statement. }
@@ -17259,6 +17540,10 @@ begin
     SemanticError(
       Format('''%s'' is not a variable', [AAssign.Name]),
       AAssign.Line, AAssign.Col);
+  { a record constant; the compiler's own copy into a routine's local one
+    (IsSynthetic) is its initialisation }
+  if VarSym.IsTypedConst and not AAssign.IsSynthetic then
+    Self.RejectConstStorageWrite(AAssign.Name, AAssign.Line, AAssign.Col);
 
   AAssign.Name            := VarSym.Name;  { normalise to declared casing }
   { Static (class-level) var: the assignment target is the single shared global
@@ -17465,6 +17750,9 @@ var
   BaseKind: TTypeKind;
   Fld: TFieldAccessExpr;
 begin
+  { the storage of a record or array constant is read-only }
+  if Self.IsConstStorage(AExpr) then
+    Exit(False);
   if (AExpr is TIdentExpr) or (AExpr is TDerefExpr) then
     Exit(True);
   if AExpr is TFieldAccessExpr then
@@ -17603,10 +17891,24 @@ end;
   loop variable; a bare loop variable is diagnosed by its callers. }
 function TSemanticAnalyser.ForInCopyRoot(AExpr: TASTExpr): string;
 var
+  Name: string;
+  Sym:  TSymbol;
+begin
+  Result := '';
+  Name := Self.ValueStorageRoot(AExpr);
+  if (Name = '') or (FForInLoopVars.IndexOf(Name) < 0) then
+    Exit;
+  Sym := FTable.Lookup(Name);
+  if (Sym <> nil) and (Sym.Kind = skVariable) and (Sym.TypeDesc <> nil) and
+     (Sym.TypeDesc.Kind in [tyRecord, tyStaticArray, tyString]) then
+    Result := Name;
+end;
+
+function TSemanticAnalyser.ValueStorageRoot(AExpr: TASTExpr): string;
+var
   E:    TASTExpr;
   FA:   TFieldAccessExpr;
   Name: string;
-  Sym:  TSymbol;
 begin
   Result := '';
   E := AExpr;
@@ -17646,12 +17948,34 @@ begin
     else
       Exit;
   end;
-  if FForInLoopVars.IndexOf(Name) < 0 then
+  Result := Name;
+end;
+
+
+function TSemanticAnalyser.IsConstStorageName(const AName: string): Boolean;
+var
+  Sym: TSymbol;
+begin
+  Result := False;
+  if AName = '' then
     Exit;
-  Sym := FTable.Lookup(Name);
-  if (Sym <> nil) and (Sym.Kind = skVariable) and (Sym.TypeDesc <> nil) and
-     (Sym.TypeDesc.Kind in [tyRecord, tyStaticArray, tyString]) then
-    Result := Name;
+  Sym := FTable.Lookup(AName);
+  if Sym = nil then
+    Exit;
+  Result := Sym.IsTypedConst or
+    ((Sym.Kind = skConstant) and (Sym.ConstArray <> nil));
+end;
+
+function TSemanticAnalyser.IsConstStorage(AExpr: TASTExpr): Boolean;
+begin
+  Result := Self.IsConstStorageName(Self.ValueStorageRoot(AExpr));
+end;
+
+procedure TSemanticAnalyser.RejectConstStorageWrite(const AName: string;
+  ALine, ACol: Int);
+begin
+  SemanticError(Format('Cannot assign to ''%s'': it is a constant', [AName]),
+    ALine, ACol);
 end;
 
 { BUG-029: L[I] := V on a static-array or string loop variable, or on a
@@ -18164,6 +18488,9 @@ begin
         Format('Field assignment: expression is not a record or class (got %s)',
           [ObjType.Name]),
         AAssign.Line, AAssign.Col);
+    if (ObjType.Kind = tyRecord) and Self.IsConstStorage(AAssign.ObjExpr) then
+      Self.RejectConstStorageWrite(Self.ValueStorageRoot(AAssign.ObjExpr),
+        AAssign.Line, AAssign.Col);
     { BUG-001, deep-path arm: 'R.Inner.Field := x' where every link from the
       root identifier to the receiver is a value RECORD writes the loop
       variable's per-iteration copy — discarded.  Any class link in the chain
@@ -18467,6 +18794,8 @@ begin
     SemanticError(
       Format('''%s'' is not a record or class variable', [AAssign.RecordName]),
       AAssign.Line, AAssign.Col);
+  if RecSym.IsTypedConst then
+    Self.RejectConstStorageWrite(RecSym.Name, AAssign.Line, AAssign.Col);
 
   AAssign.RecordName    := StorageName(RecSym, AAssign.Line, AAssign.Col);
   AAssign.IsClassAccess := RecSym.TypeDesc.Kind = tyClass;
@@ -27788,6 +28117,9 @@ begin
   if AStmt.BaseExpr <> nil then
   begin
     AStmt.ResolvedArrayType := Self.AnalyseExprSlot(AStmt.BaseExpr);
+    if Self.IsConstStorage(AStmt.BaseExpr) then
+      Self.RejectConstStorageWrite(Self.ValueStorageRoot(AStmt.BaseExpr),
+        AStmt.Line, AStmt.Col);
     if (AStmt.ResolvedArrayType <> nil) and
        AStmt.ResolvedArrayType.IsString() then
     begin
@@ -27891,6 +28223,9 @@ begin
   if (Sym <> nil) and Self.SelfMemberShadows(Sym) and
      (FCurrentClass.FindField(AStmt.ArrayName) <> nil) then
     Sym := nil;
+  if (Sym <> nil) and (Sym.IsTypedConst or
+     ((Sym.Kind = skConstant) and (Sym.ConstArray <> nil))) then
+    Self.RejectConstStorageWrite(Sym.Name, AStmt.Line, AStmt.Col);
   if Sym = nil then
   begin
     { Implicit Self.Field[I] := V — ArrayName is an array-typed field of the

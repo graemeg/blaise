@@ -135,6 +135,7 @@ type
     Name:        string;
     TypeRef:     TQualTypeRef;
     IsThreadVar: Boolean;
+    IsTypedConst: Boolean;  { a record constant: read-only storage }
   end;
 
   { Type entry.  Def carries the structural shape (TRecordTypeDef,

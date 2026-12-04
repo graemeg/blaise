@@ -54,7 +54,9 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 39; { v39: a generic class or record template carries its
+  IFACE_VERSION = 40; { v40: a VAR entry carries IsTypedConst after IsThreadVar,
+                          so an importer keeps a record constant read-only.
+                        v39: a generic class or record template carries its
                           member constants (ConstDecls), so an instance of a
                           cached template has TBuf<T>.Capacity
                           (BUG-20261030-generic-class-members).
@@ -471,7 +473,8 @@ begin
       SB.AppendLine(
         EncodeLpstr(V.Name) +
         EncodeQualRefParts(V.TypeRef.UnitName, V.TypeRef.TypeName) +
-        EncodeBool(V.IsThreadVar));
+        EncodeBool(V.IsThreadVar) +
+        EncodeBool(V.IsTypedConst));
     end;
     SB.AppendLine('END');
     Result := SB.ToString();
@@ -1903,6 +1906,7 @@ begin
     DecodeQualRef(RefStr, RefUnit, RefType);
     Entry.TypeRef    := MakeQualRef(RefUnit, RefType);
     Entry.IsThreadVar := DecodeBool(AText, APos);
+    Entry.IsTypedConst := DecodeBool(AText, APos);
     AIface.AddVar(Entry);
   end;
   if ReadTag(AText, APos) <> 'END' then

@@ -593,6 +593,7 @@ begin
       Entry.TypeRef     := ResolveTypeRef(
         ExportTypeSpelling(Decl.TypeName, Decl.ResolvedType), AIface, ADeps);
       Entry.IsThreadVar := Decl.IsThreadVar;
+      Entry.IsTypedConst := Decl.IsTypedConst;
       AIface.AddVar(Entry);
     end;
   end;

@@ -138,7 +138,13 @@ type
       on them rather than read them as the next type's name. }
     function AtMemberSectionKeyword: Boolean;
     function SectionOpensBody(): Boolean;
-    procedure ParseConstBlock(AList: TObjectList);
+    { AVars receives the record constants of the section, which are lowered
+      to read-only initialised variables; nil in a class or record body,
+      where a record constant is rejected. }
+    procedure ParseConstBlock(AList: TObjectList; AVars: TObjectList);
+    function  AtRecordAggregate(): Boolean;
+    procedure ParseRecordAggregate(CD: TConstDecl);
+    procedure ParseAggregateValue(CD: TConstDecl);
     { Stamp AVis onto every TConstDecl appended to AList from AFromIdx onward.
       ParseConstBlock appends without knowing the enclosing visibility section,
       so a class/record body records the section's visibility afterwards — the
@@ -1182,7 +1188,7 @@ begin
       else if Check(tkVar) or Check(tkThreadVar) then
         ParseVarBlock(Result)
       else if Check(tkConst) then
-        ParseConstBlock(Result.ConstDecls)
+        ParseConstBlock(Result.ConstDecls, Result.Decls)
       else
         ParseStandaloneDecl(Result);
     end;
@@ -1890,9 +1896,10 @@ begin
     TConstDecl(AList.Items[I]).Visibility := AVis;
 end;
 
-procedure TParser.ParseConstBlock(AList: TObjectList);
+procedure TParser.ParseConstBlock(AList: TObjectList; AVars: TObjectList);
 var
   CD:          TConstDecl;
+  VD:          TVarDecl;
 begin
   Expect(tkConst);
   while Check(tkIdent) do
@@ -1935,10 +1942,103 @@ begin
           [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     end;
     Expect(tkEquals);
+    { A record constant, const C: TRec = (F: v; ...), is lowered to a
+      read-only variable with an initialiser: it needs storage, as a
+      variable has, and the write rules of a constant (IsTypedConst). }
+    if (CD.TypeName <> '') and Self.AtRecordAggregate() then
+    begin
+      if AVars = nil then
+        raise EParseError.Create(Format(
+          'A record constant cannot be declared in a class or record body ' +
+          'at line %d col %d in %s', [CD.Line, CD.Col, FLexer.Filename]));
+      VD := TVarDecl.Create();
+      VD.Line := CD.Line;
+      VD.Col := CD.Col;
+      VD.Names.Add(CD.Name);
+      VD.TypeName := CD.TypeName;
+      VD.IsTypedConst := True;
+      VD.InitConst := CD;
+      Self.ParseRecordAggregate(CD);
+      Expect(tkSemicolon);
+      AVars.Add(VD);
+      Continue;
+    end;
     Self.ParseConstValue(CD);
     Expect(tkSemicolon);
     AList.Add(CD);
   end;
+end;
+
+{ True at '(' Ident ':', which opens a record aggregate.  Nothing else in a
+  value position has that shape: neither an array value list nor a
+  parenthesised expression puts a colon after a leading identifier. }
+function TParser.AtRecordAggregate(): Boolean;
+begin
+  Result := Check(tkLParen) and (PeekKind() = tkIdent) and
+    (PeekKind2() = tkColon);
+end;
+
+{ Parse a record aggregate, (Field: value; Field: value), into CD.Items, one
+  named carrier per field in source order.  A ';' may follow the last field.
+  The field names, their order and the values are checked by the semantic
+  pass, which knows the record type. }
+procedure TParser.ParseRecordAggregate(CD: TConstDecl);
+var
+  Item: TConstDecl;
+begin
+  CD.IsRecordConst := True;
+  CD.Items := TObjectList.Create(True);
+  Expect(tkLParen);
+  while Check(tkIdent) do
+  begin
+    Item := TConstDecl.Create();
+    Item.Line := FCurrent.Line;
+    Item.Col := FCurrent.Col;
+    Item.Name := FCurrent.Value;
+    CD.Items.Add(Item);
+    Advance();
+    Expect(tkColon);
+    Self.ParseAggregateValue(Item);
+    if Check(tkSemicolon) then
+      Advance()
+    else
+      Break;
+  end;
+  Expect(tkRParen);
+end;
+
+{ Parse one value inside a record aggregate: a nested record aggregate, a
+  parenthesised value list for an array field (its elements parsed the same
+  way, so an array of records works), or a scalar constant value. }
+procedure TParser.ParseAggregateValue(CD: TConstDecl);
+var
+  Item: TConstDecl;
+begin
+  if Self.AtRecordAggregate() then
+    Self.ParseRecordAggregate(CD)
+  else if Check(tkNil) then
+    CD.IntValueExpr := Self.ParseExpr()
+  else if Check(tkLParen) and Self.ParenOpensValueList() then
+  begin
+    CD.IsValueList := True;
+    CD.Items := TObjectList.Create(True);
+    Expect(tkLParen);
+    while True do
+    begin
+      Item := TConstDecl.Create();
+      Item.Line := FCurrent.Line;
+      Item.Col := FCurrent.Col;
+      CD.Items.Add(Item);
+      Self.ParseAggregateValue(Item);
+      if Check(tkComma) then
+        Advance()
+      else
+        Break;
+    end;
+    Expect(tkRParen);
+  end
+  else
+    Self.ParseConstValue(CD);
 end;
 
 { Parse the TYPE of an array-typed constant, starting at 'array'.  Supports:
@@ -2791,7 +2891,7 @@ begin
       else if Check(tkConst) then
       begin
         ConstIdx := Result.ConstDecls.Count;
-        ParseConstBlock(Result.ConstDecls);
+        ParseConstBlock(Result.ConstDecls, nil);
         Self.StampConstVisibility(Result.ConstDecls, ConstIdx, CurrVisibility);
       end
       { Nested `type` section — types declared inside the record body (GH #175). }
@@ -3091,7 +3191,7 @@ begin
       else if Check(tkConst) then
       begin
         ConstIdx := Result.ConstDecls.Count;
-        ParseConstBlock(Result.ConstDecls);
+        ParseConstBlock(Result.ConstDecls, nil);
         Self.StampConstVisibility(Result.ConstDecls, ConstIdx, CurrVisibility);
       end
       { Nested `type` section — types declared inside the class body (GH #175). }
@@ -3992,6 +4092,8 @@ begin
         is pointer-like (and then drop it -- the variable is zeroed). }
       if Check(tkNil) then
         Decl.InitConst.IntValueExpr := Self.ParseExpr()
+      else if Self.AtRecordAggregate() then
+        Self.ParseRecordAggregate(Decl.InitConst)
       else
         Self.ParseConstValue(Decl.InitConst);
     end;
@@ -6314,7 +6416,7 @@ begin
       else if Check(tkVar) or Check(tkThreadVar) then
         ParseVarBlock(Result.IntfBlock)
       else if Check(tkConst) then
-        ParseConstBlock(Result.IntfBlock.ConstDecls)
+        ParseConstBlock(Result.IntfBlock.ConstDecls, Result.IntfBlock.Decls)
       else if Check(tkFunction) then
         Result.IntfBlock.ProcDecls.Add(ParseForwardDecl(True))
       else
@@ -6347,7 +6449,7 @@ begin
       else if Check(tkVar) or Check(tkThreadVar) then
         ParseVarBlock(Result.ImplBlock)
       else if Check(tkConst) then
-        ParseConstBlock(Result.ImplBlock.ConstDecls)
+        ParseConstBlock(Result.ImplBlock.ConstDecls, Result.ImplBlock.Decls)
       else if Check(tkType) then
         ParseTypeSection(Result.ImplBlock)
       else
