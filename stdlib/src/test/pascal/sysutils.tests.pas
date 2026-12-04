@@ -18,6 +18,11 @@ type
   published
     { IsTerminal: no handle that cannot be open is a terminal }
     procedure TestIsTerminal_InvalidHandles;
+    { SysErrorMessage: the standard text of an OS error code, the same on
+      every POSIX target for the shared numbers, and a fallback naming the
+      code for one it does not know }
+    procedure TestSysErrorMessage_KnownCodes;
+    procedure TestSysErrorMessage_UnknownCode;
     { GetUserDir: the home directory, with a trailing separator }
     procedure TestGetUserDir_IsHomeWithSeparator;
     { IntToHex: upper case, zero-padded to at least Digits; a negative Int64
@@ -435,6 +440,37 @@ begin
   { longer than the reader's buffer, so the line spans several reads }
   Long := DupeString('x', 10000);
   AssertEquals(Long + '|y|', ReadAllLines(Long + #10 + 'y' + #10));
+end;
+
+procedure TSysUtilsTests.TestSysErrorMessage_KnownCodes;
+begin
+  {$IFDEF WINDOWS}
+  AssertEquals('2', 'The system cannot find the file specified.',
+    SysErrorMessage(2));
+  AssertEquals('5', 'Access is denied.', SysErrorMessage(5));
+  {$ELSE}
+  AssertEquals('EPERM', 'Operation not permitted', SysErrorMessage(1));
+  AssertEquals('ENOENT', 'No such file or directory', SysErrorMessage(2));
+  AssertEquals('ESRCH', 'No such process', SysErrorMessage(3));
+  AssertEquals('EACCES', 'Permission denied', SysErrorMessage(13));
+  AssertEquals('EPIPE', 'Broken pipe', SysErrorMessage(32));
+  {$IFDEF LINUX}
+  AssertEquals('EAGAIN', 'Resource temporarily unavailable',
+    SysErrorMessage(11));
+  AssertEquals('ERANGE', 'Numerical result out of range', SysErrorMessage(34));
+  {$ELSE}
+  AssertEquals('EDEADLK', 'Resource deadlock avoided', SysErrorMessage(11));
+  AssertEquals('ERANGE', 'Result too large', SysErrorMessage(34));
+  AssertEquals('EAGAIN', 'Resource temporarily unavailable',
+    SysErrorMessage(35));
+  {$ENDIF}
+  {$ENDIF}
+end;
+
+procedure TSysUtilsTests.TestSysErrorMessage_UnknownCode;
+begin
+  AssertEquals('Unknown error 9999', SysErrorMessage(9999));
+  AssertEquals('Unknown error -1', SysErrorMessage(-1));
 end;
 
 initialization

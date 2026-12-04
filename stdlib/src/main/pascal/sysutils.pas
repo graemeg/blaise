@@ -214,6 +214,12 @@ function SecureRandomBytes(ABuf: Pointer; ACount: Int): Boolean;
   interpret those sequences. }
 function IsTerminal(AHandle: Int): Boolean;
 
+{ The standard text of an OS error code (errno, or GetLastError on
+  Windows), as the platform's C library words it, for the codes POSIX
+  shares and the common Windows ones; 'Unknown error N' for any other.
+  A table rather than strerror, which needs libc. }
+function SysErrorMessage(AErrorCode: Int32): string;
+
 { The current user's home directory with a trailing separator: $HOME, or
   %USERPROFILE% on Windows; '' when it is not set. }
 function GetUserDir(): string;
@@ -439,6 +445,92 @@ constructor EInOutError.CreateCode(const AMessage: string; ACode: Int32);
 begin
   inherited Create(AMessage);
   ErrorCode := ACode;
+end;
+
+function SysErrorMessage(AErrorCode: Int32): string;
+begin
+  {$IFDEF WINDOWS}
+  case AErrorCode of
+    0: Result := 'The operation completed successfully.';
+    1: Result := 'Incorrect function.';
+    2: Result := 'The system cannot find the file specified.';
+    3: Result := 'The system cannot find the path specified.';
+    4: Result := 'The system cannot open the file.';
+    5: Result := 'Access is denied.';
+    6: Result := 'The handle is invalid.';
+    8: Result := 'Not enough memory resources are available to process this command.';
+    32: Result := 'The process cannot access the file because it is being used by another process.';
+    80: Result := 'The file exists.';
+    87: Result := 'The parameter is incorrect.';
+    109: Result := 'The pipe has been ended.';
+    112: Result := 'There is not enough space on the disk.';
+    183: Result := 'Cannot create a file when that file already exists.';
+  else
+    Result := '';
+  end;
+  {$ELSE}
+  case AErrorCode of
+    1: Result := 'Operation not permitted';
+    2: Result := 'No such file or directory';
+    3: Result := 'No such process';
+    4: Result := 'Interrupted system call';
+    5: Result := 'Input/output error';
+    7: Result := 'Argument list too long';
+    8: Result := 'Exec format error';
+    9: Result := 'Bad file descriptor';
+    10: Result := 'No child processes';
+    12: Result := 'Cannot allocate memory';
+    13: Result := 'Permission denied';
+    14: Result := 'Bad address';
+    15: Result := 'Block device required';
+    17: Result := 'File exists';
+    20: Result := 'Not a directory';
+    21: Result := 'Is a directory';
+    22: Result := 'Invalid argument';
+    23: Result := 'Too many open files in system';
+    24: Result := 'Too many open files';
+    25: Result := 'Inappropriate ioctl for device';
+    26: Result := 'Text file busy';
+    27: Result := 'File too large';
+    28: Result := 'No space left on device';
+    29: Result := 'Illegal seek';
+    30: Result := 'Read-only file system';
+    31: Result := 'Too many links';
+    32: Result := 'Broken pipe';
+    33: Result := 'Numerical argument out of domain';
+  else
+    Result := '';
+  end;
+  if Result = '' then
+  begin
+    {$IFDEF LINUX}
+    case AErrorCode of
+      6: Result := 'No such device or address';
+      11: Result := 'Resource temporarily unavailable';
+      16: Result := 'Device or resource busy';
+      18: Result := 'Invalid cross-device link';
+      19: Result := 'No such device';
+      34: Result := 'Numerical result out of range';
+    end;
+    {$ELSE}
+    case AErrorCode of
+      6: Result := 'Device not configured';
+      11: Result := 'Resource deadlock avoided';
+      {$IFDEF DARWIN}
+      16: Result := 'Resource busy';
+      {$ELSE}
+      16: Result := 'Device busy';
+      {$ENDIF}
+      18: Result := 'Cross-device link';
+      19: Result := 'Operation not supported by device';
+      34: Result := 'Result too large';
+      35: Result := 'Resource temporarily unavailable';
+    end;
+    {$ENDIF}
+  end;
+  {$ENDIF}
+  if Result = '' then
+    Result := 'Unknown error ' + IntToStr(AErrorCode);
 end;
 
 { A few words for the OS errors a file write commonly meets; the number
