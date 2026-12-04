@@ -100,6 +100,22 @@ function StrToIntDef(const S: string; ADefault: Int): Int;
 { StrToInt64Def — convert a string to Int64; return ADefault on failure. }
 function StrToInt64Def(const S: string; ADefault: Int64): Int64;
 
+{ TryStrToInt, TryStrToInt64, TryStrToUInt64 -- S as an integer of the type:
+  an optional sign, then decimal digits, or '$' or '0x' and hexadecimal
+  digits, and nothing else (no whitespace).  A decimal value must be in the
+  type's range; a hexadecimal one may use every bit, so '$FFFFFFFF' is -1 as
+  an Int32.  TryStrToUInt64 takes no '-'.  False, with AValue 0, when S is
+  not such a number. }
+function TryStrToInt(const S: string; out AValue: Int32): Boolean;
+function TryStrToInt64(const S: string; out AValue: Int64): Boolean;
+function TryStrToUInt64(const S: string; out AValue: UInt64): Boolean;
+
+{ TryStrToFloat -- S as a decimal number: an optional sign, digits with an
+  optional '.' and fraction (at least one digit in all), and an optional
+  exponent, 'e' or 'E' with an optional sign and digits.  The point is '.'.
+  False, with AValue 0, when S is not such a number. }
+function TryStrToFloat(const S: string; out AValue: Float64): Boolean;
+
 { _StrToIntChecked / _StrToInt64Checked — validating variants of the StrToInt /
   StrToInt64 built-ins.  They raise EConvertError('...') when S is empty or
   contains trailing non-digit characters, matching Delphi/FPC semantics.  The
@@ -235,6 +251,8 @@ procedure _SetRuntimeErrorHooks(ADivByZero, AInvalidCast: Pointer);
   external name '_SetRuntimeErrorHooks';
 procedure _SetConvertErrorHook(AHook: Pointer);
   external name '_SetConvertErrorHook';
+function _ParseWholeInt(S: Pointer; ABits: Int32; AUnsigned: Boolean;
+  out AValue: UInt64): Boolean; external name '_ParseWholeInt';
 procedure _SetRangeErrorHook(AHook: Pointer);
   external name '_SetRangeErrorHook';
 procedure _SetFileErrorHook(AHook: Pointer);
@@ -464,73 +482,110 @@ begin
   raise ERangeError.Create('Range check error')
 end;
 
-function IsValidIntStr(const S: string): Boolean;
+function TryStrToInt(const S: string; out AValue: Int32): Boolean;
 var
-  I, Len, C: Int;
+  V: UInt64;
 begin
+  Result := _ParseWholeInt(Pointer(S), 32, False, V);
+  AValue := Int32(V);
+end;
+
+function TryStrToInt64(const S: string; out AValue: Int64): Boolean;
+var
+  V: UInt64;
+begin
+  Result := _ParseWholeInt(Pointer(S), 64, False, V);
+  AValue := Int64(V);
+end;
+
+function TryStrToUInt64(const S: string; out AValue: UInt64): Boolean;
+begin
+  Result := _ParseWholeInt(Pointer(S), 64, True, AValue);
+end;
+
+function TryStrToFloat(const S: string; out AValue: Float64): Boolean;
+var
+  I, Len, Digits: Int;
+
+  function IsDigitAt(AIdx: Int): Boolean;
+  begin
+    Result := (AIdx < Len) and (S[AIdx] >= Ord('0')) and (S[AIdx] <= Ord('9'));
+  end;
+
+begin
+  AValue := 0.0;
+  Result := False;
   Len := Length(S);
-  if Len = 0 then
-    Exit(False);
   I := 0;
-  C := Ord(S[0]);
-  if (C = 43) or (C = 45) then
+  if (I < Len) and ((S[I] = Ord('+')) or (S[I] = Ord('-'))) then
+    Inc(I);
+  Digits := 0;
+  while IsDigitAt(I) do
   begin
-    I := 1;
-    if I >= Len then
-      Exit(False);
+    Inc(I);
+    Inc(Digits);
   end;
-  if Ord(S[I]) = 36 then
+  if (I < Len) and (S[I] = Ord('.')) then
   begin
-    I := I + 1;
-    if I >= Len then
-      Exit(False);
-    while I < Len do
+    Inc(I);
+    while IsDigitAt(I) do
     begin
-      C := Ord(S[I]);
-      if not (((C >= 48) and (C <= 57))
-           or ((C >= 65) and (C <= 70))
-           or ((C >= 97) and (C <= 102))) then
-        Exit(False);
-      I := I + 1;
+      Inc(I);
+      Inc(Digits);
     end;
-    Exit(True);
   end;
-  while I < Len do
+  if Digits = 0 then
+    Exit;
+  if (I < Len) and ((S[I] = Ord('e')) or (S[I] = Ord('E'))) then
   begin
-    C := Ord(S[I]);
-    if (C < 48) or (C > 57) then
-      Exit(False);
-    I := I + 1;
+    Inc(I);
+    if (I < Len) and ((S[I] = Ord('+')) or (S[I] = Ord('-'))) then
+      Inc(I);
+    if not IsDigitAt(I) then
+      Exit;
+    while IsDigitAt(I) do
+      Inc(I);
   end;
+  if I <> Len then
+    Exit;
+  AValue := StrToDouble(S);
   Result := True;
 end;
 
 function StrToIntDef(const S: string; ADefault: Int): Int;
+var
+  V: Int32;
 begin
-  if not IsValidIntStr(S) then
+  if not TryStrToInt(S, V) then
     Exit(ADefault);
-  Result := StrToInt(S);
+  Result := V;
 end;
 
 function StrToInt64Def(const S: string; ADefault: Int64): Int64;
+var
+  V: Int64;
 begin
-  if not IsValidIntStr(S) then
+  if not TryStrToInt64(S, V) then
     Exit(ADefault);
-  Result := StrToInt64(S);
+  Result := V;
 end;
 
 function _StrToIntChecked(const S: string): Int;
+var
+  V: Int32;
 begin
-  if not IsValidIntStr(S) then
+  if not TryStrToInt(S, V) then
     raise EConvertError.Create('"' + S + '" is not a valid integer value');
-  Result := StrToInt(S);
+  Result := V;
 end;
 
 function _StrToInt64Checked(const S: string): Int64;
+var
+  V: Int64;
 begin
-  if not IsValidIntStr(S) then
+  if not TryStrToInt64(S, V) then
     raise EConvertError.Create('"' + S + '" is not a valid integer value');
-  Result := StrToInt64(S);
+  Result := V;
 end;
 
 function IntToHex(AValue: Int64; ADigits: Int): string;

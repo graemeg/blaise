@@ -79,12 +79,22 @@ function  _UInt64ToStr(N: UInt64): Pointer;
 function  _StrToInt(S: Pointer): Int32;
 function  _StrToInt64(S: Pointer): Int64;
 { The StrToInt / StrToInt64 built-ins.  A string that is not a whole
-  integer goes to the convert-error hook, which SysUtils installs to raise
-  EConvertError; without it the result is _StrToInt's lenient one (the
-  leading digits).  The compiler calls these whatever is in scope, so a
-  unit's object does not depend on the program it was built for. }
+  integer in the type's range (see _ParseWholeInt) goes to the convert-error
+  hook, which SysUtils installs to raise EConvertError; without it the
+  result is _StrToInt's lenient one (the leading digits).  The compiler
+  calls these whatever is in scope, so a unit's object does not depend on
+  the program it was built for. }
 function  _StrToIntChecked(S: Pointer): Int32;
 function  _StrToInt64Checked(S: Pointer): Int64;
+{ Read S as a whole integer: an optional sign, then decimal digits, or '$',
+  '0x' or '0X' and hexadecimal digits, and nothing else.  The value must fit
+  a signed integer of ABits bits (32 or 64), or with AUnsigned an unsigned
+  64-bit one, which takes no '-'.  A decimal value must lie in the type's
+  range.  A hexadecimal one may use every bit, the sign bit included, so
+  $FFFFFFFF is -1 as an Int32, as in FPC and Delphi.  AValue receives the
+  value as a 64-bit pattern, sign-extended from ABits. }
+function  _ParseWholeInt(S: Pointer; ABits: Int32; AUnsigned: Boolean;
+  out AValue: UInt64): Boolean;
 procedure _SetConvertErrorHook(AHook: Pointer);
 function  _OrdAt(S: Pointer; I: Int64): Int32;
 function  _Chr(N: Int32): Pointer;
@@ -877,58 +887,91 @@ begin
   GConvertErrorHook := AHook;
 end;
 
-{ S (a data pointer) is a whole integer: an optional sign, then decimal
-  digits or '$' and hexadecimal digits, at least one digit, nothing else. }
-function StrIsWholeInt(S: Pointer): Boolean;
+function _ParseWholeInt(S: Pointer; ABits: Int32; AUnsigned: Boolean;
+  out AValue: UInt64): Boolean;
 var
   Data: PChar;
-  I, Len, C: Int;
+  I, Len, C, D, Base: Int;
+  Neg: Boolean;
+  Mag, Limit, Mask: UInt64;
 begin
+  AValue := 0;
+  Result := False;
   Len := Int(StrLen(S));
   if Len = 0 then
-    Exit(False);
+    Exit;
   Data := StrData(S);
   I := 0;
+  Neg := False;
   C := Data[0];
-  if (C = 43) or (C = 45) then  { '+' or '-' }
+  if C = 45 then  { '-' }
   begin
+    if AUnsigned then
+      Exit;
+    Neg := True;
     I := 1;
-    if I >= Len then
-      Exit(False);
-  end;
-  if Data[I] = 36 then  { '$' }
+  end
+  else if C = 43 then  { '+' }
+    I := 1;
+  Base := 10;
+  if (I < Len) and (Data[I] = 36) then  { '$' }
   begin
-    I := I + 1;
-    if I >= Len then
-      Exit(False);
-    while I < Len do
-    begin
-      C := Data[I];
-      if not (((C >= 48) and (C <= 57))
-           or ((C >= 65) and (C <= 70))
-           or ((C >= 97) and (C <= 102))) then
-        Exit(False);
-      I := I + 1;
-    end;
-    Exit(True);
+    Base := 16;
+    Inc(I);
+  end
+  else if (I + 1 < Len) and (Data[I] = 48) and
+          ((Data[I + 1] = 120) or (Data[I + 1] = 88)) then  { '0x', '0X' }
+  begin
+    Base := 16;
+    Inc(I, 2);
   end;
+  if I >= Len then
+    Exit;
+  { every bit of the type }
+  if ABits >= 64 then
+    Mask := UInt64($FFFFFFFFFFFFFFFF)
+  else
+    Mask := (UInt64(1) shl ABits) - UInt64(1);
+  { the largest magnitude the type admits }
+  if (Base = 16) or AUnsigned then
+    Limit := Mask
+  else if Neg then
+    Limit := UInt64(1) shl (ABits - 1)
+  else
+    Limit := (UInt64(1) shl (ABits - 1)) - UInt64(1);
+  Mag := 0;
   while I < Len do
   begin
     C := Data[I];
-    if (C < 48) or (C > 57) then
-      Exit(False);
-    I := I + 1;
+    if (C >= 48) and (C <= 57) then
+      D := C - 48
+    else if (Base = 16) and (C >= 65) and (C <= 70) then
+      D := C - 55
+    else if (Base = 16) and (C >= 97) and (C <= 102) then
+      D := C - 87
+    else
+      Exit;
+    if Mag > (Limit - UInt64(D)) div UInt64(Base) then
+      Exit;
+    Mag := Mag * UInt64(Base) + UInt64(D);
+    Inc(I);
   end;
+  { a hex pattern with the sign bit of a narrower type set is negative }
+  if (Base = 16) and not AUnsigned and (ABits < 64) and
+     (((Mag shr (ABits - 1)) and UInt64(1)) = UInt64(1)) then
+    Mag := Mag or not Mask;
+  if Neg then
+    Mag := UInt64(0) - Mag;
+  AValue := Mag;
   Result := True;
 end;
 
-{ Hand S to the convert-error hook when it is not a whole integer; the
-  hook raises.  Returns when there is no hook or S is valid. }
-procedure CheckWholeInt(S: Pointer);
+{ Hand S to the convert-error hook, which raises }
+procedure RaiseConvertError(S: Pointer);
 var
   Hook: TConvertErrorHook;
 begin
-  if (GConvertErrorHook <> nil) and not StrIsWholeInt(S) then
+  if GConvertErrorHook <> nil then
   begin
     Hook := TConvertErrorHook(GConvertErrorHook);
     Hook(S);
@@ -936,14 +979,22 @@ begin
 end;
 
 function _StrToIntChecked(S: Pointer): Int32;
+var
+  V: UInt64;
 begin
-  CheckWholeInt(S);
+  if _ParseWholeInt(S, 32, False, V) then
+    Exit(Int32(V));
+  RaiseConvertError(S);
   Result := _StrToInt(S);
 end;
 
 function _StrToInt64Checked(S: Pointer): Int64;
+var
+  V: UInt64;
 begin
-  CheckWholeInt(S);
+  if _ParseWholeInt(S, 64, False, V) then
+    Exit(Int64(V));
+  RaiseConvertError(S);
   Result := _StrToInt64(S);
 end;
 

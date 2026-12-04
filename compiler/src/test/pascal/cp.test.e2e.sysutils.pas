@@ -83,6 +83,7 @@ type
     procedure TestRun_StrToInt_RaisesOnInvalid;
     procedure TestRun_StrToInt_SurroundingWhitespace_Raises;
     procedure TestRun_StrToInt64_RaisesOnInvalid;
+    procedure TestRun_StrToInt_OutOfRange_RaisesAndHexForms;
   end;
 
 implementation
@@ -1413,6 +1414,82 @@ begin
   finally
     Lines.Free();
   end;
+end;
+
+procedure TE2ESysUtilsTests.TestRun_StrToInt_OutOfRange_RaisesAndHexForms;
+const
+  { A decimal value past the type's range raises rather than wrapping; a hex
+    value may fill the whole width, so $FFFFFFFF is -1 for Int32, as in FPC
+    and Delphi.  0x is accepted beside $. }
+  Src = '''
+    program P;
+    uses SysUtils;
+
+    procedure Try64(const S: string);
+    var
+      N: Int64;
+    begin
+      try
+        N := StrToInt64(S);
+        WriteLn(S, '=', N);
+      except
+        on E: EConvertError do WriteLn(S, ' raises');
+      end;
+    end;
+
+    procedure Try32(const S: string);
+    var
+      N: Int;
+    begin
+      try
+        N := StrToInt(S);
+        WriteLn(S, '=', N);
+      except
+        on E: EConvertError do WriteLn(S, ' raises');
+      end;
+    end;
+
+    begin
+      Try64('9223372036854775807');
+      Try64('-9223372036854775808');
+      Try64('9223372036854775808');
+      Try64('18446744073709551615');
+      Try64('$FFFFFFFFFFFFFFFF');
+      Try64('$10000000000000000');
+      Try64('0x1F');
+      Try64('-0X10');
+      Try64('0x');
+      Try32('2147483647');
+      Try32('-2147483648');
+      Try32('3000000000');
+      Try32('$FFFFFFFF');
+      Try32('$100000000');
+      WriteLn(StrToIntDef('99999999999', 7));
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run', CompileAndRunWithRTL(Src, Output, RCode));
+  AssertEquals('exit code 0', 0, RCode);
+  AssertEquals('output',
+    '9223372036854775807=9223372036854775807'#10 +
+    '-9223372036854775808=-9223372036854775808'#10 +
+    '9223372036854775808 raises'#10 +
+    '18446744073709551615 raises'#10 +
+    '$FFFFFFFFFFFFFFFF=-1'#10 +
+    '$10000000000000000 raises'#10 +
+    '0x1F=31'#10 +
+    '-0X10=-16'#10 +
+    '0x raises'#10 +
+    '2147483647=2147483647'#10 +
+    '-2147483648=-2147483648'#10 +
+    '3000000000 raises'#10 +
+    '$FFFFFFFF=-1'#10 +
+    '$100000000 raises'#10 +
+    '7'#10, Output);
 end;
 
 initialization

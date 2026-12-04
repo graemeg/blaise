@@ -35,6 +35,10 @@ type
     procedure TestFloatToStrF_Number;
     procedure TestFloatToStrF_NanAndInfinity;
     procedure TestFloatToStr_IsGeneral15;
+    procedure TestTryStrToInt64_FormsAndRange;
+    procedure TestTryStrToInt_Range;
+    procedure TestTryStrToUInt64_FullRange;
+    procedure TestTryStrToFloat;
     { WriteFile and AppendFile fail loudly: a file that cannot be written
       raises EInOutError naming it, rather than being skipped in silence }
     procedure TestWriteFile_MissingDirectoryRaises;
@@ -223,6 +227,79 @@ begin
   AssertEquals('1E20', '1E20', FloatToStr(1e20));
   AssertEquals('-2.25', '-2.25', FloatToStr(-2.25));
   AssertEquals('0.3 + eps', '0.3', FloatToStr(0.30000000000000004));
+end;
+
+procedure TSysUtilsTests.TestTryStrToInt64_FormsAndRange;
+var
+  V: Int64;
+begin
+  AssertTrue('decimal', TryStrToInt64('-42', V));
+  AssertEquals('decimal value', Int64(-42), V);
+  AssertTrue('$ hex', TryStrToInt64('$7f', V));
+  AssertEquals('$ hex value', Int64(127), V);
+  AssertTrue('0x hex', TryStrToInt64('0X10', V));
+  AssertEquals('0x hex value', Int64(16), V);
+  AssertTrue('hex fills the width', TryStrToInt64('$FFFFFFFFFFFFFFFF', V));
+  AssertEquals('hex fills the width value', Int64(-1), V);
+  AssertTrue('Low(Int64)', TryStrToInt64('-9223372036854775808', V));
+  AssertEquals('Low(Int64) value', Low(Int64), V);
+  AssertFalse('past High(Int64)', TryStrToInt64('9223372036854775808', V));
+  AssertEquals('0 on failure', Int64(0), V);
+  AssertFalse('hex past 64 bits', TryStrToInt64('$10000000000000000', V));
+  AssertFalse('empty', TryStrToInt64('', V));
+  AssertFalse('sign only', TryStrToInt64('-', V));
+  AssertFalse('prefix only', TryStrToInt64('0x', V));
+  AssertFalse('space', TryStrToInt64(' 1', V));
+  AssertFalse('junk', TryStrToInt64('12a', V));
+end;
+
+procedure TSysUtilsTests.TestTryStrToInt_Range;
+var
+  V: Int32;
+begin
+  AssertTrue('High(Int32)', TryStrToInt('2147483647', V));
+  AssertEquals('High(Int32) value', High(Int32), V);
+  AssertFalse('past High(Int32)', TryStrToInt('2147483648', V));
+  AssertTrue('Low(Int32)', TryStrToInt('-2147483648', V));
+  AssertEquals('Low(Int32) value', Low(Int32), V);
+  AssertTrue('hex sign bit', TryStrToInt('$80000000', V));
+  AssertEquals('hex sign bit value', Low(Int32), V);
+  AssertFalse('hex past 32 bits', TryStrToInt('$100000000', V));
+  AssertEquals('StrToIntDef out of range', 7, StrToIntDef('99999999999', 7));
+end;
+
+procedure TSysUtilsTests.TestTryStrToUInt64_FullRange;
+var
+  V: UInt64;
+begin
+  AssertTrue('High(UInt64)', TryStrToUInt64('18446744073709551615', V));
+  AssertTrue('High(UInt64) value', V = High(UInt64));
+  AssertFalse('past High(UInt64)', TryStrToUInt64('18446744073709551616', V));
+  AssertTrue('hex', TryStrToUInt64('$FFFF000000000000', V));
+  AssertTrue('hex value', V = UInt64($FFFF000000000000));
+  AssertFalse('negative', TryStrToUInt64('-1', V));
+end;
+
+procedure TSysUtilsTests.TestTryStrToFloat;
+var
+  V: Float64;
+begin
+  AssertTrue('plain', TryStrToFloat('3.25', V));
+  AssertTrue('plain value', V = 3.25);
+  AssertTrue('exponent', TryStrToFloat('-1.5E-3', V));
+  AssertTrue('exponent value', V = -0.0015);
+  AssertTrue('integer', TryStrToFloat('+42', V));
+  AssertTrue('integer value', V = 42.0);
+  AssertTrue('leading point', TryStrToFloat('.5', V));
+  AssertTrue('leading point value', V = 0.5);
+  AssertTrue('trailing point', TryStrToFloat('5.', V));
+  AssertTrue('trailing point value', V = 5.0);
+  AssertFalse('empty', TryStrToFloat('', V));
+  AssertFalse('point only', TryStrToFloat('.', V));
+  AssertFalse('bare exponent', TryStrToFloat('1e', V));
+  AssertFalse('junk', TryStrToFloat('abc', V));
+  AssertFalse('trailing junk', TryStrToFloat('1.5x', V));
+  AssertTrue('0 on failure', V = 0.0);
 end;
 
 procedure TSysUtilsTests.TestIntToHex_NegativeAndUnsigned;
