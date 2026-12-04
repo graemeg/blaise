@@ -45,6 +45,9 @@ type
     constructor Create(AOwnsObjects: Boolean);
     destructor Destroy; override;
     function    Add(AObject: Pointer): Int;
+    { Insert AObject at AIndex (0..Count), moving the objects from AIndex
+      up by one; AIndex = Count appends }
+    procedure   Insert(AIndex: Int; AObject: Pointer);
     function    Get(AIndex: Int): Pointer;
     procedure   Put(AIndex: Int; AObject: Pointer);
     function    IndexOf(AObject: Pointer): Int;
@@ -109,6 +112,28 @@ begin
   Dest^       := AObject;
   Self.FCount := Self.FCount + 1;
   Result      := Self.FCount - 1
+end;
+
+procedure TObjectList.Insert(AIndex: Int; AObject: Pointer);
+var
+  I:   Int;
+  Dst: ^Pointer;
+  Src: ^Pointer;
+begin
+  if Self.FCount = Self.FCapacity then
+    Self.Grow();
+  I := Self.FCount;
+  while I > AIndex do
+  begin
+    Dst  := Pointer(Self.FData) + I * SizeOf(Pointer);
+    Src  := Pointer(Self.FData) + (I - 1) * SizeOf(Pointer);
+    Dst^ := Src^;
+    I    := I - 1
+  end;
+  _ClassAddRef(AObject);
+  Dst         := Pointer(Self.FData) + AIndex * SizeOf(Pointer);
+  Dst^        := AObject;
+  Self.FCount := Self.FCount + 1
 end;
 
 function TObjectList.Get(AIndex: Int): Pointer;

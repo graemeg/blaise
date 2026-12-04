@@ -19,7 +19,7 @@ unit Contnrs.Tests;
 interface
 
 uses
-  blaise.testing, Contnrs;
+  blaise.testing, SysUtils, Contnrs;
 
 type
   { A trivial element type so we can put real class instances in the list. }
@@ -34,6 +34,9 @@ type
     procedure TestRemove_AbsentObject_ReturnsMinusOne;
     procedure TestRemove_MiddleElement_ShiftsRemainder;
     procedure TestRemove_Unowned_DoesNotFreeButUnlists;
+    { Insert places an object at the front, in the middle and at the end
+      (AIndex = Count), shifting the rest up, and grows past the capacity }
+    procedure TestInsert_FrontMiddleEndAndGrowth;
   end;
 
 implementation
@@ -126,6 +129,29 @@ begin
   AssertEquals('object survives Remove on an unowned list', 42, A.Value);
 
   A.Free();
+  L.Destroy()
+end;
+
+procedure TContnrsTests.TestInsert_FrontMiddleEndAndGrowth;
+var
+  L: TObjectList;
+  I: Int;
+  Order: string;
+begin
+  L := TObjectList.Create(True);
+  L.Add(TItem.Create(2));
+  L.Add(TItem.Create(4));
+  L.Insert(0, TItem.Create(1));
+  L.Insert(2, TItem.Create(3));
+  L.Insert(L.Count, TItem.Create(5));
+  for I := 6 to 40 do
+    L.Insert(L.Count, TItem.Create(I));
+  AssertEquals('Count after the inserts', 40, L.Count);
+  Order := '';
+  for I := 0 to 5 do
+    Order := Order + IntToStr(TItem(L.Items[I]).Value) + ' ';
+  AssertEquals('order kept', '1 2 3 4 5 6 ', Order);
+  AssertEquals('last of the grown list', 40, TItem(L.Items[39]).Value);
   L.Destroy()
 end;
 
