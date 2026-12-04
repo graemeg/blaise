@@ -352,8 +352,18 @@ pdr is a Free Pascal project: `/nas/data/devel/opdebugger`
 (`github.com/graemeg/opdebugger`).  Its `project.xml` declares
 `<compilers>` fpc, so PasBuild uses FPC even when `PASBUILD_COMPILER` names
 Blaise.  Build `pdr-cli` (the `pdr` binary) and `pdr-dap` natively on each
-platform with FPC 3.2.2 or later, from opdebugger's committed `master`, and
+platform with FPC 3.2.2 or later, from an opdebugger **release tag**, and
 test them against programs built by **this release's** compiler.
+
+**When an opdebugger release already covers this Blaise release, reuse its
+binaries instead of rebuilding.**  An opdebugger release (`gh release view
+v<pdr-ver> -R graemeg/opdebugger`) publishes `pdr-v<pdr-ver>-<target>.tar.gz`
+for the three targets, built and tested exactly as below.  It covers this
+release when its suites ran against the compiler source being released (the
+same master commit, give or take the version bump): copy `pdr` and `pdr-dap`
+from each archive into `releases/v$V/pdr/<target>/` and skip to Step 6.
+(v0.16.2 shipped pdr v0.5.0 this way.)  Otherwise build from opdebugger's
+newest tag, or cut an opdebugger release first; ask the user which.
 
 | Target | Build | Test |
 |---|---|---|
@@ -468,8 +478,7 @@ pdr-dap is the same debugger as a Debug Adapter Protocol server, for IDEs
 TXT
   if [ "$OS" = linux ]; then
     cat >> "$D/USAGE.txt" <<'TXT'
-On Linux, pdr and pdr-dap need glibc 2.34 or later, and do not yet stop at
-breakpoints in threads other than the main one.
+On Linux, pdr and pdr-dap need glibc 2.34 or later.
 TXT
   fi
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata \
