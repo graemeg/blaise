@@ -76,6 +76,9 @@ type
     procedure TestModuleName_RedeclaredAsProc_RaisesError;
     procedure TestModuleName_LocalShadow_OK;
     procedure TestModuleName_NotUsableAsExpression_RaisesError;
+    { A program named after a routine hides it, as in FPC; the error says
+      so instead of calling the routine (UpCase, IntToStr) undeclared }
+    procedure TestModuleName_HidesSameNamedRoutine_SaysWhy;
     procedure TestUsedUnitName_RedeclaredAsVar_RaisesError;
     { a program named after a unit it uses: on x86-64 its globals were taken
       for the unit's and never defined }
@@ -355,6 +358,24 @@ begin
   { The module name is reserved but is not a value — using it in an
     expression resolves to nothing. }
   AnalyseExpectError('program P; var x: Int; begin x := P; end.');
+end;
+
+procedure TSemanticTests.TestModuleName_HidesSameNamedRoutine_SaysWhy;
+var
+  Msg: string;
+begin
+  Msg := cp.test.harness.SemanticError(
+    'program upcase; var T: string; begin T := UpCase(''a''); end.');
+  AssertTrue('function call names the module: ' + Msg,
+    Pos('names this module itself', Msg) >= 0);
+  Msg := cp.test.harness.SemanticError(
+    'program show; procedure Show(); begin end; begin Show(); end.');
+  AssertTrue('a declaration of the name is still a redeclaration: ' + Msg,
+    Msg <> '');
+  Msg := cp.test.harness.SemanticError(
+    'program inc; var N: Int; begin Inc(N); end.');
+  AssertTrue('procedure call names the module: ' + Msg,
+    Pos('names this module itself', Msg) >= 0);
 end;
 
 procedure TSemanticTests.TestUsedUnitName_RedeclaredAsVar_RaisesError;

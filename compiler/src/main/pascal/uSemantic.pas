@@ -20531,6 +20531,12 @@ begin
     Self.AnalyseInsertCall(ACall);
     Exit;
   end;
+  if (Sym = nil) and SameText(ACall.Name, FCurrentUnitName) then
+    SemanticError(
+      Format('''%s'' here names this module itself, not a routine: the ' +
+        'program or unit name ''%s'' hides every routine called ''%s''; ' +
+        'rename the module', [ACall.Name, FCurrentUnitName, ACall.Name]),
+      ACall.Line, ACall.Col);
   if Sym = nil then
     SemanticError(
       Format('Undeclared procedure ''%s''%s',
@@ -21564,6 +21570,16 @@ begin
     AExpr.Name := 'Concat';
     Exit(Self.AnalyseConcatCall(AExpr));
   end;
+  { The program's or unit's own name is reserved and hides any routine of
+    that name, built-ins included, as in FPC: say so, rather than call a
+    routine that plainly exists undeclared. }
+  if (Sym = nil) and (AExpr.QualifierUnit = '') and
+     SameText(AExpr.Name, FCurrentUnitName) then
+    SemanticError(
+      Format('''%s'' here names this module itself, not a routine: the ' +
+        'program or unit name ''%s'' hides every routine called ''%s''; ' +
+        'rename the module', [AExpr.Name, FCurrentUnitName, AExpr.Name]),
+      AExpr.Line, AExpr.Col);
   if Sym = nil then
     SemanticError(
       Format('Undeclared function ''%s''%s',
