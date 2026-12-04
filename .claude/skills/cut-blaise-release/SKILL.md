@@ -363,9 +363,9 @@ test them against programs built by **this release's** compiler.
 
 Run the suites with `BLAISE_ROOT=<a Blaise tree> BLAISE=<that platform's
 release compiler>`.  Every suite must pass, except a known pdr limitation
-the release notes state (2026-11: Linux does not trace threads, so
-integration-blaise `test_41_thread_breakpoint` fails there; see
-opdebugger's `TODO.txt`).  A new failure is a pdr bug: fix it in
+the release notes state (see opdebugger's `TODO.txt`; Linux has traced
+threads since opdebugger 13c4fd1, 2026-12-04, so `test_41_thread_breakpoint`
+must pass on every platform now).  A new failure is a pdr bug: fix it in
 opdebugger with its test, commit there, and rebuild every platform from the
 same source.
 
