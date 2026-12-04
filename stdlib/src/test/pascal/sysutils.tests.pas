@@ -25,6 +25,15 @@ type
       itself (the values are FPC 3.2.2's) }
     procedure TestIntToHex_PadsToDigits;
     procedure TestIntToHex_NegativeAndUnsigned;
+    { FloatToStrF: Precision is significant digits (1..15), Digits the
+      minimum exponent width (ffGeneral, ffExponent) or the decimal places
+      (ffFixed, ffNumber).  Expected values agree with FPC 3.2.2 except
+      where a comment says otherwise. }
+    procedure TestFloatToStrF_General;
+    procedure TestFloatToStrF_Exponent;
+    procedure TestFloatToStrF_Fixed;
+    procedure TestFloatToStrF_Number;
+    procedure TestFloatToStrF_NanAndInfinity;
     { WriteFile and AppendFile fail loudly: a file that cannot be written
       raises EInOutError naming it, rather than being skipped in silence }
     procedure TestWriteFile_MissingDirectoryRaises;
@@ -128,6 +137,82 @@ begin
   AssertEquals('000', IntToHex(V, 3));
   V := $ABCDEF;
   AssertEquals('ABCDEF', IntToHex(V, 2));
+end;
+
+procedure TSysUtilsTests.TestFloatToStrF_General;
+begin
+  AssertEquals('pi 15', '3.14159265358979',
+    FloatToStrF(3.14159265358979, ffGeneral, 15, 0));
+  AssertEquals('7 digits', '123456.8', FloatToStrF(123456.789, ffGeneral, 7, 0));
+  AssertEquals('integer part past Precision', '1.235E5',
+    FloatToStrF(123456.789, ffGeneral, 4, 0));
+  AssertEquals('1E20', '1E20', FloatToStrF(1e20, ffGeneral, 15, 0));
+  AssertEquals('max', '1.79769313486232E308',
+    FloatToStrF(1.7976931348623157e308, ffGeneral, 15, 0));
+  AssertEquals('1.25E-5 stays fixed', '0.0000125',
+    FloatToStrF(1.25e-5, ffGeneral, 15, 0));
+  AssertEquals('1.25E-6 is scientific', '1.25E-6',
+    FloatToStrF(1.25e-6, ffGeneral, 15, 0));
+  AssertEquals('negative, rounded', '-0.0009877',
+    FloatToStrF(-0.000987654, ffGeneral, 4, 0));
+  AssertEquals('zero', '0', FloatToStrF(0.0, ffGeneral, 15, 0));
+  AssertEquals('integral', '-1', FloatToStrF(-1.0, ffGeneral, 15, 0));
+  { FPC 3.2.2 gives '3.1': it keeps two digits at Precision 1 }
+  AssertEquals('Precision 1', '3', FloatToStrF(3.14159, ffGeneral, 1, 0));
+  { Precision is capped at a double's 15 reliable digits }
+  AssertEquals('Precision 18', '3.14159265358979',
+    FloatToStrF(3.14159265358979, ffGeneral, 18, 0));
+  { FPC 3.2.2 ignores Digits here and gives '1.5E-7' }
+  AssertEquals('exponent width', '1.5E-007', FloatToStrF(1.5e-7, ffGeneral, 15, 3));
+end;
+
+procedure TSysUtilsTests.TestFloatToStrF_Exponent;
+begin
+  AssertEquals('width 2', '3.142E+00', FloatToStrF(3.14159, ffExponent, 4, 2));
+  AssertEquals('width 0', '1.234568E+5', FloatToStrF(123456.789, ffExponent, 7, 0));
+  AssertEquals('negative exponent', '-1.500E-07',
+    FloatToStrF(-1.5e-7, ffExponent, 4, 2));
+  AssertEquals('width 3', '1.23456789000000E+005',
+    FloatToStrF(123456.789, ffExponent, 15, 3));
+  { FPC 3.2.2 gives '0.0000E+00', one digit more than Precision }
+  AssertEquals('zero', '0.000E+00', FloatToStrF(0.0, ffExponent, 4, 2));
+  { FPC 3.2.2 drops a zero exponent when Digits is 0 }
+  AssertEquals('exponent 0', '3.14159265358979E+0',
+    FloatToStrF(3.14159265358979, ffExponent, 15, 0));
+end;
+
+procedure TSysUtilsTests.TestFloatToStrF_Fixed;
+begin
+  AssertEquals('2 places', '123456.79', FloatToStrF(123456.789, ffFixed, 15, 2));
+  AssertEquals('4 places', '123456.7890', FloatToStrF(123456.789, ffFixed, 15, 4));
+  AssertEquals('half away from zero', '3', FloatToStrF(2.5, ffFixed, 15, 0));
+  AssertEquals('0.5', '1', FloatToStrF(0.5, ffFixed, 15, 0));
+  AssertEquals('zero', '0.00', FloatToStrF(0.0, ffFixed, 15, 2));
+  AssertEquals('-1', '-1.00', FloatToStrF(-1.0, ffFixed, 15, 2));
+  AssertEquals('rounds to zero, no sign', '0.00',
+    FloatToStrF(-0.000987654, ffFixed, 15, 2));
+  { more integer digits than Precision: exponent form (FPC 3.2.2 keeps
+    fixed notation up to about 1E308) }
+  AssertEquals('past Precision', '1.235E+5', FloatToStrF(123456.789, ffFixed, 4, 0));
+end;
+
+procedure TSysUtilsTests.TestFloatToStrF_Number;
+begin
+  AssertEquals('thousands', '123,456.79', FloatToStrF(123456.789, ffNumber, 15, 2));
+  AssertEquals('negative', '-1,234,567.5', FloatToStrF(-1234567.5, ffNumber, 15, 1));
+  AssertEquals('carry into a new group', '1,000.00',
+    FloatToStrF(999.999, ffNumber, 15, 2));
+  AssertEquals('small', '3', FloatToStrF(3.14159, ffNumber, 15, 0));
+end;
+
+procedure TSysUtilsTests.TestFloatToStrF_NanAndInfinity;
+var
+  Zero: Float64;
+begin
+  Zero := 0.0;
+  AssertEquals('nan', 'Nan', FloatToStrF(Zero / Zero, ffGeneral, 15, 0));
+  AssertEquals('inf', 'Inf', FloatToStrF(1.0 / Zero, ffFixed, 15, 2));
+  AssertEquals('-inf', '-Inf', FloatToStrF(-1.0 / Zero, ffNumber, 15, 2));
 end;
 
 procedure TSysUtilsTests.TestIntToHex_NegativeAndUnsigned;

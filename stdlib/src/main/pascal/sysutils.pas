@@ -118,6 +118,28 @@ function BoolToStr(B: Boolean; AUseBoolStrs: Boolean = False): string;
 function IntToHex(AValue: Int64; ADigits: Int): string; overload;
 function IntToHex(AValue: UInt64; ADigits: Int): string; overload;
 
+type
+  { The layouts FloatToStrF knows.  There is no ffCurrency: SysUtils has no
+    currency settings to take it from. }
+  TFloatFormat = (ffGeneral, ffExponent, ffFixed, ffNumber);
+
+{ AValue as text, in AFormat.  APrecision is the number of significant digits,
+  1 to 15 (a double holds 15 reliably; a value outside is clamped).  ADigits
+  means, for ffGeneral and ffExponent, the least number of exponent digits
+  (0 to 4), and for ffFixed and ffNumber the number of decimal places (0 to
+  18).  Rounding is to nearest, ties away from zero.
+    ffGeneral   the shorter of fixed and scientific notation, without trailing
+                zeros; scientific when the exponent is at least APrecision or
+                below -5: 1.25E-6, 1E20
+    ffExponent  d.ddd with APrecision digits and a signed exponent: 3.142E+00
+    ffFixed     ADigits decimal places, or ffExponent form when the integer
+                part has more than APrecision digits
+    ffNumber    ffFixed with a ',' between groups of three integer digits
+  A NaN is 'Nan', and the infinities 'Inf' and '-Inf'.  The decimal point is
+  '.'. }
+function FloatToStrF(AValue: Float64; AFormat: TFloatFormat;
+  APrecision, ADigits: Int): string;
+
 { ExtractFileDrive — the drive part of APath: 'C:' for 'C:\dir' or 'C:dir',
   '\\server\share' for a UNC path, '' otherwise.  Only where the target's
   DirectorySeparator is '\' (Windows): elsewhere 'C:' is an ordinary file
@@ -511,6 +533,170 @@ end;
 function IntToHex(AValue: Int64; ADigits: Int): string;
 begin
   Result := IntToHex(UInt64(AValue), ADigits);
+end;
+
+{ AValue rounded to APrecision significant digits: the digits, without a
+  point, and the decimal exponent of the first one }
+procedure FloatSigDigits(AValue: Float64; APrecision: Int; out ADigitStr: string;
+  out AExp: Int; out ANegative: Boolean);
+var
+  S: string;
+  EPos, I: Int;
+begin
+  S := Format('%.' + IntToStr(APrecision - 1) + 'e', [AValue]);
+  ANegative := (Length(S) > 0) and (S[0] = Ord('-'));
+  if ANegative then
+    S := Copy(S, 1, Length(S) - 1);
+  EPos := Pos('e', S);
+  AExp := StrToInt(Copy(S, EPos + 1, Length(S) - EPos - 1));
+  ADigitStr := '';
+  for I := 0 to EPos - 1 do
+    if S[I] <> Ord('.') then
+      ADigitStr := ADigitStr + Copy(S, I, 1);
+end;
+
+function PadExponent(AExp, ADigits: Int; AForceSign: Boolean): string;
+begin
+  Result := IntToStr(Abs(AExp));
+  while Length(Result) < ADigits do
+    Result := '0' + Result;
+  if AExp < 0 then
+    Result := '-' + Result
+  else if AForceSign then
+    Result := '+' + Result;
+end;
+
+function FloatExponentForm(AValue: Float64; APrecision, ADigits: Int): string;
+var
+  D: string;
+  E: Int;
+  Neg: Boolean;
+begin
+  FloatSigDigits(AValue, APrecision, D, E, Neg);
+  Result := Copy(D, 0, 1);
+  if Length(D) > 1 then
+    Result := Result + '.' + Copy(D, 1, Length(D) - 1);
+  Result := Result + 'E' + PadExponent(E, ADigits, True);
+  if Neg then
+    Result := '-' + Result;
+end;
+
+function FloatGeneralForm(AValue: Float64; APrecision, ADigits: Int): string;
+var
+  D: string;
+  E, I: Int;
+  Neg: Boolean;
+begin
+  if AValue = 0.0 then
+    Exit('0');
+  FloatSigDigits(AValue, APrecision, D, E, Neg);
+  while (Length(D) > 1) and (D[Length(D) - 1] = Ord('0')) do
+    D := Copy(D, 0, Length(D) - 1);
+  if (E >= APrecision) or (E < -5) then
+  begin
+    Result := Copy(D, 0, 1);
+    if Length(D) > 1 then
+      Result := Result + '.' + Copy(D, 1, Length(D) - 1);
+    Result := Result + 'E' + PadExponent(E, ADigits, False);
+  end
+  else if E < 0 then
+  begin
+    Result := '0.';
+    for I := 1 to -E - 1 do
+      Result := Result + '0';
+    Result := Result + D;
+  end
+  else
+  begin
+    while Length(D) <= E do
+      D := D + '0';
+    Result := Copy(D, 0, E + 1);
+    if Length(D) > E + 1 then
+      Result := Result + '.' + Copy(D, E + 1, Length(D) - E - 1);
+  end;
+  if Neg then
+    Result := '-' + Result;
+end;
+
+{ Insert ',' between groups of three digits in the integer part of S }
+function GroupThousands(const S: string): string;
+var
+  IntEnd, Start, I, N: Int;
+begin
+  Start := 0;
+  if (Length(S) > 0) and (S[0] = Ord('-')) then
+    Start := 1;
+  IntEnd := Pos('.', S);
+  if IntEnd < 0 then
+    IntEnd := Length(S);
+  Result := Copy(S, IntEnd, Length(S) - IntEnd);
+  N := 0;
+  for I := IntEnd - 1 downto Start do
+  begin
+    if (N > 0) and (N mod 3 = 0) then
+      Result := ',' + Result;
+    Result := Copy(S, I, 1) + Result;
+    Inc(N);
+  end;
+  Result := Copy(S, 0, Start) + Result;
+end;
+
+function FloatToStrF(AValue: Float64; AFormat: TFloatFormat;
+  APrecision, ADigits: Int): string;
+var
+  D: string;
+  E, I: Int;
+  Neg, AllZero: Boolean;
+begin
+  if AValue <> AValue then
+    Exit('Nan');
+  if AValue - AValue <> 0.0 then
+  begin
+    if AValue < 0.0 then
+      Exit('-Inf');
+    Exit('Inf');
+  end;
+  if APrecision < 1 then
+    APrecision := 1
+  else if APrecision > 15 then
+    APrecision := 15;
+  if ADigits < 0 then
+    ADigits := 0;
+  case AFormat of
+    ffGeneral, ffExponent:
+    begin
+      if ADigits > 4 then
+        ADigits := 4;
+      if AFormat = ffGeneral then
+        Result := FloatGeneralForm(AValue, APrecision, ADigits)
+      else
+        Result := FloatExponentForm(AValue, APrecision, ADigits);
+    end;
+  else
+    begin
+      if ADigits > 18 then
+        ADigits := 18;
+      if AValue <> 0.0 then
+      begin
+        FloatSigDigits(AValue, APrecision, D, E, Neg);
+        if E >= APrecision then
+          Exit(FloatExponentForm(AValue, APrecision, 0));
+      end;
+      Result := Format('%.' + IntToStr(ADigits) + 'f', [AValue]);
+      { a value that rounds to zero carries no sign }
+      if (Length(Result) > 0) and (Result[0] = Ord('-')) then
+      begin
+        AllZero := True;
+        for I := 1 to Length(Result) - 1 do
+          if (Result[I] <> Ord('0')) and (Result[I] <> Ord('.')) then
+            AllZero := False;
+        if AllZero then
+          Result := Copy(Result, 1, Length(Result) - 1);
+      end;
+      if AFormat = ffNumber then
+        Result := GroupThousands(Result);
+    end;
+  end;
 end;
 
 function IntToHex(AValue: UInt64; ADigits: Int): string;
