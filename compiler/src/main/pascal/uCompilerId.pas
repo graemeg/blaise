@@ -24,7 +24,7 @@ unit uCompilerId;
 interface
 
 const
-  COMPILER_ID = 'blaise-0.16.2+bif5';
+  COMPILER_ID = 'blaise-0.17.0-SNAPSHOT+bif5';
 
 implementation
 
