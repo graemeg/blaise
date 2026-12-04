@@ -28,6 +28,10 @@ type
       AScale: Int);
     procedure AnalyseExpectError(const ASrc: string);
   published
+    { An Int32 variable is read at its own 4-byte width with sign extension
+      (x86-64 movslq, arm64 ldrsw), never as its whole 8-byte slot: a write
+      through a pointer or by Move leaves the slot's upper half stale. }
+    procedure TestCodegen_Int32Var_LoadedSignExtended;
     { P^ := Row through a pointer to a static array copies the row; a managed
       row retains the source's elements (x86-64 stored the row's ADDRESS,
       arm64 stopped with 'pointer write of a managed static array') }
@@ -1375,6 +1379,38 @@ begin
     AsmMissing(SrcPlain, 'callq memcpy', 'bl _memcpy'));
   AssertEquals('the managed row retains its elements', '',
     AsmMissing(SrcManaged, 'callq _StringAddRef', 'bl __StringAddRef'));
+end;
+
+procedure TPointerTests.TestCodegen_Int32Var_LoadedSignExtended;
+const
+  SrcGlobal = '''
+    program P;
+    var G: Int32; W: Int64;
+    begin
+      G := 2;
+      W := G;
+      WriteLn(W)
+    end.
+    ''';
+  SrcLocal = '''
+    program P;
+    procedure L();
+    var X: Int32; Y: Int64;
+    begin
+      X := 3;
+      Y := X;
+      WriteLn(Y)
+    end;
+    begin
+      L()
+    end.
+    ''';
+begin
+  AssertEquals('global', '', AsmMissing(SrcGlobal,
+    #9'movslq G(%rip), %rax',
+    #9'add x0, x0, _g_G@PAGEOFF' + #10 + #9'ldrsw x0, [x0]'));
+  AssertEquals('local', '', AsmMissing(SrcLocal,
+    #9'movslq', #9'sub x0, x29, #8' + #10 + #9'ldrsw x0, [x0]'));
 end;
 
 initialization

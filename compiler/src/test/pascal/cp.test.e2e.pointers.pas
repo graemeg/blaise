@@ -37,6 +37,12 @@ type
       narrow store left stale upper bytes: Int8 -6 read as 250, SmallInt -300
       as 65236 -- globals, locals and var params alike. }
     procedure TestRun_NarrowIntThroughPointer_ReadsBack;
+    { The same for a 4-byte Int32 and UInt32, written through a pointer or
+      by Move: a whole-slot read kept the stale upper bytes, so Int32 -7
+      widened to Int64 read 4294967289 (arm64) -- globals, locals and var
+      params alike.  Sign-sensitive consumers (Int64 conversion,
+      arithmetic, Format) show it; WriteLn of the variable alone did not. }
+    procedure TestRun_Int32ThroughPointer_ReadsBack;
     procedure TestRun_Pointer_TypedPointer_Deref;
     procedure TestRun_Pointer_NilCheck;
     procedure TestRun_PCharSubscript_ChrAssignment;
@@ -759,6 +765,62 @@ begin
     'local -6 -300 -306 True' + LineEnding +
     'var -9 -400' + LineEnding +
     'after -9 -400' + LineEnding, 0);
+end;
+
+procedure TE2EPointersTests.TestRun_Int32ThroughPointer_ReadsBack;
+const
+  Src = '''
+    program P;
+    uses SysUtils;
+    var
+      A: Int32; U: UInt32; M: Int32;
+      PA: ^Int32; PU: ^UInt32;
+      Src32: Int32;
+      W: Int64;
+    procedure Poke(var X: Int32; var Y: UInt32);
+    var
+      QX: ^Int32; QY: ^UInt32;
+      WX: Int64;
+    begin
+      QX := @X; QY := @Y;
+      QX^ := -9; QY^ := $FFFFFFF0;
+      WX := X;
+      WriteLn('var ', WX, ' ', Int64(Y), ' ', X + 1)
+    end;
+    procedure Loc();
+    var
+      LA: Int32; LU: UInt32; QA: ^Int32; QU: ^UInt32;
+      WL: Int64;
+    begin
+      LA := 1; LU := 1;
+      QA := @LA; QU := @LU;
+      QA^ := -6; QU^ := $80000000;
+      WL := LA;
+      WriteLn('local ', WL, ' ', Int64(LU), ' ', LA * 2, ' ', LA < 0);
+      Poke(LA, LU);
+      WL := LA;
+      WriteLn('after ', WL, ' ', Int64(LU))
+    end;
+    begin
+      A := 1; U := 1; M := 1;
+      PA := @A; PU := @U;
+      PA^ := -7; PU^ := $FFFFFFFF;
+      W := A;
+      WriteLn('global ', W, ' ', Int64(U), ' ', Int64(A) * 2, ' ', A + 1);
+      Src32 := -16;
+      Move(Src32, M, 4);
+      WriteLn('move ', Format('%d', [M]), ' ', Int64(M));
+      Loc()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    'global -7 4294967295 -14 -6' + LineEnding +
+    'move -16 -16' + LineEnding +
+    'local -6 2147483648 -12 True' + LineEnding +
+    'var -9 4294967280 -8' + LineEnding +
+    'after -9 4294967280' + LineEnding, 0);
 end;
 
 procedure TE2EPointersTests.TestRun_SystemPointerAliases;

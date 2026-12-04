@@ -6282,14 +6282,17 @@ begin
       EmitCapturedLoad(TIdentExpr(AExpr));
       Exit;
     end;
-    { A 1- or 2-byte integer is loaded at its declared width and sign, as a
-      captured one is (EmitCapturedLoad).  Its variable has an 8-byte slot, but
-      a store through a pointer (P := @V; P^ := -6) writes only the declared
-      width, so a whole-slot read kept the stale upper bytes: Int8 -6 read back
-      as 250.  The write cannot be re-widened where it happens (the pointer may
-      alias anything), so the read is made exact instead. }
+    { An integer narrower than 8 bytes is loaded at its declared width and
+      sign, as a captured one is (EmitCapturedLoad).  Its variable has an
+      8-byte slot, but a store through a pointer (P := @V; P^ := -6), or a
+      Move into it, writes only the declared width, so a whole-slot read kept
+      the stale upper bytes: Int8 -6 read back as 250, and Int32 -7 as
+      4294967289.  The write cannot be re-widened where it happens (the
+      pointer may alias anything), so the read is made exact instead.  A var
+      param's target may be only that wide (a record field), so a whole-word
+      read of it also took the bytes after it. }
     if (AExpr.ResolvedType <> nil) and IsIntFam(AExpr.ResolvedType) and
-       (AExpr.ResolvedType.RawSize() <= 2) then
+       (AExpr.ResolvedType.RawSize() <= 4) then
     begin
       if TIdentExpr(AExpr).ParamMode = pmVar then
         EmitLoadSlot('x0', TIdentExpr(AExpr).Name)   { slot holds the address }
