@@ -1139,6 +1139,37 @@ begin
   end;
 end;
 
+{ Write N in upper-case hexadecimal into Buf, zero-padded to at least
+  MinDigits digits; return the number of digits written.  Buf must hold
+  Max(16, MinDigits) bytes. }
+function WriteHexU(N: UInt64; MinDigits: Int; Buf: PChar): Int;
+var
+  Tmp: array[0..15] of Byte;
+  Count, I, Digit: Int;
+begin
+  Count := 0;
+  repeat
+    Digit := Int32(N and UInt64(15));
+    if Digit < 10 then
+      Tmp[Count] := 48 + Digit
+    else
+      Tmp[Count] := 55 + Digit;
+    N := N shr 4;
+    Inc(Count);
+  until N = UInt64(0);
+  Result := 0;
+  while Result < MinDigits - Count do
+  begin
+    Buf[Result] := 48;
+    Inc(Result);
+  end;
+  for I := Count - 1 downto 0 do
+  begin
+    Buf[Result] := Tmp[I];
+    Inc(Result);
+  end;
+end;
+
 { Render one Format argument (without field-width padding) into a freshly
   allocated raw buffer.  Returns the buffer in OutBuf and its length as the
   function result.  The caller must _BlaiseFreeMem(OutBuf) when OutFree is
@@ -1183,6 +1214,19 @@ begin
     the 64-bit argument as unsigned, so a UInt64 above High(Int64) prints
     as itself (a negative signed argument prints its 64-bit two's
     complement; the argument record carries no narrower width). }
+  if Conv = 120 then
+  begin
+    { %x: upper-case hex of the 64-bit value (a negative argument prints its
+      two's complement), with at least Prec digits }
+    if Prec > 16 then
+      Buf := PChar(_BlaiseGetMem(Prec + 1))
+    else
+      Buf := PChar(_BlaiseGetMem(24));
+    N := WriteHexU(UInt64(Val), Prec, Buf);
+    Buf[N] := 0;
+    OutBuf := Buf;
+    Exit(N);
+  end;
   Buf := PChar(_BlaiseGetMem(24));
   if Conv = 117 then
     N := WriteDecimalU(UInt64(Val), Buf)
@@ -1313,10 +1357,15 @@ begin
 
       Conv := F[I];
       Inc(I);
+      { An upper-case letter is the same conversion, as in FPC (%X prints
+        upper-case hex like %x).  F, E and G keep their case: the float
+        formatter takes the exponent letter's case from it. }
+      if (Conv = 68) or (Conv = 83) or (Conv = 85) or (Conv = 88) then  { D S U X }
+        Conv := Conv + 32;
 
       { Recognised conversions consume one argument. }
       if (Conv = 100) or (Conv = 115) or          { d s }
-         (Conv = 117) or                          { u }
+         (Conv = 117) or (Conv = 120) or          { u x }
          (Conv = 102) or (Conv = 70) or           { f F }
          (Conv = 101) or (Conv = 69) or           { e E }
          (Conv = 103) or (Conv = 71) then          { g G }

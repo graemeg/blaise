@@ -56,6 +56,13 @@ type
     procedure TestRun_StringOps_Format_FloatWidth;
     procedure TestRun_StringOps_Format_FloatExp;
     procedure TestRun_StringOps_Format_FloatGeneral;
+    { %x and %X: upper-case hex, two's complement for a negative argument,
+      the precision as the least number of digits and the width
+      space-padded, as FPC's Format }
+    procedure TestRun_StringOps_Format_Hex;
+    { A conversion letter in upper case (%D, %S, %U) is the same conversion,
+      and consumes its argument }
+    procedure TestRun_StringOps_Format_UpperCaseConversions;
     procedure TestRun_StringOps_Format_FloatMixedWithIntStr;
     procedure TestRun_StringSubscript_ReadByte;
     procedure TestRun_StringSubscript_Write;
@@ -327,6 +334,38 @@ const
         end.
         ''';
 
+  { %x / %X in every form FPC code uses }
+  SrcFormatHex =
+    '''
+        program P;
+        uses SysUtils;
+        var V, Z, M, B: Int64;
+        var U: UInt64;
+        begin
+          V := 255;
+          Z := 0;
+          M := -1;
+          B := $123456789ABC;
+          U := $FFFFFFFFFFFFFFFF;
+          WriteLn(Format('[%x] [%X] [%.2x] [%.8x] [%.16x] [%08X] [%4x] [%-4x] [%x]',
+            [V, V, V, V, V, V, V, V, Z]));
+          WriteLn(Format('[%x] [%x] [%x]', [U, M, B]))
+        end.
+        ''';
+
+  { upper-case conversion letters }
+  SrcFormatUpperCase =
+    '''
+        program P;
+        uses SysUtils;
+        var V, W: Int64;
+        begin
+          V := 255;
+          W := 7;
+          WriteLn(Format('[%D] [%S] [%U] [%d]', [V, 'ab', V, W]))
+        end.
+        ''';
+
   SrcStringSubscript = '''
     program P;
     var S: string;
@@ -584,6 +623,21 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   { 0.0001 in %g → 0.0001 (shortest round-trippable form). }
   AssertRunsOnAll(SrcFormatFloatGeneral, '0.0001' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_StringOps_Format_Hex;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  { Expected output is FPC 3.2.2's for the same program. }
+  AssertRunsOnAll(SrcFormatHex,
+    '[FF] [FF] [FF] [000000FF] [00000000000000FF] [      FF] [  FF] [FF  ] [0]' + LE +
+    '[FFFFFFFFFFFFFFFF] [FFFFFFFFFFFFFFFF] [123456789ABC]' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_StringOps_Format_UpperCaseConversions;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(SrcFormatUpperCase, '[255] [ab] [255] [7]' + LE, 0);
 end;
 
 procedure TE2EStringOpsTests.TestRun_StringOps_Format_FloatMixedWithIntStr;
