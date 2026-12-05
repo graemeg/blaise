@@ -28,6 +28,12 @@ type
   published
     procedure TestCrc32_KnownVectors;
     procedure TestCrc32_Incremental;
+    { Crc32UpdateBuf takes eight (arm64 CRC instructions) or four bytes a
+      step: it must equal a bitwise CRC from every start offset, for every
+      length around those steps, in two chained parts, and over a long
+      buffer whose value zlib gives. }
+    procedure TestCrc32_MatchesBitwiseAtEveryAlignment;
+    procedure TestCrc32_LongBufferMatchesZlib;
     procedure TestAdler32_KnownVectors;
     procedure TestAdler32_Incremental;
     procedure TestAdler32_LongInputReducesModulo;
@@ -146,6 +152,71 @@ begin
   C := Crc32Update(C, '');
   C := Crc32Update(C, '56789');
   AssertEquals('split', Int64($CBF43926), Int64(C));
+end;
+
+{ 70001 bytes, byte I being (I * 131 + I shr 3) and 255. }
+function PatternBytes(): string;
+var
+  I: Int;
+begin
+  SetLength(Result, 70001);
+  for I := 0 to 70000 do
+    Result[I] := Chr((I * 131 + (I shr 3)) and 255);
+end;
+
+{ CRC-32 a bit at a time from the polynomial: no tables, no wide reads. }
+function BitwiseCrc32(ABuf: Pointer; ACount: Int): UInt32;
+var
+  P: ^Byte;
+  I, K: Int;
+  C: UInt32;
+begin
+  P := ABuf;
+  C := $FFFFFFFF;
+  for I := 0 to ACount - 1 do
+  begin
+    C := C xor (P + I)^;
+    for K := 1 to 8 do
+      if (C and 1) <> 0 then
+        C := $EDB88320 xor (C shr 1)
+      else
+        C := C shr 1;
+  end;
+  Result := C xor $FFFFFFFF;
+end;
+
+procedure TChecksumTests.TestCrc32_MatchesBitwiseAtEveryAlignment;
+var
+  D: string;
+  Base: ^Byte;
+  Start, Len, Split: Int;
+  Want: UInt32;
+begin
+  D := PatternBytes();
+  Base := Pointer(D);
+  for Start := 0 to 15 do
+    for Len := 0 to 72 do
+    begin
+      Want := BitwiseCrc32(Base + Start, Len);
+      AssertEquals(Format('%d bytes from %d', [Len, Start]), Int64(Want),
+        Int64(Crc32UpdateBuf(0, Base + Start, Len)));
+      for Split := 0 to Len do
+        AssertEquals(Format('%d bytes from %d split at %d', [Len, Start, Split]), Int64(Want),
+          Int64(Crc32UpdateBuf(Crc32UpdateBuf(0, Base + Start, Split), Base + Start + Split, Len - Split)));
+    end;
+end;
+
+procedure TChecksumTests.TestCrc32_LongBufferMatchesZlib;
+var
+  D: string;
+  Base: ^Byte;
+begin
+  D := PatternBytes();
+  Base := Pointer(D);
+  { Values from Python's zlib.crc32. }
+  AssertEquals('whole', Int64(2110429297), Int64(Crc32(D)));
+  AssertEquals('from 3', Int64(740253947), Int64(Crc32UpdateBuf(0, Base + 3, 69998)));
+  AssertEquals('bitwise', Int64(BitwiseCrc32(Base + 5, 69990)), Int64(Crc32UpdateBuf(0, Base + 5, 69990)));
 end;
 
 procedure TChecksumTests.TestAdler32_KnownVectors;
