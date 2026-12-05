@@ -101,6 +101,10 @@ type
     { The routine is being emitted again after promotion chose names: no new
       decision is made. }
     FPromoSecondPass: Boolean;
+    { The names the next routine emission keeps in pool registers, in pool
+      order (nil: none), and whether that emission failed. }
+    FPromoRequest: TStringList;
+    FPromoFailure: string;
     { OPDF debug facts (--debug-opdf), the x86-64 backend's counterpart: the
       emitted label per routine (LowPC), an end label after its final ret
       (HighPC), every named frame slot at its signed x29 offset, and a
@@ -449,6 +453,9 @@ type
     { Address of a variable's storage (record base / slot address). }
     procedure EmitSlotAddr(const AReg, AName: string);
     procedure PromoLoopEnter();
+    function PromoMove(const AReg, AName: string; AStore: Boolean): Boolean;
+    procedure EmitPromoSaveRestore(AStore: Boolean);
+    procedure PromoScanBody(const ABody: string);
     procedure PromoLoopLeave();
     { Records which names of ADecl (symbol ASym) would be promoted. }
     procedure PromoDecide(ADecl: TMethodDecl; const ASym: string);
@@ -2200,6 +2207,8 @@ var
   Off: Int;
   Sym: string;
 begin
+  if PromoMove(AReg, AName, False) then
+    Exit;
   if FFrame.TryGetValue(AName, Off) then
   begin
     if FPromo <> nil then
@@ -2340,6 +2349,8 @@ var
   Off: Int;
   Sym: string;
 begin
+  if PromoMove(AReg, AName, True) then
+    Exit;
   if FFrame.TryGetValue(AName, Off) then
   begin
     if FPromo <> nil then
@@ -2382,6 +2393,77 @@ function PromoTypeOk(AType: TTypeDesc): Boolean;
 begin
   Result := (AType <> nil) and
     (IsIntFam(AType) or (AType.Kind in [tyPointer, tyPChar]));
+end;
+
+{ When AName is promoted in the routine being emitted: moves it into AReg
+  (AStore False) or AReg into it (AStore True) and answers True.  Only a
+  64-bit general register (or xzr, stored) can be moved; any other form
+  fails the promoted emission. }
+function TArm64Backend.PromoMove(const AReg, AName: string;
+  AStore: Boolean): Boolean;
+var
+  R: string;
+begin
+  Result := False;
+  if FPromo = nil then Exit;
+  R := FPromo.RegOf(AName);
+  if R = '' then Exit;
+  Result := True;
+  if not (((Length(AReg) >= 2) and (Copy(AReg, 0, 1) = 'x') and
+           (StrAt(AReg, 1) >= Ord('0')) and (StrAt(AReg, 1) <= Ord('9'))) or
+          (AStore and (AReg = 'xzr'))) then
+  begin
+    FPromo.Fail(AName + ' moved through ' + AReg);
+    Exit;
+  end;
+  if AStore then
+    Self.Emit(Format(#9'mov %s, %s', [R, AReg]))
+  else if AReg <> R then
+    Self.Emit(Format(#9'mov %s, %s', [AReg, R]));
+end;
+
+{ Saves (AStore True) or restores the pool registers the routine uses, in
+  the '__promo_save' frame slots. }
+procedure TArm64Backend.EmitPromoSaveRestore(AStore: Boolean);
+var
+  I, Base, Off: Int;
+  Op: string;
+begin
+  if (FPromo = nil) or (FPromo.PromotedNames().Count = 0) then Exit;
+  if not FFrame.TryGetValue('__promo_save', Base) then
+    InternalError('promoted routine without a __promo_save slot', nil);
+  if AStore then Op := 'stur' else Op := 'ldur';
+  for I := 0 to FPromo.PromotedNames().Count - 1 do
+  begin
+    Off := Base - 8 * I;
+    if Off <= 256 then
+      Self.Emit(Format(#9'%s %s, [x29, #-%d]', [Op, PromoPoolReg(I), Off]))
+    else
+    begin
+      EmitAddSubImm('sub', 'x9', 'x29', Off);
+      if AStore then Op := 'str' else Op := 'ldr';
+      Self.Emit(Format(#9'%s %s, [x9]', [Op, PromoPoolReg(I)]));
+      if AStore then Op := 'stur' else Op := 'ldur';
+    end;
+  end;
+end;
+
+{ A second guard after a promoted body is emitted: no x29 operand may still
+  name a promoted variable's slot. }
+procedure TArm64Backend.PromoScanBody(const ABody: string);
+var
+  I, Off: Int;
+  Name: string;
+begin
+  if (FPromo = nil) or (FPromo.PromotedNames().Count = 0) then Exit;
+  for I := 0 to FPromo.PromotedNames().Count - 1 do
+  begin
+    Name := FPromo.PromotedNames().Strings[I];
+    if not FFrame.TryGetValue(Name, Off) then Continue;
+    if (Pos(Format('[x29, #-%d]', [Off]), ABody) >= 0) or
+       (Pos(Format(', x29, #%d', [Off]) + #10, ABody) >= 0) then
+      FPromo.Fail('slot of ' + Name + ' in the emitted text');
+  end;
 end;
 
 procedure TArm64Backend.PromoLoopEnter();
@@ -2475,7 +2557,11 @@ begin
   if FFrame.TryGetValue(AName, Off) then
   begin
     if FPromo <> nil then
+    begin
       FPromo.NoteSlotUse(AName);
+      if FPromo.RegOf(AName) <> '' then
+        FPromo.Fail('narrow read address of ' + AName);
+    end;
     EmitAddSubImm('sub', AReg, 'x29', Off);
     Exit;
   end;
@@ -2491,7 +2577,11 @@ begin
   begin
     { the address may be kept, passed or stored: the name stays in its slot }
     if FPromo <> nil then
+    begin
       FPromo.Spoil(AName);
+      if FPromo.RegOf(AName) <> '' then
+        FPromo.Fail('address of ' + AName);
+    end;
     EmitAddSubImm('sub', AReg, 'x29', Off);
     Exit;
   end;
@@ -6443,6 +6533,12 @@ begin
     if (AExpr.ResolvedType <> nil) and IsIntFam(AExpr.ResolvedType) and
        (AExpr.ResolvedType.RawSize() <= 4) then
     begin
+      { a promoted variable's register already holds it at its width and
+        sign: every store into it was normalised, and nothing writes it
+        through an address }
+      if (TIdentExpr(AExpr).ParamMode <> pmVar) and
+         PromoMove('x0', TIdentExpr(AExpr).Name, False) then
+        Exit;
       if TIdentExpr(AExpr).ParamMode = pmVar then
         EmitLoadSlot('x0', TIdentExpr(AExpr).Name)   { slot holds the address }
       else
@@ -16371,7 +16467,7 @@ procedure TArm64Backend.EmitFunctionDef(ADecl: TMethodDecl;
   AWeakBind: Boolean);
 var
   Mark, UnwMark: Int;
-  UnwFirst: string;
+  UnwFirst, Failure: string;
   Choice: TStringList;
 begin
   Mark := Self.AsmMark();
@@ -16391,8 +16487,31 @@ begin
     Choice.Free();
     Exit;
   end;
-  { Phase 2a: the routine is emitted again, still unpromoted, to prove that
-    a second emission after a rollback produces the same routine. }
+  { The routine is emitted again with the chosen names in pool registers. }
+  Self.AsmRollback(Mark);
+  if FUnw <> nil then
+  begin
+    FUnw.TruncateTo(UnwMark);
+    FUnw.FirstStart := UnwFirst;
+  end;
+  FPromoSecondPass := True;
+  FPromoRequest := Choice;
+  FPromoFailure := '';
+  try
+    Self.EmitFunctionDefCore(ADecl, AWeakBind);
+  finally
+    FPromoSecondPass := False;
+    FPromoRequest := nil;
+    Choice.Free();
+  end;
+  if FPromoFailure = '' then Exit;
+  { a path still needed a promoted name's slot: emit it unpromoted }
+  Failure := FPromoFailure;
+  FPromoFailure := '';
+  if GArm64PromoTrace <> nil then
+    GArm64PromoTrace.Add(RoutineSym(ADecl, ADecl.Name) + ': failed (' + Failure + ')');
+  if FPromoLog then
+    WriteLn(StdErr, 'promo: ' + RoutineSym(ADecl, ADecl.Name) + ': failed (' + Failure + ')');
   Self.AsmRollback(Mark);
   if FUnw <> nil then
   begin
@@ -16404,9 +16523,6 @@ begin
     Self.EmitFunctionDefCore(ADecl, AWeakBind);
   finally
     FPromoSecondPass := False;
-    FPromoChoice.Free();
-    FPromoChoice := nil;
-    Choice.Free();
   end;
 end;
 
@@ -16598,6 +16714,14 @@ begin
   { the request is this routine's, not that of one emitted inside it }
   FPromo.SecondPass := FPromoSecondPass;
   FPromoSecondPass := False;
+  if FPromoRequest <> nil then
+  begin
+    for I := 0 to FPromoRequest.Count - 1 do
+      FPromo.Assign(FPromoRequest.Strings[I], PromoPoolReg(I));
+    FPromoRequest := nil;
+    { the frame slots the pool registers are saved in }
+    AddLocal('__promo_save', 8 * FPromo.PromotedNames().Count);
+  end;
   TvArmBegin(SavedArmNodes, SavedArmPos);
   FExcDepth := 0;
   FExcSlotN := 0;
@@ -17040,6 +17164,7 @@ begin
   end;
   { zero-initialise Result and every declared local (language rule: ALL
     variables are zero-initialised) }
+  FPromo.Muted := True;
   if FIsFunction and (ADecl.ResolvedReturnType.Kind = tyInterface) then
   begin
     EmitStoreSlot('xzr', 'Result');
@@ -17090,6 +17215,7 @@ begin
         EmitStoreSlot('xzr',
           TVarDecl(ADecl.Body.Decls.Items[I]).Names.Strings[J]);
     end;
+  FPromo.Muted := False;
 
   if ADecl.EnvCaptured <> nil then
     EmitEnvPrologue(ADecl);
@@ -17187,6 +17313,7 @@ begin
     if FResultFloat then
       Self.Emit(#9'fmov d0, x0');   { Double results return in d0 }
   end;
+  EmitPromoSaveRestore(False);
   Self.Emit(#9'mov sp, x29');
   Self.Emit(#9'ldp x29, x30, [sp], #16');
   Self.Emit(#9'ret');
@@ -17200,13 +17327,16 @@ begin
   FDbgCur := SavedDbgCur;
   TvArmEnd(SavedArmNodes, SavedArmPos);
   PromoDecide(ADecl, Sym);
-  FPromo.Free();
-  FPromo := SavedPromo;
+  PromoScanBody(BodyBuf.ToString());
   FAsm := SavedAsm;
   FrameAligned := (FFrameSize + 15) and (not 15);
   if FrameAligned > 0 then
     EmitAddSubImm('sub', 'sp', 'sp', FrameAligned);
   EmitPendRelSlotsZero();
+  EmitPromoSaveRestore(True);
+  FPromoFailure := FPromo.Failure;
+  FPromo.Free();
+  FPromo := SavedPromo;
   FAsm.Append(BodyBuf.ToString());
   BodyBuf.Free();
   if (ADecl.EnvCaptured <> nil) and not ADecl.IsAnonThunk then

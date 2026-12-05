@@ -17,8 +17,11 @@ unit blaise.codegen.native.arm64.promo;
   exception frame (which rules the routine out).  ChoosePromotions then
   picks the heaviest eligible names for the pool registers.
 
-  Phase 1 only records the choice: GArm64PromoTrace (set by tests) and
-  BLAISE_PROMO_LOG=1 (stderr) receive one line per routine. }
+  The routine is then emitted again with the chosen names in registers
+  (Assign / RegOf); a path that still needs a promoted name's slot calls
+  Fail, and the routine is emitted a third time, unpromoted.
+  GArm64PromoTrace (set by tests) and BLAISE_PROMO_LOG=1 (stderr) receive
+  one line per routine, and one more when a promoted emission fails. }
 
 interface
 
@@ -30,6 +33,9 @@ const
   PROMO_POOL_SIZE = 4;
   { The loop depth beyond which a use weighs no more. }
   PROMO_MAX_DEPTH = 5;
+  { The least weight worth a pool register: the register's save and restore
+    cost two memory accesses, so a name must save more than two. }
+  PROMO_MIN_WEIGHT = 3;
 
 type
   TArm64PromoTracker = class
@@ -37,6 +43,9 @@ type
     FWeight: TDictionary<string, Int>;
     FSpoiled: TStringList;
     FHasTry: Boolean;
+    FRegs: TDictionary<string, string>;
+    FRegNames: TStringList;
+    FFailure: string;
   public
     { The number of loops (for, for-in, while, repeat) enclosing the code
       being emitted. }
@@ -44,6 +53,9 @@ type
     { The routine is being emitted again after its names were chosen: no
       new choice is made. }
     SecondPass: Boolean;
+    { The prologue's zero-initialisation is being emitted: its stores are
+      frame setup, not uses, and add no weight. }
+    Muted: Boolean;
     constructor Create();
     destructor Destroy(); override;
     { A load or store of AName's frame slot at the current loop depth. }
@@ -54,7 +66,18 @@ type
     procedure NoteTry();
     function Weight(const AName: string): Int;
     function IsSpoiled(const AName: string): Boolean;
+    { Promoted emission: AName lives in register AReg. }
+    procedure Assign(const AName, AReg: string);
+    { The register promoted AName lives in, or ''. }
+    function RegOf(const AName: string): string;
+    { The promoted names, in pool register order. }
+    function PromotedNames(): TStringList;
+    { The promoted emission cannot stand (AReason says why): the routine is
+      emitted again unpromoted.  The first reason is kept. }
+    procedure Fail(const AReason: string);
+    function Failed(): Boolean;
     property HasTry: Boolean read FHasTry;
+    property Failure: string read FFailure;
   end;
 
 { The pool register for slot AIndex (0-based): x24, x25, x26, x27. }
@@ -62,7 +85,8 @@ function PromoPoolReg(AIndex: Int): string;
 
 { Picks up to PROMO_POOL_SIZE names from ACandidates (eligible by type and
   kind, in declaration order) for ATracker's routine: not spoiled, weighing
-  at least 2, heaviest first, declaration order breaking ties. }
+  at least PROMO_MIN_WEIGHT, heaviest first, declaration order breaking
+  ties. }
 function ChoosePromotions(ATracker: TArm64PromoTracker;
   ACandidates: TStringList): TStringList;
 
@@ -79,12 +103,17 @@ begin
   FWeight := TDictionary<string, Int>.Create();
   FSpoiled := TStringList.Create();
   FSpoiled.CaseSensitive := True;
+  FRegs := TDictionary<string, string>.Create();
+  FRegNames := TStringList.Create();
+  FRegNames.CaseSensitive := True;
 end;
 
 destructor TArm64PromoTracker.Destroy();
 begin
   FWeight.Free();
   FSpoiled.Free();
+  FRegs.Free();
+  FRegNames.Free();
   inherited Destroy();
 end;
 
@@ -92,6 +121,7 @@ procedure TArm64PromoTracker.NoteSlotUse(const AName: string);
 var
   W, D, I: Int;
 begin
+  if Muted then Exit;
   D := LoopDepth;
   if D > PROMO_MAX_DEPTH then
     D := PROMO_MAX_DEPTH;
@@ -126,6 +156,34 @@ begin
   Result := FSpoiled.IndexOf(AName) >= 0;
 end;
 
+procedure TArm64PromoTracker.Assign(const AName, AReg: string);
+begin
+  FRegs.Add(AName, AReg);
+  FRegNames.Add(AName);
+end;
+
+function TArm64PromoTracker.RegOf(const AName: string): string;
+begin
+  if not FRegs.TryGetValue(AName, Result) then
+    Result := '';
+end;
+
+function TArm64PromoTracker.PromotedNames(): TStringList;
+begin
+  Result := FRegNames;
+end;
+
+procedure TArm64PromoTracker.Fail(const AReason: string);
+begin
+  if FFailure = '' then
+    FFailure := AReason;
+end;
+
+function TArm64PromoTracker.Failed(): Boolean;
+begin
+  Result := FFailure <> '';
+end;
+
 function PromoPoolReg(AIndex: Int): string;
 begin
   Result := 'x' + IntToStr(24 + AIndex);
@@ -145,7 +203,7 @@ begin
   try
     for I := 0 to ACandidates.Count - 1 do
       if not ATracker.IsSpoiled(ACandidates.Strings[I]) and
-         (ATracker.Weight(ACandidates.Strings[I]) >= 2) then
+         (ATracker.Weight(ACandidates.Strings[I]) >= PROMO_MIN_WEIGHT) then
       begin
         Names.Add(ACandidates.Strings[I]);
         Weights.Add(ATracker.Weight(ACandidates.Strings[I]));

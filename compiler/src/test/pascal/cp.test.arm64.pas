@@ -861,10 +861,13 @@ begin
       Run()
     end.
     ''', TargetArm64);
-  { the step: truncate to 8 bits, then store the slot }
+  { the step: truncate to 8 bits, then store the counter: into its slot,
+    or into its pool register when register promotion holds it there }
   AssertTrue('the step wraps the Byte before the store',
-    Pos(#9'add x0, x0, #1' + LF + #9'lsl x0, x0, #56' + LF +
-      #9'lsr x0, x0, #56' + LF + #9'stur x0', AsmT) >= 0);
+    (Pos(#9'add x0, x0, #1' + LF + #9'lsl x0, x0, #56' + LF +
+      #9'lsr x0, x0, #56' + LF + #9'stur x0', AsmT) >= 0) or
+    (Pos(#9'add x0, x0, #1' + LF + #9'lsl x0, x0, #56' + LF +
+      #9'lsr x0, x0, #56' + LF + #9'mov x2', AsmT) >= 0));
 end;
 
 procedure TArm64BackendTests.TestPipeline_FunctionsAssembleToMachO;
