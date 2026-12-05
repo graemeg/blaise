@@ -22324,35 +22324,39 @@ begin
   if AStmt is TPointerWriteStmt then
   begin
     if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
-       TPointerWriteStmt(AStmt).BaseTy.IsString() then
+       (TPointerWriteStmt(AStmt).BaseTy.IsString() or
+        (TPointerWriteStmt(AStmt).BaseTy.Kind in [tyClass, tyDynArray])) then
     begin
-      Self.EmitExprToEax(TPointerWriteStmt(AStmt).PtrExpr);
-      Self.Emit(#9'movq %rax, %rcx');
-      Self.Emit(#9'movq (%rcx), %rdi');
-      Self.Emit(#9'pushq %rcx');
-      Self.Emit(#9'callq _StringRelease');
+      { String, class and dynamic-array pointees: one refcounted word.  The
+        value first, retained unless the expression already owns its
+        reference (a constructor, a concatenation, a call result); then
+        the pointer, and the old pointee is released only once the new
+        value holds its reference, so P^ := P^ stays safe. }
       Self.EmitExprToEax(TPointerWriteStmt(AStmt).ValExpr);
+      if not ArcExprOwnsRef(TPointerWriteStmt(AStmt).ValExpr) then
+      begin
+        Self.Emit(#9'pushq %rax');
+        Self.Emit(#9'movq %rax, %rdi');
+        if TPointerWriteStmt(AStmt).BaseTy.IsString() then
+          Self.Emit(#9'callq _StringAddRef')
+        else if TPointerWriteStmt(AStmt).BaseTy.Kind = tyDynArray then
+          Self.Emit(#9'callq _DynArrayAddRef')
+        else
+          Self.Emit(#9'callq _ClassAddRef');
+        Self.Emit(#9'popq %rax');
+      end;
       Self.Emit(#9'pushq %rax');
-      Self.Emit(#9'movq %rax, %rdi');
-      Self.Emit(#9'callq _StringAddRef');
-      Self.Emit(#9'popq %rax');
-      Self.Emit(#9'popq %rcx');
-      Self.Emit(#9'movq %rax, (%rcx)');
-    end
-    else if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
-            (TPointerWriteStmt(AStmt).BaseTy.Kind = tyClass) then
-    begin
       Self.EmitExprToEax(TPointerWriteStmt(AStmt).PtrExpr);
-      Self.Emit(#9'movq %rax, %rcx');
-      Self.Emit(#9'movq (%rcx), %rdi');
-      Self.Emit(#9'pushq %rcx');
-      Self.Emit(#9'callq _ClassRelease');
-      Self.EmitExprToEax(TPointerWriteStmt(AStmt).ValExpr);
       Self.Emit(#9'pushq %rax');
-      Self.Emit(#9'movq %rax, %rdi');
-      Self.Emit(#9'callq _ClassAddRef');
-      Self.Emit(#9'popq %rax');
+      Self.Emit(#9'movq (%rax), %rdi');
+      if TPointerWriteStmt(AStmt).BaseTy.IsString() then
+        Self.Emit(#9'callq _StringRelease')
+      else if TPointerWriteStmt(AStmt).BaseTy.Kind = tyDynArray then
+        Self.Emit(#9'callq _DynArrayRelease')
+      else
+        Self.Emit(#9'callq _ClassRelease');
       Self.Emit(#9'popq %rcx');
+      Self.Emit(#9'popq %rax');
       Self.Emit(#9'movq %rax, (%rcx)');
     end
     else if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
@@ -22372,24 +22376,6 @@ begin
       Self.EmitInterfaceToFieldSlotsAt(TPointerWriteStmt(AStmt).ValExpr,
         '%r14', 0, TPointerWriteStmt(AStmt).BaseTy);
       Self.Emit(#9'popq %r14');
-    end
-    else if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
-            (TPointerWriteStmt(AStmt).BaseTy.Kind = tyDynArray) then
-    begin
-      { Dynamic array through a typed pointer: same retain/release discipline
-        as the string and class arms, via the dyn-array RTL entry points. }
-      Self.EmitExprToEax(TPointerWriteStmt(AStmt).PtrExpr);
-      Self.Emit(#9'movq %rax, %rcx');
-      Self.Emit(#9'movq (%rcx), %rdi');
-      Self.Emit(#9'pushq %rcx');
-      Self.Emit(#9'callq _DynArrayRelease');
-      Self.EmitExprToEax(TPointerWriteStmt(AStmt).ValExpr);
-      Self.Emit(#9'pushq %rax');
-      Self.Emit(#9'movq %rax, %rdi');
-      Self.Emit(#9'callq _DynArrayAddRef');
-      Self.Emit(#9'popq %rax');
-      Self.Emit(#9'popq %rcx');
-      Self.Emit(#9'movq %rax, (%rcx)');
     end
     else if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
             (TPointerWriteStmt(AStmt).BaseTy.Kind = tyDouble) then

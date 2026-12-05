@@ -76,6 +76,12 @@ type
       must retain/release like any record copy. }
     procedure TestRun_PointerWrite_WholeRecord;
     procedure TestRun_PointerWrite_RecordWithString;
+    { P^ := V through a ^string, ^TClass and ^array of T: a value the
+      expression already owns (a constructor, a concatenation, a function
+      result) is stored without another reference, a borrowed one is
+      retained, and P^ := P^ keeps the value alive.  Leak-free on every
+      backend, and the object is destroyed when its last reference goes. }
+    procedure TestRun_PointerWrite_ManagedOwnership_LeakFree;
     { leg 20: @Obj.ArrayField[I] — address of an element of a static-array
       field of a class instance.  memcpy from that address proves the base
       (instance ptr + field offset + index*elemsize) is computed correctly. }
@@ -1084,6 +1090,64 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '1 2' + LE, 0);
+end;
+
+procedure TE2EPointersTests.TestRun_PointerWrite_ManagedOwnership_LeakFree;
+const
+  Src =
+    '''
+    program PW;
+    type
+      TTracer = class
+        destructor Destroy(); override;
+      end;
+      TInts = array of Int32;
+      PStr = ^string;
+      PObj = ^TTracer;
+      PInts = ^TInts;
+    destructor TTracer.Destroy();
+    begin
+      WriteLn('destroy');
+      inherited Destroy();
+    end;
+    function MakeInts(): TInts;
+    begin
+      SetLength(Result, 3);
+      Result[2] := 7;
+    end;
+    var
+      S: PStr;
+      O: PObj;
+      A: PInts;
+      Keep: TTracer;
+      Shared: string;
+    begin
+      New(S);
+      New(O);
+      New(A);
+      S^ := 'x' + IntToStr(1);
+      S^ := S^;
+      Shared := 'y' + IntToStr(2);
+      S^ := Shared;
+      O^ := TTracer.Create();
+      O^ := O^;
+      A^ := MakeInts();
+      A^ := A^;
+      WriteLn(S^, ' ', A^[2], ' ', Length(A^));
+      Keep := O^;
+      Dispose(O);
+      WriteLn('kept');
+      Keep := nil;
+      Dispose(S);
+      Dispose(A);
+      WriteLn('end');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRTLRunsOnAll(Src, 'y2 7 3' + LineEnding + 'kept' + LineEnding +
+    'destroy' + LineEnding + 'end' + LineEnding, 0);
+  AssertLeakFreeOnAll(Src, 'end');
 end;
 
 procedure TE2EPointersTests.TestRun_PointerWrite_RecordWithString;
