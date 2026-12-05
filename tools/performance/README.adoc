@@ -41,34 +41,70 @@ toc::[]
 
 == bench_bytes against Java (2026-12-05, Apple silicon, arm64)
 
-Best of three, milliseconds for 32 MB:
+Best of three, milliseconds for 32 MB.  Each column is the same benchmark
+built by the compiler and stdlib of that step, measured on the same machine
+on the same day; every build prints the expected output.
 
-[cols="1,1,1,1",options="header"]
+[cols="2,1,1,1,1,1,1",options="header"]
 |===
-| Phase | Blaise | Java 25 | Blaise / Java
+| Phase | Start | Hardware CRC | Register promotion | Operand loading | Java 25 | Now vs Java
 
 | `sum` (plain Pascal loop)
-| 77
+| 73
+| 73
+| 44
+| *16*
 | 7
-| 11x slower
+| 2.3x slower
 
-| `crc32` (ARMv8 CRC instructions in both)
+| `crc32`
+| 189
+| *2*
+| 2
 | 2
 | 2
 | par
 
 | `inflate` (stdlib `Compression.Deflate`; Java: native zlib)
-| 180
-| 5
-| 36x slower
+| 173
+| 175
+| 163
+| *116*
+| 4
+| 29x slower
 |===
 
-The `sum` gap is code generation: arm64 keeps every local in its stack slot
-and pushes each binary operator's left operand, so the loop body is about 35
-instructions where a register-allocated one is about 5 (see
-`docs/future-improvements.adoc`, _Compiler — Code Size and Optimisation_).
-The `inflate` gap is code generation and the library's algorithm together
-(_StdLib — Compression and Checksums_ there).
+The steps, in order:
+
+Start::
+CRC-32 is slicing-by-4 in Pascal; arm64 code generation keeps every local
+in its stack slot and parks each binary operator's left operand on the
+stack, so the `sum` loop body is about 40 instructions with eight stack
+accesses.
+
+Hardware CRC (`b6e64d61`)::
+`Crc32Update` uses the ARMv8 `crc32x`/`crc32b` instructions on arm64, which
+compute zlib's CRC-32 directly: 94 times faster, level with Java.
+
+Register promotion (`12f44dc4`, `4e0037fc`)::
+The four most-used scalar locals and parameters of each routine live in the
+callee-saved `x24`-`x27`; the `sum` loop's sums, pointer and counter no
+longer touch the frame.
+
+Operand loading (`e1bb867f`)::
+A literal, constant or register-held operand loads straight into its
+operand register instead of being parked on the stack, a small literal is
+an `add`/`sub` immediate, and a push followed at once by its pop becomes a
+move.  The `sum` loop body is 22 instructions with one memory access.
+
+What remains of the `sum` gap is moves: each statement passes its values
+through `x0` (`mov x0, x25` ... `mov x25, x0`), and the loop bound is read
+from its frame slot every iteration.  The next step is an expression
+emitter that writes into a promoted variable's register directly, and a
+register for the loop bound (see `docs/future-improvements.adoc`,
+_Compiler — Code Size and Optimisation_).  The `inflate` gap is code
+generation and the library's algorithm together (_StdLib — Compression and
+Checksums_ there).
 
 == Running
 
