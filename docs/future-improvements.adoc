@@ -230,6 +230,60 @@ Open design questions:
 
 Wherever it lands, the rule must be recorded in `docs/language-rationale.adoc`.
 
+=== Indexing a typed pointer (`P[I]`)
+
+*What.* With `P: ^T`, accept `P[I]` as the element `I` places past `P`,
+the same element as `(P + I)^`, readable and writable:
+
+[source,pascal]
+----
+type PInt32 = ^Int32;
+var
+  A: array[0..3] of Int32;
+  P: PInt32;
+begin
+  P := @A[0];
+  P[2] := 42;          // A[2] := 42
+  WriteLn(P[2]);       // today: write (P + 2)^
+end.
+----
+
+*Why.* Pointer arithmetic on a typed pointer already counts in elements
+(see "Pointer Arithmetic" in `docs/language-rationale.adoc`), so `P[I]` adds
+no new meaning; it is the indexing form of `(P + I)^`.  FPC accepts it in
+its default modes, Delphi with `{$POINTERMATH ON}`, and C code translated
+to Pascal is full of it.  The pdr port rewrote every such access in its
+macOS Mach adapter and OPDF reader by hand as `(P + I)^`, which is correct
+but harder to read, and `fpc2blaise` has no safe mechanical rewrite for it
+because the parser cannot tell a typed-pointer subscript from an array or
+string one.
+
+Today the form is rejected, and with a misleading message:
+"String subscript '[]' requires a string expression, got 'PInt32'".  That
+message should name the pointer case even if the feature is not added.
+
+*How.*
+
+* Semantic pass: a subscript whose base is a typed pointer `^T` lowers to a
+  dereference of `P + I`, so the element scaling and every backend's
+  dereference path are reused, as `P + N` already is.
+* The l-value forms (`P[I] := V`, `P[I].Field := V`, `@P[I]`, var-param
+  passing) follow the existing pointer-write and address-of paths for
+  `(P + I)^`, including ARC for managed element types.
+* `PChar` keeps its byte subscript; untyped `Pointer` stays rejected, as it
+  has no element type.
+
+*Open design questions.*
+
+* Whether a negative index is allowed (FPC and C allow it; it is
+  `(P - N)^`).
+* Whether `P[I]` should also apply to a pointer to an array type
+  (`^TArr` with `TArr = array[0..9] of T`): Delphi indexes the array
+  through an implicit dereference there, which is a different meaning.
+
+Wherever it lands, the rule must be recorded in `docs/language-rationale.adoc`
+and the subscript rule in `docs/grammar.ebnf`.
+
 === Loop-scoped control variables (`for var`)
 
 *What.* Delphi-style declaration of a `for` loop's control variable in the
