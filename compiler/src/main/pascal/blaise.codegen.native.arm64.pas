@@ -3345,8 +3345,10 @@ begin
         Result := True;
       end;
     end
-    else if not EmitCapturedBase('x0', FAE.RecordName, True, False) then
-      EmitLoadSlot('x0', FAE.RecordName);
+    else
+      { the instance: through a capture, and one load further for a var or
+        out parameter, whose slot holds the caller's variable address }
+      EmitInstBase('x0', FAE.RecordName, FAE.IsVarParam, nil);
     if MD.VTableSlot >= 0 then
     begin
       Self.Emit(#9'ldr x9, [x0]');

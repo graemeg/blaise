@@ -707,6 +707,8 @@ type
       AProcType: TProceduralTypeDesc; AArgs: TObjectList);
     { Load a variable's base (address or stored value) into ADstReg, handling
       local / global / nested-captured variables uniformly. }
+    { %reg := the receiver of @C.M for a bare-variable C (see the body) }
+    procedure EmitMethodPtrRecvToReg(AFAE: TFieldAccessExpr; const ADstReg: string);
     procedure EmitVarBaseToReg(const AName: string; AWantAddress: Boolean;
                                const ADstReg: string);
     { %rdi := the class reference a metaclass-dispatched constructor runs on:
@@ -6518,6 +6520,17 @@ begin
       Self.Emit(#9'movq (%rax), %rax');
   end;
   Self.Emit(#9'movq %rax, %rdi');
+end;
+
+procedure TX86_64Backend.EmitMethodPtrRecvToReg(AFAE: TFieldAccessExpr;
+  const ADstReg: string);
+{ The receiver of @C.M named by a bare variable C: its value, through a
+  capture, and one load further for a var or out parameter, whose slot (or
+  captured storage) holds the caller's variable address. }
+begin
+  Self.EmitVarBaseToReg(AFAE.RecordName, False, ADstReg);
+  if AFAE.IsVarParam then
+    Self.Emit(Format(#9'movq (%s), %s', [ADstReg, ADstReg]));
 end;
 
 procedure TX86_64Backend.EmitVarBaseToReg(const AName: string;
@@ -13784,7 +13797,7 @@ begin
     if FAE.Base <> nil then
       Self.EmitExprToEax(FAE.Base)
     else
-      Self.EmitVarBaseToReg(FAE.RecordName, False, '%rax');
+      Self.EmitMethodPtrRecvToReg(FAE, '%rax');
     Self.Emit(Format(#9'leaq %s, %%rcx', [Pair]));
     Self.Emit(#9'movq %rax, 8(%rcx)');
     if MD.VTableSlot >= 0 then
@@ -18116,7 +18129,7 @@ begin
         end
         else
         begin
-          Self.EmitVarBaseToReg(FAE.RecordName, False, '%rax');
+          Self.EmitMethodPtrRecvToReg(FAE, '%rax');
           Self.Emit(#9'movq %rax, 8(%rcx)');
         end;
         { Store the code pointer at offset 0, vtable-resolved for a
@@ -18446,7 +18459,7 @@ begin
         if FAE.Base <> nil then
           Self.EmitExprToEax(FAE.Base)
         else
-          Self.EmitVarBaseToReg(FAE.RecordName, False, '%rax');
+          Self.EmitMethodPtrRecvToReg(FAE, '%rax');
         Self.EmitAsgnTargetAddr(Asgn, '%rcx');
         Self.Emit(#9'movq %rax, 8(%rcx)');
         { Code pointer: vtable-resolved for virtual/override methods. }
@@ -18505,7 +18518,7 @@ begin
       end
       else
       begin
-        Self.EmitVarBaseToReg(FAE.RecordName, False, '%rax');
+        Self.EmitMethodPtrRecvToReg(FAE, '%rax');
         Self.Emit(#9'movq %rax, 8(%rcx)');
       end;
       { Store code pointer at offset 0.  A virtual/override method must be
@@ -20729,7 +20742,7 @@ begin
       end
       else
       begin
-        Self.EmitVarBaseToReg(FAE.RecordName, False, '%rax');
+        Self.EmitMethodPtrRecvToReg(FAE, '%rax');
         Self.Emit(#9'movq %rax, 8(%rcx)');
       end;
       { Store the code pointer at offset 0.  A virtual/override method must be

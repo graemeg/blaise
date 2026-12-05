@@ -128,6 +128,9 @@ type
       re-resolve the name (an alias declared in a unit's implementation
       section is invisible to its table) }
     procedure TestSemantic_TypeCast_MarkedOnNode;
+    { @C.M on a var or out parameter C: the receiver is the object the
+      parameter refers to, so the node says the slot holds an address }
+    procedure TestSemantic_MethodPtrOnVarParam_MarksVarParam;
     { a value-returning builtin called as a statement (result discarded) is
       lowered to its expression form, so it gets the expression path's
       argument checks and every backend's existing expression lowering }
@@ -1060,6 +1063,45 @@ begin
   AssertEquals('valid statement forms still compile', '', SemanticError(
     'program P; var S: string; begin Exec(''true''); Length(S); ' +
     'Pos(''a'', S); FileExists(S); GetTempDir(); ExtractFileName(S) end.'));
+end;
+
+procedure TSemanticTests.TestSemantic_MethodPtrOnVarParam_MarksVarParam;
+var
+  Prog: TProgram;
+  Asn: TAssignment;
+  FAE: TFieldAccessExpr;
+begin
+  Prog := Analyse('''
+    program C;
+    type
+      TSend = procedure of object;
+      TCap = class
+        procedure Send;
+      end;
+    procedure TCap.Send;
+    begin
+    end;
+    procedure ByVar(var C: TCap; out M: TSend);
+    begin
+      M := @C.Send;
+    end;
+    procedure ByValue(C: TCap; out M: TSend);
+    begin
+      M := @C.Send;
+    end;
+    begin
+    end.
+    ''');
+  try
+    Asn := TAssignment(TMethodDecl(Prog.Block.ProcDecls.Items[1]).Body.Stmts.Items[0]);
+    FAE := TFieldAccessExpr(TAddrOfExpr(Asn.Expr).Expr);
+    AssertTrue('var parameter receiver', FAE.IsVarParam);
+    Asn := TAssignment(TMethodDecl(Prog.Block.ProcDecls.Items[2]).Body.Stmts.Items[0]);
+    FAE := TFieldAccessExpr(TAddrOfExpr(Asn.Expr).Expr);
+    AssertFalse('value parameter receiver', FAE.IsVarParam);
+  finally
+    Prog.Free();
+  end;
 end;
 
 procedure TSemanticTests.TestSemantic_TypeCast_MarkedOnNode;

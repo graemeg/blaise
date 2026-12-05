@@ -27878,6 +27878,9 @@ begin
       begin
         FldExpr.RecordName := Sym.Name;  { normalise to declared casing }
         FldExpr.IsGlobal := Sym.IsGlobal;
+        { a var or out parameter's slot holds the caller's variable address:
+          the receiver is one load further }
+        FldExpr.IsVarParam := RecvSlotHoldsAddress(Sym);
       end
       else if (Sym = nil) and (FCurrentClass <> nil) and
               (FCurrentClass.Kind = tyClass) and

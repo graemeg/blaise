@@ -94,6 +94,9 @@ type
     procedure TestRun_MethodLiteral_EscapesMethodFrame;
     procedure TestRun_MethodPtrCoercion_DispatchesWithReceiver;
     procedure TestRun_MethodPtrCoercion_VirtualDispatch;
+    { @C.M where C is a var, out or captured var parameter binds the object
+      C refers to, not the parameter's slot }
+    procedure TestRun_MethodPtr_OnVarAndOutParamReceiver;
     { Phase 4 — block-scoped var + per-iteration capture }
     procedure TestRun_BlockVar_BasicScopeAndInit;
     procedure TestRun_BlockVar_InitRunsPerIteration;
@@ -898,6 +901,83 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRunsOnAll(Src, '42' + LineEnding, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_MethodPtr_OnVarAndOutParamReceiver;
+const
+  Src = '''
+  program P;
+  type
+    TSend = procedure(const S: string) of object;
+    TCap = class
+      Tag: Int;
+      procedure Send(const S: string);
+      procedure Shout(const S: string); virtual;
+    end;
+    THolder = class
+      FSend: TSend;
+    end;
+  procedure TCap.Send(const S: string);
+  begin
+    WriteLn(S, ' ', Tag)
+  end;
+  procedure TCap.Shout(const S: string);
+  begin
+    WriteLn(S, '! ', Tag)
+  end;
+  procedure ViaOut(out C: TCap; out M: TSend);
+  begin
+    C := TCap.Create();
+    C.Tag := 42;
+    M := @C.Send
+  end;
+  procedure ViaVar(var C: TCap; H: THolder);
+  var
+    Arr: array[0..0] of TSend;
+  begin
+    H.FSend := @C.Shout;
+    Arr[0] := @C.Send;
+    Arr[0]('element')
+  end;
+  procedure ViaCapture(var C: TCap);
+    procedure Inner;
+    var
+      M: TSend;
+    begin
+      M := @C.Send;
+      M('captured')
+    end;
+  begin
+    Inner()
+  end;
+  procedure Take(M: TSend);
+  begin
+    M('argument')
+  end;
+  procedure ViaArg(var C: TCap);
+  begin
+    Take(@C.Send)
+  end;
+  var
+    C: TCap;
+    M: TSend;
+    H: THolder;
+  begin
+    ViaOut(C, M);
+    M('out');
+    C.Tag := 7;
+    H := THolder.Create();
+    ViaVar(C, H);
+    H.FSend('field');
+    ViaCapture(C);
+    ViaArg(C)
+  end.
+  ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src, 'out 42' + LineEnding + 'element 7' + LineEnding +
+    'field! 7' + LineEnding + 'captured 7' + LineEnding + 'argument 7' +
+    LineEnding, 0);
 end;
 
 procedure TE2EAnonMethodTests.TestRun_MethodPtrCoercion_VirtualDispatch;
