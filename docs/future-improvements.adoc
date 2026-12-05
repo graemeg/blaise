@@ -2007,3 +2007,36 @@ was deliberate (issue #252's plan): the macOS host already covers the
 algorithm, and this is CI plumbing, not compiler source.
 
 *Effort.* Small.
+
+
+== Linux — libc-free (`--static`) Support for Programs that use `ptrace`
+
+*What.* Extend the freestanding Linux runtime so that a program needing process
+control, such as the pdr debugger, can be linked with `--static` and carry no
+glibc dependency.
+
+*Why it matters.* By default a Blaise Linux binary needs no C library.  pdr
+binds C functions through `external 'c'`, so it is linked dynamically against
+glibc.  A dynamically linked pdr built with 0.17.0-SNAPSHOT requires glibc 2.33
+or later (`stat`, `fstat` and `lstat` imported by `rtl.platform.posix`), which
+excludes Ubuntu 20.04, Debian 11 and RHEL 8.  It also does not run on musl
+distributions such as Alpine.  A libc-free pdr would be a single binary that is
+independent of the distribution's C library, and the added runtime support would
+be available to any other Blaise program.
+
+*Implementation notes.*
+
+* pdr's Linux declarations are mainly in `pdr_posix.pas` and
+  `pdr_linux_ptrace.pas`.  `--static` rejects `external 'c'`, so these have to
+  become bindings that the static runtime resolves.
+* A name search of the static runtime units found no definition of `ptrace`,
+  `tgkill`, `setpgid`, `execv`, `sigaction` or `dup`.  Each needs adding, or the
+  caller needs changing to use an existing equivalent.  The list is not
+  exhaustive; a `--static` link of pdr will report the remaining symbols.
+* The raw `ptrace` system call differs from the libc function: the `PEEK`
+  requests store the value through the data pointer instead of returning it, and
+  errors are returned as a negative value rather than through `errno`.
+* Verification requires a real Linux x86-64 host, as the debugger has to be
+  exercised and not only loaded.
+
+*Scope.* Linux only.  FreeBSD and macOS continue to use the system C library.
