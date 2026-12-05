@@ -227,6 +227,21 @@ var
 begin
   if AStmt = nil then Exit;
 
+  { A call statement the semantic pass lowered (New, Dispose, a call
+    through a getter-backed procedural property) is emitted as its
+    lowering, which can take a local's address -- New(Result) writes
+    through @Result -- so walk what is emitted. }
+  if (AStmt is TProcCall) and (TProcCall(AStmt).LoweredCall <> nil) then
+  begin
+    CollectAddressTakenStmt(TProcCall(AStmt).LoweredCall, ASet);
+    Exit;
+  end;
+  if (AStmt is TMethodCallStmt) and (TMethodCallStmt(AStmt).LoweredCall <> nil) then
+  begin
+    CollectAddressTakenStmt(TMethodCallStmt(AStmt).LoweredCall, ASet);
+    Exit;
+  end;
+
   if AStmt is TCompoundStmt then
   begin
     for I := 0 to TCompoundStmt(AStmt).Stmts.Count - 1 do

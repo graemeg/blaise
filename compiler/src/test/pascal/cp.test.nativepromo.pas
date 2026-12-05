@@ -63,6 +63,11 @@ type
       (indirect call — signature lives on the proc type) must likewise
       be excluded from promotion. }
     procedure TestIndirectVarParam_ExcludedNotError;
+    { New(Result) is lowered to a statement that writes through @Result:
+      the walk for address-taken locals must look into lowered call
+      statements, or Result is promoted and the lowering's leaq of it
+      fails code generation. }
+    procedure TestNewOfResult_ExcludedNotError;
     { With %r13 also proven free, the two-call binary bracket pins its
       LHS in %r13 instead of pushq/popq — the fib body carries no
       push/pop at all. }
@@ -323,6 +328,34 @@ var
 begin
   Region := FuncRegion(GenAsm(Src, TargetX86_64), 'Run');
   AssertTrue('var-param local keeps frame-slot leaq',
+    Pos('leaq -', Region) >= 0);
+end;
+
+procedure TNativePromoTests.TestNewOfResult_ExcludedNotError;
+const
+  Src = '''
+      program P;
+      type
+        TRec = record A, B: Int; end;
+        PRec = ^TRec;
+      function Make(N: Int): PRec;
+      begin
+        New(Result);
+        Result^.A := N;
+        Result^.B := N + 1
+      end;
+      var R: PRec;
+      begin
+        R := Make(4);
+        WriteLn(R^.A + R^.B);
+        Dispose(R)
+      end.
+      ''';
+var
+  Region: string;
+begin
+  Region := FuncRegion(GenAsm(Src, TargetX86_64), 'Make');
+  AssertTrue('Result keeps its frame slot for New',
     Pos('leaq -', Region) >= 0);
 end;
 
