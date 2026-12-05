@@ -1,0 +1,174 @@
+{
+  Blaise - An Object Pascal Compiler
+  Copyright (c) 2026 Graeme Geldenhuys
+  SPDX-License-Identifier: Apache-2.0 WITH Swift-exception
+  Licensed under the Apache License v2.0 with Runtime Library Exception.
+  See LICENSE file in the project root for full license terms.
+}
+
+unit blaise.codegen.native.arm64.promo;
+
+{ Register promotion of scalar locals for the arm64 backend
+  (docs/arm64-register-promotion-design.adoc).
+
+  TArm64PromoTracker observes one routine's emission: every frame-slot load
+  and store of a name (weighted by the loop depth it happens at), every
+  request for a slot's address (which rules the name out), and every
+  exception frame (which rules the routine out).  ChoosePromotions then
+  picks the heaviest eligible names for the pool registers.
+
+  Phase 1 only records the choice: GArm64PromoTrace (set by tests) and
+  BLAISE_PROMO_LOG=1 (stderr) receive one line per routine. }
+
+interface
+
+uses
+  SysUtils, Classes, Generics.Collections;
+
+const
+  { The callee-saved registers no other arm64 code generation uses. }
+  PROMO_POOL_SIZE = 4;
+  { The loop depth beyond which a use weighs no more. }
+  PROMO_MAX_DEPTH = 5;
+
+type
+  TArm64PromoTracker = class
+  private
+    FWeight: TDictionary<string, Int>;
+    FSpoiled: TStringList;
+    FHasTry: Boolean;
+  public
+    { The number of loops (for, for-in, while, repeat) enclosing the code
+      being emitted. }
+    LoopDepth: Int;
+    { The routine is being emitted again after its names were chosen: no
+      new choice is made. }
+    SecondPass: Boolean;
+    constructor Create();
+    destructor Destroy(); override;
+    { A load or store of AName's frame slot at the current loop depth. }
+    procedure NoteSlotUse(const AName: string);
+    { AName's slot address was asked for: it must stay in its slot. }
+    procedure Spoil(const AName: string);
+    { The routine sets up an exception frame (setjmp). }
+    procedure NoteTry();
+    function Weight(const AName: string): Int;
+    function IsSpoiled(const AName: string): Boolean;
+    property HasTry: Boolean read FHasTry;
+  end;
+
+{ The pool register for slot AIndex (0-based): x24, x25, x26, x27. }
+function PromoPoolReg(AIndex: Int): string;
+
+{ Picks up to PROMO_POOL_SIZE names from ACandidates (eligible by type and
+  kind, in declaration order) for ATracker's routine: not spoiled, weighing
+  at least 2, heaviest first, declaration order breaking ties. }
+function ChoosePromotions(ATracker: TArm64PromoTracker;
+  ACandidates: TStringList): TStringList;
+
+var
+  { When non-nil, each promotion decision is added as one line:
+    '<routine>: <name>=<reg> ...' or '<routine>: none (<reason>)'. }
+  GArm64PromoTrace: TStringList;
+
+implementation
+
+constructor TArm64PromoTracker.Create();
+begin
+  inherited Create();
+  FWeight := TDictionary<string, Int>.Create();
+  FSpoiled := TStringList.Create();
+  FSpoiled.CaseSensitive := True;
+end;
+
+destructor TArm64PromoTracker.Destroy();
+begin
+  FWeight.Free();
+  FSpoiled.Free();
+  inherited Destroy();
+end;
+
+procedure TArm64PromoTracker.NoteSlotUse(const AName: string);
+var
+  W, D, I: Int;
+begin
+  D := LoopDepth;
+  if D > PROMO_MAX_DEPTH then
+    D := PROMO_MAX_DEPTH;
+  W := 1;
+  for I := 1 to D do
+    W := W * 8;
+  if FWeight.ContainsKey(AName) then
+    FWeight[AName] := FWeight[AName] + W
+  else
+    FWeight.Add(AName, W);
+end;
+
+procedure TArm64PromoTracker.Spoil(const AName: string);
+begin
+  if FSpoiled.IndexOf(AName) < 0 then
+    FSpoiled.Add(AName);
+end;
+
+procedure TArm64PromoTracker.NoteTry();
+begin
+  FHasTry := True;
+end;
+
+function TArm64PromoTracker.Weight(const AName: string): Int;
+begin
+  if not FWeight.TryGetValue(AName, Result) then
+    Result := 0;
+end;
+
+function TArm64PromoTracker.IsSpoiled(const AName: string): Boolean;
+begin
+  Result := FSpoiled.IndexOf(AName) >= 0;
+end;
+
+function PromoPoolReg(AIndex: Int): string;
+begin
+  Result := 'x' + IntToStr(24 + AIndex);
+end;
+
+function ChoosePromotions(ATracker: TArm64PromoTracker;
+  ACandidates: TStringList): TStringList;
+var
+  Names: TStringList;
+  Weights: TList<Int>;
+  I, Best, BestIdx: Int;
+begin
+  Result := TStringList.Create();
+  Result.CaseSensitive := True;
+  Names := TStringList.Create();
+  Weights := TList<Int>.Create();
+  try
+    for I := 0 to ACandidates.Count - 1 do
+      if not ATracker.IsSpoiled(ACandidates.Strings[I]) and
+         (ATracker.Weight(ACandidates.Strings[I]) >= 2) then
+      begin
+        Names.Add(ACandidates.Strings[I]);
+        Weights.Add(ATracker.Weight(ACandidates.Strings[I]));
+      end;
+    while Result.Count < PROMO_POOL_SIZE do
+    begin
+      Best := 0;
+      BestIdx := -1;
+      for I := 0 to Names.Count - 1 do
+        if Weights.Get(I) > Best then
+        begin
+          Best := Weights.Get(I);
+          BestIdx := I;
+        end;
+      if BestIdx < 0 then
+        Break;
+      Result.Add(Names.Strings[BestIdx]);
+      Weights.SetItem(BestIdx, 0);
+    end;
+  finally
+    Weights.Free();
+    Names.Free();
+  end;
+end;
+
+end.

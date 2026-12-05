@@ -217,6 +217,7 @@ uses
   cp.test.containerwriter,
   cp.test.asmarm64,
   cp.test.arm64,
+  cp.test.arm64promo,
   cp.test.cli,
   cp.test.driver,
   cp.test.e2e.inherit,
