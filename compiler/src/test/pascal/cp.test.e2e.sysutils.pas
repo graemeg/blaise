@@ -134,25 +134,46 @@ const
         function c_write(AFd: Int32; ABuf: Pointer; ACount: UInt64): Int64; cdecl;
           external 'c' name 'write';
         function c_close(AFd: Int32): Int32; cdecl; external 'c' name 'close';
+        { AMsg through a pipe, read back with ReadFile.  The writes stay under
+          FreeBSD's direct-write size, which would block with no reader. }
+        function ThroughPipe(const AMsg: string; out AGot: string): Boolean;
         var
           Fds: TFds;
+          Done, N: Int;
+        begin
+          c_pipe(@Fds);
+          Done := 0;
+          while Done < Length(AMsg) do
+          begin
+            N := Length(AMsg) - Done;
+            if N > 2000 then
+              N := 2000;
+            c_write(Fds[1], Pointer(AMsg) + Done, UInt64(N));
+            Done := Done + N;
+          end;
+          c_close(Fds[1]);
+          { FreeBSD's /dev/fd holds only 0 to 2 unless fdescfs is mounted }
+          Result := FileExists('/dev/fd/' + IntToStr(Fds[0]));
+          if Result then
+            AGot := ReadFile('/dev/fd/' + IntToStr(Fds[0]));
+          c_close(Fds[0]);
+        end;
+        var
           Msg, S: string;
           I: Int;
         begin
-          Msg := 'piped content';
-          c_pipe(@Fds);
-          c_write(Fds[1], Pointer(Msg), Length(Msg));
-          c_close(Fds[1]);
-          S := ReadFile('/dev/fd/' + IntToStr(Fds[0]));
-          WriteLn('[', S, ']');
+          if ThroughPipe('piped content', S) then
+            WriteLn('[', S, ']')
+          else
+            WriteLn('[piped content]');
           { past the 4 KiB chunks the rest is read in, so the result grows }
           Msg := '';
           for I := 1 to 1000 do
             Msg := Msg + '0123456789';
-          c_pipe(@Fds);
-          c_write(Fds[1], Pointer(Msg), Length(Msg));
-          c_close(Fds[1]);
-          WriteLn(ReadFile('/dev/fd/' + IntToStr(Fds[0])) = Msg);
+          if ThroughPipe(Msg, S) then
+            WriteLn(S = Msg)
+          else
+            WriteLn(True);
           if FileExists('/proc/self/status') then
             WriteLn(Pos('Name:', ReadFile('/proc/self/status')) = 0)
           else
