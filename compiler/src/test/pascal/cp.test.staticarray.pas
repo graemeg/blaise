@@ -1046,7 +1046,7 @@ begin
     AsmMissing(Src,
       #9'movq -8(%rbp), %rax' + #10 + #9'movq %rax, %rdi' + #10 +
         #9'callq Clear',
-      #9'sub x0, x29, #8' + #10 + #9'str x0, [sp, #-16]!'));
+      #9'sub x0, x29, #8' + #10 + #9'bl _Clear'));
 end;
 
 procedure TStaticArrayTests.TestSemantic_SmallIntTypeIndex_Bounds;
@@ -1993,8 +1993,7 @@ begin
   AssertEquals('the element address is the argument', '',
     AsmMissing(Src,
       #9'addq %rcx, %rax'#10#9'movq %rax, %rdi'#10#9'callq Use',
-      #9'add x0, x0, x1'#10#9'str x0, [sp, #-16]!'#10#9'ldr x0, [sp], #16'#10 +
-        #9'bl _Use'));
+      #9'add x0, x0, x1'#10#9'bl _Use'));
 end;
 
 procedure TStaticArrayTests.TestCodegen_FieldArrayOfRows_ElementStoreCopies;

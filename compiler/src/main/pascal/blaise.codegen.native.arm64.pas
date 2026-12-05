@@ -104,6 +104,11 @@ type
     { The names the next routine emission keeps in pool registers, in pool
       order (nil: none), and whether that emission failed. }
     FPromoRequest: TStringList;
+    { The last push of x0: the buffer it went to, and that buffer's length
+      before and after it.  A pop that follows it with nothing between
+      cancels it (EmitPopTo). }
+    FPushBuf: TObject;
+    FPushStart, FPushEnd: Int;
     FPromoFailure: string;
     { OPDF debug facts (--debug-opdf), the x86-64 backend's counterpart: the
       emitted label per routine (LowPC), an end label after its final ret
@@ -454,6 +459,15 @@ type
     procedure EmitSlotAddr(const AReg, AName: string);
     procedure PromoLoopEnter();
     function PromoMove(const AReg, AName: string; AStore: Boolean): Boolean;
+    { An integer operand that loads into any register with no code that can
+      run or write: a literal, an integer constant, or a variable living in
+      a pool register or a whole (8-byte) frame slot of its own. }
+    function IsIntLeaf(AExpr: TASTExpr): Boolean;
+    { A leaf that is promoted: no code but this routine's own can write it. }
+    function IsPromotedLeaf(AExpr: TASTExpr): Boolean;
+    { Loads the leaf AExpr (IsIntLeaf) into AReg, as EmitExprToX0 would
+      into x0. }
+    procedure EmitIntLeafTo(AExpr: TASTExpr; const AReg: string);
     procedure EmitPromoSaveRestore(AStore: Boolean);
     procedure PromoScanBody(const ABody: string);
     procedure PromoLoopLeave();
@@ -2464,6 +2478,47 @@ begin
        (Pos(Format(', x29, #%d', [Off]) + #10, ABody) >= 0) then
       FPromo.Fail('slot of ' + Name + ' in the emitted text');
   end;
+end;
+
+function TArm64Backend.IsIntLeaf(AExpr: TASTExpr): Boolean;
+var
+  Id: TIdentExpr;
+begin
+  Result := False;
+  if AExpr is TIntLiteral then
+    Exit(True);
+  if not (AExpr is TIdentExpr) or (AExpr.ResolvedType = nil) then
+    Exit;
+  Id := TIdentExpr(AExpr);
+  if Id.IsConstant then
+    Exit(IsIntFam(AExpr.ResolvedType) and (Id.ConstArraySymbol = ''));
+  if not PromoTypeOk(AExpr.ResolvedType) or Id.IsGlobal or Id.IsThreadVar or
+     Id.IsImplicitSelf or Id.IsImplicitSelfMethod or Id.IsMetaclassRef or
+     (Id.QualifierUnit <> '') or (Id.LoweredExpr <> nil) or
+     (Id.ParamMode = pmVar) or IsCaptured(Id.Name) then
+    Exit;
+  if IsPromotedLeaf(AExpr) then
+    Exit(True);
+  { a narrower variable is read at its exact width (see EmitExprToX0) }
+  Result := FFrame.ContainsKey(Id.Name) and (AExpr.ResolvedType.RawSize() = 8);
+end;
+
+function TArm64Backend.IsPromotedLeaf(AExpr: TASTExpr): Boolean;
+begin
+  Result := (FPromo <> nil) and (AExpr is TIdentExpr) and
+    not TIdentExpr(AExpr).IsConstant and
+    (TIdentExpr(AExpr).ParamMode <> pmVar) and
+    (FPromo.RegOf(TIdentExpr(AExpr).Name) <> '');
+end;
+
+procedure TArm64Backend.EmitIntLeafTo(AExpr: TASTExpr; const AReg: string);
+begin
+  if AExpr is TIntLiteral then
+    EmitIntLiteral(AReg, TIntLiteral(AExpr).Value)
+  else if TIdentExpr(AExpr).IsConstant then
+    EmitIntLiteral(AReg, TIdentExpr(AExpr).ConstValue)
+  else
+    EmitLoadSlot(AReg, TIdentExpr(AExpr).Name);   { a promoted one: a mov }
 end;
 
 procedure TArm64Backend.PromoLoopEnter();
@@ -5941,12 +5996,28 @@ end;
 
 procedure TArm64Backend.EmitPushX0;
 begin
+  FPushBuf := FAsm;
+  FPushStart := Self.AsmMark();
   { full 16-byte slot so sp stays aligned for any call inside the bracket }
   Self.Emit(#9'str x0, [sp, #-16]!');
+  FPushEnd := Self.AsmMark();
 end;
 
 procedure TArm64Backend.EmitPopTo(const AReg: string);
 begin
+  { a pop straight after its push (nothing emitted between them, not even
+    a label) leaves x0 where it was: the pair is a move, or nothing.  Not
+    when the threadvar splice point was marked just after the push: the
+    rollback would move the text out from under it. }
+  if (FPushBuf = FAsm) and (FPushEnd = Self.AsmMark()) and
+     (FTvArmPos <> FPushEnd) then
+  begin
+    Self.AsmRollback(FPushStart);
+    FPushBuf := nil;
+    if AReg <> 'x0' then
+      Self.Emit(Format(#9'mov %s, x0', [AReg]));
+    Exit;
+  end;
   Self.Emit(Format(#9'ldr %s, [sp], #16', [AReg]));
 end;
 
@@ -7852,11 +7923,44 @@ begin
       Self.Emit(Lit + ':');
       Exit;
     end;
-    Self.EmitExprToX0(BE.Left);
-    EmitPushX0();
-    Self.EmitExprToX0(BE.Right);
-    Self.Emit(#9'mov x1, x0');
-    EmitPopTo('x0');
+    { a literal 0..4095 is add/sub's immediate operand }
+    if (BE.Op in [boAdd, boSub]) and (BE.Right is TIntLiteral) and
+       (TIntLiteral(BE.Right).Value >= 0) and
+       (TIntLiteral(BE.Right).Value <= 4095) then
+    begin
+      Self.EmitExprToX0(BE.Left);
+      if BE.Op = boAdd then
+        Self.Emit(Format(#9'add x0, x0, #%d', [TIntLiteral(BE.Right).Value]))
+      else
+        Self.Emit(Format(#9'sub x0, x0, #%d', [TIntLiteral(BE.Right).Value]));
+      Exit;
+    end;
+    { The left operand is evaluated first and parked while the right one
+      runs, unless one of them is a leaf: a right leaf loads straight into
+      x1 after the left; a left leaf loads into x0 after the right, when
+      the right cannot write it (a promoted variable, which only this
+      routine's code reaches, or a right operand with no call). }
+    if IsIntLeaf(BE.Right) then
+    begin
+      Self.EmitExprToX0(BE.Left);
+      EmitIntLeafTo(BE.Right, 'x1');
+    end
+    else if IsIntLeaf(BE.Left) and
+            (IsPromotedLeaf(BE.Left) or not (BE.Left is TIdentExpr) or
+             TIdentExpr(BE.Left).IsConstant or not ExprMayCall(BE.Right)) then
+    begin
+      Self.EmitExprToX0(BE.Right);
+      Self.Emit(#9'mov x1, x0');
+      EmitIntLeafTo(BE.Left, 'x0');
+    end
+    else
+    begin
+      Self.EmitExprToX0(BE.Left);
+      EmitPushX0();
+      Self.EmitExprToX0(BE.Right);
+      Self.Emit(#9'mov x1, x0');
+      EmitPopTo('x0');
+    end;
     case BE.Op of
       boAdd: Self.Emit(#9'add x0, x0, x1');
       boSub: Self.Emit(#9'sub x0, x0, x1');

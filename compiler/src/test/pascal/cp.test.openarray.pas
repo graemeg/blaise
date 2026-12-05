@@ -758,8 +758,8 @@ const
 begin
   AssertEquals('the high travels after the data pointer', '',
     AsmMissing(Src, 'pushq %rax' + #10#9 + 'pushq $2',
-      'movz x0, #2' + #10#9 + 'str x0, [sp, #-16]!' + #10#9 +
-      'ldr x2, [sp], #16'));
+      'movz x0, #2' + #10#9 + 'mov x2, x0' + #10#9 +
+      'ldr x1, [sp], #16'));
 end;
 
 procedure TOpenArrayTests.TestCodegen_LiteralFloatElements_StoredAsFloats;

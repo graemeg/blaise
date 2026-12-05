@@ -36,6 +36,10 @@ type
     procedure TestRun_PromotedRoutines_CallsRecursionAndExceptions;
     { A promoted comparison called back from the stdlib's sort. }
     procedure TestRun_PromotedComparison_CalledBackBySort;
+    { A binary operator's left operand is read before its right one runs,
+      even when that is a call writing the left variable through a pointer;
+      and leaf operands of every width give the same results as before. }
+    procedure TestRun_LeafOperands_KeepOrderAndValues;
   end;
 
 implementation
@@ -259,6 +263,56 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '10 20 30 40 50 60 70 80 3 13 23 33 43 74 84 94 6 16 37 47 57 67 77 87 97 ' + LE, 0);
+end;
+
+procedure TE2EPromoTests.TestRun_LeafOperands_KeepOrderAndValues;
+const
+  Src = '''
+    program P;
+    var
+      Q: ^Int;
+    function G(): Int;
+    begin
+      Q^ := 100;
+      Result := 1;
+    end;
+    function F(): Int;
+    var
+      A: Int;
+    begin
+      A := 5;
+      Q := @A;
+      Result := A + G();
+    end;
+    function Mix(N: Int): Int64;
+    var
+      I: Int;
+      S8: Int8;
+      U8: UInt8;
+      S32: Int32;
+      U32: UInt32;
+      S: Int64;
+    begin
+      S8 := -100; U8 := 200; S32 := -2000000000; U32 := 4000000000; S := 0;
+      for I := 1 to N do
+      begin
+        S := S + S8 - U8 + S32 - U32 + I * 4096 - 4095 + (I shl 3) - (S8 * I);
+        if S8 < U8 then S := S + 1;
+        if S32 > I then S := S - 1;
+        if U32 >= S32 then S := S + 2;
+        S8 := Int8(S8 - 7);
+        U8 := UInt8(U8 + 9);
+      end;
+      Result := S;
+    end;
+    begin
+      WriteLn(F());
+      WriteLn(Mix(40));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '6' + LE + '-239996779061' + LE, 0);
 end;
 
 initialization

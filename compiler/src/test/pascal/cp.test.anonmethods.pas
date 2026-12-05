@@ -1547,7 +1547,7 @@ begin
   AssertEquals('nil is a zeroed pair', '',
     AsmMissing(Src,
       #9'movq $0, (%rax)'#10#9'movq $0, 8(%rax)'#10#9'movq %rax, %rdi'#10#9'callq Take',
-      #9'stp xzr, xzr, [x0]'#10#9'str x0, [sp, #-16]!'));
+      #9'stp xzr, xzr, [x0]'#10#9'bl _Take'));
 end;
 
 procedure TAnonMethodTests.TestSemantic_MethodPtrIntoReferenceTargets_Accepted;

@@ -219,6 +219,7 @@ uses
   cp.test.arm64,
   cp.test.arm64promo,
   cp.test.e2e.promo,
+  cp.test.arm64operands,
   cp.test.cli,
   cp.test.driver,
   cp.test.e2e.inherit,
