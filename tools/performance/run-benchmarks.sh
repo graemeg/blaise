@@ -7,7 +7,9 @@
 #                      (--emit-asm), plus valgrind instruction counts
 #                      (deterministic).
 #   B. RUNTIME       — how fast the GENERATED CODE runs (bench_fib, bench_loop,
-#                      bench_calls compiled, then executed).
+#                      bench_calls, bench_bytes compiled, then executed), and
+#                      bench_bytes's phases beside the same work in Java
+#                      (reference/BenchBytes.java), when java is installed.
 #
 # Runtime (B) is the number that reflects codegen QUALITY / optimisation.
 # Compile time (A) is dominated by the shared front end (parse+semantic+ARC).
@@ -33,18 +35,23 @@ FULL=0
 [ -x "$BLAISE" ] || { echo "error: $BLAISE not found — build it first" >&2; exit 1; }
 
 echo "=== host ==="
-echo "CPU:    $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
+if [ -r /proc/cpuinfo ]; then
+  echo "CPU:    $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
+else
+  echo "CPU:    $(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m)"
+fi
 echo "Kernel: $(uname -sr)"
 echo "Commit: $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
 echo "Binary: $("$BLAISE" --help 2>/dev/null | head -1)"
 echo
 
 # best_of_3 <label> <command...>  — prints the min wall time of 3 runs.
+# Bash's own time keyword, so GNU time (-f) is not needed (macOS lacks it).
 best_of_3() {
   local label="$1"; shift
-  local best="" t
+  local best="" t TIMEFORMAT=%R
   for _ in 1 2 3; do
-    t=$( { /usr/bin/time -f "%e" "$@" >/dev/null; } 2>&1 )
+    t=$( { time "$@" >/dev/null 2>&1; } 2>&1 )
     if [ -z "$best" ] || awk "BEGIN{exit !($t < $best)}"; then best="$t"; fi
   done
   printf '  %-34s %ss\n' "$label" "$best"
@@ -52,11 +59,30 @@ best_of_3() {
 
 # ---- B. RUNTIME OF GENERATED CODE ------------------------------------------
 echo "=== B. RUNTIME of generated code (best of 3) ==="
-for prog in bench_fib bench_loop bench_calls; do
+for prog in bench_fib bench_loop bench_calls bench_bytes; do
   "$BLAISE" --source "$HERE/$prog.pas" --output "/tmp/${prog}_native" "${UP[@]}" >/dev/null
-  echo "  $prog output: $(/tmp/${prog}_native)"
+  echo "  $prog output: $(/tmp/${prog}_native | tr '\n' ' ')"
   best_of_3 "$prog  native" "/tmp/${prog}_native"
 done
+echo
+
+# bench_bytes: the output must match the values in its header comment, then
+# each phase's best time, beside the JVM doing the same work.
+BYTES_WANT="sum 3574314541 crc32 3366715940 inflate 33554432 "
+BYTES_GOT="$(/tmp/bench_bytes_native | tr '\n' ' ')"
+if [ "$BYTES_GOT" != "$BYTES_WANT" ]; then
+  echo "error: bench_bytes printed '$BYTES_GOT', expected '$BYTES_WANT'" >&2
+  exit 1
+fi
+echo "=== bench_bytes phases, 32 MB (best of 3, ms) ==="
+printf '  %-8s %s\n' "blaise" "$(/tmp/bench_bytes_native --times 2>&1 >/dev/null)"
+if command -v java >/dev/null 2>&1; then
+  JAVA_GOT="$(java "$HERE/reference/BenchBytes.java" --times 2>/tmp/bench_bytes_java.err | tr '\n' ' ')"
+  [ "$JAVA_GOT" = "$BYTES_WANT" ] || { echo "error: BenchBytes.java printed '$JAVA_GOT'" >&2; exit 1; }
+  printf '  %-8s %s\n' "java" "$(cat /tmp/bench_bytes_java.err)"
+else
+  echo "  (java not installed: no reference timings)"
+fi
 echo
 
 [ "$FULL" -eq 1 ] || { echo "(run with --full for compile-time + instruction counts)"; exit 0; }

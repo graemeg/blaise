@@ -21,12 +21,54 @@ toc::[]
 | Tight integer-arithmetic loop (50M iterations, no calls). Measures raw
   arithmetic codegen. Output: `349999994`.
 
+| `bench_bytes.pas`
+| Byte-buffer workloads over 32 MB, as in decoding a PNG: a plain Adler-style
+  loop (`sum`, the scalar locals a register allocator should keep in
+  registers), the stdlib's CRC-32 and the stdlib's inflate.  Output:
+  `sum 3574314541`, `crc32 3366715940`, `inflate 33554432`; `--times` adds
+  each phase's best of three on stderr.
+
+| `reference/BenchBytes.java`
+| The same buffer and phases on the JVM (JIT-compiled loop, CRC32 intrinsic,
+  native zlib), as the reference point for `bench_bytes`.
+
 | `run-benchmarks.sh`
-| Runs both programs through each backend and times the EXECUTION (best of 3),
-  after checking both backends produce identical output. `--full` also times
-  the compiler self-compile per backend and captures valgrind instruction
-  counts.
+| Compiles each program, prints its output and times the EXECUTION (best of
+  3).  Checks `bench_bytes`'s output, then prints its phase times beside
+  Java's.  `--full` also times the compiler self-compile and captures
+  valgrind instruction counts.  Runs on Linux and macOS.
 |===
+
+== bench_bytes against Java (2026-12-05, Apple silicon, arm64)
+
+Best of three, milliseconds for 32 MB:
+
+[cols="1,1,1,1",options="header"]
+|===
+| Phase | Blaise | Java 25 | Blaise / Java
+
+| `sum` (plain Pascal loop)
+| 77
+| 7
+| 11x slower
+
+| `crc32` (ARMv8 CRC instructions in both)
+| 2
+| 2
+| par
+
+| `inflate` (stdlib `Compression.Deflate`; Java: native zlib)
+| 180
+| 5
+| 36x slower
+|===
+
+The `sum` gap is code generation: arm64 keeps every local in its stack slot
+and pushes each binary operator's left operand, so the loop body is about 35
+instructions where a register-allocated one is about 5 (see
+`docs/future-improvements.adoc`, _Compiler — Code Size and Optimisation_).
+The `inflate` gap is code generation and the library's algorithm together
+(_StdLib — Compression and Checksums_ there).
 
 == Running
 
