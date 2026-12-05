@@ -497,6 +497,77 @@ functions cover the common cases without it.
 *Effort.*  Large — a regex engine is the bulk of the work; the replace API on
 top of it is small.
 
+== StdLib — Compression and Checksums
+
+The motivating measurement (2026-12-05, Apple silicon, 17 PNG screenshots of
+1920x1080 RGBA): BlaiseUI's PNG decoder takes 148 ms an image, of which
+inflate is 80 ms and CRC-32 about 9 ms.  Java's `ImageIO.read` takes 20 ms,
+its `java.util.zip.Inflater` (the C zlib) 6 ms, and its `CRC32` (the
+processor's CRC instructions) under 1 ms an image.  Most of the remaining gap
+is code generation (see <<Compiler — Code Size and Optimisation>>); the two
+entries below are the library's share.
+
+=== CRC-32 on x86-64 with carry-less multiplication
+
+*Current state.*  `Compression.Checksums.Crc32UpdateBuf` uses the ARMv8 CRC
+instructions on arm64 (`crc32x` eight bytes a step, `crc32b` for the rest).
+Elsewhere it takes four bytes a step through four 256-entry tables (slicing
+by four), in Pascal.
+
+*Why x86-64 differs.*  The SSE4.2 `crc32` instruction computes CRC-32C
+(Castagnoli, polynomial `$82F63B78`), not the CRC-32 of zip, gzip and PNG
+(`$EDB88320`), so it cannot be used.  The fast x86-64 method folds 64 bytes a
+step with `PCLMULQDQ` (carry-less multiply) and precomputed constants, then
+reduces with a Barrett step, as in Intel's "Fast CRC Computation for Generic
+Polynomials Using PCLMULQDQ Instruction" (2009), zlib-ng and the JDK's
+`CRC32` intrinsic.
+
+*Work.*
+
+* The x86-64 internal assembler gains the SSE instructions the routine needs
+  (`movdqu`, `movdqa`, `pclmulqdq`, `pxor`, `pshufd`, `pextrd`, `movq`), with
+  byte-level tests against the system assembler's encodings.
+* An `asm` routine for 64 bytes or more, falling back to slicing for short
+  buffers and the tail.  Windows x64 passes its arguments in `rcx`, `rdx` and
+  `r8` rather than `rdi`, `rsi` and `rdx`, so the routine needs both entries.
+* A run-time check of `CPUID` leaf 1 (`ECX` bit 1, PCLMULQDQ), since early
+  x86-64 processors lack it; the result is read once and cached.
+* Meanwhile, slicing by eight or sixteen in Pascal is a cheaper step up from
+  slicing by four.
+
+*Effort.*  Medium — most of it is the assembler's SSE encodings.
+
+=== Inflate: techniques from zlib
+
+*Current state.*  `Compression.Deflate.Inflate` decodes canonical Huffman
+codes a bit at a time.  BlaiseUI's `bui.core.deflate` (written to move here,
+its design decision D23) is about three times faster: a 64-bit bit buffer,
+one table lookup for codes of up to 10 bits, output written to an array
+sized from the expected length, and matches copied with `Move`.  It still
+takes 80 ms for an 8 MB image where zlib takes 6 ms.
+
+*Work, in order of expected gain.*
+
+. Move BlaiseUI's inflater into `Compression.Deflate` (taking `TBytes` and
+  ranges as well as `string`), with its fixtures and tests, and make
+  BlaiseUI call it.
+. Short match copies inline, eight bytes at a time, instead of a `Move` call
+  for each match (most matches are 3 to 20 bytes long).
+. zlib's `inflate_fast` structure: check once per pass that at least 258
+  bytes of output and enough input remain, then decode with no further
+  bounds checks until the margin is used up.
+. Several literals decoded per bit-buffer refill.
+. Length and distance extra-bit counts held in the table entries (zlib's
+  `code` record of operation, bits and value), so a length or distance code
+  needs no second table lookup.
+. Adler-32 with arm64 NEON (and SSSE3 on x86-64), as zlib-ng does: it runs
+  over every byte of the output.
+
+*Expected gain.*  1.5 to 2 times on the library side; the rest of the gap to
+zlib is code generation.
+
+*Effort.*  Medium.
+
 == macOS — Debugging and Code-Signing
 
 === Debugger entitlement requirements
