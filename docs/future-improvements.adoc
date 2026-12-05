@@ -959,6 +959,62 @@ note" for the full reconciliation.
   semantic, codegen transforms) that warrants its own design document and
   phased implementation.  Estimated 4–6 weeks post-v0.6.0.
 
+=== Let `TChannel<T>` block plain OS threads
+
+*What.* `TChannel<T>` (and the other `async.sync` primitives) suspend only
+fibres.  A receiver on a plain OS thread -- the main thread, or a `TThread`
+-- has nothing to wait on: `Recv` on an empty channel returns `False` at
+once, the same answer as "closed and drained", and `Send` on a full bounded
+channel buffers the value anyway, so the channel grows past its capacity and
+gives a plain producer no backpressure.  The improvement is to let a plain
+thread wait too:
+when the caller is not a fibre, it parks the OS thread until a sender or
+receiver wakes it.  Fibre callers behave as they do now.
+
+*Why.* A program that hands work between a plain thread and something else
+must today build its own queue from a lock, a `TQueue<T>` and a `TEvent`.
+The pdr-dap debug adapter is the first case: a reader thread takes requests
+off standard input and hands them to the main thread, which runs the
+debugger engine.  The engine cannot be a fibre -- on Linux and FreeBSD every
+ptrace request must come from the one thread that attached, and fibres move
+between worker threads -- so the main thread waits with an OS-level block.
+With an OS-thread-aware channel that queue, lock and event become one
+`TChannel<string>`, with `Close` marking the end of the input.  The silent
+`False` from an off-scheduler `Recv` is also a trap in its own right: it
+reads as "closed", so a consumer loop ends early instead of waiting.
+
+*How.*
+
+* A waiter entry records which kind of waiter it is: a fibre task, as now,
+  or an OS thread, represented by a 32-bit park word of its own.
+* `Recv` and `Send`, finding `CurrentFiberTask()` nil, push an OS-thread
+  entry under the channel's lock, release the lock, and park on the word
+  through the RTL's per-OS park seam (`_ParkWait` / `_ParkWake`: futex,
+  `_umtx_op`, a condition variable, `WaitOnAddress`), re-checking the
+  channel when the park returns -- the technique `Classes.TEvent` uses, so a
+  wake that lands between the check and the park is not lost.
+* Waking a waiter dispatches on its kind: `FiberResume` for a fibre, a word
+  change plus `_ParkWake` for an OS thread.  `Close` wakes both kinds.
+* `TFiberEvent`, `TFiberMutex` and `TFiberWaitGroup` share `TWaiterQueue`,
+  so the same change can extend to them; whether it should is a separate
+  decision (a `TFiberMutex` held by a plain thread across a block is still
+  safe, but the names would then promise less than they deliver).
+* No API change.  Two off-scheduler behaviours change: `Recv` on an empty
+  channel waits instead of returning `False` (a caller relying on that is
+  already treating an empty channel as a closed one), and `Send` on a full
+  bounded channel waits instead of growing the buffer.  The second is what
+  the old code avoided on purpose, so a plain producer with no consumer
+  would not deadlock; with plain receivers able to wait, that consumer can
+  now exist, and the bound means what it says.
+
+*Tests.* Plain thread to plain thread, fibre to plain thread and back, a
+bounded channel blocking a plain sender, `Close` waking a parked plain
+receiver, and a lost-wakeup stress run (many short hand-offs between two
+plain threads), on every platform with a park seam.
+
+*Effort.* Small to medium: a few days for `TChannel<T>`, most of it the
+tests; the other primitives follow the same pattern if wanted.
+
 == Tools — Portability to Windows
 
 === Run clang without a shell in BindGen
