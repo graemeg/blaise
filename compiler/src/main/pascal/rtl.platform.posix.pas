@@ -527,6 +527,9 @@ var
   Sz:   Int64;
   R:    PChar;
   Got, N: Int64;
+  Cap, I: Int64;
+  Grown: PChar;
+  Probe: array[0..4095] of Byte;
   LPtr: PStrLen;
 begin
   Fd := libc_open2(StrData(Pointer(APath)), GPlatformLayout.O_RDONLY());
@@ -543,6 +546,31 @@ begin
     N := libc_read(Fd, R + Got, Sz - Got);
     if N <= 0 then Break;
     Got := Got + N;
+  end;
+  { The stat size can be short of the content: a pipe on Linux and every
+    file under /proc report 0, and a file can grow while it is read.  So
+    when the buffer filled, read on to the end through a small buffer,
+    growing the result (doubling) only when more content arrives. }
+  if Got = Sz then
+  begin
+    Cap := Sz;
+    repeat
+      N := libc_read(Fd, @Probe[0], SizeOf(Probe));
+      if N <= 0 then Break;
+      if Got + N > Cap then
+      begin
+        Cap := Cap * 2 + N + 4096;
+        Grown := StrAlloc(Cap);
+        if Grown = nil then Break;
+        for I := 0 to Got - 1 do
+          Grown[I] := R[I];
+        _BlaiseFreeMem(Pointer(R) - STR_HDR_SIZE);
+        R := Grown;
+      end;
+      for I := 0 to N - 1 do
+        R[Got + I] := Chr(Probe[I]);
+      Got := Got + N;
+    until False;
   end;
   libc_close(Fd);
   LPtr  := Pointer(R) + STR_LEN_OFS;  LPtr^ := Got;

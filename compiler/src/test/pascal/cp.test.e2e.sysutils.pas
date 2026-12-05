@@ -39,6 +39,9 @@ type
     procedure TestRun_ParamStr_PrintsArg;
     procedure TestRun_ParamCount_WithArgs;
     procedure TestRun_ReadWriteFile_RoundTrip;
+    { A file whose stat size is 0 although it has content (a pipe on Linux,
+      everything under /proc) is read to its end, not as empty. }
+    procedure TestRun_ReadFile_ZeroStatSize_ReadsToEnd;
     procedure TestRun_FileExists_TrueAndFalse;
     procedure TestRun_GetEnvVar_Path;
     procedure TestRun_Halt_ExitCode;
@@ -119,6 +122,41 @@ const
           WriteFile(ParamStr(1), 'hello file');
           S := ReadFile(ParamStr(1));
           WriteLn(S)
+        end.
+        ''';
+
+  SrcReadFileZeroStatSize =
+    '''
+        program P;
+        type
+          TFds = array[0..1] of Int32;
+        function c_pipe(AFds: Pointer): Int32; cdecl; external 'c' name 'pipe';
+        function c_write(AFd: Int32; ABuf: Pointer; ACount: UInt64): Int64; cdecl;
+          external 'c' name 'write';
+        function c_close(AFd: Int32): Int32; cdecl; external 'c' name 'close';
+        var
+          Fds: TFds;
+          Msg, S: string;
+          I: Int;
+        begin
+          Msg := 'piped content';
+          c_pipe(@Fds);
+          c_write(Fds[1], Pointer(Msg), Length(Msg));
+          c_close(Fds[1]);
+          S := ReadFile('/dev/fd/' + IntToStr(Fds[0]));
+          WriteLn('[', S, ']');
+          { past the 4 KiB chunks the rest is read in, so the result grows }
+          Msg := '';
+          for I := 1 to 1000 do
+            Msg := Msg + '0123456789';
+          c_pipe(@Fds);
+          c_write(Fds[1], Pointer(Msg), Length(Msg));
+          c_close(Fds[1]);
+          WriteLn(ReadFile('/dev/fd/' + IntToStr(Fds[0])) = Msg);
+          if FileExists('/proc/self/status') then
+            WriteLn(Pos('Name:', ReadFile('/proc/self/status')) = 0)
+          else
+            WriteLn(True)
         end.
         ''';
 
@@ -603,6 +641,16 @@ begin
   finally
     if FileExists(TmpFile) then DeleteFile(TmpFile);
   end;
+end;
+
+procedure TE2ESysUtilsTests.TestRun_ReadFile_ZeroStatSize_ReadsToEnd;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run',
+    CompileAndRun(SrcReadFileZeroStatSize, Output, RCode));
+  AssertEquals('pipe and /proc content', '[piped content]' + LineEnding + 'True' + LineEnding + 'True',
+    Trim(Output));
 end;
 
 procedure TE2ESysUtilsTests.TestRun_FileExists_TrueAndFalse;
