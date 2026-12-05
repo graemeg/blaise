@@ -703,6 +703,20 @@ begin
   Result := W;
 end;
 
+{ crc32b/h/w/x and crc32cb/h/w/x (ARMv8 CRC extension): sz 0..3 is the
+  data width (byte, half, word, doubleword), C selects CRC-32C.  Only the
+  doubleword form sets sf, though its accumulator and result stay 32-bit. }
+function EncCrc32(ASize: Int32; ACastagnoli: Boolean;
+  ARd, ARn, ARm: Int32): Int32;
+var
+  W: Int32;
+begin
+  W := $1AC04000 or (ARm shl 16) or (ASize shl 10) or (ARn shl 5) or ARd;
+  if ASize = 3 then W := W or Int32($80000000);
+  if ACastagnoli then W := W or (1 shl 12);
+  Result := W;
+end;
+
 { variable shifts: lslv op2=8, lsrv 9, asrv 10 (<<10). }
 function EncShiftVar(AIs64: Boolean; AOp2: Int32;
   ARd, ARn, ARm: Int32): Int32;
@@ -1438,6 +1452,20 @@ procedure TArm64Assembler.EncodeInstr;
     begin
       NeedOps(3);
       EmitW(EncDiv(FA[0].Is64, FL.Mnemonic = 'sdiv',
+        FA[0].Reg, FA[1].Reg, FA[2].Reg));
+      Exit;
+    end;
+
+    if (Copy(FL.Mnemonic, 0, 5) = 'crc32') and (Length(FL.Mnemonic) <= 7) then
+    begin
+      NeedOps(3);
+      Opc := Pos(Copy(FL.Mnemonic, Length(FL.Mnemonic) - 1, 1), 'bhwx');
+      if (Opc < 0) or ((Length(FL.Mnemonic) = 7) and (StrAt(FL.Mnemonic, 5) <> 'c')) then
+        LineError('unknown instruction: ' + FL.Mnemonic);
+      if (FA[0].Kind <> okReg) or (FA[1].Kind <> okReg) or (FA[2].Kind <> okReg)
+        or FA[0].Is64 or FA[1].Is64 or (FA[2].Is64 <> (Opc = 3)) then
+        LineError(FL.Mnemonic + ' takes w registers, and an x register as its data for crc32x and crc32cx');
+      EmitW(EncCrc32(Int32(Opc), Length(FL.Mnemonic) = 7,
         FA[0].Reg, FA[1].Reg, FA[2].Reg));
       Exit;
     end;

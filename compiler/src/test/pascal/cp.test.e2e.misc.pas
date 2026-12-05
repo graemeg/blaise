@@ -365,6 +365,9 @@ type
       IFDEF/IFNDEF/ELSE/ENDIF, nesting. }
     procedure TestRun_Ifdef_PredefinedBlaise;
     procedure TestRun_Ifdef_DefineUndefIfndefNested;
+    { An asm routine using the ARMv8 CRC instructions assembles and runs:
+      crc32b and crc32x continue a zlib CRC-32 over one and eight bytes. }
+    procedure TestRun_AsmCrc32Instructions_Arm64;
     { BUG-031: a nested routine that calls a SIBLING nested routine must
       inherit the sibling's captures so the call site can forward the
       outer variables' addresses. }
@@ -3011,6 +3014,38 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'no-foo' + LE + 'no-bar' + LE + 'cpu-blaise' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_AsmCrc32Instructions_Arm64;
+{$IFDEF CPUARM64}
+const
+  { zlib's CRC-32 is the inverted running value: crc32('1') = 2212294583,
+    crc32('12345678') = 2598427311 (the eight bytes read little-endian). }
+  Src = '''
+    program P;
+    function CrcB(ACrc: UInt32; AByte: UInt32): UInt32; assembler; nostackframe;
+    asm
+        crc32b w0, w0, w1
+        ret
+    end;
+    function CrcX(ACrc: UInt32; AData: UInt64): UInt32; assembler; nostackframe;
+    asm
+        crc32x w0, w0, x1
+        ret
+    end;
+    begin
+      WriteLn(CrcB($FFFFFFFF, $31) xor $FFFFFFFF);
+      WriteLn(CrcX($FFFFFFFF, $3837363534333231) xor $FFFFFFFF)
+    end.
+    ''';
+{$ENDIF}
+begin
+{$IFDEF CPUARM64}
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '2212294583' + LE + '2598427311' + LE, 0);
+{$ELSE}
+  Ignore('the CRC instructions are arm64 instructions');
+{$ENDIF}
 end;
 
 procedure TE2EMiscTests.TestRun_Const_LargeHex_NotTruncated;

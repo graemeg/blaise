@@ -35,6 +35,12 @@ type
     procedure TestAddSubCmpReg;
     procedure TestMovFamily;
     procedure TestMulDiv;
+    { The CRC-32 and CRC-32C instructions (ARMv8 CRC extension): crc32x
+      takes a 64-bit data register and sets sf while its accumulator and
+      result stay 32-bit; encodings taken from the system assembler. }
+    procedure TestCrc32;
+    { A CRC operand of the wrong width is an error, not a wrong instruction. }
+    procedure TestCrc32_WrongRegisterWidth_Raises;
     procedure TestLogicAndShifts;
     { Logical (bitmask) immediates: every element size 2..64, rotated runs,
       both register widths -- encodings taken from the system assembler. }
@@ -202,6 +208,25 @@ begin
   AssertWord('sdiv x0, x1, x2', Int32($9AC20C20));
   AssertWord('udiv w0, w1, w2', Int32($1AC20820));
   AssertWord('msub x0, x1, x2, x3', Int32($9B028C20));
+end;
+
+procedure TArm64AsmTests.TestCrc32;
+begin
+  AssertWord('crc32b w0, w1, w2', Int32($1AC24020));
+  AssertWord('crc32h w3, w4, w5', Int32($1AC54483));
+  AssertWord('crc32w w6, w7, w8', Int32($1AC848E6));
+  AssertWord('crc32x w9, w10, x11', Int32($9ACB4D49));
+  AssertWord('crc32cb w0, w1, w2', Int32($1AC25020));
+  AssertWord('crc32cx w9, w10, x11', Int32($9ACB5D49));
+  AssertWord('crc32x w0, w0, x30', Int32($9ADE4C00));
+end;
+
+procedure TArm64AsmTests.TestCrc32_WrongRegisterWidth_Raises;
+begin
+  AssertAsmRaises('crc32x w0, w1, w2');
+  AssertAsmRaises('crc32b w0, w1, x2');
+  AssertAsmRaises('crc32w x0, w1, w2');
+  AssertAsmRaises('crc32x w0, x1, x2');
 end;
 
 procedure TArm64AsmTests.TestLogicAndShifts;
