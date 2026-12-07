@@ -1275,6 +1275,9 @@ type
       On a lifted THUNK (IsAnonThunk): EnvCaptured is the names the body
       reads through the hidden '__env' first parameter. }
     EnvCaptured: TStringList;      { owned; nil = no env involvement }
+    { On a lifted THUNK: the counters of the counted for loops enclosing
+      the literal, which its body may not write either.  Owned; nil = none. }
+    ForCounterNames: TStringList;
     [Unretained] EnvType: TObject; { TRecordTypeDesc — synthetic env record,
                                      table-owned; nil when EnvCaptured = nil }
     IsAnonThunk: Boolean;          { set by uSemantic — lifted '__closure_<n>'
@@ -2328,6 +2331,7 @@ begin
   OwnerTypeParams.Free();
   CapturedVars.Free();
   EnvCaptured.Free();
+  ForCounterNames.Free();
   BlockEnvCaptured.Free();
   BlockEnvTypes.Free();
   if OwnBody then Body.Free();

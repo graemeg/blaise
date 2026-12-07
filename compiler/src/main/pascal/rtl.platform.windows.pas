@@ -2252,7 +2252,7 @@ var
   Exe, EnvText: string;
   AttrList, CmdW, EnvW, CwdW: Pointer;
   AttrSize: UInt64;
-  I: Int;
+  I, J: Int;
   Flags: UInt32;
   Ok: Int32;
 begin
@@ -2277,8 +2277,8 @@ begin
     if W32CreatePipe(@Ends[I * 2], @Ends[I * 2 + 1], @Security[0], 0) = 0 then
     begin
       Result := OsErrorOf(-1);
-      for I := 0 to 5 do
-        CloseIfOpen(Ends[I]);
+      for J := 0 to 5 do
+        CloseIfOpen(Ends[J]);
       Exit;
     end;
   W32SetHandleInformation(Ends[1], HANDLE_FLAG_INHERIT, 0);

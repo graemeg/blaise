@@ -22,6 +22,9 @@ type
     function ParseSrc(const ASrc: string): TProgram;
     function AnalyseSrc(const ASrc: string): TProgram;
     procedure AnalyseExpectError(const ASrc: string);
+    { The semantic error ASrc raises, or '' when it raises none. }
+    function SemanticErrorOf(const ASrc: string): string;
+    procedure AssertCounterWriteRejected(const ASrc: string);
   published
     { ------------------------------------------------------------------ }
     { Lexer                                                                }
@@ -58,6 +61,21 @@ type
     procedure TestSemantic_ForDownto0_SignedVar_NoWarning;
     procedure TestSemantic_ForTo0_UnsignedVar_NoWarning;
     procedure TestSemantic_ForDownto1_UnsignedVar_NoWarning;
+    { The body cannot write the counter (docs/language-rationale.adoc, "The
+      Counted for Loop's Counter"): an assignment, Inc/Dec, a var or out
+      argument, its address, a nested for or for-in reusing it, or a closure
+      made in the body assigning it, is an error. }
+    procedure TestSemantic_For_AssignCounterInBody_RaisesError;
+    procedure TestSemantic_For_IncCounterInBody_RaisesError;
+    procedure TestSemantic_For_CounterAsVarArg_RaisesError;
+    procedure TestSemantic_For_CounterAsOutArg_RaisesError;
+    procedure TestSemantic_For_AddressOfCounter_RaisesError;
+    procedure TestSemantic_For_NestedForReusesCounter_RaisesError;
+    procedure TestSemantic_For_NestedForInReusesCounter_RaisesError;
+    procedure TestSemantic_For_ClosureInBodyAssignsCounter_RaisesError;
+    { Reading the counter, passing it by value, assigning it after the loop
+      and a later loop reusing it are all allowed. }
+    procedure TestSemantic_For_CounterReadAndReusedAfterLoop_OK;
 
     { ------------------------------------------------------------------ }
     { Codegen                                                              }
@@ -112,6 +130,28 @@ begin
   except
     on E: ESemanticError do ;
   end;
+end;
+
+function TForTests.SemanticErrorOf(const ASrc: string): string;
+var Prog: TProgram;
+begin
+  Result := '';
+  try
+    Prog := AnalyseSrc(ASrc);
+    Prog.Free();
+  except
+    on E: ESemanticError do
+      Result := E.Message;
+  end;
+end;
+
+procedure TForTests.AssertCounterWriteRejected(const ASrc: string);
+var
+  Msg: string;
+begin
+  Msg := SemanticErrorOf(ASrc);
+  AssertTrue('a write to the counter is rejected: [' + Msg + ']',
+    Pos('counter of the enclosing for loop', Msg) >= 0);
 end;
 
 { ------------------------------------------------------------------ }
@@ -292,6 +332,161 @@ end;
 procedure TForTests.TestSemantic_For_Downto_OK;
 begin
   AnalyseSrc(SrcForDownto).Free();
+end;
+
+procedure TForTests.TestSemantic_For_AssignCounterInBody_RaisesError;
+begin
+  AssertCounterWriteRejected(
+    '''
+        program P;
+        var I: Int;
+        begin
+          for I := 1 to 5 do
+            I := I + 1
+        end.
+        ''');
+end;
+
+procedure TForTests.TestSemantic_For_IncCounterInBody_RaisesError;
+begin
+  AssertCounterWriteRejected(
+    '''
+        program P;
+        procedure Run();
+        var I: Int;
+        begin
+          for I := 10 downto 1 do
+            Dec(I)
+        end;
+        begin
+          Run()
+        end.
+        ''');
+end;
+
+procedure TForTests.TestSemantic_For_CounterAsVarArg_RaisesError;
+begin
+  AssertCounterWriteRejected(
+    '''
+        program P;
+        procedure Bump(var X: Int);
+        begin
+          X := X + 1
+        end;
+        var I: Int;
+        begin
+          for I := 1 to 5 do
+            Bump(I)
+        end.
+        ''');
+end;
+
+procedure TForTests.TestSemantic_For_CounterAsOutArg_RaisesError;
+begin
+  AssertCounterWriteRejected(
+    '''
+        program P;
+        procedure Zero(out X: Int);
+        begin
+          X := 0
+        end;
+        var I: Int;
+        begin
+          for I := 1 to 5 do
+            Zero(I)
+        end.
+        ''');
+end;
+
+procedure TForTests.TestSemantic_For_AddressOfCounter_RaisesError;
+begin
+  AssertCounterWriteRejected(
+    '''
+        program P;
+        var
+          I: Int;
+          Q: ^Int;
+        begin
+          for I := 1 to 5 do
+            Q := @I
+        end.
+        ''');
+end;
+
+procedure TForTests.TestSemantic_For_NestedForReusesCounter_RaisesError;
+begin
+  AssertCounterWriteRejected(
+    '''
+        program P;
+        var I, S: Int;
+        begin
+          S := 0;
+          for I := 1 to 5 do
+            for I := 1 to 3 do
+              S := S + I
+        end.
+        ''');
+end;
+
+procedure TForTests.TestSemantic_For_NestedForInReusesCounter_RaisesError;
+begin
+  AssertCounterWriteRejected(
+    '''
+        program P;
+        var
+          I, S: Int;
+          A: array[0..2] of Int;
+        begin
+          S := 0;
+          for I := 1 to 5 do
+            for I in A do
+              S := S + I
+        end.
+        ''');
+end;
+
+procedure TForTests.TestSemantic_For_ClosureInBodyAssignsCounter_RaisesError;
+begin
+  AssertCounterWriteRejected(
+    '''
+        program P;
+        procedure Run();
+        var
+          I: Int;
+          F: reference to procedure;
+        begin
+          for I := 1 to 5 do
+            F := procedure begin I := 9 end
+        end;
+        begin
+          Run()
+        end.
+        ''');
+end;
+
+procedure TForTests.TestSemantic_For_CounterReadAndReusedAfterLoop_OK;
+begin
+  AssertEquals('no error', '', SemanticErrorOf(
+    '''
+        program P;
+        procedure Show(X: Int);
+        begin
+          WriteLn(X)
+        end;
+        var I, S: Int;
+        begin
+          S := 0;
+          for I := 1 to 5 do
+          begin
+            Inc(S, I);
+            Show(I)
+          end;
+          I := I * 2;
+          for I := I to 20 do
+            S := S + I;
+          WriteLn(S)
+        end.
+        '''));
 end;
 
 procedure TForTests.TestSemantic_For_NonOrdinalVar_RaisesError;

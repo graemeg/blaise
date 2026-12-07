@@ -1300,6 +1300,20 @@ ForStmt
     | FOR IDENT IN Expr DO Stmt
     ;
 
+(* FOR IDENT ASSIGN Expr ( TO | DOWNTO ) Expr is the counted for loop.  IDENT
+ * is a variable of an ordinal type.  Both bounds are evaluated once, before
+ * the first iteration, and the loop leaves when IDENT equals the end value.
+ * After the loop IDENT holds (wrapped to its type):
+ *   - End + 1 after a completed TO loop, End - 1 after a completed DOWNTO
+ *     loop (a Byte loop to 255 leaves 0);
+ *   - the value it had when the loop left by Break, Exit or an exception;
+ *   - Start when the range is empty and the body did not run.
+ * The body may not assign to IDENT, pass it as a var or out argument
+ * (Inc and Dec included), take its address, reuse it as a nested for or
+ * for..in loop's variable, or assign to it in an anonymous method: each is
+ * a compile-time error.  See "The Counted for Loop's Counter" in
+ * docs/language-rationale.adoc. *)
+
 (* FOR IDENT IN Expr is an enhanced for loop.  The element type depends on
  * the collection expression:
  *   - Static array (array[L..H] of T):  IDENT must be compatible with T.

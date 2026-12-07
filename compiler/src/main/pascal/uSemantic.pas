@@ -208,6 +208,9 @@ type
                                            (DefineRoutineLastWins): only the
                                            winner's own routines are candidates }
     FTypedConstSeq:        Int;          { numbers the hidden globals of local record constants }
+    { the counters of the counted for loops whose body is being analysed,
+      innermost last (not owned): the body may not write them }
+    FForCounters:          TObjectList;
     FForInLoopVars:        TStringList;  { stack of active for-in loop-variable names (nested loops
                                            push/pop); a write to one of these is diagnosed — the
                                            mutation goes to a per-iteration copy and is discarded }
@@ -912,6 +915,10 @@ type
       the mutation writes the per-iteration copy and never reaches the
       collection element.  Call at each site that accepts a by-ref actual. }
     procedure WarnIfVarArgIsForInLoopVar(AExpr: TASTExpr);
+    { An error when ASym is the counter of an enclosing counted for loop
+      (AHow says how the body would write it). }
+    procedure RejectForCounterWrite(ASym: TSymbol; const AHow: string;
+      ALine, ACol: Int);
     { Loop bookkeeping for the shared-capture warning: LoopEnter opens a
       loop (AVarName = its control variable, '' for while / repeat) and
       returns the mark LoopLeave closes it with. }
@@ -1973,6 +1980,7 @@ begin
   FGenericSourceUnits.Duplicates := dupIgnore;
   FGenericSourceUnits.Sorted := True;
   FForInLoopVars        := TStringList.Create();
+  FForCounters          := TObjectList.Create(False);
   FContestedGlobals     := TStringList.Create();
   FShadowedRoutines     := TStringList.Create();
   FDeferredConsts       := TObjectList.Create(False);
@@ -2032,6 +2040,7 @@ begin
   FGenericSourceUnits.Free();
   FActiveTypeParams.Free();
   FForInLoopVars.Free();
+  FForCounters.Free();
   FLoopSharedNames.Free();
   FContestedGlobals.Free();
   FShadowedRoutines.Free();
@@ -8459,6 +8468,7 @@ var
   SavedLoopDepth: Int;
   SavedShared: TStringList;
   SavedForIn:  TStringList;
+  SavedCounters: TObjectList;
   SavedSite: TObject;
   ArgSyms: TObjectList;
   ArgSym: TSymbol;
@@ -8607,6 +8617,7 @@ begin
     SavedLoopDepth := FLoopDepth;
     SavedShared := FLoopSharedNames;
     SavedForIn := FForInLoopVars;
+    SavedCounters := FForCounters;
     SavedSite := FCurrentBlockFirstSite;
     FCurrentClass := nil;
     FCurrentMethodOwner := nil;
@@ -8619,6 +8630,7 @@ begin
     FLoopSharedNames.CaseSensitive := False;
     FForInLoopVars := TStringList.Create();
     FForInLoopVars.CaseSensitive := False;
+    FForCounters := TObjectList.Create(False);
     FTable.PushScope();
     for I := 0 to Templ.TypeParams.Count - 1 do
       FActiveTypeParams.Add(Templ.TypeParams.Strings[I]);
@@ -8653,6 +8665,8 @@ begin
       FLoopSharedNames := SavedShared;
       FForInLoopVars.Free();
       FForInLoopVars := SavedForIn;
+      FForCounters.Free();
+      FForCounters := SavedCounters;
       FLoopDepth := SavedLoopDepth;
       FInNestedOfMethod := SavedNested;
       FCurrentEnclosingDecl := SavedEncl;
@@ -14369,6 +14383,9 @@ begin
         Sym.IsUnretained := TRecordTypeDesc(ADecl.EnvType).FindField(
           ADecl.EnvCaptured.Strings[I]).IsUnretained;
         FTable.Define(Sym);
+        if (ADecl.ForCounterNames <> nil) and
+           (ADecl.ForCounterNames.IndexOf(Sym.Name) >= 0) then
+          FForCounters.Add(Sym);
       end;
 
     if ADecl.IsVarArgs and not ADecl.IsExternal then
@@ -16400,16 +16417,22 @@ begin
       Self.WarnIfNarrowing(VarSym.TypeDesc, ForS.EndExpr, ForS.Line, ForS.Col);
     end;
     Self.WarnIfUnsignedDowntoZero(ForS, VarSym.TypeDesc);
+    Self.RejectForCounterWrite(VarSym, 'reuse it as a for loop''s counter',
+      ForS.Line, ForS.Col);
     LoopMark := Self.LoopEnter(ForS.VarName);
+    FForCounters.Add(VarSym);
     try
       AnalyseStmt(ForS.Body);
     finally
+      FForCounters.Delete(FForCounters.Count - 1);
       Self.LoopLeave(LoopMark);
     end;
   end
   else if AStmt is TForInStmt then
   begin
     ForInS := TForInStmt(AStmt);
+    Self.RejectForCounterWrite(FTable.Lookup(ForInS.VarName),
+      'reuse it as a for-in loop''s variable', ForInS.Line, ForInS.Col);
     { an unanalysed copy, for an enumerator loop that is lowered }
     CollClone := CloneExpr(ForInS.CollExpr);
 
@@ -17626,6 +17649,7 @@ begin
       NoteNameXref(AAssign.Line, AAssign.Col, AAssign.Name, VarSym, False);
   end;
   Self.NoteLoopAssigned(VarSym);
+  Self.RejectForCounterWrite(VarSym, 'assign to it', AAssign.Line, AAssign.Col);
   { BUG-001: assigning to a for-in loop variable writes a per-iteration COPY
     that never reaches the collection element — almost always a mistake.
     Standard Pascal (FPC/Delphi) treats for-in as read-only, so the behaviour
@@ -18061,11 +18085,30 @@ begin
   end;
 end;
 
+procedure TSemanticAnalyser.RejectForCounterWrite(ASym: TSymbol;
+  const AHow: string; ALine, ACol: Int);
+begin
+  { The counter changes only by the loop's own step: the loop ends when it
+    equals the end value, and what it holds afterwards is defined
+    (docs/language-rationale.adoc, "The Counted for Loop's Counter").  A
+    write in the body could step over the end value, and the loop would not
+    end. }
+  if (ASym <> nil) and (FForCounters.IndexOf(ASym) >= 0) then
+    SemanticError(
+      Format('''%s'' is the counter of the enclosing for loop: the loop body '
+        + 'cannot %s (only the loop steps it; use a while loop to change it '
+        + 'freely)', [ASym.Name, AHow]), ALine, ACol);
+end;
+
 procedure TSemanticAnalyser.WarnIfVarArgIsForInLoopVar(AExpr: TASTExpr);
 var
   Sym:  TSymbol;
   Root: string;
 begin
+  { a var or out argument, Inc/Dec, or @: each can write the variable }
+  if AExpr is TIdentExpr then
+    Self.RejectForCounterWrite(FTable.Lookup(TIdentExpr(AExpr).Name),
+      'pass it by reference', AExpr.Line, AExpr.Col);
   { BUG-001, by-ref arm: passing a for-in loop variable to a var/out parameter
     (or a mutating built-in such as Inc/SetLength) writes the per-iteration
     copy, so the mutation never reaches the collection element.  Mirrors the
@@ -26692,6 +26735,15 @@ begin
     AExpr.LiftedDecl := MD;
     Self.InheritEnclosingConsts(AExpr.Decl);
     MD.IsAnonThunk := True;
+    { the enclosing loops' counters stay read-only in the body, which is
+      analysed later, outside those loops }
+    if FForCounters.Count > 0 then
+    begin
+      MD.ForCounterNames := TStringList.Create();
+      MD.ForCounterNames.CaseSensitive := False;
+      for I := 0 to FForCounters.Count - 1 do
+        MD.ForCounterNames.Add(TSymbol(FForCounters.Items[I]).Name);
+    end;
     { Hidden VALUE slot for argument-position materialisation: a 16-byte
       local of this literal's reference type in the enclosing frame.  The
       native backend builds the fat value here when the literal is consumed
@@ -27218,6 +27270,7 @@ var
   ND:      TMethodDecl;
   Sym:     TSymbol;
   I:       Int;
+  CounterMark: Int;
 begin
   { The signature facts AnalyseStandaloneDecls would have computed. }
   for I := 0 to MD.Params.Count - 1 do
@@ -27255,9 +27308,21 @@ begin
         Sym.Free();
     end;
   end;
+  { a global counter of a loop enclosing the literal: the body resolves
+    the same symbol (a captured local joins in AnalyseStandaloneDecl) }
+  CounterMark := FForCounters.Count;
+  if MD.ForCounterNames <> nil then
+    for I := 0 to MD.ForCounterNames.Count - 1 do
+    begin
+      Sym := FTable.Lookup(MD.ForCounterNames.Strings[I]);
+      if (Sym <> nil) and Sym.IsGlobal then
+        FForCounters.Add(Sym);
+    end;
   try
     AnalyseStandaloneDecl(MD);
   finally
+    while FForCounters.Count > CounterMark do
+      FForCounters.Delete(FForCounters.Count - 1);
     if Nested <> nil then
       FTable.PopScope();
   end;
@@ -27819,6 +27884,10 @@ var
   BaseType: TTypeDesc;
   Idx, K: Int;
 begin
+  { @Counter in a for loop's body: the address could write it }
+  if AExpr.Expr is TIdentExpr then
+    Self.RejectForCounterWrite(FTable.Lookup(TIdentExpr(AExpr.Expr).Name),
+      'take its address', AExpr.Line, AExpr.Col);
   { @FuncName / @ProcName — if the inner is a bare identifier that
     resolves to a standalone function or procedure, build a procedural
     type matching the function's signature and return it.  This must run
