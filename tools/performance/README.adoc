@@ -39,23 +39,24 @@ toc::[]
   valgrind instruction counts.  Runs on Linux and macOS.
 |===
 
-== bench_bytes against Java (2026-12-05, Apple silicon, arm64)
+== bench_bytes against Java (2026-12-07, Apple silicon, arm64)
 
 Best of three, milliseconds for 32 MB.  Each column is the same benchmark
 built by the compiler and stdlib of that step, measured on the same machine
 on the same day; every build prints the expected output.
 
-[cols="2,1,1,1,1,1,1",options="header"]
+[cols="2,1,1,1,1,1,1,1",options="header"]
 |===
-| Phase | Start | Hardware CRC | Register promotion | Operand loading | Java 25 | Now vs Java
+| Phase | Start | Hardware CRC | Register promotion | Operand loading | Register operands | Java 25 | Now vs Java
 
 | `sum` (plain Pascal loop)
-| 73
-| 73
-| 44
-| *16*
+| 74
+| 74
+| 45
+| 16
+| *8*
 | 7
-| 2.3x slower
+| 1.1x slower
 
 | `crc32`
 | 189
@@ -63,15 +64,17 @@ on the same day; every build prints the expected output.
 | 2
 | 2
 | 2
+| 2
 | par
 
 | `inflate` (stdlib `Compression.Deflate`; Java: native zlib)
-| 173
-| 175
-| 163
-| *116*
+| 176
+| 176
+| 162
+| 115
+| *112*
 | 4
-| 29x slower
+| 28x slower
 |===
 
 The steps, in order:
@@ -97,14 +100,31 @@ operand register instead of being parked on the stack, a small literal is
 an `add`/`sub` immediate, and a push followed at once by its pop becomes a
 move.  The `sum` loop body is 22 instructions with one memory access.
 
-What remains of the `sum` gap is moves: each statement passes its values
-through `x0` (`mov x0, x25` ... `mov x25, x0`), and the loop bound is read
-from its frame slot every iteration.  The next step is an expression
-emitter that writes into a promoted variable's register directly, and a
-register for the loop bound (see `docs/future-improvements.adoc`,
-_Compiler — Code Size and Optimisation_).  The `inflate` gap is code
-generation and the library's algorithm together (_StdLib — Compression and
-Checksums_ there).
+Register operands (`f5586651`)::
+An operator reads a promoted variable in its register and, assigning to
+one, computes straight into it (in 32 bits for a narrow target, narrowed in
+place); `P^` loads through the pointer's register; the loop bound is
+promoted too (the pool is now `x24`-`x28`), and the counter is compared and
+stepped in its register.  The `sum` loop body is eight instructions:
+
+----
+ldrb w0, [x26]        ; P^
+add  w25, w25, w0     ; A := A + P^
+add  w28, w28, w25    ; B := B + A
+add  x26, x26, #1     ; P := P + 1
+cmp  x24, x27         ; I = the bound?
+b.eq Lflast
+add  x24, x24, #1     ; Inc(I)
+b    Lfor
+----
+
+The `sum` gap is now within 15%: eight instructions a byte, of which the
+counter's compare and step could go if the loop ran on the pointer alone.
+The `inflate` gap is
+code generation and the library's algorithm together: inflate's hot loops
+work on record fields and arrays, which promotion does not reach (see
+`docs/future-improvements.adoc`, _StdLib — Compression and Checksums_ and
+_Compiler — Code Size and Optimisation_).
 
 == Running
 
