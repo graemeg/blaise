@@ -504,8 +504,9 @@ The motivating measurement (2026-12-05, Apple silicon, 17 PNG screenshots of
 inflate is 80 ms and CRC-32 about 9 ms.  Java's `ImageIO.read` takes 20 ms,
 its `java.util.zip.Inflater` (the C zlib) 6 ms, and its `CRC32` (the
 processor's CRC instructions) under 1 ms an image.  Most of the remaining gap
-is code generation (see <<Compiler — Code Size and Optimisation>>); the two
-entries below are the library's share.
+is code generation (see <<Compiler — Code Size and Optimisation>>); the
+first two entries below are the library's share, the third the code
+generation inflate needs.
 
 === CRC-32 on x86-64 with carry-less multiplication
 
@@ -564,9 +565,66 @@ takes 80 ms for an 8 MB image where zlib takes 6 ms.
   over every byte of the output.
 
 *Expected gain.*  1.5 to 2 times on the library side; the rest of the gap to
-zlib is code generation.
+zlib is code generation (the next entry).
 
 *Effort.*  Medium.
+
+=== Inflate: the code-generation share
+
+*Current state.*  Measured 2026-12-07 with `tools/performance/bench_bytes`
+(32 MB, Apple silicon): inflate takes 112 ms, Java's zlib 4 ms.  The arm64
+register work of December 2026 (register promotion, operands loaded straight
+into registers, promoted registers as operands and destinations) took the
+plain byte loop from 74 ms to 8 ms, within 15% of Java, but inflate only
+from 176 ms to 112 ms.  Promotion reaches a routine's scalar locals and
+parameters; inflate's state is the fields of `TInflater` (`FBitBuf`,
+`FBitCnt`, `FPos`, `FOut`, `FOutLen`) and its work is done in small methods
+called for every symbol (`Decode`, which calls `NeedBits` and `DropBits`,
+and `Grow`).  As compiled today:
+
+* `DropBits`, three statements on fields, is 50 instructions: a full frame,
+  `Self` reloaded from its slot for each field, each field address formed
+  with an `add` before the load, each field store routed through a stack
+  push and pop, and the comparison turned into 0 or 1 (`cset`) and tested
+  (`cbz`).
+* The match copy in `CodesBlock` (`FOut[FOutLen + I] := FOut[From + I]`) is
+  about 50 instructions a byte: two bounds checks, `FOut` loaded from its
+  field three times, a multiplication by the element size 1, and the index
+  spilled to a frame temporary.
+
+*Work, in order of expected gain.*
+
+. Inlining of small methods on arm64 (the x86-64 backend's
+  `IsInlineCandidate`), so `NeedBits`, `DropBits`, `Decode`, `GetBits` and
+  `Grow` cost no call and no frame.
+. `Self` as a promotion candidate, and a field read or write through it as
+  one `ldr`/`str` with the field's offset (`ldr x0, [x24, #32]`), with no
+  stack push and pop around the store.
+. Field values held in registers within a routine: a field read and written
+  repeatedly, with no call and no write through another reference to the
+  object in between, kept in a register and written back before a call, an
+  exit and the end of the region.  This is what keeps the bit buffer, the
+  bit count and the output length out of memory, and needs an alias rule
+  for when another reference may write the field.
+. Dynamic-array element access: no multiplication for an element size of 1
+  (a shift for other powers of two), the data pointer kept while the array
+  is not reassigned, and the index left in a register.  The bounds check
+  stays ("Dynamic Array Indices Are Always Bounds-Checked" in
+  `docs/language-rationale.adoc`), but a
+  loop whose index runs over a known range can check the first and last
+  index once before it, when nothing in the loop resizes the array.
+. Compare-and-branch fusion on arm64 (`cmp` and `b.cond` rather than
+  `cset` and `cbz`), the parity item in the inventory below.
+
+The library work in the previous entry changes the hot code (BlaiseUI's
+inflater, inline short copies), so this work is best measured against that
+version, with `bench_bytes` after each step.
+
+*Expected gain.*  Not estimated: each step is measured as it lands.  The
+copy loop alone could go from about 50 instructions a byte to under ten.
+
+*Effort.*  Large: inlining and keeping fields in registers are each a
+substantial piece of work; the rest is small.
 
 == macOS — Debugging and Code-Signing
 
@@ -1321,9 +1379,10 @@ except where debug information depends on the unoptimised shape.
 | no
 | unchanged
 
-| `pushq`/`popq` pair folded into one `movq` (peephole)
+| `pushq`/`popq` pair folded into one `movq` (peephole); arm64: a push of
+  `x0` followed at once by its pop becomes a `mov` or nothing
 | yes
-| n/a
+| yes
 | unchanged
 
 | Binary-operator LHS held in `%r13` across a call instead of pushed
@@ -1331,9 +1390,11 @@ except where debug information depends on the unoptimised shape.
 | no
 | unchanged
 
-| Register promotion: up to two hot scalar locals/params in `%r14`/`%r15`
+| Register promotion: hot scalar locals/params (and, on arm64, `for` bounds)
+  in registers — two in `%r14`/`%r15` on x86-64, five in `x24`-`x28` on
+  arm64, which also computes into them and uses them as operands directly
 | yes
-| no
+| yes
 | disabled — OPDF has no register location expression
 
 | Inlining of small leaf functions (`IsInlineCandidate`)
@@ -1344,11 +1405,11 @@ except where debug information depends on the unoptimised shape.
 
 `--debug` (runtime leak reporting) has no effect on code generation choices.
 
-The arm64 backend has no compare-branch fusion, register promotion or
-inlining, so porting those three is the first parity item once optimisation
-work begins.  Register
-promotion under `--debug-opdf` would additionally need a register location
-form in the OPDF specification.
+The arm64 backend has register promotion since December 2026, but no
+compare-branch fusion or inlining, so porting those two is the next parity
+item (see <<Inflate: the code-generation share>>).  Register promotion under
+`--debug-opdf` would additionally need a register location form in the OPDF
+specification.
 
 === Dead-code elimination (smart linking)
 
