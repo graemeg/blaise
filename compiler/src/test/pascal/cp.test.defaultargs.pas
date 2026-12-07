@@ -45,6 +45,9 @@ type
       reported "Nested procedure 'Inner' expects 1 argument(s), got 0"
       (GH #274) }
     procedure TestSemantic_NestedRoutine_DefaultArgsFilled;
+    { an interface method call that leaves out a parameter without a
+      default is rejected; it compiled, and the callee read garbage }
+    procedure TestSemantic_IntfCall_MissingArgRejected;
   end;
 
 implementation
@@ -159,6 +162,27 @@ begin
   AssertTrue('rejected: ' + Msg,
     Pos('[Weak] can only be applied to class or interface fields', Msg) >= 0);
   AssertTrue('at the field: ' + Msg, Pos('line 5', Msg) >= 0);
+end;
+
+procedure TDefaultArgsTests.TestSemantic_IntfCall_MissingArgRejected;
+const
+  Src = '''
+    program P;
+    type
+      IT = interface
+        function Go(A: Int; B: Int): Int;
+        procedure Put(A: Int; B: Int = 2; C: Int = 3);
+      end;
+    var I: IT; N: Int;
+    begin
+    ''';
+begin
+  AssertTrue('expression', Pos('expects 2 argument(s), got 1',
+    SemanticError(Src + 'N := I.Go(1) end.')) >= 0);
+  AssertTrue('statement', Pos('expects 2 argument(s), got 1',
+    SemanticError(Src + 'I.Go(1) end.')) >= 0);
+  AssertEquals('defaults fill the rest', '',
+    SemanticError(Src + 'I.Put(1); I.Put(1, 5) end.'));
 end;
 
 procedure TDefaultArgsTests.TestSemantic_NestedRoutine_DefaultArgsFilled;

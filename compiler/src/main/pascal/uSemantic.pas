@@ -945,6 +945,11 @@ type
       an interface call site, but the descriptor records per-param var flags,
       which is enough to enforce the lvalue constraint (types are not
       validated at interface-dispatch sites — Phase 3 limitation). }
+    { Fill a call's omitted trailing arguments from an interface method's
+      declared parameters (TIntfParamInfo); a parameter without a default
+      is an error. }
+    procedure AppendIntfDefaultArgs(AArgs, AParams: TObjectList;
+      const AName: string; ALine, ACol: Int);
     procedure ValidateIntfMethodVarArgs(AArgs: TObjectList;
       AIntf: TInterfaceTypeDesc; const AName: string; ALine, ACol: Int);
     function IntfParamInfosFor(AMethod: TMethodDecl;
@@ -18268,6 +18273,8 @@ begin
     Info.IsVar := Par.IsVarParam;
     Info.IsConst := Par.IsConstParam;
     Info.IsOpenArray := Par.IsOpenArray;
+    if (Par.DefaultValue <> nil) or Par.HasDefault then
+      Info.DefaultParam := Par;
     if (not Info.IsOpenArray) and (StrPos('<', Info.TypeName) < 0) then
       Info.TypeDesc := LookupDeclaredType(Info.TypeName);
     Result.Add(Info);
@@ -18290,6 +18297,44 @@ begin
       AInfo.TypeDesc := FindTypeOrInstantiate(AInfo.TypeName);
   end;
   Result := AInfo.TypeDesc;
+end;
+
+procedure TSemanticAnalyser.AppendIntfDefaultArgs(AArgs, AParams: TObjectList;
+  const AName: string; ALine, ACol: Int);
+var
+  I: Int;
+  Info: TIntfParamInfo;
+  Par: TMethodParam;
+  Slot: TASTExpr;
+begin
+  for I := AArgs.Count to AParams.Count - 1 do
+  begin
+    Info := TIntfParamInfo(AParams.Items[I]);
+    Par := TMethodParam(Info.DefaultParam);
+    if Par = nil then
+      SemanticError(Format(
+        'Interface method ''%s'' expects %d argument(s), got %d',
+        [AName, AParams.Count, AArgs.Count]), ALine, ACol);
+    if Par.DefaultValue = nil then
+      SemanticError(
+        Format('No default value for parameter ''%s'' of ''%s''',
+          [Par.ParamName, AName]),
+        ALine, ACol);
+    { An interface's parameters are not resolved with its declaration, and
+      the default is typed against the parameter (a set literal needs its
+      set type).  A generic instance's substituted type is not written
+      back: the declaration is shared by every instance. }
+    if (Par.ResolvedType = nil) and SameText(Info.TypeName, Par.TypeName) then
+      Par.ResolvedType := Self.ResolveIntfParam(Info);
+    FXrefSuspended := FXrefSuspended + 1;
+    try
+      AnalyseDefaultValueExpr(Par, AName, ALine, ACol);
+    finally
+      FXrefSuspended := FXrefSuspended - 1;
+    end;
+    Slot := CloneDefaultExprNode(Par.DefaultValue);
+    AArgs.Add(Slot);
+  end;
 end;
 
 procedure TSemanticAnalyser.ValidateIntfMethodVarArgs(AArgs: TObjectList;
@@ -18354,6 +18399,11 @@ begin
     SemanticError(Format(
       'Interface method ''%s'' expects %d argument(s), got %d',
       [AName, Params.Count, AArgs.Count]), ALine, ACol);
+  { Fill each omitted trailing argument from its declared default, as
+    AppendDefaultArgs does for a direct call
+    (BUG-20261207-intf-call-default-args): the slots were left unwritten,
+    so the callee read whatever the argument registers held. }
+  Self.AppendIntfDefaultArgs(AArgs, Params, AName, ALine, ACol);
   for I := 0 to AArgs.Count - 1 do
   begin
     Info := TIntfParamInfo(Params.Items[I]);

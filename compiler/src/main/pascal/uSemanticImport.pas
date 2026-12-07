@@ -721,6 +721,8 @@ begin
     Info.IsVar := P.IsVarParam;
     Info.IsConst := P.IsConstParam;
     Info.IsOpenArray := P.IsOpenArray;
+    if (P.DefaultValue <> nil) or P.HasDefault then
+      Info.DefaultParam := P;
     if (not Info.IsOpenArray) and (StrPos('<', Info.TypeName) < 0) then
       Info.TypeDesc := ResolveTypeName(Info.TypeName, ATable);
     Result.Add(Info);

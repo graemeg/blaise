@@ -333,6 +333,10 @@ type
     IsConst:     Boolean;
     IsOpenArray: Boolean;
     [Unretained] TypeDesc: TTypeDesc;   { TOpenArrayTypeDesc when IsOpenArray }
+    { The declaring parameter (a uAST TMethodParam) when it has a default
+      value, else nil: a call that leaves the parameter out takes the
+      default from it, as a direct call takes it from the declaration. }
+    DefaultParam: TObject;
     function Clone: TIntfParamInfo;
   end;
 
@@ -1677,6 +1681,7 @@ begin
   Result.IsConst := IsConst;
   Result.IsOpenArray := IsOpenArray;
   Result.TypeDesc := TypeDesc;
+  Result.DefaultParam := DefaultParam;
 end;
 
 procedure TInterfaceTypeDesc.AddMethod(const AName: string;

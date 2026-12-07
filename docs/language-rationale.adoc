@@ -3650,10 +3650,13 @@ the descendant's signature matches no base-class slot.
 === Decision
 
 Trailing parameters of a procedure, function, constructor, destructor,
-or class method may carry a default value introduced with `=`.  A call
-site may omit any trailing argument whose corresponding parameter has
-a default.  The compiler fills the missing slots with a fresh AST
-clone of the default expression at each call site.
+class method or interface method may carry a default value introduced
+with `=`.  A call site may omit any trailing argument whose corresponding
+parameter has a default.  The compiler fills the missing slots with a
+fresh AST clone of the default expression at each call site.  A call
+through an interface takes the defaults declared on the interface
+method, not those of the implementing class, since the call site sees
+only the interface.
 
 A default value is permitted only when *all three* conditions hold:
 

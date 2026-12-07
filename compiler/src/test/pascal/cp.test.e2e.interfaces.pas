@@ -26,6 +26,14 @@ type
       hides it for a bare read, on an interface and on a class receiver --
       the method stays reachable as X.Size().  The interface read called the
       method; the class read was rejected as a bare method call }
+    { an interface method call that leaves out trailing parameters with
+      defaults passes the declared defaults -- as a statement, as an
+      expression and through a chained receiver.  The slots were never
+      filled: the callee read whatever the registers held, so a
+      StartTimer(Ms, Proc) whose ARepeat defaults to False repeated }
+    procedure TestRun_IntfCall_DefaultArgsFilled;
+    { enumeration and set defaults, and a generic interface instance's }
+    procedure TestRun_IntfCall_EnumSetGenericDefaults;
     procedure TestRun_PropertyHidesInheritedMethod_BareRead;
     { FI.Sides inside a method, FI an interface field of Self: a property
       read through the implicit-Self field (it was "Undeclared identifier
@@ -2946,6 +2954,94 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertLeakFreeOnAll(Src, 'headless1 x' + LineEnding + 'headless2 y 7' +
     LineEnding + 'headless118' + LineEnding);
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfCall_DefaultArgsFilled;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll('''
+    program P;
+    uses SysUtils;
+    type
+      IT = interface
+        function Go(A: Int; B: Boolean = False; C: Int = 7; const S: string = 'd'): string;
+        procedure Put(A: Int; B: Int = 9);
+      end;
+      TT = class(IT)
+        function Go(A: Int; B: Boolean = False; C: Int = 7; const S: string = 'd'): string;
+        procedure Put(A: Int; B: Int = 9);
+      end;
+      THolder = record
+        F: IT;
+      end;
+    function TT.Go(A: Int; B: Boolean; C: Int; const S: string): string;
+    begin
+      if B then Result := 'T' else Result := 'F';
+      Result := Result + ' ' + IntToStr(C) + ' ' + S;
+    end;
+    procedure TT.Put(A: Int; B: Int);
+    begin
+      WriteLn(A, ' ', B);
+    end;
+    var
+      I: IT;
+      H: THolder;
+    begin
+      I := TT.Create();
+      H.F := I;
+      WriteLn(I.Go(1));
+      WriteLn(I.Go(1, True));
+      WriteLn(I.Go(1, True, 3));
+      WriteLn(H.F.Go(1));
+      I.Put(1);
+      H.F.Put(2);
+    end.
+    ''', 'F 7 d' + LE + 'T 7 d' + LE + 'T 3 d' + LE + 'F 7 d' + LE +
+    '1 9' + LE + '2 9' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfCall_EnumSetGenericDefaults;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll('''
+    program P;
+    type
+      TColour = (cRed, cGreen, cBlue);
+      TColours = set of TColour;
+      IT = interface
+        function Go(A: Int; C: TColour = cBlue; S: TColours = [cRed, cBlue]): Int;
+      end;
+      IBox<T> = interface
+        function Get(A: T; N: Int = 4): Int;
+      end;
+      TT = class(IT)
+        function Go(A: Int; C: TColour; S: TColours): Int;
+      end;
+      TB = class(IBox<string>)
+        function Get(A: string; N: Int): Int;
+      end;
+    function TT.Go(A: Int; C: TColour; S: TColours): Int;
+    begin
+      Result := Ord(C) * 100;
+      if cRed in S then Result := Result + 10;
+      if cGreen in S then Result := Result + 1;
+    end;
+    function TB.Get(A: string; N: Int): Int;
+    begin
+      Result := N;
+    end;
+    var
+      I: IT;
+      B: IBox<string>;
+    begin
+      I := TT.Create();
+      WriteLn(I.Go(1));
+      WriteLn(I.Go(1, cGreen));
+      WriteLn(I.Go(1, cRed, [cGreen]));
+      B := TB.Create();
+      WriteLn(B.Get('x'));
+    end.
+    ''', '210' + LE + '110' + LE + '1' + LE + '4' + LE, 0);
 end;
 
 procedure TE2EInterfaceTests.TestRun_PropertyHidesInheritedMethod_BareRead;
