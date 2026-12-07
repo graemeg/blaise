@@ -72,6 +72,9 @@ type
   published
     { ---- Step 0: FPC CLI removal ---- }
     procedure TestHelpStillWorks;
+    { --version prints the version banner and exits 0, without asking for
+      --source (discussion #277). }
+    procedure TestVersionFlag;
     { windows-x86_64 from the command line: an output name without an
       extension gets .exe, the image is a console PE32+ executable that
       imports kernel32, and the options a PE image cannot honour are
@@ -647,6 +650,26 @@ begin
   AssertEquals('--help exits 0', 0, EC);
   AssertTrue('usage banner present',
     Pos('Usage:', Out_) >= 0);
+end;
+
+procedure TCLIContractTests.TestVersionFlag;
+var
+  Out_: string;
+  EC: Int;
+begin
+  if not CompilerAvailable() then
+  begin
+    Ignore('<toolchain-missing>');
+    Exit;
+  end;
+  EC := RunCompiler(['--version'], Out_);
+  AssertEquals('--version exits 0', 0, EC);
+  AssertTrue('version banner present',
+    Pos('Blaise Compiler v', Out_) >= 0);
+  AssertTrue('no --source error',
+    Pos('Error:', Out_) < 0);
+  AssertTrue('no usage text',
+    Pos('Usage:', Out_) < 0);
 end;
 
 procedure TCLIContractTests.TestCheck_CleanSourceSucceedsSilently;

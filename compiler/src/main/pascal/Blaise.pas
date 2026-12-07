@@ -71,6 +71,12 @@ begin
   end;
 end;
 
+procedure PrintVersion;
+begin
+  WriteLn('Blaise Compiler v', Version);
+  WriteLn('Copyright (c) 2026 Graeme Geldenhuys');
+end;
+
 procedure PrintUsage;
 var
   DriverLines: TStringList;
@@ -78,14 +84,15 @@ var
   D: TBackendDriver;
   I: Int;
 begin
-  WriteLn('Blaise Compiler v', Version);
-  WriteLn('Copyright (c) 2026 Graeme Geldenhuys');
+  PrintVersion();
   WriteLn('');
   WriteLn('Usage:');
   WriteLn('  blaise --source <file.pas> --output <binary>');
   WriteLn('  blaise --source <file.pas> --emit-asm');
   WriteLn('');
   WriteLn('Flags:');
+  WriteLn(FormatFlagLine('--help | -h', 'Print this help, then stop'));
+  WriteLn(FormatFlagLine('--version', 'Print the compiler version, then stop'));
   WriteLn(FormatFlagLine('--source <path>', 'Pascal source file'));
   WriteLn(FormatFlagLine('--output <path>', 'Output binary path'));
   WriteLn(FormatFlagLine('--unit-path <dir>',
@@ -553,6 +560,11 @@ begin
     else if (Arg = '--help') or (Arg = '-h') then
     begin
       PrintUsage();
+      Halt(0);
+    end
+    else if Arg = '--version' then
+    begin
+      PrintVersion();
       Halt(0);
     end
     else
