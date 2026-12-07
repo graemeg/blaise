@@ -29,8 +29,9 @@ uses
   SysUtils, Classes, Generics.Collections;
 
 const
-  { The callee-saved registers no other arm64 code generation uses. }
-  PROMO_POOL_SIZE = 4;
+  { The callee-saved registers no other arm64 code generation uses:
+    x24-x28. }
+  PROMO_POOL_SIZE = 5;
   { The loop depth beyond which a use weighs no more. }
   PROMO_MAX_DEPTH = 5;
   { The least weight worth a pool register: the register's save and restore
@@ -46,6 +47,7 @@ type
     FRegs: TDictionary<string, string>;
     FRegNames: TStringList;
     FFailure: string;
+    FHidden: TStringList;
   public
     { The number of loops (for, for-in, while, repeat) enclosing the code
       being emitted. }
@@ -76,6 +78,10 @@ type
       emitted again unpromoted.  The first reason is kept. }
     procedure Fail(const AReason: string);
     function Failed(): Boolean;
+    { A hidden slot the backend made (a counted loop's bound) that is a
+      candidate after the declared names, in the order noted. }
+    procedure NoteHidden(const AName: string);
+    function Hidden(): TStringList;
     property HasTry: Boolean read FHasTry;
     property Failure: string read FFailure;
   end;
@@ -106,6 +112,8 @@ begin
   FRegs := TDictionary<string, string>.Create();
   FRegNames := TStringList.Create();
   FRegNames.CaseSensitive := True;
+  FHidden := TStringList.Create();
+  FHidden.CaseSensitive := True;
 end;
 
 destructor TArm64PromoTracker.Destroy();
@@ -114,6 +122,7 @@ begin
   FSpoiled.Free();
   FRegs.Free();
   FRegNames.Free();
+  FHidden.Free();
   inherited Destroy();
 end;
 
@@ -182,6 +191,17 @@ end;
 function TArm64PromoTracker.Failed(): Boolean;
 begin
   Result := FFailure <> '';
+end;
+
+procedure TArm64PromoTracker.NoteHidden(const AName: string);
+begin
+  if FHidden.IndexOf(AName) < 0 then
+    FHidden.Add(AName);
+end;
+
+function TArm64PromoTracker.Hidden(): TStringList;
+begin
+  Result := FHidden;
 end;
 
 function PromoPoolReg(AIndex: Int): string;

@@ -56,10 +56,12 @@ type
     procedure TestPromotedInt8StackParamSignExtended;
     { A name a nested routine reads lives in its slot. }
     procedure TestNameCapturedByNestedRoutineIsNotChosen;
-    { At most four names are chosen, the heaviest. }
-    procedure TestAtMostFourHeaviest;
-    { Promoted, SumBytes's loop keeps its sums, pointer and counter in pool
-      registers: the only frame slot it touches is the loop bound's, read. }
+    { At most five names are chosen, the heaviest. }
+    procedure TestAtMostFiveHeaviest;
+    { A counted loop's bound is a candidate like a local. }
+    procedure TestForBoundIsChosen;
+    { Promoted, SumBytes's loop keeps its sums, pointer, counter and bound
+      in pool registers: it touches no frame slot. }
     procedure TestPromotedLoopHasNoSlotAccess;
     { Each pool register a routine uses is saved before its body and
       restored before it returns. }
@@ -401,24 +403,26 @@ begin
   AssertNotChosen(L, 'Step');
 end;
 
-procedure TArm64PromoTests.TestAtMostFourHeaviest;
+procedure TArm64PromoTests.TestAtMostFiveHeaviest;
 const
   Src = '''
     program P;
     function F(N: Int): Int;
     var
-      I, A, B, C, D, E: Int;
+      A, B, C, D, E, G: Int;
     begin
-      A := 0; B := 0; C := 0; D := 0; E := 0;
-      for I := 1 to N do
+      A := 0; B := 0; C := 0; D := 0; E := 0; G := 0;
+      while N > 0 do
       begin
-        A := A + B + C + D + 1;
-        B := B + A + C + D;
-        C := C + A + B + D;
-        D := D + A + B + C;
-        E := E + 1;
+        A := A + B + C + D + E + 1;
+        B := B + A + C + D + E;
+        C := C + A + B + D + E;
+        D := D + A + B + C + E;
+        E := E + A + B + C + D;
+        G := G + 1;
+        N := N - 1;
       end;
-      Result := A + B + C + D + E;
+      Result := A + B + C + D + E + G;
     end;
     begin
       WriteLn(F(10));
@@ -428,20 +432,26 @@ var
   L: string;
 begin
   L := Decision(Src, 'F');
-  { A, B, C and D are each used five times a pass, E twice, I (the
-    counter) at most three times: A, B, C and D win. }
+  { A, B, C, D and E are each used six times a pass, G twice, N three
+    times: the five win. }
   AssertChosen(L, 'A');
   AssertChosen(L, 'B');
   AssertChosen(L, 'C');
   AssertChosen(L, 'D');
-  AssertNotChosen(L, 'E');
+  AssertChosen(L, 'E');
+  AssertNotChosen(L, 'G');
+  AssertNotChosen(L, 'N');
+end;
+
+procedure TArm64PromoTests.TestForBoundIsChosen;
+begin
+  AssertChosen(Decision(SumSrc, 'SumBytes'), '__for_end_0');
 end;
 
 procedure TArm64PromoTests.TestPromotedLoopHasNoSlotAccess;
 var
   Code, Loop: string;
-  A, B, I, Reads: Int;
-  Lines: TStringList;
+  A, B: Int;
 begin
   Code := RoutineAsm(SumSrc, '_SumBytes');
   AssertTrue('SumBytes found', Code <> '');
@@ -451,21 +461,7 @@ begin
   AssertTrue('loop branch', B > A);
   Loop := Copy(Code, A, B - A);
   AssertTrue('the loop uses a pool register: ' + Loop, Pos('x24', Loop) >= 0);
-  Reads := 0;
-  Lines := TStringList.Create();
-  try
-    Lines.Text := Loop;
-    for I := 0 to Lines.Count - 1 do
-      if Pos('x29', Lines.Strings[I]) >= 0 then
-      begin
-        AssertTrue('only a bound read touches the frame: ' + Loop,
-          Pos('ldur x1, [x29, #-', Lines.Strings[I]) >= 0);
-        Reads := Reads + 1;
-      end;
-  finally
-    Lines.Free();
-  end;
-  AssertEquals('one bound read a pass: ' + Loop, 1, Reads);
+  AssertTrue('the loop touches no frame slot: ' + Loop, Pos('x29', Loop) < 0);
 end;
 
 procedure TArm64PromoTests.TestPoolRegistersSavedAndRestored;
@@ -474,7 +470,7 @@ var
   R: Int;
 begin
   Code := RoutineAsm(SumSrc, '_SumBytes');
-  for R := 24 to 27 do
+  for R := 24 to 28 do
   begin
     { stur near x29, or str through x9 in a frame larger than 256 bytes }
     AssertTrue(Format('x%d saved: %s', [R, Code]),
@@ -513,7 +509,7 @@ var
 begin
   Code := RoutineAsm(Src, '_F');
   AssertTrue('F found', Code <> '');
-  for R := 24 to 27 do
+  for R := 24 to 28 do
     AssertTrue(Format('x%d unused: %s', [R, Code]), Pos(Format('x%d', [R]), Code) < 0);
 end;
 

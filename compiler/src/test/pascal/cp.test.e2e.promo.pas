@@ -40,6 +40,16 @@ type
       even when that is a call writing the left variable through a pointer;
       and leaf operands of every width give the same results as before. }
     procedure TestRun_LeafOperands_KeepOrderAndValues;
+    { A counted loop's counter after it ends, its counter and bound in
+      registers: End + 1 after a completed loop (wrapped to the counter's
+      type), the value it broke at, Start for an empty range, End - 1 after
+      downto; and arithmetic written straight into promoted variables of
+      every integer width. }
+    procedure TestRun_CounterAfterLoop_AndArithmeticIntoRegisters;
+    { Promoted typed pointers stepped by an add into their own register
+      advance by their element size (8 for ^Int64, 2 for ^UInt16) and load
+      through it. }
+    procedure TestRun_PromotedTypedPointers_StepByElementSize;
   end;
 
 implementation
@@ -313,6 +323,155 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '6' + LE + '-239996779061' + LE, 0);
+end;
+
+procedure TE2EPromoTests.TestRun_CounterAfterLoop_AndArithmeticIntoRegisters;
+const
+  Src = '''
+    program P;
+    function Completed(N: Int): Int;
+    var
+      I, S: Int;
+    begin
+      S := 0;
+      for I := 1 to N do
+        S := S + I;
+      Result := I * 1000 + S;
+    end;
+    function ByteToTop(): Int;
+    var
+      B: Byte;
+      C: Int;
+    begin
+      C := 0;
+      for B := 250 to 255 do
+        C := C + B;
+      Result := B * 10000 + C;
+    end;
+    function Broken(N: Int): Int;
+    var
+      I, S: Int;
+    begin
+      S := 0;
+      for I := 1 to N do
+      begin
+        S := S + I;
+        if S > 20 then
+          Break;
+      end;
+      Result := I * 1000 + S;
+    end;
+    function Empty(N: Int): Int;
+    var
+      I, S: Int;
+    begin
+      S := 7;
+      I := 99;
+      for I := 5 to N do
+        S := S + I;
+      Result := I * 1000 + S;
+    end;
+    function Down(N: Int): Int;
+    var
+      I, S: Int;
+    begin
+      S := 0;
+      for I := N downto 3 do
+        S := S + I * 2;
+      Result := I * 1000 + S;
+    end;
+    function Int8Down(): Int;
+    var
+      K: Int8;
+      S: Int;
+    begin
+      S := 0;
+      for K := -126 downto -128 do
+        S := S + K;
+      Result := K * 1000 + S;
+    end;
+    function Arith(N: Int): Int64;
+    var
+      I: Int;
+      S8: Int8;
+      U8: UInt8;
+      S16: Int16;
+      U16: UInt16;
+      S32: Int32;
+      U32: UInt32;
+      S64: Int64;
+      U64: UInt64;
+    begin
+      S8 := 1; U8 := 1; S16 := 1; U16 := 1; S32 := 1; U32 := 1; S64 := 1; U64 := 1;
+      for I := 1 to N do
+      begin
+        S8 := S8 * 3 + I; U8 := U8 * 5 - I; S16 := (S16 xor I) * 7;
+        U16 := (U16 or I) * 9 - 3; S32 := S32 * 31 + (I and 5); U32 := U32 * 33 - I;
+        S64 := S64 * 3 - I; U64 := U64 * 5 + (U64 and 255);
+        S8 := S8 - U8; S32 := S32 xor S16;
+      end;
+      WriteLn(S8, ' ', U8, ' ', S16, ' ', U16);
+      WriteLn(S32, ' ', U32, ' ', S64, ' ', U64);
+      Result := S8 + U8 + S16 + U16 + S32 + U32;
+    end;
+    begin
+      WriteLn(Completed(6));
+      WriteLn(ByteToTop());
+      WriteLn(Broken(10));
+      WriteLn(Empty(3));
+      WriteLn(Down(6));
+      WriteLn(Int8Down());
+      WriteLn(Arith(37));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '7021' + LE + '1515' + LE + '6021' + LE + '5007' + LE + '2036' + LE + '126619' + LE + '-22 54 -7196 18146' + LE + '-199518204 160886626 112570976472749360 2868254668721675008' + LE + '-38620596' + LE, 0);
+end;
+
+procedure TE2EPromoTests.TestRun_PromotedTypedPointers_StepByElementSize;
+const
+  Src = '''
+    program P;
+    function Walk64(Q: ^Int64; N: Int): Int64;
+    var
+      I: Int;
+      S: Int64;
+    begin
+      S := 0;
+      for I := 1 to N do
+      begin
+        S := S * 3 + Q^;
+        Q := Q + 1;
+      end;
+      Result := S;
+    end;
+    function Walk16(W: ^UInt16; N: Int): Int;
+    var
+      I, S: Int;
+    begin
+      S := 0;
+      for I := 1 to N do
+      begin
+        S := S * 7 + W^;
+        W := W + 2;
+        W := W - 1;
+      end;
+      Result := S;
+    end;
+    var
+      A: array[0..7] of Int64;
+      H: array[0..7] of UInt16;
+      I: Int;
+    begin
+      for I := 0 to 7 do begin A[I] := I * 100 - 250; H[I] := UInt16(I * 9000 + 11); end;
+      WriteLn(Walk64(@A[0], 8));
+      WriteLn(Walk16(@H[0], 8));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '-656400' + LE + '1451756800' + LE, 0);
 end;
 
 initialization
