@@ -186,6 +186,9 @@ type
       parks its own transients above the enclosing call's, and a call may
       take more than eight of them }
     procedure TestDebug_NestedOwnedStringTransientArgs_NoLeak;
+    { a string appended in place, moved by the allocator as it grows, is
+      tracked at its new address: nothing is reported }
+    procedure TestDebug_SelfAppend_NoLeak;
     { owned class transients (call results) as call arguments are released
       after the call }
     procedure TestDebug_OwnedClassTransientArgs_NoLeak;
@@ -633,6 +636,39 @@ begin
   AssertEquals('stdout',
     'a1 a11!' + LE + 'a2 a12!' + LE + 'a3 a13!' + LE +
     'a0a1a2a3a4a5a6a7a8!a9!!' + LE, Output);
+  AssertTrue('no leak report, got: ' + Output, Pos('leak', Output) < 0);
+end;
+
+const
+  SrcSelfAppendLeak = '''
+    program SelfAppend;
+    procedure Main();
+    var
+      S, T: string;
+      I: Int;
+    begin
+      S := '';
+      for I := 0 to 4999 do
+        S := S + IntToStr(I);
+      T := S;
+      S := S + '!';
+      WriteLn(Length(S), ' ', Length(T))
+    end;
+    begin
+      Main()
+    end.
+    ''';
+
+procedure TE2ELeakCheckTests.TestDebug_SelfAppend_NoLeak;
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebug(SrcSelfAppendLeak, Output, ExitCode, True));
+  AssertEquals('exit 0', 0, ExitCode);
+  AssertEquals('stdout', '18891 18890' + LE, Output);
   AssertTrue('no leak report, got: ' + Output, Pos('leak', Output) < 0);
 end;
 

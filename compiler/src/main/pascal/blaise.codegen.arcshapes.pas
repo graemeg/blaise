@@ -43,7 +43,26 @@ procedure CollectAddressTakenStmt(AStmt: TASTStmt; ASet: TStringList);
 { Returns a new sorted, case-sensitive, dup-ignoring list; caller frees. }
 function CollectAddressTaken(ABlock: TBlock): TStringList;
 
+{ Fill ASet with the locals of ADecl that something besides the routine's
+  own slot can reach: those whose address escapes (@S, a var/out
+  argument) and those a nested routine or a closure captures.  A string
+  among them is never appended to in place (InPlaceAppendTail): the other
+  holder could change it while the tail is evaluated, or hold a borrowed
+  copy the append would move. }
+procedure CollectReachableLocals(ADecl: TMethodDecl; ASet: TStringList);
+
+{ X when AAsgn is S := S + X for a string S that only its own slot can
+  reach -- a plain local or Result not in AReachable -- else nil.  The
+  backends lower it to _StringAppend(@S, X), which grows a uniquely owned
+  S in place: an append loop was quadratic, each step copying the whole
+  string.  Only the slot is mutated, so a global, a field, a parameter and
+  a captured variable keep the concatenation. }
+function InPlaceAppendTail(AAsgn: TAssignment; AReachable: TStringList): TASTExpr;
+
 implementation
+
+uses
+  blaise.codegen;
 
 { Mark AArg when it is a plain local ident passed by reference. }
 procedure MarkVarArg(AArg: TASTExpr; ASet: TStringList);
@@ -406,6 +425,65 @@ begin
   if ABlock = nil then Exit;
   for I := 0 to ABlock.Stmts.Count - 1 do
     CollectAddressTakenStmt(TASTStmt(ABlock.Stmts.Items[I]), Result);
+end;
+
+procedure CollectReachableLocals(ADecl: TMethodDecl; ASet: TStringList);
+var
+  Taken: TStringList;
+  I: Int;
+  Nested: TMethodDecl;
+begin
+  ASet.Clear();
+  if ADecl = nil then Exit;
+  if ADecl.Body <> nil then
+  begin
+    Taken := CollectAddressTaken(ADecl.Body);
+    ASet.AddStrings(Taken);
+    Taken.Free();
+    for I := 0 to ADecl.Body.ProcDecls.Count - 1 do
+    begin
+      Nested := TMethodDecl(ADecl.Body.ProcDecls.Items[I]);
+      if Nested.CapturedVars <> nil then
+        ASet.AddStrings(Nested.CapturedVars);
+    end;
+  end;
+  if ADecl.CapturedVars <> nil then
+    ASet.AddStrings(ADecl.CapturedVars);
+  if ADecl.EnvCaptured <> nil then
+    ASet.AddStrings(ADecl.EnvCaptured);
+  if ADecl.BlockEnvCaptured <> nil then
+    ASet.AddStrings(ADecl.BlockEnvCaptured);
+end;
+
+function InPlaceAppendTail(AAsgn: TAssignment; AReachable: TStringList): TASTExpr;
+var
+  BE: TBinaryExpr;
+  L: TIdentExpr;
+begin
+  Result := nil;
+  if (AAsgn.ResolvedLhsType = nil) or (AAsgn.ResolvedLhsType.Kind <> tyString) then
+    Exit;
+  if (AAsgn.SetterCall <> nil) or AAsgn.IsVarParam or AAsgn.IsGlobal or
+     AAsgn.IsThreadVar or AAsgn.IsWeakLhs or AAsgn.IsUnretainedLhs or
+     (AAsgn.ImplicitSelfField <> nil) or (AAsgn.QualifierUnit <> '') then
+    Exit;
+  if not (AAsgn.Expr is TBinaryExpr) then Exit;
+  BE := TBinaryExpr(AAsgn.Expr);
+  if (BE.Op <> boAdd) or (BE.LoweredCall <> nil) or (BE.ResolvedType = nil) or
+     (BE.ResolvedType.Kind <> tyString) then
+    Exit;
+  if (BE.Right = nil) or (BE.Right.ResolvedType = nil) or
+     (BE.Right.ResolvedType.Kind <> tyString) then
+    Exit;
+  if not (BE.Left is TIdentExpr) then Exit;
+  L := TIdentExpr(BE.Left);
+  if not SameText(L.Name, AAsgn.Name) or L.IsGlobal or L.IsThreadVar or
+     L.IsConstant or L.IsImplicitSelf or L.IsImplicitSelfMethod or
+     (L.ParamMode <> pmNone) or (L.LoweredExpr <> nil) or
+     (L.QualifierUnit <> '') then
+    Exit;
+  if (AReachable <> nil) and (AReachable.IndexOf(AAsgn.Name) >= 0) then Exit;
+  Result := BE.Right;
 end;
 
 end.

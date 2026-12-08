@@ -72,6 +72,11 @@ type
       string pointer.  Chr(N) and a literal alongside, for contrast. }
     procedure TestRun_ByteElementWrite_NamedCharConst;
     procedure TestRun_StringSubscript_WriteCOW;
+    { S := S + X appended in place keeps every holder's value: a copy taken
+      before the append, a literal, S + S, an empty tail, Result, a var
+      argument and a nested routine that change S while X is evaluated, a
+      closure's capture and a global }
+    procedure TestRun_SelfAppend_KeepsEveryHoldersValue;
     procedure TestRun_StringSubscript_WriteVarParam;
     { BUG-20260726-arm64-field-characcess-dropped — a subscript on a STRING
       FIELD is folded into the field access (IsCharAccess), not a
@@ -715,6 +720,105 @@ procedure TE2EStringOpsTests.TestRun_StringSubscript_WriteCOW;
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(SrcStringSubscriptCOW, 'JELLO' + LE + 'HELLO' + LE + 'WORLD' + LE, 0);
+end;
+
+const
+  SrcSelfAppend = '''
+    program P;
+    type
+      TProc = reference to procedure;
+    var
+      G: string;
+
+    function Bumped(var A: string): string;
+    begin
+      A := 'changed';
+      Result := 'r';
+    end;
+
+    function Joined(N: Int): string;
+    var
+      I: Int;
+    begin
+      Result := '';
+      for I := 0 to N - 1 do
+        Result := Result + IntToStr(I mod 10);
+    end;
+
+    procedure VarArg();
+    var
+      S: string;
+    begin
+      S := 'a';
+      S := S + Bumped(S);
+      WriteLn(S);
+    end;
+
+    procedure Nested();
+    var
+      S: string;
+      function Bump(): string;
+      begin
+        S := 'zz';
+        Result := '!';
+      end;
+    begin
+      S := 'a';
+      S := S + Bump();
+      WriteLn(S);
+    end;
+
+    procedure Captured();
+    var
+      S: string;
+      Show: TProc;
+    begin
+      S := 'c';
+      Show := procedure begin WriteLn(S) end;
+      S := S + 'd';
+      Show();
+    end;
+
+    procedure Main();
+    var
+      S, T: string;
+      I: Int;
+    begin
+      S := '';
+      for I := 0 to 99999 do
+        S := S + 'x';
+      WriteLn(Length(S));
+      T := S;
+      S := S + 'y';
+      WriteLn(Length(T), ' ', Length(S), ' ', T[Length(T) - 1], ' ', S[Length(S) - 1]);
+      S := 'lit';
+      S := S + '!';
+      WriteLn(S);
+      S := S + S;
+      WriteLn(S);
+      S := S + '';
+      WriteLn(S);
+      WriteLn(Length(Joined(1000)), ' ', Copy(Joined(12), 8, 4));
+      VarArg();
+      Nested();
+      Captured();
+      G := 'g';
+      G := G + 'h';
+      WriteLn(G);
+    end;
+
+    begin
+      Main();
+    end.
+    ''';
+
+procedure TE2EStringOpsTests.TestRun_SelfAppend_KeepsEveryHoldersValue;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(SrcSelfAppend,
+    '100000' + LE + '100000 100001 120 121' + LE + 'lit!' + LE +
+    'lit!lit!' + LE + 'lit!lit!' + LE + '1000 8901' + LE + 'ar' + LE +
+    'a!' + LE + 'cd' + LE + 'gh' + LE, 0);
 end;
 
 procedure TE2EStringOpsTests.TestRun_StringSubscript_WriteVarParam;

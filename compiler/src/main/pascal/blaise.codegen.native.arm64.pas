@@ -49,7 +49,7 @@ uses
   SysUtils, Classes, contnrs, Generics.Collections, uAST, uSymbolTable,
   uStrCompat, blaise.codegen, blaise.codegen.native.backend, strutils,
   blaise.codegen.target, uDebugFacts, uUnwindFacts,
-  blaise.codegen.native.arm64.promo;
+  blaise.codegen.native.arm64.promo, blaise.codegen.arcshapes;
 
 const
   VIRT_NONE = -1;   { EmitCall: no virtual dispatch — direct bl }
@@ -325,6 +325,9 @@ type
     FEnvPacked: TStringList;     { owned: EnvCaptured + BlockEnvCaptured -- every
                                    name living in a PACKED env, when a routine
                                    has block envs (FCurEnvCaptured points here) }
+    { owned: the current routine's locals something besides their own slot
+      can reach (CollectReachableLocals) -- never appended to in place }
+    FAppendReach: TStringList;
     FEnvCaps: TStringList;       { owned: CapturedVars + EnvCaptured merged for
                                    a routine with a closure env (FCapturedVars
                                    points here while it is emitted) }
@@ -1322,10 +1325,13 @@ begin
   FEnvCaps := TStringList.Create();
   FEnvPacked := TStringList.Create();
   FHandlerVars := TStringList.Create();
+  FAppendReach := TStringList.Create();
+  FAppendReach.CaseSensitive := False;
 end;
 
 destructor TArm64Backend.Destroy;
 begin
+  FAppendReach.Free();
   FUnw.Free();
   FUnwAggTypes.Free();
   FUnwAggLbls.Free();
@@ -10552,6 +10558,7 @@ procedure TArm64Backend.EmitAssignment(AAsgn: TAssignment);
 var
   ManagedAgg: Boolean;
   DestReg: string;
+  Tail: TASTExpr;
 begin
   { a method pointer / closure target -- a 16-byte (Code, Data / Env)
     value, every source form included (a TRunMethod(M) record cast too:
@@ -10734,6 +10741,23 @@ begin
       store machinery runs the retain/release discipline against the
       field slot, not a frame slot }
     EmitImplicitSelfStore(AAsgn);
+    Exit;
+  end;
+  Tail := InPlaceAppendTail(AAsgn, FAppendReach);
+  if (Tail <> nil) and not IsCaptured(AAsgn.Name) and
+     not UsesCapSlot(AAsgn.Name) then
+  begin
+    { S := S + X on a local only its slot reaches: X first, then
+      _StringAppend(@S, X) grows S in place when it is the only reference.
+      X's transient is disposed as a concatenation operand's would be. }
+    Self.EmitExprToX0(Tail);
+    EmitPushX0();                       { [X] }
+    Self.Emit(#9'mov x1, x0');
+    EmitSlotAddr('x0', AAsgn.Name);
+    EmitCallSym('_StringAppend');
+    EmitPopTo('x0');
+    if ArcBuiltinStrArgOwnsRef(Tail) then
+      EmitStrDisposeX0(Tail);
     Exit;
   end;
   if (AAsgn.ResolvedLhsType <> nil) and
@@ -16953,6 +16977,7 @@ begin
   end;
   FCapturedVars := ADecl.CapturedVars;
   FCurEnvCaptured := ADecl.EnvCaptured;
+  CollectReachableLocals(ADecl, FAppendReach);
   if (ADecl.EnvCaptured <> nil) or (ADecl.BlockEnvCaptured <> nil) then
   begin
     { the routine's own nested-routine captures plus its env and block-env

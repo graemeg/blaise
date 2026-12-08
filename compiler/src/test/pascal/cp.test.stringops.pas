@@ -23,6 +23,11 @@ type
     procedure SemanticOK(const ASrc: string);
     procedure SemanticError(const ASrc: string);
   published
+    { S := S + X on a plain local appends in place (_StringAppend), so an
+      append loop is linear: each one copied the whole string into a new
+      one.  A global, a field, a var parameter and a captured local keep the
+      concatenation, since another holder can see them change. }
+    procedure TestCodegen_LocalSelfAppend_AppendsInPlace;
     { S[N] := B on a string FIELD or ELEMENT: accepted (it was "not an array" /
       "Undeclared variable") and copy-on-write in the field's own slot; a
       getter property is still rejected }
@@ -843,6 +848,44 @@ begin
   end;
   for I := 0 to High(Good) do
     SemanticOK(ByteWriteProg(Good[I]));
+end;
+
+procedure TStringOpsTests.TestCodegen_LocalSelfAppend_AppendsInPlace;
+const
+  Src = '''
+    program P;
+    procedure Main();
+    var
+      S: string;
+      I: Int;
+    begin
+      S := '';
+      for I := 0 to 9 do
+        S := S + IntToStr(I);
+      WriteLn(S)
+    end;
+    begin
+      Main()
+    end.
+    ''';
+  SrcGlobal = '''
+    program P;
+    var
+      G: string;
+    begin
+      G := 'a';
+      G := G + 'b';
+      WriteLn(G)
+    end.
+    ''';
+begin
+  AssertEquals('a local appends in place', '',
+    AsmMissing(Src, 'callq _StringAppend', 'bl __StringAppend'));
+  AssertEquals('a global concatenates', '',
+    AsmMissing(SrcGlobal, 'callq _StringConcat', 'bl __StringConcat'));
+  AssertTrue('a global does not append in place',
+    AsmMissing(SrcGlobal, 'callq _StringAppend', 'bl __StringAppend') =
+    TargetX86_64 + ' lacks [callq _StringAppend]; ' + TargetArm64 + ' lacks [bl __StringAppend]');
 end;
 
 initialization

@@ -352,6 +352,9 @@ type
       EmitFunctionDef; consulted by ConstStrShape.  Mirrors the QBE
       backend's FConstArgUnsafe. }
     FConstArgUnsafe: TStringList;
+    { the current routine's locals something besides their own slot can
+      reach (CollectReachableLocals) -- never appended to in place }
+    FAppendReach: TStringList;
 
     { Exception-frame accounting (per-function, reset in ClearFrame):
       FExcDepth    — number of exc frames currently live (pushed − popped).
@@ -2043,6 +2046,8 @@ begin
   FConstArgUnsafe.CaseSensitive := True;
   FConstArgUnsafe.Sorted := True;
   FConstArgUnsafe.Duplicates := dupIgnore;
+  FAppendReach := TStringList.Create();
+  FAppendReach.CaseSensitive := False;
 end;
 
 procedure TX86_64Backend.AdoptStrategies(ABoundaryAbi: TX86BoundaryAbi;
@@ -2091,6 +2096,7 @@ begin
   FMaterialisedCaps.Free();
   FDynElemHooks.Free();
   FConstArgUnsafe.Free();
+  FAppendReach.Free();
   FImportedUnits.Free();
   FFiniReleased.Free();
   FUnitFiniNames.Free();
@@ -18027,6 +18033,7 @@ var
   WhileS: TWhileStmt;
   RepS:  TRepeatStmt;
   Asgn:  TAssignment;
+  Tail:  TASTExpr;
   FA:    TFieldAssignment;
   LNilStore, LSkipAdd, LDone: string;
   CVStore: TAssignment;
@@ -19015,6 +19022,24 @@ begin
         if Asgn.IsThreadVar then Self.MarkThreadVar(Asgn.Name);
         Self.EmitStoreFloat(Self.VarOperand(Asgn.Name), Asgn.ResolvedLhsType);
       end;
+    end
+    else if (InPlaceAppendTail(Asgn, FAppendReach) <> nil) and
+            not Self.IsCaptured(Asgn.Name) and Self.IsLocal(Asgn.Name) then
+    begin
+      { S := S + X on a local only its slot reaches: X first, then
+        _StringAppend(@S, X) grows S in place when it is the only
+        reference.  X's transient is disposed as a concatenation operand's
+        would be.  Slot 0 = X, 8 = pad. }
+      Tail := InPlaceAppendTail(Asgn, FAppendReach);
+      Self.Emit(#9'subq $16, %rsp');
+      Self.EmitExprToEax(Tail);
+      Self.Emit(#9'movq %rax, (%rsp)');
+      Self.Emit(#9'movq %rax, %rsi');
+      Self.EmitVarAddr(Asgn.Name, '%rdi');
+      Self.Emit(#9'callq _StringAppend');
+      if ArcBuiltinStrArgOwnsRef(Tail) then
+        Self.EmitStrDisposeFromSlot(Tail, '(%rsp)');
+      Self.Emit(#9'addq $16, %rsp');
     end
     else if (Asgn.ResolvedLhsType <> nil) and
             (Asgn.ResolvedLhsType.Kind = tyString) then
@@ -28060,6 +28085,7 @@ begin
     variable-access paths redirect through the capture pointers. }
   FCapturedVars := ADecl.CapturedVars;
   FEnvVarNames  := ADecl.EnvCaptured;
+  CollectReachableLocals(ADecl, FAppendReach);
   FBlockEnvVarNames := ADecl.BlockEnvCaptured;
 
   { Rebuild the borrowed-argument blocklist for this function: address-taken

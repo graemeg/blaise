@@ -54,6 +54,9 @@ procedure _StringRelease(Ptr: Pointer);                external name '_StringRel
   reference (SetLength drops a shared array's reference through it). }
 procedure _DynArrayRelease(Ptr: Pointer);              external name '_DynArrayRelease';
 procedure _LeakTrackDynArray(Ptr: Pointer; ANew: Int32); external name '_LeakTrackDynArray';
+procedure _LeakTrackString(Ptr: Pointer; ANew: Int32); external name '_LeakTrackString';
+procedure _StringAddRef(Ptr: Pointer);                 external name '_StringAddRef';
+function  _StringConcat(S1, S2: Pointer): Pointer;     external name '_StringConcat';
 
 { blaise_float binding — used by Format()'s %f/%e/%g handling. }
 function  _FormatFloatSpec(V: Float64; Spec: Int32; Prec: Int32): Pointer;
@@ -69,6 +72,9 @@ function  _StringCopy(S: Pointer; From, Count: Int64): Pointer;
 function  _StringUnique(S: Pointer): Pointer;
 function  _StringDelete(S: Pointer; Idx, Count: Int64): Pointer;
 function  _StringSetLength(S: Pointer; N: Int64): Pointer;
+{ S := S + T, where ASlot is the address of S: in place when S is the
+  slot's only reference, else a new string (the old one released). }
+procedure _StringAppend(ASlot: Pointer; T: Pointer);
 function  _StringUpperCase(S: Pointer): Pointer;
 function  _StringLowerCase(S: Pointer): Pointer;
 function  _StringTrim(S: Pointer): Pointer;
@@ -476,6 +482,67 @@ begin
     MemCopy(ResData, Data, Idx);
   if NewLen - Idx > 0 then
     MemCopy(ResData + Idx, Data + Idx + RemoveCount, NewLen - Idx);
+end;
+
+{ ------------------------------------------------------------------ }
+{ _StringAppend(@S, T)                                                 }
+{                                                                      }
+{ S := S + T for a string variable only its own slot can reach (the    }
+{ backends call it for a plain local).  A uniquely owned S grows in    }
+{ place: the allocator keeps headroom as a block grows, so an append   }
+{ loop is linear -- _StringConcat copied the whole string every time.  }
+{ A shared or immortal S is concatenated into a new string instead,    }
+{ and the slot's reference moves to it.  T may be S itself.            }
+{ ------------------------------------------------------------------ }
+
+procedure _StringAppend(ASlot: Pointer; T: Pointer);
+var
+  Slot:    ^Pointer;
+  S, NewS: Pointer;
+  Src:     Pointer;
+  Base:    Pointer;
+  RC:      ^Int32;
+  LN, CP:  PStrLen;
+  SLen, TLen: Int64;
+  NulPtr:  PChar;
+begin
+  TLen := StrLen(T);
+  if TLen = 0 then Exit;
+  Slot := ASlot;
+  S := Slot^;
+  if S <> nil then
+  begin
+    RC := S + STR_RC_OFS;
+    if RC^ = 1 then
+    begin
+      SLen := StrLen(S);
+      Base := _BlaiseReallocMem(S - STR_HDR_SIZE, STR_HDR_SIZE + SLen + TLen + 1);
+      NewS := Base + STR_HDR_SIZE;
+      if NewS <> S then
+      begin
+        _LeakTrackString(S, 0);
+        _LeakTrackString(NewS, 1);
+      end;
+      { S + S: the tail is the string's own (moved) bytes }
+      if T = S then
+        Src := NewS
+      else
+        Src := T;
+      MemCopy(NewS + SLen, Src, TLen);
+      LN := NewS + STR_LEN_OFS;
+      LN^ := SLen + TLen;
+      CP := NewS + STR_CAP_OFS;
+      CP^ := SLen + TLen;
+      NulPtr := PChar(NewS);
+      NulPtr[SLen + TLen] := 0;
+      Slot^ := NewS;
+      Exit;
+    end;
+  end;
+  NewS := _StringConcat(S, T);
+  _StringAddRef(NewS);
+  _StringRelease(S);
+  Slot^ := NewS;
 end;
 
 { ------------------------------------------------------------------ }

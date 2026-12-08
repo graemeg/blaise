@@ -89,6 +89,9 @@ procedure _LeakTrackerEnable;
   Concat, Delete and Insert build rc=1 blocks, and a uniquely owned block
   that SetLength replaces is freed directly. }
 procedure _LeakTrackDynArray(Ptr: Pointer; ANew: Int32);
+{ As _LeakTrackDynArray, for a string that _StringAppend moved: the old
+  address is forgotten (ANew = 0) and the new one tracked (ANew <> 0). }
+procedure _LeakTrackString(Ptr: Pointer; ANew: Int32);
 procedure _LeakTrackerRegister(UserPtr: Pointer; ClassName: Pointer;
   UnitName: Pointer; Line: Int64);
 { Temporarily suspend / resume the leak tracker.  The tracker's table is a
@@ -434,6 +437,16 @@ begin
   if Ptr = nil then Exit;
   if ANew <> 0 then
     LTInsert(Ptr, GLTTagDynArray, nil, 0)
+  else
+    LTDelete(Ptr);
+end;
+
+procedure _LeakTrackString(Ptr: Pointer; ANew: Int32);
+begin
+  if not GLTEnabled then Exit;
+  if Ptr = nil then Exit;
+  if ANew <> 0 then
+    LTInsert(Ptr, GLTTagString, nil, 0)
   else
     LTDelete(Ptr);
 end;
