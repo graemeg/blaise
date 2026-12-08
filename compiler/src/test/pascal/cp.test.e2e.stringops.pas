@@ -77,6 +77,11 @@ type
       argument and a nested routine that change S while X is evaluated, a
       closure's capture and a global }
     procedure TestRun_SelfAppend_KeepsEveryHoldersValue;
+    { for-in over a string iterates the value the string had when the loop
+      began, by byte and by code point, while the body appends to it or
+      replaces it: it read the variable afresh every pass, so appending in
+      the body never ended }
+    procedure TestRun_ForInString_IteratesItsStartingValue;
     procedure TestRun_StringSubscript_WriteVarParam;
     { BUG-20260726-arm64-field-characcess-dropped — a subscript on a STRING
       FIELD is folded into the field access (IsCharAccess), not a
@@ -811,6 +816,105 @@ const
       Main();
     end.
     ''';
+
+const
+  SrcForInSnapshot = '''
+    program P;
+    var
+      G: string;
+
+    procedure Bytes();
+    var
+      S: string;
+      B: Byte;
+      N: Int;
+    begin
+      S := Copy('ab', 0, 2);
+      N := 0;
+      for B in S do
+      begin
+        S := S + 'c';
+        N := N + 1;
+      end;
+      WriteLn(S, ' ', N);
+    end;
+
+    procedure Replaced();
+    var
+      S, Seen: string;
+      B: Byte;
+    begin
+      S := Copy('xyz', 0, 3);
+      Seen := '';
+      for B in S do
+      begin
+        S := IntToStr(B);
+        Seen := Seen + Chr(B);
+      end;
+      WriteLn(Seen, ' ', S);
+    end;
+
+    procedure CodePoints();
+    var
+      S: string;
+      C: Int32;
+      N: Int;
+    begin
+      S := Copy('h' + #$C3#$A9, 0, 3);
+      N := 0;
+      for C in S do
+      begin
+        S := S + 'q';
+        N := N + 1;
+      end;
+      WriteLn(N, ' ', Length(S));
+    end;
+
+    function FirstDigit(): Int;
+    var
+      S: string;
+      B: Byte;
+    begin
+      Result := -1;
+      S := Copy('ab7c', 0, 4);
+      for B in S do
+      begin
+        S := '';
+        if (B >= 48) and (B <= 57) then
+          Exit(B - 48);
+      end;
+    end;
+
+    procedure Main();
+    var
+      B: Byte;
+      N: Int;
+    begin
+      Bytes();
+      Replaced();
+      CodePoints();
+      WriteLn(FirstDigit());
+      G := Copy('gh', 0, 2);
+      N := 0;
+      for B in G do
+      begin
+        G := G + 'i';
+        N := N + 1;
+      end;
+      WriteLn(G, ' ', N);
+    end;
+
+    begin
+      Main();
+    end.
+    ''';
+
+procedure TE2EStringOpsTests.TestRun_ForInString_IteratesItsStartingValue;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(SrcForInSnapshot,
+    'abcc 2' + LE + 'xyz 122' + LE + '2 5' + LE + '7' + LE + 'ghii 2' + LE, 0);
+end;
 
 procedure TE2EStringOpsTests.TestRun_SelfAppend_KeepsEveryHoldersValue;
 begin

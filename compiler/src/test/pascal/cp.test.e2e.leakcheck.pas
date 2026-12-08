@@ -189,6 +189,9 @@ type
     { a string appended in place, moved by the allocator as it grows, is
       tracked at its new address: nothing is reported }
     procedure TestDebug_SelfAppend_NoLeak;
+    { the string a for-in iterates is held for the loop and released after
+      it, by Exit from inside the loop and by a raise out of it }
+    procedure TestDebug_ForInStringSnapshot_NoLeak;
     { owned class transients (call results) as call arguments are released
       after the call }
     procedure TestDebug_OwnedClassTransientArgs_NoLeak;
@@ -658,6 +661,65 @@ const
       Main()
     end.
     ''';
+
+const
+  SrcForInStrLeak = '''
+    program ForInStr;
+    uses SysUtils;
+    function Find(const ATail: string; AWant: Byte): Int;
+    var
+      S: string;
+      B: Byte;
+      I: Int;
+    begin
+      Result := -1;
+      S := 'k' + ATail;
+      I := 0;
+      for B in S do
+      begin
+        S := S + 'z';
+        if B = AWant then
+          Exit(I);
+        I := I + 1;
+      end;
+    end;
+    procedure Boom(const ATail: string);
+    var
+      S: string;
+      B: Byte;
+    begin
+      S := 'k' + ATail;
+      for B in S do
+        if B = 120 then
+          raise Exception.Create('x');
+    end;
+    var
+      K: Int;
+    begin
+      for K := 1 to 3 do
+      begin
+        WriteLn(Find('abc' + IntToStr(K), 99));
+        try
+          Boom('wx' + IntToStr(K));
+        except
+          on E: Exception do WriteLn(E.Message);
+        end;
+      end
+    end.
+    ''';
+
+procedure TE2ELeakCheckTests.TestDebug_ForInStringSnapshot_NoLeak;
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebug(SrcForInStrLeak, Output, ExitCode, True));
+  AssertEquals('exit 0', 0, ExitCode);
+  AssertEquals('stdout', '3' + LE + 'x' + LE + '3' + LE + 'x' + LE + '3' + LE + 'x' + LE, Output);
+  AssertTrue('no leak report, got: ' + Output, Pos('leak', Output) < 0);
+end;
 
 procedure TE2ELeakCheckTests.TestDebug_SelfAppend_NoLeak;
 var

@@ -16626,7 +16626,24 @@ begin
         SynthDecl.ResolvedType := FTable.TypeInt64;
         SynthDecl.IsGlobal    := False;
         FCurrentLocalBlock.Decls.Add(SynthDecl);
-      end;
+
+        { the string the loop iterates: the collection's value when the
+          loop begins, held in a managed local, so a body that appends to
+          or replaces the variable neither changes what is iterated nor
+          frees it underneath the loop (a body appending to S never
+          ended), and Exit or a raise from inside the loop releases it
+          with the routine's other locals }
+        ForInS.CollVarName := '__ficoll_' + IntToStr(FForInCounter);
+        Inc(FForInCounter);
+        SynthDecl := TVarDecl.Create();
+        SynthDecl.Names.Add(ForInS.CollVarName);
+        SynthDecl.TypeName    := 'string';
+        SynthDecl.ResolvedType := CollType;
+        SynthDecl.IsGlobal    := False;
+        FCurrentLocalBlock.Decls.Add(SynthDecl);
+      end
+      else
+        ForInS.CollVarName := '';
       if ForInS.IsCodePointIter then
       begin
         ForInS.AdvVarName := '__adv_' + IntToStr(FForInCounter - 1);

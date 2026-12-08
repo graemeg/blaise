@@ -13705,25 +13705,41 @@ begin
       Byte mode loads one byte per pass; codepoint mode calls
       _Utf8DecodeAt (packed result: low 32 = codepoint, high 32 = byte
       advance) and steps by the advance. }
-    { a transient string (MkStr(N), S + T) is evaluated ONCE into a slot
-      and released after the loop -- it was re-evaluated every pass }
-    Tmp := '';
-    CollOwned := ArcBuiltinStrArgOwnsRef(AStmt.CollExpr);
-    if CollOwned then
+    { the string the loop iterates is evaluated ONCE and held until the
+      loop ends: the front end's managed local (CollVarName), which Exit
+      and a raise release with the routine's other locals, or a slot of
+      this backend's where no local block was open.  A variable was read
+      afresh every pass -- a body appending to it never ended, and one
+      replacing it freed the bytes being iterated -- and a transient was
+      re-evaluated every pass.  A borrowed or rc=0 value is retained; the
+      managed local may still hold an earlier pass's string that an
+      exception left, released first. }
+    CollOwned := True;
+    if AStmt.CollVarName <> '' then
+      Tmp := AStmt.CollVarName
+    else
     begin
       Tmp := '__fistr_' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, 8);
-      Self.EmitExprToX0(AStmt.CollExpr);
-      if ArcExprIsUnownedStrTransient(AStmt.CollExpr) then
-      begin
-        EmitPushX0();
-        EmitCallSym('_StringAddRef');
-        EmitPopTo('x0');
-      end;
-      EmitStoreSlot('x0', Tmp);
     end;
+    Self.EmitExprToX0(AStmt.CollExpr);
+    if not ArcBuiltinStrArgOwnsRef(AStmt.CollExpr) or
+       ArcExprIsUnownedStrTransient(AStmt.CollExpr) then
+    begin
+      EmitPushX0();
+      EmitCallSym('_StringAddRef');
+      EmitPopTo('x0');
+    end;
+    if AStmt.CollVarName <> '' then
+    begin
+      EmitPushX0();
+      EmitLoadSlot('x0', Tmp);
+      EmitCallSym('_StringRelease');
+      EmitPopTo('x0');
+    end;
+    EmitStoreSlot('x0', Tmp);
     Self.Emit(#9'movz x0, #0');
     EmitStoreSlot('x0', AStmt.IdxVarName);
     Self.Emit(CondL + ':');

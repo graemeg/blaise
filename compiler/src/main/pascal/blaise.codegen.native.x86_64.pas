@@ -13593,19 +13593,32 @@ end;
 
 function TX86_64Backend.EmitForInStrOnce(AStmt: TForInStmt): string;
 begin
-  { a transient string collection (MkStr(N), S + T) is evaluated ONCE into
-    a per-site scratch, owned there and released after the loop -- it was
-    re-evaluated, and leaked, every pass.  '' for any other collection. }
-  Result := '';
-  if not ArcBuiltinStrArgOwnsRef(AStmt.CollExpr) then
-    Exit;
-  Result := Self.NewScratchOperand(8);
+  { the string the loop iterates is evaluated ONCE and held until the loop
+    ends: the front end's managed local (CollVarName), which Exit and a
+    raise release with the routine's other locals, or a per-site scratch
+    where no local block was open.  A variable was read afresh every pass
+    -- a body appending to it never ended, and one replacing it freed the
+    bytes being iterated -- and a transient was re-evaluated and leaked.
+    A borrowed or rc=0 value is retained; the slot may still hold an
+    earlier pass's string that an exception left, released first. }
+  if AStmt.CollVarName <> '' then
+    Result := Self.VarOperand(AStmt.CollVarName)
+  else
+    Result := Self.NewScratchOperand(8);
   Self.EmitExprToEax(AStmt.CollExpr);
-  if ArcExprIsUnownedStrTransient(AStmt.CollExpr) then
+  if not ArcBuiltinStrArgOwnsRef(AStmt.CollExpr) or
+     ArcExprIsUnownedStrTransient(AStmt.CollExpr) then
   begin
     Self.Emit(#9'pushq %rax');
     Self.Emit(#9'movq %rax, %rdi');
     Self.Emit(#9'callq _StringAddRef');
+    Self.Emit(#9'popq %rax');
+  end;
+  if AStmt.CollVarName <> '' then
+  begin
+    Self.Emit(#9'pushq %rax');
+    Self.Emit(Format(#9'movq %s, %%rdi', [Result]));
+    Self.Emit(#9'callq _StringRelease');
     Self.Emit(#9'popq %rax');
   end;
   Self.Emit(Format(#9'movq %%rax, %s', [Result]));
