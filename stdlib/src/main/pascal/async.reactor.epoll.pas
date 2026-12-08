@@ -47,6 +47,7 @@ type
     procedure Remove(AFd: Int); override;
     function Wait(ATimeoutMs: Int; var AReady: TReadyList): Int; override;
     procedure Wake; override;
+    function WaitPending(ATimeoutMs: Int): Boolean; override;
     function FdCount: Int; override;
   end;
 
@@ -97,6 +98,11 @@ function c_read(AFd: Int32; ABuf: Pointer; ACount: Int64): Int64;
   external name 'read';
 function c_write(AFd: Int32; ABuf: Pointer; ACount: Int64): Int64;
   external name 'write';
+function c_poll(AFds: Pointer; ANFds: Int64; ATimeout: Int32): Int32;
+  external name 'poll';
+
+const
+  POLLIN_EV = $0001;
 
 { Compose the epoll event mask from an interest set, always edge-triggered. }
 function InterestToMask(AInterest: TIoInterests): UInt32;
@@ -219,6 +225,25 @@ begin
   Self.Ctl(EPOLL_CTL_DEL, AFd, Empty, nil);
   if Self.FCount > 0 then
     Self.FCount := Self.FCount - 1;
+end;
+
+{ The epoll instance is itself readable while it holds a ready event (the
+  wake eventfd included), so a poll on it waits without taking anything. }
+function TEpollReactor.WaitPending(ATimeoutMs: Int): Boolean;
+var
+  Pfd: array[0..7] of Byte;
+  Timeout: Int32;
+begin
+  PInt32(@Pfd[0])^ := Int32(Self.FEpFd);
+  PInt16(@Pfd[4])^ := POLLIN_EV;
+  PInt16(@Pfd[6])^ := 0;
+  if ATimeoutMs < 0 then
+    Timeout := -1
+  else if ATimeoutMs > High(Int32) then
+    Timeout := High(Int32)
+  else
+    Timeout := Int32(ATimeoutMs);
+  Result := c_poll(@Pfd[0], 1, Timeout) > 0;
 end;
 
 procedure TEpollReactor.Wake;

@@ -58,6 +58,17 @@ type
   TFiberState = (fsReady, fsRunning, fsSleeping, fsDone, fsFailed,
     fsCancelled, fsBlocked);
 
+  { A fiber body as a closure (SpawnFiber's closure overload). }
+  TFiberClosure = reference to procedure;
+
+  { Told when a fiber becomes ready outside a run (SetFiberReadyHook). }
+  TFiberReadyHook = reference to procedure;
+
+  TFiberTask = class;
+
+  { Told of a fiber that failed in a FiberRunReady (SetFiberFailedHook). }
+  TFiberFailedHook = reference to procedure(ATask: TFiberTask);
+
   { Control block of one scheduled fiber.  Returned by SpawnFiber as the
     fiber's handle; remains valid (queryable) after the fiber completes,
     until ResetScheduler.  NextReady and HeapIndex are the intrusive run-
@@ -67,6 +78,9 @@ type
     Fib: PFiber;             { L0 control block; nil once the fiber is done }
     Proc: TFiberProc;
     Arg: Pointer;
+    { The body when spawned as a closure (Proc is then unused); dropped once
+      the fiber finishes, so a handle kept afterwards keeps no captures. }
+    Closure: TFiberClosure;
     State: TFiberState;
     { Intrusive FIFO link (run queue / injector).  NON-OWNING: the sole owner
       of every task is GAllTasks (multicore) or the worker's Tasks list (single
@@ -157,7 +171,11 @@ type
   returned handle stays valid after completion — State/FailMessage remain
   queryable until ResetScheduler. }
 function SpawnFiber(AProc: TFiberProc; AArg: Pointer;
-  AStackSize: Int64 = 0): TFiberTask;
+  AStackSize: Int64 = 0): TFiberTask; overload;
+
+{ Spawn the closure AProc as a scheduled fiber, as above.  The task keeps
+  the closure (and what it captured) alive until the fiber finishes. }
+function SpawnFiber(AProc: TFiberClosure; AStackSize: Int64 = 0): TFiberTask; overload;
 
 { Run the scheduler loop on the calling thread until every spawned fiber has
   finished (fsDone/fsFailed/fsCancelled).  When no fiber is ready the worker
@@ -193,6 +211,53 @@ procedure ResetScheduler;
 
 { Current CLOCK_MONOTONIC time in nanoseconds (the timer-heap key space). }
 function MonotonicNowNs: Int64;
+
+{ ------------------------------------------------------------------------- }
+{ HOST EVENT LOOP                                                           }
+{ ------------------------------------------------------------------------- }
+
+{ A program that already runs an event loop of its own (a GUI toolkit's)
+  drives the single worker from that loop instead of from RunScheduler, so
+  fibers run on the loop's thread between its events and can touch what
+  only that thread may.  The loop:
+
+    * calls FiberRunReady when told a fiber is ready (the ready hook), when
+      FiberNextDeadline passes, and when the reactor has I/O pending
+      (TReactor.WaitPending, on a helper thread);
+    * calls it again while FiberReadyCount is above zero, letting its own
+      events in between: a fiber that yields lets the loop run.
+
+  Fibers are resumed on the loop's thread only, as under RunScheduler; a
+  thread wakes one through the reactor (a pipe), as ResolveHostFiber does. }
+
+{ Run, on the calling thread, every fiber ready now: due sleepers and
+  fibers whose I/O is ready included, each to its next suspension.  Never
+  blocks; a fiber made ready meanwhile (one that yields, one spawned)
+  waits for the next call.  Returns the number run.  Inside a fiber, or
+  while RunScheduler runs, it does nothing and returns 0.  Finished fibers
+  are dropped from the scheduler; a handle the program kept stays valid. }
+function FiberRunReady: Int;
+
+{ The number of fibers ready to run. }
+function FiberReadyCount: Int;
+
+{ When the nearest sleeping fiber is due (MonotonicNowNs time), or -1 when
+  none sleeps. }
+function FiberNextDeadline: Int64;
+
+{ AHook is called, on the thread that made it ready, when a fiber becomes
+  ready while no run is under way (spawned, or resumed by an event,
+  mutex or channel), so a host loop can schedule a FiberRunReady.  nil
+  removes it. }
+procedure SetFiberReadyHook(AHook: TFiberReadyHook);
+
+{ AHook is called by FiberRunReady, on its thread and off the fiber's
+  stack, for each fiber that ended by an exception (State fsFailed, the
+  message in FailMessage; a cancelled fiber has not failed), so a host can
+  report it as it reports an exception escaping its own event handlers.
+  An exception AHook raises leaves FiberRunReady; the fibers it had not
+  run yet stay ready.  nil removes it. }
+procedure SetFiberFailedHook(AHook: TFiberFailedHook);
 
 { ------------------------------------------------------------------------- }
 { L1 MULTICORE (docs/async-networking-design.adoc, [#scheduler])            }
@@ -663,6 +728,18 @@ procedure McRequestCancelWake(ATask: TFiberTask); forward;
   after FiberResume below. }
 function ServiceReactor(AMaxWaitNs: Int64): Int; forward;
 
+var
+  GReadyHook: TFiberReadyHook;
+  GFailedHook: TFiberFailedHook;
+
+{ A fiber became ready on the single worker: tell the host loop, unless a
+  run is under way and will reach it. }
+procedure NotifyReady(AW: TWorker);
+begin
+  if (AW <> nil) and not AW.Running and (GReadyHook <> nil) then
+    GReadyHook();
+end;
+
 procedure SchedFiberEntry(AArg: Pointer);
 var
   W: TWorker;
@@ -680,7 +757,10 @@ begin
   W := CurrentWorker();
   T := W.Current;
   try
-    T.Proc(T.Arg);
+    if T.Closure <> nil then
+      T.Closure()
+    else
+      T.Proc(T.Arg);
     T.State := fsDone;
   except
     on E: EFiberCancelled do
@@ -699,9 +779,10 @@ begin
       T.FailMessage := 'unhandled exception (not an Exception descendant)';
     end;
   end;
+  T.Closure := nil;
 end;
 
-function SpawnFiber(AProc: TFiberProc; AArg: Pointer;
+function SpawnTask(AProc: TFiberProc; AArg: Pointer; AClosure: TFiberClosure;
   AStackSize: Int64): TFiberTask;
 var
   W: TWorker;
@@ -710,6 +791,7 @@ begin
   T := TFiberTask.Create();
   T.Proc := AProc;
   T.Arg := AArg;
+  T.Closure := AClosure;
   T.Fib := FiberSpawn(@SchedFiberEntry, nil, AStackSize);
   if T.Fib = nil then
     raise Exception.Create('SpawnFiber: cannot map a fiber stack');
@@ -731,36 +813,102 @@ begin
   W.LiveCount := W.LiveCount + 1;
   W.RunQ.Push(T);
   Result := T;
+  NotifyReady(W);
+end;
+
+function SpawnFiber(AProc: TFiberProc; AArg: Pointer;
+  AStackSize: Int64): TFiberTask;
+begin
+  Result := SpawnTask(AProc, AArg, nil, AStackSize);
+end;
+
+function SpawnFiber(AProc: TFiberClosure; AStackSize: Int64): TFiberTask;
+begin
+  Result := SpawnTask(nil, nil, AProc, AStackSize);
+end;
+
+{ Move every sleeper due by now to the run queue. }
+procedure MoveDueTimers(AW: TWorker);
+var
+  T: TFiberTask;
+  NowNs: Int64;
+begin
+  NowNs := MonotonicNowNs();
+  while (AW.Timers.Count > 0) and (AW.Timers.PeekMin().Deadline <= NowNs) do
+  begin
+    T := AW.Timers.PopMin();
+    T.State := fsReady;
+    AW.RunQ.Push(T);
+  end;
+end;
+
+{ Switch to ATask on the single worker until it suspends or finishes, then
+  settle it: a finished fiber's stack goes back to the pool (and, with
+  ADrop, the task leaves the worker's list); a parked one stays off every
+  queue unless a resume raced in during the switch. }
+procedure RunTask(AW: TWorker; ATask: TFiberTask; ADrop: Boolean);
+var
+  I: Int;
+begin
+  ATask.State := fsRunning;
+  AW.Current := ATask;
+  FiberSwitch(AW.SchedFib, ATask.Fib);
+  AW.Current := nil;
+  if FiberIsDone(ATask.Fib) then
+  begin
+    AW.LiveCount := AW.LiveCount - 1;
+    FiberFree(ATask.Fib);       { stack back to the pool }
+    ATask.Fib := nil;
+    if ADrop then
+    begin
+      I := AW.Tasks.IndexOf(ATask);
+      if I >= 0 then
+        AW.Tasks.Delete(I);
+    end;
+  end
+  else if ATask.State = fsBlocked then
+  begin
+    { The fiber parked on a sync primitive.  Settle the handshake: if a
+      resume fired during the switch (PK_NOTIFIED), re-enqueue; else it stays
+      cleanly parked (PK_PARKED) until a later FiberResume. }
+    if _AtomicCASPtr(@ATask.ParkState, Pointer(PK_PARKING), Pointer(PK_PARKED)) then
+      { cleanly parked, off queue }
+    else
+    begin
+      ATask.ParkState := PK_RUNNING;
+      ATask.State := fsReady;
+      AW.RunQ.Push(ATask);
+    end;
+  end;
+end;
+
+{ The scheduler's own context on the single worker: the calling thread's
+  main context, or the fiber the scheduler is driven from. }
+procedure EnsureSchedFib(AW: TWorker);
+begin
+  if AW.SchedFib = nil then
+  begin
+    if CurrentFiber() <> nil then
+      AW.SchedFib := CurrentFiber()
+    else
+      AW.SchedFib := FiberCreateMain();
+  end;
 end;
 
 procedure RunScheduler;
 var
   W: TWorker;
   T: TFiberTask;
-  NowNs: Int64;
 begin
   W := NeedWorker();
   if W.Running then
     raise Exception.Create('RunScheduler: scheduler already running');
-  if W.SchedFib = nil then
-  begin
-    if CurrentFiber() <> nil then
-      W.SchedFib := CurrentFiber()
-    else
-      W.SchedFib := FiberCreateMain();
-  end;
+  EnsureSchedFib(W);
   W.Running := True;
   GTLSingleRunner := True;
   while W.LiveCount > 0 do
   begin
-    { Move every due timer to the run queue. }
-    NowNs := MonotonicNowNs();
-    while (W.Timers.Count > 0) and (W.Timers.PeekMin().Deadline <= NowNs) do
-    begin
-      T := W.Timers.PopMin();
-      T.State := fsReady;
-      W.RunQ.Push(T);
-    end;
+    MoveDueTimers(W);
     T := W.RunQ.Pop();
     if T = nil then
     begin
@@ -793,33 +941,76 @@ begin
       OsSleepNs(W.Timers.PeekMin().Deadline - MonotonicNowNs());
       Continue;
     end;
-    T.State := fsRunning;
-    W.Current := T;
-    FiberSwitch(W.SchedFib, T.Fib);
-    W.Current := nil;
-    if FiberIsDone(T.Fib) then
-    begin
-      W.LiveCount := W.LiveCount - 1;
-      FiberFree(T.Fib);       { stack back to the pool }
-      T.Fib := nil;
-    end
-    else if T.State = fsBlocked then
-    begin
-      { The fiber parked on a sync primitive.  Settle the handshake: if a
-        resume fired during the switch (PK_NOTIFIED), re-enqueue; else it stays
-        cleanly parked (PK_PARKED) until a later FiberResume. }
-      if _AtomicCASPtr(@T.ParkState, Pointer(PK_PARKING), Pointer(PK_PARKED)) then
-        { cleanly parked, off queue }
-      else
-      begin
-        T.ParkState := PK_RUNNING;
-        T.State := fsReady;
-        W.RunQ.Push(T);
-      end;
-    end;
+    RunTask(W, T, False);
   end;
   W.Running := False;
   GTLSingleRunner := False;
+end;
+
+function FiberRunReady: Int;
+var
+  W: TWorker;
+  T: TFiberTask;
+  N, I: Int;
+  WasRunner: Boolean;
+begin
+  Result := 0;
+  if GMulticore then
+    raise Exception.Create('FiberRunReady: a multicore scheduler is running');
+  W := NeedWorker();
+  if W.Running then
+    Exit;
+  EnsureSchedFib(W);
+  W.Running := True;
+  WasRunner := GTLSingleRunner;
+  GTLSingleRunner := True;
+  try
+    MoveDueTimers(W);
+    { Also with no fd registered: a wake left pending must be taken, or a
+      helper thread in WaitPending would be told of it for ever. }
+    if GReactor <> nil then
+      ServiceReactor(0);
+    { Only those ready now: a fiber that yields or is spawned meanwhile
+      waits for the next call, so the host loop gets its turn. }
+    N := W.RunQ.Count;
+    for I := 0 to N - 1 do
+    begin
+      T := W.RunQ.Pop();
+      if T = nil then
+        Break;
+      RunTask(W, T, True);
+      Result := Result + 1;
+      if (T.State = fsFailed) and (GFailedHook <> nil) then
+        GFailedHook(T);
+    end;
+  finally
+    W.Running := False;
+    GTLSingleRunner := WasRunner;
+  end;
+end;
+
+function FiberReadyCount: Int;
+begin
+  if GWorker = nil then
+    Exit(0);
+  Result := GWorker.RunQ.Count;
+end;
+
+function FiberNextDeadline: Int64;
+begin
+  if (GWorker = nil) or (GWorker.Timers.Count = 0) then
+    Exit(-1);
+  Result := GWorker.Timers.PeekMin().Deadline;
+end;
+
+procedure SetFiberReadyHook(AHook: TFiberReadyHook);
+begin
+  GReadyHook := AHook;
+end;
+
+procedure SetFiberFailedHook(AHook: TFiberFailedHook);
+begin
+  GFailedHook := AHook;
 end;
 
 procedure FiberYield;
@@ -881,7 +1072,10 @@ begin
       GReactor.Wake();
   end
   else if GWorker <> nil then
+  begin
     GWorker.RunQ.Push(ATask);
+    NotifyReady(GWorker);
+  end;
 end;
 
 procedure FiberParkCurrent;
@@ -1073,6 +1267,7 @@ begin
     W.Timers.Remove(ATask);
     ATask.State := fsReady;
     W.RunQ.Push(ATask);
+    NotifyReady(W);
   end;
 end;
 

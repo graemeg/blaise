@@ -61,6 +61,7 @@ type
     procedure Remove(AFd: Int); override;
     function Wait(ATimeoutMs: Int; var AReady: TReadyList): Int; override;
     procedure Wake; override;
+    function WaitPending(ATimeoutMs: Int): Boolean; override;
     function FdCount: Int; override;
   end;
 
@@ -116,6 +117,8 @@ function c_kevent(AKq: Int32; AChanges: Pointer; ANChanges: Int32;
   external name 'kevent';
 function c_close(AFd: Int32): Int32;
   external name 'close';
+function c_poll(AFds: Pointer; ANFds: Int64; ATimeout: Int32): Int32;
+  external name 'poll';
 
 { ---------------------------------------------------------------------------
   TKqueueReactor
@@ -233,6 +236,25 @@ begin
   { Trigger the EVFILT_USER event; a blocked kevent returns with it pending.
     Repeated triggers coalesce, so cross-thread racing wakes are harmless. }
   Self.Change(0, FILT_USER_U16, 0, NOTE_TRIGGER, nil);
+end;
+
+{ The kqueue is itself readable while it holds a pending event (the
+  EVFILT_USER wake included), so a poll on it waits without taking anything. }
+function TKqueueReactor.WaitPending(ATimeoutMs: Int): Boolean;
+var
+  Pfd: array[0..7] of Byte;
+  Timeout: Int32;
+begin
+  PInt32(@Pfd[0])^ := Self.FKq;
+  PInt16(@Pfd[4])^ := 1;   { POLLIN }
+  PInt16(@Pfd[6])^ := 0;
+  if ATimeoutMs < 0 then
+    Timeout := -1
+  else if ATimeoutMs > High(Int32) then
+    Timeout := High(Int32)
+  else
+    Timeout := Int32(ATimeoutMs);
+  Result := c_poll(@Pfd[0], 1, Timeout) > 0;
 end;
 
 function TKqueueReactor.Wait(ATimeoutMs: Int; var AReady: TReadyList): Int;

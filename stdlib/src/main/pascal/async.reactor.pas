@@ -61,6 +61,11 @@ type
     { Interrupt a Wait blocked on another thread (or arm a pending wake so the
       next Wait returns promptly). }
     procedure Wake; virtual; abstract;
+    { Block up to ATimeoutMs (negative = indefinite, 0 = poll) until Wait
+      has something to deliver or a Wake arrives, without taking it: True
+      when the next Wait would return at once.  For a host event loop's
+      helper thread, which tells the loop when to call Wait itself. }
+    function WaitPending(ATimeoutMs: Int): Boolean; virtual; abstract;
     { Number of caller fds currently registered (0 => scheduler may skip the
       reactor and use its plain idle-park). }
     function FdCount: Int; virtual; abstract;

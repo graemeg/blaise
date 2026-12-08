@@ -64,6 +64,7 @@ type
     procedure Remove(AFd: Int); override;
     function Wait(ATimeoutMs: Int; var AReady: TReadyList): Int; override;
     procedure Wake; override;
+    function WaitPending(ATimeoutMs: Int): Boolean; override;
     function FdCount: Int; override;
   end;
 
@@ -302,6 +303,46 @@ begin
   finally
     Self.FLock.Leave();
   end;
+end;
+
+{ The same snapshot and poll as Wait, but nothing is disarmed and the wake
+  pipe is not drained: the next Wait takes what is pending. }
+function TPollReactor.WaitPending(ATimeoutMs: Int): Boolean;
+var
+  Pfds: array of Byte;
+  N, I, Rc: Int;
+  Timeout: Int32;
+begin
+  Self.FLock.Enter();
+  try
+    SetLength(Pfds, (Self.FCount + 1) * PFD_SIZE);
+    PInt32(@Pfds[0])^ := Int32(Self.FWakeRead);
+    PInt16(@Pfds[4])^ := POLLIN;
+    PInt16(@Pfds[6])^ := 0;
+    N := 1;
+    for I := 0 to Self.FCount - 1 do
+      if Self.FEntries[I].Armed then
+      begin
+        PInt32(@Pfds[N * PFD_SIZE])^ := Int32(Self.FEntries[I].Fd);
+        PInt16(@Pfds[N * PFD_SIZE + 4])^ := EventsOf(Self.FEntries[I].Interest);
+        PInt16(@Pfds[N * PFD_SIZE + 6])^ := 0;
+        N := N + 1;
+      end;
+    Self.FWaiting := Self.FWaiting + 1;
+  finally
+    Self.FLock.Leave();
+  end;
+  if ATimeoutMs < 0 then
+    Timeout := -1
+  else if ATimeoutMs > High(Int32) then
+    Timeout := High(Int32)
+  else
+    Timeout := Int32(ATimeoutMs);
+  Rc := c_poll(@Pfds[0], N, Timeout);
+  Self.FLock.Enter();
+  Self.FWaiting := Self.FWaiting - 1;
+  Self.FLock.Leave();
+  Result := Rc > 0;
 end;
 
 function TPollReactor.FdCount: Int;

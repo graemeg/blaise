@@ -599,6 +599,38 @@ use *fiber-aware* primitives that park the fiber, not the OS thread:
 Brief, non-suspending critical sections may still use a raw spun/`pthread`
 mutex; the rule is *never hold an OS-level lock across a fiber suspension*.
 
+[#host-event-loop]
+=== Driving the scheduler from a host event loop
+
+A program that already runs an event loop of its own (a GUI toolkit's, such
+as BlaiseUI's) cannot hand its thread to `RunScheduler`, which returns only
+once every fiber has finished.  It drives the single worker from its loop
+instead, so fibers run on the loop's thread between its events and may touch
+what only that thread may:
+
+* `FiberRunReady` runs every fiber ready now (due sleepers and fibers whose
+  I/O is ready included), each to its next suspension, and returns without
+  blocking.  It takes only the fibers ready when it starts: one that yields,
+  or one spawned meanwhile, waits for the next call, so the loop gets its
+  turn.  `FiberReadyCount` says whether to call it again.
+* `FiberNextDeadline` gives the nearest sleeper's deadline, for the loop's
+  own timer.
+* The ready hook (`SetFiberReadyHook`) is told when a fiber becomes ready
+  outside a run (spawned, or resumed by an event, mutex or channel), so the
+  loop can schedule a run.
+* The failed hook (`SetFiberFailedHook`) is told, off the fiber's stack, of a
+  fiber that ended by an exception, so the loop can report it as it reports
+  an exception escaping its own handlers.
+* `TReactor.WaitPending` waits until the reactor has something to deliver,
+  without taking it.  A helper thread waits there and asks the loop for a
+  run; the run takes the readiness on the loop's thread, so the worker stays
+  single-threaded.
+
+Fibers are still resumed on the loop's thread only, as under
+`RunScheduler`; a thread wakes one through the reactor (a pipe), as
+`ResolveHostFiber` does.  `SpawnFiber` also takes a closure, which the task
+keeps alive until the fiber finishes.
+
 [#arc-atomicity]
 === ARC and the allocator under work-stealing
 
