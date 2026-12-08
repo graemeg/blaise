@@ -243,6 +243,26 @@ jobs:
           stdlib/target/TestRunner --verbose
 
       # --------------------------------------------------------------------
+      # The tools/ modules, built with the bootstrapped compiler.  A
+      #     language rule tightened in the compiler (8f7ecfdf, the for
+      #     loop's counter) stopped blaise-guard compiling, and nothing here
+      #     built it.  Every tool is compiled; blaise-guard and bindgen run
+      #     their own suites (blaise-migration's `test` would rerun the
+      #     whole compiler suite, so it is compiled only).  Linux only:
+      #     the tools are platform-neutral.
+      # --------------------------------------------------------------------
+      - name: Build the tools
+        run: |
+          set -euo pipefail
+          BLAISE="${{ steps.pre.outputs.bin }}"
+          for m in blaise-migration blaise-kanban blaise-bif-coverage blaise-flag-coverage; do
+            pasbuild compile -m "$m" --compiler "$BLAISE"
+          done
+          for m in blaise-guard blaise-bindgen; do
+            pasbuild test -m "$m" --compiler "$BLAISE"
+          done
+
+      # --------------------------------------------------------------------
       # 8b. Linked-BINARY fixpoint.  Every other guard stops at IR/asm text or
       #     behaviour, so a nondeterminism in the internal assembler, internal
       #     linker or ELF/Mach-O container writer (timestamp, uninitialised
