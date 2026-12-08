@@ -76,6 +76,12 @@ type
     { Reading the counter, passing it by value, assigning it after the loop
       and a later loop reusing it are all allowed. }
     procedure TestSemantic_For_CounterReadAndReusedAfterLoop_OK;
+    { Exit(V) in a loop whose counter is Result assigns V as the routine
+      leaves, so the loop never steps again: allowed.  It was rejected as
+      an assignment to the counter (blaise-guard's SkipTypeParams). }
+    procedure TestSemantic_For_ExitValueWithResultCounter_OK;
+    { a plain assignment to a Result counter is still rejected }
+    procedure TestSemantic_For_AssignResultCounterInBody_RaisesError;
 
     { ------------------------------------------------------------------ }
     { Codegen                                                              }
@@ -487,6 +493,43 @@ begin
           WriteLn(S)
         end.
         '''));
+end;
+
+procedure TForTests.TestSemantic_For_ExitValueWithResultCounter_OK;
+begin
+  AssertEquals('no error', '', SemanticErrorOf(
+    '''
+        program P;
+        function FirstAbove(const A: array of Int; ALimit: Int): Int;
+        begin
+          for Result := 0 to High(A) do
+            if A[Result] > ALimit then
+              Exit(Result + 100);
+          Result := -1
+        end;
+        begin
+          WriteLn(FirstAbove([1, 5, 9], 4))
+        end.
+        '''));
+end;
+
+procedure TForTests.TestSemantic_For_AssignResultCounterInBody_RaisesError;
+var
+  Msg: string;
+begin
+  Msg := SemanticErrorOf(
+    '''
+        program P;
+        function Count(N: Int): Int;
+        begin
+          for Result := 0 to N do
+            Result := Result + 1
+        end;
+        begin
+          WriteLn(Count(3))
+        end.
+        ''');
+  AssertTrue('rejected: ' + Msg, Pos('is the counter of the enclosing for loop', Msg) >= 0);
 end;
 
 procedure TForTests.TestSemantic_For_NonOrdinalVar_RaisesError;

@@ -1311,7 +1311,8 @@ ForStmt
  * The body may not assign to IDENT, pass it as a var or out argument
  * (Inc and Dec included), take its address, reuse it as a nested for or
  * for..in loop's variable, or assign to it in an anonymous method: each is
- * a compile-time error.  See "The Counted for Loop's Counter" in
+ * a compile-time error.  Exit(V) is allowed when IDENT is Result: it
+ * assigns as the routine leaves.  See "The Counted for Loop's Counter" in
  * docs/language-rationale.adoc. *)
 
 (* FOR IDENT IN Expr is an enhanced for loop.  The element type depends on

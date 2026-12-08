@@ -11322,6 +11322,11 @@ The counter can be read, passed by value and captured freely, and after the
 loop it is an ordinary variable again: it can be assigned, and a later loop
 can reuse it.
 
+When the counter is a function's `Result`, `Exit(V)` in the body is
+allowed: it assigns `V` to `Result` as the routine leaves, so the loop never
+steps again and the function returns `V`.  A plain `Result := V` in the body
+is still an error.
+
 === Rationale
 
 * *A defined result is a usable result.*  Code that searches with a `for`
@@ -11338,6 +11343,11 @@ can reuse it.
   past `End`, and the loop then never ends: `for I := 1 to 5 do I := I + 1`
   runs 1, 3, 5, then 7 onwards.  Rejecting writes in the body makes the
   defined results above hold for every loop that compiles.
+* *`Exit(V)` cannot disturb the loop.*  It writes the counter only as the
+  routine leaves, so the end test never sees the value.  Searching with
+  `for Result := ...` and returning a found position with `Exit(Result)`
+  (or a value worked out from it) is common Pascal, and the rule has no
+  reason to reject it.
 * *The code generator can rely on it.*  With the counter changed only by
   its own step, it can stay in a register for the whole loop, and its bound
   with it.

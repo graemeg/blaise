@@ -211,6 +211,10 @@ type
     { the counters of the counted for loops whose body is being analysed,
       innermost last (not owned): the body may not write them }
     FForCounters:          TObjectList;
+    { True while the 'Result := V' an Exit(V) stands for is analysed: it
+      assigns as the routine leaves, so a Result counter is never stepped
+      again and RejectForCounterWrite lets it through }
+    FInExitValue:          Boolean;
     FForInLoopVars:        TStringList;  { stack of active for-in loop-variable names (nested loops
                                            push/pop); a write to one of these is diagnosed — the
                                            mutation goes to a per-iteration copy and is discarded }
@@ -16867,7 +16871,12 @@ begin
       ExitAssign.IsSynthetic := True;
       ExitAssign.Expr := TExitStmt(AStmt).Value;
       TExitStmt(AStmt).Value := nil;   { ownership moves into the assignment }
-      AnalyseStmt(ExitAssign);          { fills ResolvedLhsType + checks types }
+      FInExitValue := True;
+      try
+        AnalyseStmt(ExitAssign);        { fills ResolvedLhsType + checks types }
+      finally
+        FInExitValue := False;
+      end;
       TExitStmt(AStmt).ResultAssign := ExitAssign;
     end;
   end
@@ -17649,7 +17658,12 @@ var
   PropInfo: TPropertyInfo;
   ExprType: TTypeDesc;
   EmitName: string;
+  ExitValue: Boolean;
 begin
+  { this assignment is the one an Exit(V) stands for; nothing analysed
+    inside it (a closure in V) is }
+  ExitValue := FInExitValue;
+  FInExitValue := False;
   { 'Unit.Var := ...' resolves against that unit's own exports, as a
     qualified read does; a bare target goes through the uses chain. }
   if AAssign.QualifierUnit <> '' then
@@ -17666,7 +17680,10 @@ begin
       NoteNameXref(AAssign.Line, AAssign.Col, AAssign.Name, VarSym, False);
   end;
   Self.NoteLoopAssigned(VarSym);
-  Self.RejectForCounterWrite(VarSym, 'assign to it', AAssign.Line, AAssign.Col);
+  { Exit(V) assigns Result as the routine leaves: the loop never steps
+    again, so a Result counter may take it }
+  if not ExitValue then
+    Self.RejectForCounterWrite(VarSym, 'assign to it', AAssign.Line, AAssign.Col);
   { BUG-001: assigning to a for-in loop variable writes a per-iteration COPY
     that never reaches the collection element — almost always a mistake.
     Standard Pascal (FPC/Delphi) treats for-in as read-only, so the behaviour

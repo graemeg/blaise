@@ -54,6 +54,8 @@ type
     procedure TestRun_While_EmptyBody_NoCrash;
     procedure TestRun_Repeat_PrintsRange;
     procedure TestRun_For_BreakExitsEarly;
+    { Exit(V) inside a loop whose counter is Result returns V }
+    procedure TestRun_For_ExitValueWithResultCounter;
     procedure TestRun_For_ContinueSkipsIteration;
     procedure TestRun_Nested_For_Loops;
     procedure TestRun_IncDec_CapturedVar;
@@ -354,6 +356,27 @@ begin
   AssertTrue('compile+run', CompileAndRun(SrcRepeat, Output, RCode));
   AssertEquals('exit code 0', 0, RCode);
   AssertEquals('1 2 3', '1' + LE + '2' + LE + '3' + LE, Output);
+end;
+
+procedure TE2EControlFlowTests.TestRun_For_ExitValueWithResultCounter;
+const
+  Src = '''
+    program P;
+    function FirstAbove(const A: array of Int; ALimit: Int): Int;
+    begin
+      for Result := 0 to High(A) do
+        if A[Result] > ALimit then
+          Exit(Result + 100);
+      Result := -1
+    end;
+    begin
+      WriteLn(FirstAbove([1, 5, 9], 4));
+      WriteLn(FirstAbove([1, 2], 4))
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '101' + LE + '-1' + LE, 0);
 end;
 
 procedure TE2EControlFlowTests.TestRun_For_BreakExitsEarly;
