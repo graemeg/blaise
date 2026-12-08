@@ -1,18 +1,6 @@
 # Local binary release archives (not tracked; see releases/ directory)
 releases/
 
-# FPC compiled output
-*.ppu
-*.o
-*.a
-*.or
-*.res
-*.rst
-*.s
-# hand-written assembly fixtures are source
-!compiler/src/it/windows/*.s
-!runtime/src/main/asm/*.s
-
 # Shared / dynamic libraries
 *.so
 *.so.*
@@ -24,10 +12,6 @@ releases/
 
 # PasBuild build output (per-module target/ directories)
 target/
-
-# FPC unit cache directories
-lib/
-units/
 
 # PasBuild output
 *.pbc
@@ -43,6 +27,7 @@ units/
 *.swo
 *~
 .idea/
+.ide/
 *.iml
 *.ipr
 *.iws
@@ -81,3 +66,9 @@ docs/opdf-emission-design.adoc
 # Local examples (root-level scratch dir only — committed example dirs like
 # bindings/examples/ are tracked)
 /examples/
+
+.codegraph/
+
+# Generated documentation (EPUB builds of the guides)
+*.epub
+
