@@ -1,0 +1,1188 @@
+= User Documentation for Blaise, BlaiseUI and Hexagram: Plan
+:author: Graeme Geldenhuys
+:date: 2026-12-09
+:revnumber: 2
+:toc: left
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: rouge
+
+[abstract]
+This document plans the user documentation for the Blaise toolchain and the
+projects built on it.  It surveys how Delphi, Free Pascal, Swift, Rust and
+Java organise theirs, and defines a set of books written in AsciiDoc, kept
+in the repository each one documents, and published as HTML, PDF and EPUB
+with every release.  It fixes the directory layout of the books, the build,
+the way code examples are kept correct, which existing documents feed which
+book, and the order in which the books are written.  The API reference is
+out of scope.  It is planned in Hexagram's
+`docs/api-documentation-analysis.adoc` (BlaiseDoc), and this plan only
+records how the two fit together.
+
+Status: *Proposed.*
+
+== Problem
+
+What users need to know about Blaise is written down, but not where they
+look for it, and not written for them:
+
+* `docs/language-rationale.adoc` runs to more than 11,000 lines.  Each
+  entry records a decision, the alternatives rejected and the reasons.  The
+  rules a programmer needs are in there, but scattered across entries,
+  surrounded by implementation notes and history, and ordered by when each
+  decision was made, not by topic.
+* `docs/grammar.ebnf` is precise but tells a reader nothing about what a
+  construct means or when to use it.
+* The design documents (`async-networking-design.adoc`,
+  `anonymous-methods-design.adoc`, `embedded-resources-design.adoc` and
+  others) explain features in depth for people implementing them.
+* The compiler's command line is described only by `blaise --help`.
+* `docs/debugging.adoc` is about debugging the compiler itself.  Nothing
+  explains how to debug a Blaise program.
+* BlaiseUI has a Getting Started guide and a tutorial (`docs/guide/`), but
+  no guide to the toolkit's concepts.  Hexagram has no user documentation.
+
+People arriving from Delphi and Free Pascal are the audience most likely to
+be caught out.  The differences that trip them up first (0-based UTF-8
+strings, no `Char`, `()` on every call, ARC, fibers) are each recorded in
+some rationale entry, but no one page lists them.
+
+== How other languages document themselves
+
+[cols="2,3,3,3,3,3",options="header"]
+|===
+| Kind | Delphi | Free Pascal | Swift | Rust | Java
+
+| Learning the language
+| Delphi Language Guide (DocWiki)
+| --
+| _The Swift Programming Language_: A Swift Tour, Language Guide
+| _The Rust Programming Language_ ("The Book"), _Rust by Example_
+| The Java Tutorials
+
+| Precise language reference
+| Delphi Language Guide (same)
+| Reference Guide
+| _The Swift Programming Language_: Language Reference, ending in the full grammar
+| _The Rust Reference_
+| Java Language Specification (grammar in chapter 19)
+
+| The compiler and build tools
+| RAD Studio reference (DCC32 and others)
+| User's Guide
+| Swift Package Manager documentation
+| _The rustc Book_, _The Cargo Book_
+| JDK Tool Reference (`javac`, `jar` and others)
+
+| The IDE
+| RAD Studio IDE reference
+| Lazarus wiki
+| Xcode Help
+| --
+| --
+
+| Libraries (API)
+| Generated from XML comments; many entries are stubs
+| fpdoc (RTL, FCL, LCL)
+| DocC
+| rustdoc (`std` and every crate on docs.rs)
+| Javadoc
+
+| Why decisions were made
+| Not published
+| Not published
+| Swift Evolution proposals
+| RFCs
+| JEPs
+|===
+
+=== What they have in common
+
+Split by purpose, not by subject:: Each project separates *learning*
+material (a tour, a guide, tutorials) from *reference* material (a
+reference or specification, a tool reference, the API).  A reader
+learning the language and a reader checking a rule want different
+documents.  Free Pascal, whose closest material is its Reference Guide,
+shows the cost of having no learning book: newcomers learn from the wiki
+and from third-party books.
+
+The reasons for decisions are kept apart from the user documentation::
+Swift Evolution proposals, Rust RFCs and Java JEPs record why each feature
+is the way it is.  The books link to them where it helps but do not repeat
+them.  `language-rationale.adoc` belongs to this kind of document, though
+not yet in their form: one numbered document per decision (see <<adrs>>).
+It is the source the books draw on, not a book.
+
+The grammar goes in the reference:: The Swift book closes its Language
+Reference with the full grammar, and the JLS gives the syntax in chapter 19.
+Blaise can include `grammar.ebnf` as an appendix as it stands, so the
+published grammar is always the one in the repository.
+
+The books are versioned with the toolchain:: Rust installs its books with
+each toolchain (`rustup doc`) and versions them with it.  The Swift book is
+an open repository, updated with each release.  A book describes one
+release.
+
+Examples are kept correct automatically:: Rust compiles and runs the code
+blocks in documentation (`rustdoc --test`), and its books are built and
+tested in CI.  Without this, examples quietly break as the language moves.
+
+One book for readers coming from one language:: When most new users arrive
+from one language, a short dedicated guide pays for itself: _Kotlin for
+Java developers_, TypeScript's _TypeScript for JavaScript Programmers_.
+Blaise's users will mostly come from Delphi and Free Pascal.
+
+== Decisions
+
+=== The set of books
+
+[cols="1,3,3,2",options="header"]
+|===
+| Repository | Book | Purpose | Kind
+
+.4+| Blaise
+| _Coming to Blaise from Delphi and Free Pascal_
+| Every difference that matters to a Pascal programmer, with what to write
+  instead.
+| Learning (short)
+
+| _The Blaise Language Guide_
+| Part I teaches the language by topic.  Part II is the reference.  The
+  grammar is an appendix.
+| Learning and reference
+
+| _The Blaise Compiler User's Guide_
+| Installing, compiling, targets and cross-compiling, the toolchain,
+  diagnostics, debugging programs from the command line, and a reference
+  for every option.
+| How-to and reference
+
+| _The Blaise Standard Library Guide_
+| The ideas behind the standard library that an API reference cannot
+  carry: strings and text, collections and ownership, streams, date and
+  time, decimals and money, networking, fibers and the reactor.
+| Learning (later)
+
+.3+| BlaiseUI
+| _Getting Started with BlaiseUI_ (exists)
+| Setting up, and the first window.
+| Learning
+
+| _BlaiseUI Tutorial: Pocket Ledger_ (exists)
+| A complete application, built in steps.
+| Learning
+
+| _The BlaiseUI Programming Guide_
+| The toolkit's concepts: the widget model, layout, signals, painting,
+  themes, the platform layer, threads and fibers on the UI thread, testing
+  with the headless platform, accessibility.
+| Learning and how-to
+
+| Hexagram
+| _The Hexagram User Guide_
+| Projects, the editor, navigation, building, running and testing, and a
+  chapter on debugging applications, then keymaps and settings.
+| How-to and reference
+|===
+
+The API reference for each library is generated from its source, as
+planned in `api-documentation-analysis.adoc`.  The books link to it and do
+not repeat it.
+
+==== Decision: one Language Guide in two parts
+
+*Decision.* The guide and the reference are one book in two parts, as
+Swift's book is.
+
+*Alternatives rejected.* Two books, as Rust has (The Book and The
+Reference).  Each would be thin today, and the reference would have to
+repeat the guide's explanations until it has grown its own.
+
+*Rationale.* One book means one place to look and one table of contents.
+The parts can be split into two books later without rewriting either, since
+each chapter file belongs to one part.
+
+==== Decision: the porting guide is its own book
+
+*Decision.* _Coming to Blaise from Delphi and Free Pascal_ is a standalone
+book.  The Language Guide includes its quick-reference table as an
+appendix.
+
+*Alternatives rejected.* A chapter of the Language Guide only.  The people
+who need it most will not open a 400-page book to find it.
+
+*Rationale.* It is short, it can be written first, and it is the document
+to link to when someone misunderstands Blaise in a forum thread.
+
+==== Decision: debugging is documented twice, for two audiences
+
+*Decision.* The Compiler User's Guide covers debugging from the command
+line (`--debug-opdf`, `pdr`, leak reports with `--debug`, runtime errors).
+The Hexagram User Guide covers debugging in the IDE.  `docs/debugging.adoc`
+remains an internal document for debugging the compiler.
+
+*Rationale.* Not every user uses Hexagram, and the IDE chapter can assume
+the command-line chapter for what happens underneath.
+
+==== Decision: the rationale becomes Architecture Decision Records
+
+*Decision.* `language-rationale.adoc` is split into Architecture Decision
+Records (ADRs): one AsciiDoc file per decision in `docs/adr/`, numbered and
+with a status.  The books state the rules and link to the ADR for a
+reader who wants to know why; they do not repeat the reasons.  The ADRs
+are also published with each release, collected into one book, _Blaise
+Language Design Rationale_.  See <<adrs>>.
+
+*Alternatives rejected.*
+
+Keep the single document:: At more than 11,000 lines and 111 top-level
+entries, it can only be searched, not read.  A decision cannot be pointed
+at by a stable name: its anchor changes when its title does.  Nothing
+records whether a decision still stands.  Three entries already say in
+prose that they were superseded in part, and two carry a "History"
+section.
+Rewrite the reasons into the books:: Mixes two kinds of reading, and the
+books would grow with every alternative ever considered.
+
+*Rationale.* Swift Evolution proposals (SE-NNNN), Rust RFCs and Java JEPs
+are all numbered documents, one per decision, each with a status.  They
+show that readers value the reasons, that the reasons and the rules read
+best apart, and that a number is what a book, a commit or a code comment
+can cite and keep citing.  The ADR form also matches what the entries
+already contain: almost every entry is written as _Decision_,
+_Alternatives rejected_ and _Rationale_.
+
+=== Where the books live
+
+==== Decision: each book lives in the repository it documents
+
+*Decision.* The Blaise books are in the Blaise repository, the BlaiseUI
+books in BlaiseUI's and the Hexagram User Guide in Hexagram's.  What the
+books share (the theme, the fonts, the Blaise lexer and the build) is not
+copied into each repository: it lives once, in Blaise, and reaches the
+others through the `pasbuild docs` plugin (see <<build>>).  This plan is
+kept in Blaise because Blaise owns that shared part.
+
+*Alternatives rejected.*
+
+All the books in the Blaise repository:: BlaiseUI and Hexagram are
+separate projects with their own releases and versions.  Their books
+would describe a release of a different repository, their examples could
+not be built against the code they describe, and a change to BlaiseUI
+could not update its chapter in the same commit.
+A separate documentation repository (Free Pascal's `fpcdocs`, Swift's
+`swift-book`):: The same problems for all three projects, and one more
+repository to tag at every release.  Free Pascal's documentation has
+often lagged its compiler for this reason.  Swift can afford a separate
+repository because Apple has a team that writes and maintains the book.
+
+*Rationale.* A book changes with the code it describes, so keeping it in
+the same repository is what makes the rules in <<keeping-current>> work:
+
+* a change and its chapter go in one commit, reviewed together;
+* the examples are built and tested against that same commit;
+* each release ships the books for exactly that version.
+
+Rust keeps its books in the compiler's tree (`src/doc/`) for this reason,
+and so do Python (`Doc/`) and GHC (`docs/users_guide/`).
+
+A reader still needs one place to start.  Each repository's `README.adoc`
+lists its books, and each repository's GitHub Pages site (see <<web>>)
+links to the other two.
+
+=== Directory layout
+
+==== Decision: `docs/manual/`
+
+*Decision.* The books live under `docs/manual/` in each repository, one
+directory per book.  The design documents stay where they are, directly
+under `docs/`.
+
+*Alternatives rejected.*
+
+`docs/guide/`:: "Guide" is the name of one kind of book.  The collection
+holds a reference and a tutorial as well, and a Language Guide in
+`docs/guide/language-guide/` repeats itself.  BlaiseUI's existing
+`docs/guide/` moves to `docs/manual/`.
+`docs/book/` or `docs/books/`:: Correct but less familiar: Rust's
+`src/doc/` holds several books but names none of its directories this way.
+Moving the design documents to `docs/design/` and the books to `docs/`::
+Puts the user documentation at the top, but moves dozens of documents
+that are linked from commits, code comments and each other.
+
+*Rationale.* Projects that keep their books in the source tree keep one
+directory per book under a parent named for the whole collection: Rust's
+`src/doc/book/`, `src/doc/reference/` and `src/doc/rustc/`; Python's
+`Doc/tutorial/`, `Doc/reference/` and `Doc/library/`; GHC's
+`docs/users_guide/`.  "Manual" is the usual name for the whole of a
+product's user documentation (the GCC manual, the PHP Manual, the Free
+Pascal manuals), and it says plainly that the directory is for users
+rather than implementers.  LLVM and Clang mix design and user documents in
+one `docs/` directory, and readers have to tell them apart by name: the
+separation avoids that.
+
+==== Decision: the shape of a book directory
+
+*Decision.* Every book has the same shape:
+
+[source]
+----
+docs/manual/<book>/
+  book.adoc            the master document: title, attributes, includes
+  chapters/            one file per chapter: NN-<topic>.adoc
+  images/              screenshots and diagrams this book uses
+  examples/            the book's code, built and tested
+----
+
+* The directory name is a short slug of the title, without the product
+  name: `language-guide`, `compiler-guide`, `porting-guide`.
+* The master is always `book.adoc`, so the build finds every book the same
+  way, and the output is named `<product>-<version>-<book>.<ext>`.
+* A short book (the porting guide, Getting Started) may keep everything in
+  `book.adoc` and have no `chapters/`.
+* `examples/` holds only code the book includes or tells the reader to
+  run.  Code a book shows only as a fragment still comes from a file in
+  `examples/`, through a tagged region (see <<examples>>).
+* Diagrams are drawn as source where possible (the conventions in each
+  repository's design documents), with the rendered image committed
+  beside its source in `images/`.
+
+==== Layout in each repository
+
+.Blaise
+[source]
+----
+docs/
+  manual/
+    README.adoc                    how to build the books; conventions
+    shared/                        canonical theme and lexer (see <<build>>)
+      blaise-theme.yml             asciidoctor-pdf theme
+      epub.css                     asciidoctor-epub3 styles
+      fonts/
+      rouge/blaise.rb              Rouge lexer for Blaise
+      attributes.adoc              attributes every book includes
+    porting-guide/
+      book.adoc
+      images/
+      examples/
+    language-guide/
+      book.adoc
+      chapters/
+        01-introduction.adoc
+        02-program-structure.adoc
+        ...
+        r01-lexical-structure.adoc     Part II (reference) chapters: rNN
+        ...
+        appendix-a-grammar.adoc        include::../../../grammar.ebnf[]
+        appendix-b-porting.adoc        include::../../porting-guide/...[tag=summary]
+      images/
+      examples/
+        02-program-structure/
+          hello.pas
+          hello.out
+        ...
+    compiler-guide/
+      book.adoc
+      chapters/
+      images/
+      examples/
+    stdlib-guide/                  later
+      ...
+  adr/                             decision records (see <<adrs>>);
+                                   also published as a book
+  language-rationale.adoc          a mapping from old titles to ADRs
+  grammar.ebnf                     unchanged; included by the Language Guide
+  async-networking-design.adoc     design documents, unchanged
+  ...
+----
+
+.BlaiseUI
+[source]
+----
+docs/
+  manual/
+    README.adoc
+    getting-started/
+      book.adoc                    was docs/guide/getting-started.adoc
+      images/
+      examples/
+    tutorial/
+      book.adoc                    was docs/guide/tutorial.adoc
+      images/                      was docs/guide/images/step01.png ...
+      examples/
+        step01/ ... step09/        was examples/tutorial/; still modules
+    programming-guide/
+      book.adoc
+      chapters/
+      images/
+      examples/
+  design-overview.adoc             design documents, unchanged
+  ...
+----
+
+The tutorial's steps are complete PasBuild projects, built as modules of
+BlaiseUI's root `project.xml`.  They move with the book and stay modules,
+listed by their new path.
+
+.Hexagram
+[source]
+----
+docs/
+  manual/
+    README.adoc
+    user-guide/
+      book.adoc
+      chapters/
+        ...
+        08-debugging.adoc
+      images/                      screenshots, regenerated (see <<screenshots>>)
+      examples/                    sample projects the chapters open
+  plan.adoc                        design documents, unchanged
+  api-documentation-analysis.adoc
+  ...
+----
+
+[#build]
+=== Building and publishing
+
+==== Decision: a `pasbuild docs` plugin
+
+*Decision.* The books are built by a PasBuild plugin, `pasbuild-docs`,
+kept in Blaise's `plugins/` with its theme, fonts and lexer in
+`plugins/pasbuild-docs.d/` (a copy of `docs/manual/shared/`), installed into
+`~/.pasbuild/plugins/` as the other plugins are.  In any repository,
+`pasbuild docs` builds every `docs/manual/*/book.adoc` into
+`target/docs/`:
+
+[source]
+----
+target/docs/
+  blaise-0.17.0-language-guide.pdf
+  blaise-0.17.0-language-guide.epub
+  blaise-0.17.0-language-guide.html     one page, images embedded
+  ...
+----
+
+It runs `asciidoctor`, `asciidoctor-pdf` and `asciidoctor-epub3` with the
+shared theme and the Blaise Rouge lexer, and passes the version from the
+root `project.xml` as `revnumber`.  BlaiseUI's release instructions build
+its EPUBs this way by hand today (`docs/releasing.adoc`); the plugin
+replaces those commands.
+
+*Alternatives rejected.*
+
+A build script in each repository:: Three copies of the same script and
+theme, which drift.
+Antora (multi-repository documentation sites):: Built for websites, not for
+PDF and EPUB books, and its layout (`modules/ROOT/pages/`) suits topic
+pages rather than chapters.  It remains an option for a documentation
+website later: an `antora.yml` can point at these directories without
+moving them.
+
+==== Releases
+
+* Each release attaches every book of that repository, as PDF and EPUB,
+  plus a ZIP of the HTML, to its GitHub release, and lists them in
+  `SHA256SUMS`.  Generated files are not committed.
+* Blaise's release also attaches _Blaise Language Design Rationale_, built
+  from `docs/adr/index.adoc`.
+* A book states the release it describes on its title page.  A feature
+  added in a release is marked in the text ("Since 0.18.0") until the next
+  minor release after 1.0, so readers on an older toolchain are not misled.
+
+* PDFs are A4 only.  The theme sets the page size; there is no US Letter
+  edition.
+
+[#web]
+==== Decision: the HTML is published with GitHub Pages
+
+*Decision.* Each repository publishes its books' single-page HTML with
+GitHub Pages, from a GitHub Actions workflow run on each release tag:
+
+[source]
+----
+https://graemeg.github.io/blaise/            the books, the ADRs
+https://graemeg.github.io/BlaiseUI/
+https://graemeg.github.io/hexagram/
+----
+
+* The site's front page lists the books, with links to the PDF and EPUB
+  on the GitHub release, and to the other two sites.
+* The latest release is at the top level; each earlier release stays under
+  its version (`/0.17.0/`), so a link into a book keeps working.
+* Between releases the books are not published: the site describes
+  released software.
+
+*Alternatives rejected.* A site of its own (a domain and hosting to keep);
+Antora (see above), which can be adopted later over the same sources.
+
+*Rationale.* Pages needs nothing beyond the repositories and workflows
+that exist, and the single-page HTML each book already produces is all it
+has to serve.
+
+==== Highlighting Blaise
+
+Rouge has no Blaise lexer.  Its Pascal lexer mis-highlights `'''` text
+blocks, `->` lambdas, `reference to`, and keywords Blaise adds or drops.  A
+Rouge lexer for Blaise (`shared/rouge/blaise.rb`, a few hundred lines of
+Ruby) is written before the first book is published, with its keyword list
+checked against the compiler's lexer by a test.
+
+[#examples]
+=== Examples that are kept correct
+
+The examples are code, not text.  Every example is a file under the
+book's `examples/`, built and tested with the repository, and included in
+the book:
+
+[source,asciidoc]
+------
+[source,blaise]
+----
+\include::../examples/04-strings/indexing.pas[tag=subscript]
+----
+------
+
+[source,pascal]
+----
+// tag::subscript[]
+S := 'Blaise';
+WriteLn(S[0]);     // 66: the byte 'B'
+// end::subscript[]
+----
+
+==== Decision: examples are checked by `pasbuild docs --check`
+
+*Decision.* `pasbuild docs --check` (and CI in each repository) builds
+every example and, for single-file programs, runs it:
+
+[cols="2,4",options="header"]
+|===
+| Convention | Meaning
+
+| `<name>.pas` with `<name>.out` beside it
+| Compiled, run, and its standard output compared with `<name>.out`.
+
+| `<name>.pas` without `<name>.out`
+| Compiled only (for example, programs that open sockets or windows).
+
+| A first line `// doc-example: rejected "<message>"`
+| Must fail to compile, with a diagnostic containing `<message>`.  For
+  books that show what Blaise does *not* accept, such as the porting guide.
+
+| A directory holding a `project.xml`
+| Built with PasBuild (and tested, when it has tests), as BlaiseUI's
+  tutorial steps are.
+|===
+
+*Rationale.* Examples that are not compiled are wrong within a release or
+two, and a wrong example in a language guide does more harm than a missing
+one.  The `rejected` form matters most for the porting guide: a list of
+constructs Blaise refuses is only trustworthy if the compiler is shown to
+refuse each one.
+
+==== Decision: the books are checked against the compiler where they can be
+
+* The Compiler User's Guide's option reference is compared with
+  `blaise --help` by a test: an option that is not documented, or
+  documented but gone, fails the build.
+* The Rouge lexer's keywords are compared with the compiler's.
+* Diagnostics quoted in the books come from `rejected` examples, so they
+  match what the compiler says.
+
+[#screenshots]
+==== Screenshots
+
+BlaiseUI and Hexagram screenshots are generated with the headless backend
+(as `BUI_BACKEND=headless` already renders `hexagram.png`), from a script
+kept with the book, so they can be regenerated when the interface changes
+rather than retaken by hand.
+
+[#keeping-current]
+=== Keeping the books current
+
+* A language decision adds or supersedes an ADR and updates
+  `grammar.ebnf` in the same commit.  Once a Language Guide chapter covers
+  the feature, the commit updates *that chapter* too.
+* A new compiler option updates the Compiler User's Guide in the same
+  commit (enforced by the `--help` test).
+* A change to BlaiseUI's public behaviour that a Programming Guide chapter
+  describes updates that chapter in the same commit.
+* A book chapter is reviewed against the release before each release: the
+  release checklist gains a step to read the "What's new" list against the
+  books.
+
+[#adrs]
+=== Architecture Decision Records
+
+==== Layout and numbering
+
+[source]
+----
+docs/adr/
+  README.adoc                    what an ADR is, the template, the rules below
+  index.adoc                     every ADR by number, title and status;
+                                 also the master of the published book
+  template.adoc
+  0001-string-is-utf8.adoc
+  0002-zero-based-string-indexing.adoc
+  ...
+----
+
+* A file is named `NNNN-<slug>.adoc`, the number four digits and never
+  reused.  ADRs are cited as `ADR-0002`: in the books, commits, code
+  comments and other ADRs.
+* The number is the identity; the title may be improved later without
+  breaking a citation.
+* The directory is `docs/adr/`, the name most projects using ADRs give it,
+  and the one in the template collections at
+  https://github.com/architecture-decision-record/architecture-decision-record[architecture-decision-record].
+
+==== The template
+
+The template is Michael Nygard's original (Title, Status, Context,
+Decision, Consequences), with two sections the existing entries already
+have, kept as their own headings so that the entries migrate without
+rewriting:
+
+[source,asciidoc]
+----
+= ADR-0002: 0-based string indexing
+:status: Accepted
+:date: YYYY-MM-DD
+:supersedes:
+:superseded-by:
+:area: Strings
+
+== Status
+
+Accepted, YYYY-MM-DD.
+
+== Context
+
+What made a decision necessary: the problem, the constraints, what
+Delphi and Free Pascal do.
+
+== Decision
+
+What Blaise does, stated as rules a reader can check.
+
+== Rationale
+
+Why this decision, over the alternatives.
+
+== Alternatives rejected
+
+Each alternative, and why it lost.
+
+== Consequences
+
+What follows: for users (porting notes), for the compiler and RTL, and
+what is left open.
+
+== References
+
+Grammar productions, tests, design documents, other ADRs.
+----
+
+The `:area:` attribute groups ADRs by topic (Strings, Types, Memory,
+Classes, Generics, Closures, Units, Toolchain, Interop, ...) in
+`index.adoc` and in the published book, which is ordered by area rather
+than by number.
+
+==== Status and change
+
+* *Proposed*: written, not decided.  The entries now under "Open Language
+  Questions" become Proposed ADRs.
+* *Accepted*: in force.
+* *Rejected*: considered and declined; kept, so the question is not
+  reopened without the earlier reasons.
+* *Superseded by ADR-NNNN*: replaced.  Its text is not changed beyond the
+  status; the new ADR says what changed and why.
+* *Deprecated*: no longer in force and not replaced.
+
+An accepted ADR is changed in place only to *extend* it without reversing
+it: a clarification, or a further phase of the same decision (as the
+closures entry gained phases 2 to 10).  Each such change adds a dated line
+under a final "Amendments" heading.  A change that *reverses* any part of
+a decision is a new ADR that supersedes the old one.
+
+==== Scope
+
+The ADRs record Blaise's language and toolchain decisions: everything in
+`language-rationale.adoc` today, and from now on any decision of the same
+kind, including toolchain decisions such as the native backend becoming
+the default.  The design documents stay as they are: they are coherent
+accounts of one subsystem, and their decision sections read best inside
+them.  BlaiseUI and Hexagram may adopt the same form later in their own
+`docs/adr/`.  BlaiseUI's design documents already number their decisions
+(D1 to D26, cited as "(D22)" and so on), which would carry over as ADR
+numbers.
+
+==== Migration
+
+The split is done once, in one commit, before any book links to the
+rationale, so the books cite ADR numbers from the start.
+
+. Each top-level `==` entry becomes one ADR.  An entry holding several
+  separate decisions with their own _Decision_ headings (Type System:
+  String, 0-based indexing, no `Char`, `S[N]`, `Low` and `High`,
+  iteration, character literals, `#N`, `PChar`, integer types, ...) is
+  split along those headings.  About 150 ADRs are expected.
+. The text moves unchanged.  An entry's _Decision_, _Rationale_,
+  _Alternatives rejected_ headings map onto the template's; text that
+  has no heading becomes _Context_; porting and migration notes go under
+  _Consequences_.  Rewording is left to later commits, so the migration
+  commit can be reviewed as a move.
+. ADRs are numbered in the order of the current document, which groups
+  them by topic.  The `:date:` of each is when its entry first appeared,
+  from `git log -S`.
+. "History" sections and prose saying that something was superseded become
+  separate ADRs with Superseded status, where the earlier decision is
+  worth keeping; otherwise the history moves under _Context_.
+. `language-rationale.adoc` becomes a short page mapping each former
+  section title to its ADR, so that the 140 references in source comments
+  (and others in 91 files) still lead somewhere.  The references are then
+  updated to `ADR-NNNN` over time, as files are touched, and the mapping
+  page is removed once none remain.
+. The project rule "a language decision updates `language-rationale.adoc`
+  and `grammar.ebnf` in the same commit" becomes "a language decision adds
+  or supersedes an ADR, and updates `grammar.ebnf`, in the same commit".
+
+== The books in outline
+
+These outlines fix the scope of each book.  Chapter titles will change as
+the books are written.
+
+=== Coming to Blaise from Delphi and Free Pascal
+
+. *Who this is for.*  What stays the same (most of Object Pascal), what
+  changed, and the migration analyser (`tools/migration-analyser`).
+. *At a glance.*  One table: the Delphi or FPC construct, what Blaise does,
+  what to write.  The Language Guide includes this table as an appendix.
+. *Strings.*  UTF-8 only, 0-based indexing, no `Char`, `S[N]` is a `Byte`,
+  `Pos` returns -1, `Low`/`High` on strings, iterating by byte and by
+  codepoint, `#N` literals, Windows' UTF-16 at the boundary only.
+. *Syntax.*  `()` on every call without arguments, `'''` text blocks,
+  `{ }` comments end at the first `}`, `case` on strings, `->` lambdas, no
+  `goto`, `initialization` instead of a bare unit `begin` block.
+. *Memory.*  ARC for classes as well as interfaces, `Free` optional,
+  `[Weak]` and `[Unretained]`, reference cycles, collection ownership.
+. *Types.*  Integer names (`Int`, `Int64`, `UInt8` ...) and integer width,
+  `/` and `div`, `TDecimal` and `TMoney` instead of `Currency`, the
+  five-type date and time model instead of `TDateTime`, sets.
+. *Classes.*  Constructors, `AfterConstruction`, `static` members,
+  enforced visibility, operator overloading.
+. *Units and building.*  PasBuild drives the compiler, unit file name
+  casing, `{$EMBED}` instead of `{$R}`, conditional compilation and the
+  predefined `BLAISE` symbol.
+. *The library.*  Where the RTL, FCL and VCL units' functionality lives in
+  Blaise's standard library; what is absent (`FindFirst`) and its
+  replacement; behaviour that differs (`StrToInt` and whitespace).
+. *Concurrency.*  Threads, and fibers: stackful, scheduled across cores, and
+  no function colouring; how they compare with threads and with
+  async/await.
+. *Constructs Blaise omits.*  The full list, from the ADR
+  "FPC and Delphi Constructs Blaise Omits", each with its replacement and a
+  `rejected` example proving the diagnostic.
+. *A porting checklist.*
+
+=== The Blaise Language Guide
+
+Part I, the guide:
+
+. Introduction: what Blaise is, Hello World, a PasBuild project.
+. Program structure: programs and units, `uses`, `initialization` and
+  `finalization`, visibility, qualified names, conditional compilation.
+. Basic types: integers, floating point, Boolean, enumerations, subranges,
+  sets; literals; constants and typed constants; constant expressions.
+. Strings and text.
+. Expressions and operators: arithmetic, `div`, `mod`, `sar`, integer
+  expression width, conversions.
+. Statements: `if`, `case`, loops, `for..in` and enumerators, the counted
+  loop's counter.
+. Arrays: static, dynamic and open arrays; bounds checking;
+  multi-dimensional and enum-indexed arrays.
+. Records: fields, methods, properties, packed records.
+. Routines: parameters (`const`, `var`, `out`), default values,
+  overloading, nested routines, procedural types.
+. Classes: constructors and destructors, `AfterConstruction`, properties,
+  visibility, `static` members, metaclasses and `ClassCreate`, nested
+  types.
+. Memory management: ARC, `[Weak]` and `[Unretained]`, ownership, pointers,
+  `New` and `Dispose`, `Move` and `FillByte`.
+. Interfaces: declaring and implementing, `Supports`, interface
+  properties, converting to an interface.
+. Generics: generic types and routines, constraints, type-argument
+  inference and the diamond operator, the collections framework.
+. Anonymous methods and closures: `reference to`, capture, `[Weak Self]`,
+  `->` lambdas, LINQ-style operations on lists.
+. Exceptions: `try`, `except`, `finally`, typed handlers, runtime errors.
+. Operator overloading.
+. Concurrency: threads, fibers, channels and events (the language-level
+  view; the Standard Library Guide covers the reactor and networking).
+. Working with C: `external` routines, `cdecl`, `varargs`, C types,
+  embedded resources, inline assembler.
+
+Part II, the reference: lexical structure; declarations; types;
+expressions; statements; units and programs; compiler directives;
+built-in routines.
+
+Appendices: A, the grammar (`grammar.ebnf`); B, Coming from Delphi and
+Free Pascal at a glance.
+
+=== The Blaise Compiler User's Guide
+
+. Installing: releases, the installed layout, `blaise.cfg`.
+. Compiling a program: directly with `blaise`, and with PasBuild (the
+  normal way).
+. Units and search paths: `--unit-path`, `--print-unit-paths`, the RTL
+  source and cache, unit file name casing.
+. Targets: the supported targets, cross-compiling with `--target`, static
+  and dynamic binaries, linking C libraries (`--lib-path`).
+. The toolchain: the internal assembler and linker and the external ones,
+  incremental builds and the unit cache, unit interfaces (BIF).
+. Conditional compilation and predefined symbols.
+. Embedded resources.
+. Diagnostics: messages and warnings, `--check`, `--diagnostics=json`,
+  `--warn-narrowing`.
+. Debugging programs: `--debug-opdf` and `pdr`, macOS signing and
+  `--entitlements`, leak reports with `--debug`, runtime errors.
+. Tools for tools: `--emit-xref`, `--emit-tokens`, `--dump-ast`,
+  `--emit-asm`; `bindgen` and the migration analyser.
+
+Appendices: A, every option (checked against `--help`); B, `blaise.cfg` and
+environment variables; C, the RTL's runtime error messages.
+
+=== The BlaiseUI Programming Guide
+
+. Why BlaiseUI: the question it answers, what it kept from fpGUI and what
+  it does differently, and how it compares with fpGUI, the LCL and the VCL
+  (see below).
+. Architecture: the toolkit, widgets, platform and graphics layers, and how
+  an application is put together.
+. The application and its windows.
+. Widgets: the widget model, parents and ownership, the standard widgets.
+. Layout.
+. Signals and events: input, focus, keyboard shortcuts and actions.
+. Painting: the canvas, custom widgets, text.
+. Themes and styling.
+. Data: models and views (lists, tables, trees).
+. Dialogs, including the standard dialogs and the About dialog.
+. Threads and fibers on the UI thread: `InvokeLater`, `bui.toolkit.tasks`,
+  `EnableFibers`.
+. Platforms: Cocoa, Win32, X11, Wayland and headless; what differs.
+. Accessibility.
+. Testing user interfaces with the headless platform.
+. Releasing a BlaiseUI application.
+
+Appendix: Coming from fpGUI, the LCL and the VCL.
+
+==== Decision: say why BlaiseUI exists, and map the toolkits readers know
+
+*Decision.* The Programming Guide opens with a chapter, _Why BlaiseUI_,
+and ends with an appendix, _Coming from fpGUI, the LCL and the VCL_.
+
+_Why BlaiseUI_ is written in the author's voice, around the question the
+toolkit began with:
+
+[quote]
+____
+After twenty years with fpGUI, if I started again today, with the Blaise
+compiler, what would a cross-platform GUI toolkit look like?  Would it
+look like fpGUI, or would I take a different approach?
+____
+
+The chapter answers it in four parts:
+
+. *Where fpGUI came from.*  fpGUI's goal: a toolkit with as few
+  third-party dependencies as possible (no GTK, no Qt) and the same look on
+  every platform.  It met that goal, and twenty years of using and
+  maintaining it showed which of its design choices aged well and which
+  did not.
+. *What BlaiseUI kept.*  Custom-drawn widgets and one look everywhere,
+  with light and dark variants; the split between a core layer (windows,
+  events, canvas, fonts) and a widget layer; layouts as objects.
+. *What it does differently, and why.*  Each item is something fpGUI's
+  design made hard, and what replaced it:
+** floating-point coordinates, so fractional scaling (125%, 150%) works,
+   with edges snapped to pixels;
+** a renderer that draws display lists, so the software renderer and GPU
+   renderers (Metal first) are interchangeable, and whose output is
+   identical on every platform, which golden-image tests check;
+** no nested event loops: menus, combo boxes and tooltips are drawn inside
+   the window and dialogs complete through a callback, so the popup
+   problems fpGUI fought do not arise;
+** its own font engine and text layout, with no FreeType;
+** the X11 and Wayland wire protocols spoken directly, with no Xlib or
+   libwayland;
+** ARC ownership (parents own children, back references are `[Weak]`) and
+   typed signals in place of single event slots;
+** fibers on the UI thread, so waiting code does not freeze the window.
+. *What fpGUI users asked for and never got.*  The features requested
+  again and again over fpGUI's life that it never gained, which BlaiseUI
+  builds in from the start, not adds later:
+** bidirectional text and Unicode line breaking (passing the Unicode
+   conformance tests), input-method composition;
+** accessibility, through a semantic tree bridged to each platform's
+   accessibility interface (NSAccessibility and AT-SPI2 today; UI
+   Automation on Windows is designed but not yet written);
+** themes;
+** testing without a display: a headless platform and test driver that
+   click, type and inspect widgets through the accessibility tree, with
+   simulated time;
+** Wayland.
+
+The chapter ends with what has not changed: fpGUI is maintained, and
+BlaiseUI is a fresh start alongside it, not its replacement.
+
+The source for the chapter is the announcement in the Blaise discussions,
+https://github.com/graemeg/blaise/discussions/255[What if I started fpGUI
+Toolkit again today? Meet Blaise Canvas UI] (31 October 2026, written when
+BlaiseUI was still called Blaise Canvas UI), with BlaiseUI's
+`design-overview.adoc`.  The chapter brings its facts up to date with the
+release it documents: the post's "where it stands" figures and plans have
+already moved on.
+
+A comparison table follows, one row per requirement above, with a column
+each for BlaiseUI, fpGUI, the LCL and the VCL, so readers can see where the
+toolkits differ and which suits them.
+
+The appendix maps concepts, for a reader porting an application or their
+habits:
+
+[cols="2,2,2,3",options="header"]
+|===
+| fpGUI | LCL and VCL | BlaiseUI | Notes
+
+| `TfpgForm` | `TForm` | `TWindow` | Windows are built in code; there are no form files (a declarative format is planned).
+| `Align`, anchors | `Align`, `Anchors` | Layouts | --
+| `OnClick` and other events | `OnClick` and other events | Signals | Several listeners, not one handler.
+| `Free`, `Owner` | `Free`, `Owner` | ARC, parent ownership | --
+| `Canvas` | `Canvas` | `ICanvas` | --
+| `Application.ProcessMessages` | `Application.ProcessMessages` | Fibers, `InvokeLater` | --
+|===
+
+(The rows above illustrate the shape; the appendix's content is checked
+against each toolkit as it is written.)
+
+*Alternatives rejected.* Only a feature list, with no comparison: readers
+coming from these toolkits compare anyway, and do it better with the
+facts in front of them.  A comparison in the README only: too short to
+say what each difference means in practice.
+
+*Rationale.* Most of BlaiseUI's early users will know at least one of
+these toolkits, and many know fpGUI, and its author, already.  The honest
+account of what twenty years of fpGUI taught is the most persuasive reason
+BlaiseUI can give for existing, and only its author can give it.  They want to know why BlaiseUI exists before they invest
+in it, and then how what they already know carries over, as the porting
+guide does for the language.
+
+*Conditions.*
+
+* The tone is warm and factual.  fpGUI is BlaiseUI's ancestor, and the
+  LCL and VCL serve their users well; the chapter says what BlaiseUI set
+  out to do differently, and why, without disparaging them.
+* Every claim about another toolkit names the version it was checked
+  against.  Those toolkits change (HiDPI support in the LCL and VCL has
+  improved over several releases), so the table is checked at each
+  BlaiseUI minor release.
+* Claims about BlaiseUI cover what is released, not what is planned.
+
+=== The Hexagram User Guide
+
+. Installing and starting Hexagram.
+. Opening and creating projects (PasBuild projects and modules).
+. The editor: editing, completion, navigation, breadcrumbs, refactoring as
+  it arrives.
+. Building and running.
+. Testing: the test panel, re-running failed tests.
+. Version control and the agent, as they arrive.
+. Debugging applications: breakpoints, stepping, the call stack, variables,
+  watches and evaluation, exceptions; how the IDE drives `pdr`.
+. Keymaps and settings.
+
+Appendix: keyboard shortcuts, generated from the keymap data.
+
+=== The Blaise Standard Library Guide (later)
+
+Strings and text, encodings and Unicode; collections and ownership;
+streams and files; JSON, XML and TOML; date and time; decimals and money;
+processes; networking and TLS; fibers, the scheduler and the reactor;
+testing with `blaise.testing`.
+
+== Sources for each book
+
+[cols="2,4",options="header"]
+|===
+| Book | Drawn from
+
+| Porting guide
+| The ADRs (each one's porting notes under _Consequences_, and the ADR
+  "FPC and Delphi Constructs Blaise Omits"); the migration analyser's
+  rules.
+
+| Language Guide
+| The ADRs (the decisions), `grammar.ebnf`,
+  `anonymous-methods-design.adoc`, `operator-overloading-design.adoc`,
+  `async-networking-design.adoc` (the fibers sections), the compiler's
+  tests for exact behaviour.
+
+| Compiler User's Guide
+| `blaise --help`, `toolchain-independence.adoc`,
+  `internal-linker-design.adoc`, `bif-format.adoc`,
+  `embedded-resources-design.adoc`, `debugging.adoc` (the parts that apply
+  to programs).
+
+| Standard Library Guide
+| `async-networking-design.adoc`, `tls13-pure-pascal-design.adoc`, the
+  ADRs on date and time, decimals and streams.
+
+| BlaiseUI Programming Guide
+| `design-overview.adoc` (its account of what carries over from fpGUI, and
+  what does not, feeds _Why BlaiseUI_ and the appendix), `widget-model-design.adoc`, `layout-design.adoc`,
+  `rendering-design.adoc`, `text-design.adoc`, `platform-design.adoc`,
+  `accessibility-design.adoc`, `testing-design.adoc`, without their
+  alternatives and history.
+
+| Hexagram User Guide
+| `plan.adoc`, `progress.adoc`, the application itself.
+|===
+
+== Order of work
+
+Each book starts when what it describes is stable enough that the book
+will not be rewritten.
+
+[cols="1,3,4",options="header"]
+|===
+| Phase | Work | Why then
+
+| 1 (now)
+| `docs/manual/` in each repository; the `pasbuild docs` plugin with
+  `--check`; the shared theme; the Rouge lexer; BlaiseUI's
+  `docs/guide/` moved in.  `language-rationale.adoc` split into ADRs.
+| Everything after depends on it.  The ADRs come first so that the books
+  cite ADR numbers from their first chapter.
+
+| 2 (now)
+| _Coming to Blaise from Delphi and Free Pascal_.
+| The differences are settled, the book is short, and it answers the
+  misunderstandings already appearing in public discussion.
+
+| 3 (now, continuing)
+| _The Blaise Language Guide_, Part I, chapter by chapter, settled features
+  first; Part II as Part I's chapters are finished.
+| The core language is stable.  Features still being designed wait for
+  their decision.
+
+| 4 (soon)
+| _The Blaise Compiler User's Guide_.
+| The options change slowly, and the `--help` test catches what does
+  change.
+
+| 5 (now, growing with each release)
+| _The Hexagram User Guide_: first the chapters a new user needs
+  (installing, opening a project, the editor, building, running, testing,
+  debugging), short; the rest as features settle.
+| Hexagram 0.1.0 was released on 30 November 2026, so it has users and no
+  user documentation.  The interface still changes quickly, which is why
+  the screenshots are generated (see <<screenshots>>) and the first
+  chapters are kept short.
+
+| 6 (next BlaiseUI minor release)
+| _The BlaiseUI Programming Guide_.
+| Getting Started and the tutorial already serve newcomers; the guide
+  waits for the current API changes to settle.
+
+| 7 (after BlaiseDoc)
+| _The Blaise Standard Library Guide_, linking to the generated API
+  reference.
+| Its concepts sit beside the API reference, which comes first.
+
+| Throughout
+| Doc comments in the libraries' interfaces, in the BlaiseDoc profile, as
+  code is touched.
+| They cost little to write while the code is fresh, and the API reference
+  is built from them.
+|===
+
+== Licence
+
+=== Decision: CC BY 4.0 for the text, the code's licence for the examples
+
+*Decision.* The books' text and images are licensed under the Creative
+Commons Attribution 4.0 International licence (CC BY 4.0).  Their
+examples (everything under a book's `examples/`) are licensed as the
+repository's code is, Apache-2.0 with the Runtime Library Exception.  Each
+book's copyright page says both, and each `docs/manual/` holds a
+`LICENSE.adoc` saying so.  The ADRs are part of the Blaise repository's
+documentation and take CC BY 4.0 as well.
+
+*What others do.*
+
+[cols="2,4",options="header"]
+|===
+| Project | Licence of its documentation
+
+| Swift
+| _The Swift Programming Language_ (the `swift-book` repository): Apache-2.0
+  with the Runtime Library Exception, the same licence as Swift's code and
+  as Blaise's.  Apple's developer documentation for its frameworks,
+  SwiftUI among them, is not open: it is Apple's, under the terms of use
+  of Apple's website.
+
+| Free Pascal
+| The manuals (the `fpc/documentation` repository) are under the GNU
+  licences: the repository's `LICENSE` is the GPL version 2, and the
+  manuals' sources state the GNU Library GPL version 2.
+
+| Rust
+| The books: MIT or Apache-2.0, at the reader's choice, as Rust's code is.
+
+| Python
+| The PSF License, as Python's code is; since 3.8.6 the code in the
+  documentation is also under the Zero-Clause BSD licence, so it can be
+  copied freely.
+
+| MDN Web Docs
+| Prose under CC BY-SA 2.5 or later; code samples in the public domain
+  (CC0).
+|===
+
+*Alternatives rejected.*
+
+The code's licence for everything (as Swift and Rust do):: Workable, and
+the simplest, but a software licence fits prose awkwardly: Apache-2.0's
+terms speak of source and object form, NOTICE files and patents, none of
+which mean much for a chapter or a diagram.
+CC BY-SA:: Its share-alike condition would bind a translation, a course or
+a book built on the text to the same licence.  Attribution is all Blaise
+asks for.
+CC BY for the examples too:: Creative Commons advises against its licences
+for software.  Readers copy examples into their programs, and a licence
+they already accept for Blaise's code lets them do so without thought.
+
+*Rationale.* CC BY 4.0 is written for text and images, is widely
+understood, and lets anyone reuse, translate and adapt the books with
+credit.  Keeping examples under the code's licence means code taken from a
+book carries the same terms as code taken from the repository.
+
+== Future: the books in Hexagram, and INF
+
+For now Hexagram's Help menu opens a book's single-page HTML in the
+system's browser (the GitHub Pages copy, or one installed with Hexagram).
+
+A later direction, not yet decided, is to read the books inside the
+toolchain's own tools:
+
+* a port of fpGUI's DocView, the INF viewer, to Blaise and BlaiseUI;
+* an IPF compiler written in Blaise, probably a port of Open Watcom's
+  `wipfc`, which compiles IPF source to INF;
+* an Asciidoctor converter that writes IPF, so the same `book.adoc`
+  sources produce INF beside HTML, PDF and EPUB.
+
+Nothing in this plan depends on it.  The layout and the build leave room
+for it: an INF output would be one more converter in `pasbuild docs`, and
+the books need no change.
