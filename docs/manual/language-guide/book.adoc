@@ -55,3 +55,5 @@ include::chapters/04-strings.adoc[]
 include::chapters/05-expressions.adoc[]
 
 include::chapters/06-statements.adoc[]
+
+include::chapters/07-arrays.adoc[]

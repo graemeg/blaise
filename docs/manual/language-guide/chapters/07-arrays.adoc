@@ -1,0 +1,237 @@
+[#arrays]
+== Arrays
+
+An array holds a sequence of values of one type, reached by index.
+Blaise has two kinds:
+
+* A _static_ array has a size fixed when the program is compiled.  Its
+  elements are part of the variable itself, and assigning it copies them.
+* A _dynamic_ array is given its size while the program runs, and can
+  grow and shrink.  Its elements live on the heap, and assigning it shares
+  them.
+
+A routine that accepts either kind declares an _open array_ parameter.
+
+=== Static arrays
+
+A static array is declared with its index range, `array[Low..High] of T`.
+The bounds are constants: literals, named constants, or constant
+expressions such as `Size - 1` (ADR-0019, ADR-0110).  The range need not
+start at 0, and `Low`, `High` and `Length` give the bounds and the
+number of elements:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/static.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/07-arrays/static.out[]
+----
+
+The index type can also be an enumeration or `Boolean`, as `Dealt` and
+`Answer` show: the array then has one element per value, and is indexed by
+the values themselves (ADR-0111).  This is the usual way to give each value
+of an enumeration a property; see xref:basic-types[].  If the enumeration's
+values are numbered explicitly, the array spans its lowest to its highest
+number, gaps included (ADR-0136).
+
+A static array is a value, as an integer is.  Assigning one copies every
+element, so `Copied` above is unaffected by later changes to `Original`.
+Passing it as a plain parameter also copies it, so the routine works on its
+own copy:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/static.pas[tag=param]
+----
+
+A function may return a static array, and `SizeOf` gives the bytes it
+occupies.  There is no `=` between static arrays: compare them element by
+element.
+
+A global static array may be given its values in its declaration, as
+`Answer` is, written as a parenthesised list with one value per element.
+A typed constant is written the same way (see xref:basic-types[]).  A local
+array is filled in the routine's body instead.
+
+=== Dynamic arrays
+
+A dynamic array is declared without bounds, `array of T`, and is always
+indexed from 0.  It starts empty: `Length` is 0, `High` is -1, and it
+equals `nil`.  `SetLength` gives it a length, keeping the elements it
+already has and setting any new ones to their zero value.  A bracketed list
+of values, such as `['Ann', 'Bob']`, is a dynamic array too:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/dynamic.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/07-arrays/dynamic.out[]
+----
+
+These routines and operators change or build dynamic arrays:
+
+[cols="1,2"]
+|===
+| Form | Meaning
+
+| `SetLength(A, N)`
+| Make `A` hold `N` elements.  `SetLength(A, 0)` or `A := nil` empties it.
+
+| `A + B`
+| A new array: the elements of `A` followed by those of `B`.  Both must
+  have the same element type.
+
+| `Insert(V, A, I)`
+| Insert the value `V` into `A` before index `I`.
+
+| `Delete(A, I, N)`
+| Remove `N` elements from `A`, starting at index `I`.
+
+| `Copy(A)`, `Copy(A, I, N)`
+| A new array holding a copy of all of `A`, or of `N` elements starting at
+  index `I`.
+|===
+
+A function can return a dynamic array.  Its `Result` starts empty, like any
+dynamic array variable:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/dynamic.pas[tag=squares]
+----
+
+==== Sharing and copying
+
+A dynamic array variable refers to its elements rather than holding them.
+Assigning one array variable to another makes both refer to the same
+elements, so a change through one is seen through the other:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/sharing.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/07-arrays/sharing.out[]
+----
+
+`Copy` makes an independent copy.  `SetLength` also separates the
+variables: when it resizes an array that another variable shares, it gives
+this variable a new array, and the other keeps the original unchanged
+(ADR-0057).  `=` between dynamic arrays asks whether they are the same
+array, not whether their elements are equal.
+
+The elements are freed when the last variable referring to them goes, and
+strings, objects and other arrays held in them are released at the same
+time.  There is nothing to free by hand.
+
+=== Arrays of arrays
+
+A static array may have several dimensions.  `array[0..2, 0..2] of T` is
+shorthand for `array[0..2] of array[0..2] of T`, and `Board[R, C]` is
+shorthand for `Board[R][C]`; the two forms may be mixed (ADR-0103):
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/grid.pas[tag=static]
+----
+
+A dynamic array of dynamic arrays is declared as `array of array of T`.
+Each row is an array of its own, with its own `SetLength`, so the rows can
+differ in length.  `SetLength` sets one length at a time: the outer array's
+first, then each row's.
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/grid.pas[tag=dynamic]
+----
+
+[source]
+----
+include::../examples/07-arrays/grid.out[]
+----
+
+=== Open array parameters
+
+A parameter declared as `array of T` in a routine's heading is an open
+array.  It accepts a static array, a dynamic array, or a bracketed list of
+values, of any length.  Inside the routine it is indexed from 0, whatever
+the bounds of the array passed, so `Low` is 0 and `High` is one less than
+`Length` (ADR-0017):
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/open-array.pas[tag=routines]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/open-array.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/07-arrays/open-array.out[]
+----
+
+An open array is passed without copying, and the routine can only read it,
+whether or not it is declared `const`.  A `var` open array lets the routine
+change the caller's elements, as `Number` does, but not the array's
+length.  To resize the caller's array, name the dynamic array type and
+take a `var` parameter of that type; `array of T` in a parameter list
+always means an open array:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/open-array.pas[tag=resize]
+----
+
+=== Indexes out of range
+
+An index that is a constant is checked when the program is compiled.  This
+example is rejected:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/const-index.pas[lines=2..-1]
+----
+
+`+Array index 5 is out of bounds of 'Slots' (valid range is 0..4)+`.
+
+Every index into a dynamic array is checked while the program runs, in
+every build (ADR-0134).  An index outside `0..High(A)` raises `ERangeError`
+when the program uses `SysUtils`; without it, the program stops with
+`Runtime error 201: range check error`:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/range-check.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/07-arrays/range-check.out[]
+----
+
+A `for ... in` loop over an array cannot go out of range, so it is the
+simplest way to visit every element.
+
+An index into a static array or an open array that is not a constant is
+not checked while the program runs.  An index outside the bounds there
+reads or writes memory outside the array, so keep such indexes within
+`Low` and `High`.
+
+=== Arrays and lists
+
+A dynamic array suits values that are built once and then read, and data
+passed to and from C.  For a collection that grows and shrinks as the
+program runs, `TList<T>` in the `Generics.Collections` unit is usually
+the better fit: it adds and removes elements in place, and searches and
+sorts them.  The chapter on generics covers it and the other collections.

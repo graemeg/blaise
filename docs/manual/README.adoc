@@ -22,7 +22,7 @@ Blaise.  The decisions behind the language are in `docs/adr/`.
 
 | `language-guide/`
 | _The Blaise Language Guide_
-| In progress: Part I, chapters 1-6
+| In progress: Part I, chapters 1-7
 
 | `compiler-guide/`
 | _The Blaise Compiler User's Guide_
