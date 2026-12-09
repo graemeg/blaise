@@ -25,8 +25,8 @@ Blaise retains exactly three names, one per concept:
 | Constant | POSIX value | Windows value
 
 | `LineEnding`
-| `#10`
-| `#13#10`
+| `+#10+`
+| `+#13#10+`
 
 | `DirectorySeparator`
 | `/`

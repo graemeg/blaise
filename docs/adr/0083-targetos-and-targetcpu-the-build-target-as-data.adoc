@@ -66,7 +66,7 @@ target, so it supplies the value.
   not a name in the language.
 
 | Swift
-| `#if os(macOS)`, `#if arch(arm64)`
+| `+#if os(macOS)+`, `+#if arch(arm64)+`
 | Conditional compilation only, with no string value.
 
 | Java, .NET

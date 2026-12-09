@@ -51,7 +51,7 @@ Margin stripping based on the closing delimiter position keeps text blocks
 tidy inside indented method bodies without accumulating spurious leading
 whitespace in the string value.
 
-Embedded single quotes (e.g. `'John'`, `#10`) require no escaping, which
+Embedded single quotes (e.g. `'John'`, `+#10+`) require no escaping, which
 is essential for Pascal source literals in the test suite.
 
 == Disambiguation

@@ -112,8 +112,8 @@ Int32+`.
 
 === Character literals
 
-`#N` and `#$N` denote a Unicode code point, stored as its UTF-8 encoding,
-and are always strings: `#233` is the two bytes of `é`, not a byte of
+`+#N+` and `+#$N+` denote a Unicode code point, stored as its UTF-8 encoding,
+and are always strings: `+#233+` is the two bytes of `é`, not a byte of
 value 233 (ADR-0008).  Adjacent literals join into one constant:
 
 [source,blaise,indent=0]
@@ -121,7 +121,7 @@ value 233 (ADR-0008).  Adjacent literals join into one constant:
 include::../examples/03-strings/indexing.pas[tag=literals]
 ----
 
-Code that used `#N` to build binary data byte by byte, for values from 128
+Code that used `+#N+` to build binary data byte by byte, for values from 128
 to 255, needs an array of `Byte` instead.
 
 === Text blocks

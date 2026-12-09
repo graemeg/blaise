@@ -30,7 +30,7 @@ These compile, but may behave differently.  Review each one:
 . *Characters beyond ASCII.*  Code that treats `S[I]` as a character, or
   `Length(S)` as a count of characters, is now working in UTF-8 bytes
   (xref:strings[]).
-. *`#N` literals above 127*, which are now Unicode code points, not single
+. *`+#N+` literals above 127*, which are now Unicode code points, not single
   bytes (xref:strings[]).
 . *Reference cycles.*  Objects that refer to each other, parent and child,
   observer and subject, need a `[Weak]` on the reference back

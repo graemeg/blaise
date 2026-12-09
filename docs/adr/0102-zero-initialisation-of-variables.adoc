@@ -23,7 +23,7 @@ detail.  The guarantee covers all storage categories and all type kinds:
 | Every integer type (`Int`, `Int32`, `Byte`, `UInt64`, ...) | `0`
 | `Float32`, `Float64` | `0.0` (positive zero — all bits 0)
 | Boolean | `False`
-| Byte (used as Char) | `#0`
+| Byte (used as Char) | `+#0+`
 | Enum | ordinal `0` (first declared member)
 | Set | empty set (all bits 0)
 | Pointer, typed pointer, PChar | `nil`
