@@ -1545,25 +1545,23 @@ ArgList
  * EXPRESSIONS
  * ═══════════════════════════════════════════════════════════════════════════ *)
 
-Expr
-    = Comparison [ ( IS | AS ) QualIdent ]
-    ;
-
-(* IS and AS have the lowest precedence.  QualIdent is the target type name,
+(* The lowest level holds the comparisons, IN, IS and AS.  It is
+ * non-associative: an expression has at most one of them, so `A = B = C`
+ * and `O is T = True` need parentheses.  QualIdent is the target type name,
  * optionally unit-qualified (O is nsu.EMine) so a program can test for a used
  * unit's class when it declares a namesake of its own. *)
+Expr
+    = Additive [ ( EQUALS | NOT_EQUALS | LESS | GREATER | LESS_EQ | GREATER_EQ | IN ) Additive
+               | ( IS | AS ) QualIdent ]
+    ;
 
 (* A Comparison of two records is a call of the record's declared comparison
  * operator (Equal, NotEqual, LessThan, ...); with no such operator it is a
  * semantic error.  Static arrays have no comparison operators.  A class
  * compares by identity under = and <>. *)
 
-Comparison
-    = Additive [ ( EQUALS | NOT_EQUALS | LESS | GREATER | LESS_EQ | GREATER_EQ ) Additive ]
-    ;
-
 Additive
-    = Term { ( PLUS | MINUS ) Term }
+    = Term { ( PLUS | MINUS | OR ) Term }
     ;
 
 (* MOD takes integer or float operands; a float X mod Y is the remainder

@@ -16469,7 +16469,14 @@ begin
     { an unanalysed copy, for an enumerator loop that is lowered }
     CollClone := CloneExpr(ForInS.CollExpr);
 
-    { 1. Analyse the collection expression }
+    { 1. Analyse the collection expression.  A bracketed list has no type of
+      its own here (a set, or an array in written order, is not decided),
+      so it is named rather than reaching the open-array path. }
+    if ForInS.CollExpr is TArrayLiteralExpr then
+      SemanticError('for-in over a bracketed list is not supported at ' +
+        'present: loop over a set or array variable, or a typed constant ' +
+        '(const Colours: array[0..1] of TColour = (Red, Blue))',
+        ForInS.Line, ForInS.Col);
     CollType := Self.AnalyseExprSlot(ForInS.CollExpr);
     if CollType = nil then
       SemanticError('for-in collection has unknown type',
@@ -17678,6 +17685,24 @@ begin
     else
       TMethodCallExpr(AExpr).ObjectName := ALhsType.Name;
   end;
+end;
+
+{ A diamond TFoo<> still unresolved when its call is analysed had no
+  assignment of its own type to take the type arguments from (ResolveDiamond
+  replaces the sentinel when it has); the message says so rather than call
+  TFoo<> undeclared.  Empty when AName is not a diamond. }
+function UnresolvedDiamondMessage(const AName: string): string;
+var
+  Base: string;
+begin
+  Result := '';
+  if (Length(AName) < 3) or
+     (StrCopyTail(AName, Length(AName) - 2) <> '<>') then Exit;
+  Base := StrHead(AName, Length(AName) - 2);
+  Result := Format(
+    '''%s'' takes its type arguments from the variable or Result it is ' +
+    'assigned to, and here it is not assigned to one of type %s<...>: ' +
+    'write them out, as %s<...>.Create()', [AName, Base, Base]);
 end;
 
 procedure TSemanticAnalyser.AnalyseAssignment(AAssign: TAssignment);
@@ -23103,6 +23128,10 @@ var
   StaticCall: TIndirectFuncCallExpr;
   StaticCallee: TFieldAccessExpr;
 begin
+  if AExpr.ObjExpr = nil then
+    if UnresolvedDiamondMessage(AExpr.ObjectName) <> '' then
+      SemanticError(UnresolvedDiamondMessage(AExpr.ObjectName),
+        AExpr.Line, AExpr.Col);
   { Call on an arbitrary expression (e.g. TCast(x).Method(y)) }
   if AExpr.ObjExpr <> nil then
   begin
@@ -24943,6 +24972,9 @@ begin
       AAccess.RecordName := '';
       Exit(Self.AnalyseFieldAccess(AAccess));
     end;
+    if UnresolvedDiamondMessage(AAccess.RecordName) <> '' then
+      SemanticError(UnresolvedDiamondMessage(AAccess.RecordName),
+        AAccess.Line, AAccess.Col);
     SemanticError(
       Format('Undeclared identifier ''%s''', [AAccess.RecordName]),
       AAccess.Line, AAccess.Col);

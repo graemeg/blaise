@@ -101,6 +101,10 @@ type
     procedure TestSemantic_SetForIn_Valid_OK;
     procedure TestSemantic_SetForIn_VarTypeMismatch_RaisesError;
     procedure TestSemantic_SetForIn_NonSetCollNotAllowed;
+    { for-in over a bracketed list was "must name the parameter", as if it
+      were an open-array parameter: the message names the list and the
+      variable or constant to loop over instead }
+    procedure TestSemantic_ForIn_BracketList_NamesTheRule;
 
     { ------------------------------------------------------------------ }
     { Codegen — set                                                        }
@@ -1074,6 +1078,33 @@ begin
             X := X
         end.
         ''');
+end;
+
+procedure TForInTests.TestSemantic_ForIn_BracketList_NamesTheRule;
+const
+  Shapes: array[0..1] of string = (
+    'program P; type TC = (Red, Green, Blue); var C: TC; begin for C in [Red, Blue] do ; end.',
+    'program P; var S: string; begin for S in [''a'', ''b''] do ; end.');
+var
+  I: Int;
+  Msg: string;
+  Prog: TProgram;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := '';
+    try
+      Prog := AnalyseSrc(Shapes[I]);
+      Prog.Free();
+    except
+      on E: ESemanticError do
+        Msg := E.Message;
+    end;
+    AssertTrue('shape ' + IntToStr(I) + ' names the bracketed list, got: ' + Msg,
+      Pos('for-in over a bracketed list', Msg) >= 0);
+    AssertTrue('shape ' + IntToStr(I) + ' names the replacement, got: ' + Msg,
+      Pos('typed constant', Msg) >= 0);
+  end;
 end;
 
 procedure TForInTests.TestSemantic_SetForIn_NonSetCollNotAllowed;

@@ -132,6 +132,9 @@ type
     procedure TestSemantic_Diamond_TwoArgs_InfersType;
     procedure TestCodegen_Diamond_SingleArg_EmitsSameIR;
     procedure TestCodegen_Diamond_TwoArgs_EmitsSameIR;
+    { A diamond with no assignment to infer from (an argument, a mismatched
+      target) said "Undeclared identifier 'TBox<>'"; it names the rule. }
+    procedure TestSemantic_Diamond_NoTarget_NamesTheRule;
     { GH #228: a static-array type argument (TBox<array[-1..3] of Integer>)
       mangles to an assembler-safe symbol -- '[', '..', ']' and a negative
       bound's '-' became part of the instance's symbols, which the x86-64
@@ -1409,6 +1412,35 @@ end;
 
 { Diamond inference (TBox<>.Create) must monomorphise exactly as the
   explicit spelling: identical assembly on both ISAs. }
+procedure TGenericsTests.TestSemantic_Diamond_NoTarget_NamesTheRule;
+const
+  Head = 'program P; type TBox<T> = class FValue: T; end; ';
+  Shapes: array[0..2] of string = (
+    'procedure Show(B: TBox<Int32>); begin end; begin Show(TBox<>.Create()); end.',
+    'var O: TObject; begin O := TBox<>.Create(); end.',
+    'begin WriteLn(TBox<>.Create() = nil); end.');
+var
+  I: Int;
+  Msg: string;
+  Prog: TProgram;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := '';
+    try
+      Prog := AnalyseSrc(Head + Shapes[I]);
+      Prog.Free();
+    except
+      on E: ESemanticError do
+        Msg := E.Message;
+    end;
+    AssertTrue('shape ' + IntToStr(I) + ' names the diamond, got: ' + Msg,
+      Pos('''TBox<>'' takes its type arguments from', Msg) >= 0);
+    AssertTrue('shape ' + IntToStr(I) + ' names the remedy, got: ' + Msg,
+      Pos('TBox<...>.Create', Msg) >= 0);
+  end;
+end;
+
 procedure TGenericsTests.TestCodegen_Diamond_SingleArg_EmitsSameIR;
 begin
   AssertEquals('x86-64: diamond asm identical to explicit',
