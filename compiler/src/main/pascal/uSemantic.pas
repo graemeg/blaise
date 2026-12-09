@@ -2073,9 +2073,29 @@ begin
   inherited Destroy();
 end;
 
+{ What Blaise has in place of an FPC or Delphi type name no unit declares. }
+function AbsentTypeAdvice(const AName: string): string;
+begin
+  if SameText(AName, 'Currency') then
+    Result := 'use TDecimal (unit Numerics.Decimal), or TMoney (unit ' +
+      'Numerics.Money) for an amount in a currency'
+  else if SameText(AName, 'Variant') or SameText(AName, 'OleVariant') then
+    Result := 'use overloads or generics, a record ' +
+      'with a variant part, or array of const for a parameter that takes ' +
+      'values of several types'
+  else if SameText(AName, 'Char') or SameText(AName, 'AnsiChar') or
+          SameText(AName, 'WideChar') then
+    Result := 'a string''s byte S[N] is a Byte, ' +
+      'and a character is a string'
+  else
+    Result := 'Blaise has one string type, string, holding UTF-8';
+end;
+
 { D11: when a message reports an unknown type or identifier that is a classic
   Pascal type name, the guidance to append -- the width-stating name to use,
-  or the ClassicPascalTypes unit that still provides it; '' otherwise. }
+  or the ClassicPascalTypes unit that still provides it.  For an FPC or
+  Delphi type name that no Blaise unit declares (Char, AnsiString, Currency,
+  Variant ...), what Blaise has instead.  '' otherwise. }
 function ClassicTypeHint(const AMsg: string): string;
 const
   Names: array[0..16] of string = ('Integer', 'Cardinal', 'SmallInt',
@@ -2086,6 +2106,10 @@ const
     'UInt32', 'Int16', 'Int8', 'UInt16', 'Int32', 'UInt32', 'UInt64', 'Int',
     'UInt', 'Int', 'UInt', 'Float32', 'Float64', 'Float64', 'Float64',
     'Int64');
+  { Names no Blaise unit declares: what to write instead. }
+  AbsentNames: array[0..10] of string = ('Char', 'AnsiChar', 'WideChar',
+    'AnsiString', 'UnicodeString', 'WideString', 'ShortString',
+    'RawByteString', 'Currency', 'Variant', 'OleVariant');
 var
   I: Int;
 begin
@@ -2098,6 +2122,11 @@ begin
        (Pos('''' + LowerCase(Names[I]) + '''', LowerCase(AMsg)) >= 0) then
       Exit(Format(' (''%s'' is not a builtin type: use %s, or add uses ' +
         'ClassicPascalTypes)', [Names[I], Use[I]]));
+  for I := 0 to High(AbsentNames) do
+    if (Pos('''' + AbsentNames[I] + '''', AMsg) >= 0) or
+       (Pos('''' + LowerCase(AbsentNames[I]) + '''', LowerCase(AMsg)) >= 0) then
+      Exit(Format(' (''%s'' is not a Blaise type: %s)',
+        [AbsentNames[I], AbsentTypeAdvice(AbsentNames[I])]));
 end;
 
 procedure TSemanticAnalyser.SemanticError(const AMsg: string; ALine, ACol: Int);

@@ -52,3 +52,21 @@ interaction with type checking.
   no concrete use for it until the language stabilises; `BLAISE` alone serves
   the cross-compiler case.  CPU/OS symbols are added because portable source
   routinely keys on them.
+
+== Amendments
+
+2026-12-09:: The conditional forms Blaise does not evaluate are now handled
+explicitly instead of being ignored like other unknown directives.  Ignoring
+them was wrong in two ways: `{$IF 1 = 2} A {$ELSE} B {$ENDIF}` compiled `A`,
+and a `{$IF}` nested in a skipped `{$IFDEF}` branch ended the skip at its own
+`{$ENDIF}`, so the rest of the branch was compiled.
++
+* In a skipped branch, `{$IF}` and `{$IFOPT}` open a nested conditional and
+  `{$IFEND}` closes one, as `{$IFDEF}`, `{$IFNDEF}` and `{$ENDIF}` do.  Code
+  kept for another compiler (`{$IFDEF FPC} {$IF ...} ... {$ENDIF} {$ENDIF}`)
+  is skipped whole.
+* In code Blaise compiles, `{$IF}`, `{$IFOPT}`, `{$ELSEIF}` and `{$IFEND}`
+  are errors whose message names `{$IFDEF}` (see ADR-0140).
++
+The expression form remains deferred, and adding it later still breaks no
+`{$IFDEF}`.

@@ -165,7 +165,12 @@ DIRECTIVE     = "{$" { char } "}" ;   (* compiler directive *)
  * IFDEF keeps its body when the symbol is defined (IFNDEF when not); the
  * optional ELSE branch is taken otherwise.  IFDEF/IFNDEF blocks nest.  There
  * is deliberately no expression form ({$IF ...}) yet — only symbol presence.
- * All other directives (e.g. {$H+}, {$mode ...}) are accepted and ignored. *)
+ * Where they would take effect, {$IF}, {$IFOPT}, {$ELSEIF}, {$IFEND} and an
+ * include ({$I file}, {$INCLUDE file}) are errors (ADR-0115, ADR-0140); in a
+ * skipped branch {$IF} and {$IFOPT} nest like {$IFDEF}, and {$IFEND} closes
+ * one like {$ENDIF}, so code kept for another compiler is skipped whole.
+ * All other directives (e.g. {$H+}, {$I-}, {$mode ...}) are accepted and
+ * ignored. *)
 
 (* File-embedding directives, also handled in the lexer.  Unlike every other
  * directive these PRODUCE tokens rather than gating them, so they are only

@@ -54,6 +54,9 @@ type
     procedure TestSem_MayBeNegativeInt_NeedsCastForUInt64;
     { D11: the classic names are not builtins; using one names the fix. }
     procedure TestSem_ClassicName_ErrorNamesTheFix;
+    { Char, the string-type names, Currency and Variant exist in no Blaise
+      unit: the message names what Blaise has instead, and no unit. }
+    procedure TestSem_AbsentName_ErrorNamesTheBlaiseForm;
     { Phase 4.5: the allocator takes an Int64 size, so GetMem of an Integer
       extends it (x86-64 passed its low 32 bits; arm64 its register as is) }
     procedure TestAsm_GetMemSize_Extended;
@@ -301,6 +304,32 @@ begin
     end;
   finally
     Prog.Free();
+  end;
+end;
+
+procedure TTypeStdTests.TestSem_AbsentName_ErrorNamesTheBlaiseForm;
+const
+  Cases: array[0..9] of string = ('Char', 'AnsiChar', 'WideChar',
+    'AnsiString', 'UnicodeString', 'WideString', 'ShortString', 'Currency',
+    'Variant', 'OleVariant');
+  Fix: array[0..9] of string = ('is not a Blaise type: a string''s byte',
+    'is not a Blaise type: a string''s byte',
+    'is not a Blaise type: a string''s byte', 'one string type',
+    'one string type', 'one string type', 'one string type', 'TDecimal',
+    'is not a Blaise type: use overloads', 'is not a Blaise type: use overloads');
+var
+  I:   Int;
+  Msg: string;
+begin
+  for I := 0 to High(Cases) do
+  begin
+    Msg := SemanticError('program P; var X: ' + Cases[I] + '; begin end.');
+    AssertTrue(Cases[I] + ' names the Blaise form: ' + Msg,
+      Pos('''' + Cases[I] + ''' is not a Blaise type: ', Msg) >= 0);
+    AssertTrue(Cases[I] + ' says ' + Fix[I] + ': ' + Msg,
+      Pos(Fix[I], Msg) >= 0);
+    AssertTrue(Cases[I] + ' does not suggest ClassicPascalTypes: ' + Msg,
+      Pos('ClassicPascalTypes', Msg) < 0);
   end;
 end;
 

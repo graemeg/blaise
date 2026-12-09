@@ -118,6 +118,18 @@ type
     procedure TestDefine_ThenIfdef_KeepsBody;
     procedure TestUndef_ThenIfdef_TakesElse;
     procedure TestAddDefine_KeepsBody;
+    procedure TestSkippedBranch_NestedIf_StaysSkipped;
+    procedure TestSkippedBranch_NestedIfOpt_StaysSkipped;
+    procedure TestSkippedBranch_IfEnd_ClosesNestedIf;
+    procedure TestSkippedBranch_IncludeIsNotRead;
+    procedure TestIfExpression_IsRejected;
+    procedure TestIfOpt_IsRejected;
+    procedure TestElseIf_IsRejected;
+    procedure TestIfEnd_IsRejected;
+    procedure TestInclude_IsRejected;
+    procedure TestIoCheckSwitch_IsNotAnInclude;
+  private
+    function LexError(const ASource: string): string;
   end;
 
   TParseIntLiteralTests = class(TTestCase)
@@ -755,6 +767,108 @@ begin
   FLexer.AddDefine('DEBUG');
   tok := FLexer.Next();
   AssertEquals('cli-defined body', 'yes', tok.Value);
+end;
+
+// A skipped branch is skipped to ITS ENDIF, whatever the conditionals nested
+// in it: code meant for another compiler may use $IF and $IFOPT, which Blaise
+// does not evaluate, and their ENDIF must not end the outer skip early.
+
+procedure TLexerTests.TestSkippedBranch_NestedIf_StaysSkipped;
+var tok: TToken;
+begin
+  SetLexer('{$IFDEF FPC}{$IF FPC_FULLVERSION >= 30200}a{$ENDIF}b{$ENDIF}c');
+  tok := FLexer.Next();
+  AssertEquals('after the skipped branch', 'c', tok.Value);
+end;
+
+procedure TLexerTests.TestSkippedBranch_NestedIfOpt_StaysSkipped;
+var tok: TToken;
+begin
+  SetLexer('{$IFDEF FPC}{$IFOPT R+}a{$ENDIF}b{$ELSE}c{$ENDIF}');
+  tok := FLexer.Next();
+  AssertEquals('the else branch', 'c', tok.Value);
+end;
+
+procedure TLexerTests.TestSkippedBranch_IfEnd_ClosesNestedIf;
+var tok: TToken;
+begin
+  // Delphi closes $IF with $IFEND as well as $ENDIF.
+  SetLexer('{$IFDEF FPC}{$IF Defined(X)}a{$IFEND}b{$ENDIF}c');
+  tok := FLexer.Next();
+  AssertEquals('after the skipped branch', 'c', tok.Value);
+end;
+
+procedure TLexerTests.TestSkippedBranch_IncludeIsNotRead;
+var tok: TToken;
+begin
+  SetLexer('{$IFDEF FPC}{$I fpconly.inc}{$ENDIF}c');
+  tok := FLexer.Next();
+  AssertEquals('after the skipped branch', 'c', tok.Value);
+end;
+
+function TLexerTests.LexError(const ASource: string): string;
+begin
+  Result := '';
+  try
+    SetLexer(ASource);
+    while FLexer.Next().Kind <> tkEOF do
+      ;
+  except
+    on E: Exception do
+      Result := E.Message;
+  end;
+end;
+
+// In code Blaise compiles, a conditional it cannot evaluate, or an include it
+// would not read, is an error: ignoring it silently compiled the wrong branch
+// or dropped the included code.
+
+procedure TLexerTests.TestIfExpression_IsRejected;
+var Msg: string;
+begin
+  Msg := LexError('{$IF 1 = 2}a{$ELSE}b{$ENDIF}');
+  AssertTrue('rejected: ' + Msg, Pos('''{$IF}'' is not supported in Blaise', Msg) >= 0);
+  AssertTrue('names IFDEF: ' + Msg, Pos('{$IFDEF', Msg) >= 0);
+  AssertTrue('names the line: ' + Msg, Pos('line 1', Msg) >= 0);
+end;
+
+procedure TLexerTests.TestIfOpt_IsRejected;
+var Msg: string;
+begin
+  Msg := LexError('{$IFOPT R+}a{$ENDIF}');
+  AssertTrue('rejected: ' + Msg, Pos('''{$IFOPT}'' is not supported in Blaise', Msg) >= 0);
+end;
+
+procedure TLexerTests.TestElseIf_IsRejected;
+var Msg: string;
+begin
+  Msg := LexError('{$IFDEF BLAISE}a{$ELSEIF X}b{$ENDIF}');
+  AssertTrue('rejected: ' + Msg, Pos('''{$ELSEIF}'' is not supported in Blaise', Msg) >= 0);
+end;
+
+procedure TLexerTests.TestIfEnd_IsRejected;
+var Msg: string;
+begin
+  Msg := LexError('{$IFDEF BLAISE}a{$IFEND}');
+  AssertTrue('rejected: ' + Msg, Pos('''{$IFEND}'' is not supported in Blaise', Msg) >= 0);
+end;
+
+procedure TLexerTests.TestInclude_IsRejected;
+var Msg: string;
+begin
+  Msg := LexError('a {$I common.inc} b');
+  AssertTrue('{$I file} rejected: ' + Msg, Pos('Blaise has no include files', Msg) >= 0);
+  Msg := LexError('a {$INCLUDE common.inc} b');
+  AssertTrue('{$INCLUDE file} rejected: ' + Msg, Pos('Blaise has no include files', Msg) >= 0);
+end;
+
+procedure TLexerTests.TestIoCheckSwitch_IsNotAnInclude;
+var tok: TToken;
+begin
+  // $I+ and $I- are FPC's I/O-checking switch, not an include.
+  SetLexer('{$I-}a{$I+}');
+  tok := FLexer.Next();
+  AssertEquals('switch ignored', 'a', tok.Value);
 end;
 
 { Hex literals }

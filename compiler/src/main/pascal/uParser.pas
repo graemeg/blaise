@@ -191,6 +191,14 @@ type
     { True when the token stream is at `class operator` — the only position in
       which the operator NAME identifiers (Add, Equal, ...) are special. }
     function  AtClassOperator: Boolean;
+    { True when the token stream is at a Delphi/FPC `class function`,
+      `class procedure`, `class var`, `class property` or class constructor or
+      destructor: a member of the type itself, which Blaise declares `static`. }
+    function  AtClassKeywordMember: Boolean;
+    { Reject the member AtClassKeywordMember found, naming `static`. }
+    procedure RejectClassKeywordMember;
+    { Reject FPC's global `operator + (...)`, naming class operator. }
+    procedure RejectGlobalOperator;
     { Consume `class operator`, parse the decl through ParseMethodDecl, then
       validate the operator name and arity.  ACanHaveNestedProcs is passed
       through for out-of-line bodies. }
@@ -992,8 +1000,7 @@ begin
       'convention, and ''cdecl'' is only for C interop';
   raise EParseError.Create(Format('''%s'' is not supported in Blaise: ' +
     '''cdecl'' is the only calling-convention directive; %s at line %d ' +
-    'col %d in %s (see language-rationale.adoc, "Calling-Convention ' +
-    'Directives")',
+    'col %d in %s (see ADR-0018)',
     [Word, Advice, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
 end;
 
@@ -1010,17 +1017,17 @@ begin
     raise EParseError.Create('''goto'' is not supported in Blaise: use Exit ' +
       '(or Exit(Value)) to leave a routine, Break or Continue in a loop, and ' +
       'try ... finally for clean-up' + Where +
-      ' (see language-rationale.adoc, "goto and label")');
+      ' (see ADR-0139)');
   if SameText(Kw, 'label') and (PeekKind() in [tkIntLit, tkIdent]) then
     raise EParseError.Create('''label'' declarations are not supported in ' +
       'Blaise, because there is no goto: use Exit (or Exit(Value)) to leave a ' +
       'routine, Break or Continue in a loop' + Where +
-      ' (see language-rationale.adoc, "goto and label")');
+      ' (see ADR-0139)');
   if SameText(Kw, 'with') and (PeekKind() = tkIdent) then
     raise EParseError.Create('''with'' is not supported in Blaise: name the ' +
       'record or object in each access (R.Field), assigning a long ' +
       'expression to a local variable first' + Where +
-      ' (see language-rationale.adoc, "Recognise, Reject, Explain")');
+      ' (see ADR-0140)');
   if SameText(Kw, 'specialize') and (PeekKind() = tkIdent) then
     raise EParseError.Create(Format('''specialize'' is not needed in Blaise: ' +
       'generics use the Delphi syntax, so write ''%s<...>'' without the ' +
@@ -1035,6 +1042,33 @@ begin
       '''function Name<T>(...)''' + Where);
 end;
 
+{ Called where a declaration may start, and when Expect fails, but not inside
+  an expression, where `operator + 1` reads a variable named operator. }
+procedure TParser.RejectGlobalOperator;
+begin
+  if not Check(tkIdent) then
+    Exit;
+  { FPC's global operator: `operator + (const A, B: TV): TV;`.  An operator
+    symbol or word other than := and = may follow it, which no use of an
+    identifier named `operator` allows.  After := or = (an assignment to a
+    variable named operator, or a type named operator) it is a global
+    operator only when a parameter declaration follows: `(const A ...` or
+    `(A: ...`. }
+  if SameText(FCurrent.Value, 'operator') and
+     ((PeekKind() in [tkPlus, tkMinus, tkStar, tkSlash, tkDiv, tkMod,
+                      tkNotEquals, tkLessThan, tkGreaterThan, tkLessEqual,
+                      tkGreaterEqual, tkAnd, tkOr, tkXor, tkNot, tkIn, tkShl,
+                      tkShr]) or
+      ((PeekKind() in [tkAssign, tkEquals]) and (PeekKind2() = tkLParen) and
+       ((PeekKindAt(3) in [tkConst, tkVar, tkOut]) or
+        ((PeekKindAt(3) = tkIdent) and (PeekKindAt(4) = tkColon))))) then
+    raise EParseError.Create('A global operator is not supported in Blaise: ' +
+      'declare it inside the record or class it works on, as a class ' +
+      'operator (class operator Add(const A, B: TV): TV) at line ' +
+      Format('%d col %d in %s', [FCurrent.Line, FCurrent.Col,
+      FLexer.Filename]) + ' (see ADR-0128)');
+end;
+
 procedure TParser.Expect(AKind: TTokenKind);
 var
   gotName, gotDetail: string;
@@ -1042,6 +1076,7 @@ begin
   if FCurrent.Kind <> AKind then
   begin
     Self.RejectForeignConstruct();
+    Self.RejectGlobalOperator();
     gotName := TokenKindName(FCurrent.Kind);
     if FCurrent.Value <> gotName then
       gotDetail := ' (''' + FCurrent.Value + ''')'
@@ -1183,10 +1218,12 @@ begin
     while Check(tkType) or Check(tkVar) or Check(tkThreadVar) or
           Check(tkProcedure) or Check(tkFunction) or Check(tkConst) or
           Check(tkConstructor) or Check(tkDestructor) or
-          AtClassOperator() or
+          AtClassOperator() or AtClassKeywordMember() or
           (Check(tkIdent) and SameText(FCurrent.Value, 'static') and
            (PeekKind() in [tkFunction, tkProcedure])) do
     begin
+      if AtClassKeywordMember() then
+        RejectClassKeywordMember();
       if Check(tkType) then
         ParseTypeSection(Result)
       else if Check(tkVar) or Check(tkThreadVar) then
@@ -1371,6 +1408,7 @@ begin
       raise EParseError.Create(Format('Expected type name at line %d col %d in %s',
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     Self.RejectForeignConstruct();  { generic TBox<T> = ... }
+    Self.RejectGlobalOperator();    { operator + (...) after a type section }
     TD.Name := FCurrent.Value;
     Advance();
     { Check for generic type parameters: TBox<T>, TPair<K,V>, IFoo<T> }
@@ -2937,6 +2975,8 @@ begin
         Advance()  { optional `var` keyword before field declarations }
       { `class operator Add(const A, B: TFoo): TFoo;` — a static method whose
         name is a reserved operator name. }
+      else if AtClassKeywordMember() then
+        RejectClassKeywordMember()
       else if AtClassOperator() then
       begin
         MethDecl := ParseClassOperatorDecl();
@@ -3259,6 +3299,8 @@ begin
       end
       { `class operator Add(const A, B: TFoo): TFoo;` — a static method whose
         name is a reserved operator name. }
+      else if AtClassKeywordMember() then
+        RejectClassKeywordMember()
       else if AtClassOperator() then
       begin
         MethDecl := ParseClassOperatorDecl();
@@ -3397,6 +3439,23 @@ begin
     Result.Free();
     raise;
   end;
+end;
+
+function TParser.AtClassKeywordMember: Boolean;
+begin
+  Result := Check(tkClass) and
+    ((PeekKind() in [tkFunction, tkProcedure, tkConstructor, tkDestructor,
+                     tkVar, tkThreadVar]) or
+     ((PeekKind() = tkIdent) and SameText(PeekValueAt(1), 'property')));
+end;
+
+procedure TParser.RejectClassKeywordMember;
+begin
+  raise EParseError.Create(Format(
+    '''class %s'' is not supported in Blaise: a member of the type itself ' +
+    'is declared ''static'' (static function, static var, static property), ' +
+    'and ''class'' is kept for ''class operator'' at line %d col %d in %s',
+    [LowerCase(PeekValueAt(1)), FCurrent.Line, FCurrent.Col, FLexer.Filename]));
 end;
 
 function TParser.AtClassOperator: Boolean;
@@ -3802,6 +3861,14 @@ begin
         Names.Add(FCurrent.Value);
         Advance();
       end;
+      { FPC and Delphi's untyped `var Buffer` / `const Data`: no type follows
+        the names.  Omitted in Blaise (ADR-0106); say so, and what to write. }
+      if (IsVarGrp or IsConstGrp) and (Check(tkSemicolon) or Check(tkRParen)) then
+        raise EParseError.Create(Format(
+          'An untyped parameter (''%s'' has no type) is not supported in ' +
+          'Blaise: give it a type; for raw memory take a typed pointer ' +
+          '(Data: PByte, or ^TRecord) and pass @Variable at line %d col %d in %s',
+          [Names.Strings[0], FCurrent.Line, FCurrent.Col, FLexer.Filename]));
       Expect(tkColon);
       IsOpenArr := Check(tkArray);
       if IsOpenArr then
@@ -4092,6 +4159,7 @@ begin
     if not Check(tkIdent) then
       raise EParseError.Create(Format('Expected variable name at line %d col %d in %s',
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+    Self.RejectGlobalOperator();  { operator + (...) after a var section }
     Decl.Names.Add(FCurrent.Value);
     Advance();
     while Check(tkComma) do
@@ -6490,10 +6558,12 @@ begin
     while Check(tkProcedure) or Check(tkFunction) or
           Check(tkConstructor) or Check(tkDestructor) or
           Check(tkVar) or Check(tkThreadVar) or Check(tkConst) or Check(tkType) or
-          AtClassOperator() or
+          AtClassOperator() or AtClassKeywordMember() or
           (Check(tkIdent) and SameText(FCurrent.Value, 'static') and
            (PeekKind() in [tkFunction, tkProcedure])) do
     begin
+      if AtClassKeywordMember() then
+        RejectClassKeywordMember();
       if AtClassOperator() then
         { Out-of-line operator body in the implementation section. }
         ParseStandaloneDecl(Result.ImplBlock)

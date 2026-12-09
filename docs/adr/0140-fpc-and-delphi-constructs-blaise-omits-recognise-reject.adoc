@@ -114,3 +114,55 @@ compiler.
   (Option A) over the `TInterfacedObject` model (Option B).  A porting
   project that wants the name can declare
   `TInterfacedObject = class end;` itself.
+
+== Amendments
+
+2026-12-09:: Constructs added to the table, found while writing the porting
+guide (_Coming to Blaise from Delphi and Free Pascal_).  Each used to fail
+with an unrelated message, or not at all.
++
+[cols="2,3", options="header"]
+|===
+| Construct | Message points to
+
+| `class function`, `class procedure`, `class var`, `class property`, class
+  constructors and destructors
+| `static` (see ADR-0123); `class operator` is unaffected.  Was "Expected
+  'end' in class definition".
+
+| A global operator: `operator + (const A, B: TV): TV`
+| a `class operator` inside the record or class (see ADR-0128).  Was
+  "Expected '=' but got '+'".
+
+| An untyped parameter: `var Buffer`, `const Data`, `out X` with no type
+| a typed pointer (`Data: PByte` or `^TRecord`) and `@Variable` at the call
+  (see ADR-0106).  Was "Expected ':' but got ';'".
+
+| `{$IF}`, `{$IFOPT}`, `{$ELSEIF}`, `{$IFEND}` where they would take effect
+| `{$IFDEF}` / `{$IFNDEF}` (see ADR-0115).  Were ignored, so `{$IF}` always
+  took its first branch.
+
+| `{$I file}`, `{$INCLUDE file}` where they would take effect
+| moving the code into a unit.  Were ignored, so the included code was
+  silently left out.  `{$I+}` and `{$I-}`, FPC's I/O-checking switch, are
+  not includes and are still ignored.
+
+| The type names `Char`, `AnsiChar`, `WideChar`
+| `Byte` for a string's byte, `string` for a character (see ADR-0003).
+
+| `AnsiString`, `UnicodeString`, `WideString`, `ShortString`,
+  `RawByteString`
+| `string` (see ADR-0001).
+
+| `Currency`
+| `TDecimal` or `TMoney` (see ADR-0113 and ADR-0114).
+
+| `Variant`, `OleVariant`
+| overloads, generics, a variant record, or `array of const` (see ADR-0106).
+|===
++
+Like the classic integer and float names (ADR-0010), the type names are
+reported where the name is used, as a hint on "Unknown type": a program that
+declares its own `Char` or `Variant` type is unaffected.  The parser's
+messages now cite ADR numbers (`(see ADR-0139)`) instead of section titles
+in `language-rationale.adoc`.

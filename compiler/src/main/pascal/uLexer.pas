@@ -175,6 +175,7 @@ type
     procedure SeedPredefines;
     procedure SkipToElseOrEndif;
     procedure SkipToEndif;
+    procedure RejectUnsupportedDirective(const AName: string; ALine, ACol: Int);
     function ReadAsmBody: string;
   public
     constructor Create(const ASource: string; const AFilename: string = '');
@@ -858,6 +859,21 @@ begin
   Self.QueueToken(tkStringLit, Data, ALine, ACol);
 end;
 
+// Directives that open and close a conditional block.  A skipped branch counts
+// every form, including the $IF and $IFOPT that Blaise does not evaluate, so
+// that code for another compiler nested in it (a $IF ... $ENDIF inside an
+// IFDEF FPC branch) does not end the skip at its own ENDIF.
+function IsConditionalOpen(const AName: string): Boolean;
+begin
+  Result := (AName = 'IFDEF') or (AName = 'IFNDEF') or (AName = 'IF') or
+    (AName = 'IFOPT');
+end;
+
+function IsConditionalClose(const AName: string): Boolean;
+begin
+  Result := (AName = 'ENDIF') or (AName = 'IFEND');
+end;
+
 // Skip tokens from inside a FALSE conditional block until the matching
 // ELSE or ENDIF at depth 1 (handles nesting). Stops after consuming the token.
 procedure TLexer.SkipToElseOrEndif;
@@ -874,9 +890,9 @@ begin
     if raw.Kind = fptkDirective then
     begin
       dname := DirectiveName(FTok.TokenText());
-      if (dname = 'IFDEF') or (dname = 'IFNDEF') then
+      if IsConditionalOpen(dname) then
         Inc(depth)
-      else if dname = 'ENDIF' then
+      else if IsConditionalClose(dname) then
       begin
         Dec(depth);
       end
@@ -902,9 +918,9 @@ begin
     if raw.Kind = fptkDirective then
     begin
       dname := DirectiveName(FTok.TokenText());
-      if (dname = 'IFDEF') or (dname = 'IFNDEF') then
+      if IsConditionalOpen(dname) then
         Inc(depth)
-      else if dname = 'ENDIF' then
+      else if IsConditionalClose(dname) then
         Dec(depth);
     end;
   end;
@@ -944,6 +960,36 @@ begin
   { Slice [BlockStart, EndStart) — Copy is 0-based, so subtract 1 from the
     1-based start; length is EndStart - BlockStart. }
   Result := Copy(FTok.Source, BlockStart - 1, EndStart - BlockStart);
+end;
+
+{ A directive that would change which code is compiled, and that Blaise does
+  not support, is an error where it would take effect.  Ignoring it, as every
+  other unknown directive is, compiled the wrong branch of an $IF and silently
+  dropped the code of an include file (docs/adr, "Conditional Compilation" and
+  "FPC and Delphi Constructs Blaise Omits").  In a skipped branch none of these
+  is read, so code kept for another compiler still builds. }
+procedure TLexer.RejectUnsupportedDirective(const AName: string;
+  ALine, ACol: Int);
+var
+  Advice: string;
+begin
+  if (AName = 'IF') or (AName = 'IFOPT') then
+    Advice := 'conditional compilation tests only whether a symbol is ' +
+      'defined: write {$IFDEF symbol} or {$IFNDEF symbol}, and {$DEFINE} a ' +
+      'symbol to name a condition'
+  else if AName = 'ELSEIF' then
+    Advice := 'conditional compilation tests only whether a symbol is ' +
+      'defined: nest an {$IFDEF symbol} inside the {$ELSE} branch'
+  else if AName = 'IFEND' then
+    Advice := 'close a conditional with {$ENDIF}'
+  else if (AName = 'I') or (AName = 'INCLUDE') then
+    Advice := 'Blaise has no include files: move the code into a unit and ' +
+      'name the unit in the uses clause'
+  else
+    Exit;
+  raise Exception.Create(Format(
+    '''{$%s}'' is not supported in Blaise: %s at line %d col %d in %s',
+    [AName, Advice, ALine, ACol, FFilename]));
 end;
 
 function TLexer.Next: TToken;
@@ -1020,7 +1066,8 @@ begin
           branch was taken (we only get here from inside an active branch), so
           skip the else body to the matching ENDIF. }
         SkipToEndif()
-      ;
+      else
+        Self.RejectUnsupportedDirective(dname, raw.Line, raw.Column);
       { ENDIF and all other directives (e.g. H+, mode ...): silently
         consumed. }
       Continue;

@@ -79,6 +79,20 @@ type
       (discussion #230); with stays an ordinary identifier }
     procedure TestWith_NamesTheRule;
     procedure TestWith_AsIdentifier_StillParses;
+    { class function / procedure / var / property / constructor were
+      "Expected 'end' in class definition": Blaise spells a member of the
+      type itself 'static'.  class operator is unaffected. }
+    procedure TestClassMember_NamesStatic;
+    procedure TestClassMember_OutOfLineBody_NamesStatic;
+    procedure TestClassOperator_StillParses;
+    { procedure F(var Buffer; ...) was "Expected ':' but got ';'": an
+      untyped parameter is omitted (ADR-0106), and the message says so. }
+    procedure TestUntypedParam_NamesTheRule;
+    { FPC's global operator + (...) was "Expected '=' but got '+'": Blaise
+      declares operators inside the type, with class operator; a variable
+      or type named operator still parses. }
+    procedure TestGlobalOperator_NamesClassOperator;
+    procedure TestOperator_AsIdentifier_StillParses;
     procedure TestParse_WriteFieldWidth_BecomesWriteFmt;
     procedure TestParse_WriteFieldWidth_InExpressionCallForm;
     procedure TestParse_ColonOutsideWrite_IsAnError;
@@ -1138,6 +1152,8 @@ begin
   AssertTrue('goto <number> names the rule, got: ' + Msg,
     Pos('''goto'' is not supported in Blaise', Msg) >= 0);
   AssertTrue('and the replacement, got: ' + Msg, Pos('Exit', Msg) >= 0);
+  AssertTrue('and cites its decision record, got: ' + Msg,
+    Pos('(see ADR-0139)', Msg) >= 0);
   Msg := ParseErrorMsg(
     'program P; procedure F(); begin goto Done; end; begin end.');
   AssertTrue('goto <identifier> names the rule, got: ' + Msg,
@@ -1167,8 +1183,8 @@ begin
   AssertTrue('names the rule, got: ' + Msg,
     Pos('''stdcall'' is not supported in Blaise', Msg) >= 0);
   AssertTrue('points to cdecl, got: ' + Msg, Pos('write ''cdecl''', Msg) >= 0);
-  AssertTrue('cites the rationale, got: ' + Msg,
-    Pos('language-rationale.adoc', Msg) >= 0);
+  AssertTrue('cites the decision record, got: ' + Msg,
+    Pos('(see ADR-0018)', Msg) >= 0);
   AssertTrue('has a location, got: ' + Msg, Pos('at line 1 col', Msg) >= 0);
 end;
 
@@ -1326,6 +1342,102 @@ begin
     AssertTrue('and the replacement, got: ' + Msg,
       Pos('name the record or object in each access', Msg) >= 0);
   end;
+end;
+
+procedure TParserTests.TestClassMember_NamesStatic;
+const
+  Shapes: array[0..6] of string = (
+    'program P; type TC = class class function F(): Int; end; begin end.',
+    'program P; type TC = class public class procedure P(); end; begin end.',
+    'program P; type TC = class class var N: Int; end; begin end.',
+    'program P; type TC = class private class var N: Int; end; begin end.',
+    'program P; type TC = class class property N: Int read F; end; begin end.',
+    'program P; type TC = class class constructor Create(); end; begin end.',
+    'program P; type TR = record class function F(): Int; end; begin end.');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := ParseErrorMsg(Shapes[I]);
+    AssertTrue('shape ' + IntToStr(I) + ' names the rule, got: ' + Msg,
+      Pos('is not supported in Blaise', Msg) >= 0);
+    AssertTrue('shape ' + IntToStr(I) + ' names static, got: ' + Msg,
+      Pos('''static''', Msg) >= 0);
+  end;
+end;
+
+procedure TParserTests.TestClassMember_OutOfLineBody_NamesStatic;
+var
+  Msg: string;
+begin
+  Msg := ParseErrorMsg(
+    'program P; type TC = class static function F(): Int; end; ' +
+    'class function TC.F(): Int; begin Result := 1; end; begin end.');
+  AssertTrue('names the rule, got: ' + Msg,
+    Pos('''class function'' is not supported in Blaise', Msg) >= 0);
+  AssertTrue('names static, got: ' + Msg, Pos('''static''', Msg) >= 0);
+end;
+
+procedure TParserTests.TestUntypedParam_NamesTheRule;
+const
+  Shapes: array[0..3] of string = (
+    'program P; procedure F(var Buffer; Count: Int); begin end; begin end.',
+    'program P; procedure F(const Data); begin end; begin end.',
+    'program P; procedure F(out A, B); begin end; begin end.',
+    'program P; type TC = class procedure M(var Buf; N: Int); end; begin end.');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := ParseErrorMsg(Shapes[I]);
+    AssertTrue('shape ' + IntToStr(I) + ' names the rule, got: ' + Msg,
+      Pos('untyped parameter', Msg) >= 0);
+    AssertTrue('shape ' + IntToStr(I) + ' names the typed pointer, got: ' + Msg,
+      Pos('PByte', Msg) >= 0);
+  end;
+end;
+
+procedure TParserTests.TestGlobalOperator_NamesClassOperator;
+const
+  Shapes: array[0..3] of string = (
+    'program P; type TV = record X: Int; end; operator + (const A, B: TV): TV; begin end; begin end.',
+    'program P; type TV = record X: Int; end; var V: TV; operator * (const A: TV; N: Int): TV; begin end; begin end.',
+    'program P; operator and (const A, B: Int): Int; begin end; begin end.',
+    'program P; operator := (const A: Int): string; begin end; begin end.');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := ParseErrorMsg(Shapes[I]);
+    AssertTrue('shape ' + IntToStr(I) + ' names the rule, got: ' + Msg,
+      Pos('global operator is not supported in Blaise', Msg) >= 0);
+    AssertTrue('shape ' + IntToStr(I) + ' names class operator, got: ' + Msg,
+      Pos('class operator', Msg) >= 0);
+  end;
+end;
+
+procedure TParserTests.TestOperator_AsIdentifier_StillParses;
+begin
+  AssertEquals('a variable named operator', '',
+    ParseErrorMsg('program P; var operator: Int; begin operator := 1; ' +
+      'operator := operator + 1; end.'));
+  AssertEquals('a type named operator', '',
+    ParseErrorMsg('program P; type operator = Int; var X: operator; begin end.'));
+end;
+
+procedure TParserTests.TestClassOperator_StillParses;
+begin
+  AssertEquals('class operator parses', '',
+    ParseErrorMsg('program P; type TV = record X: Int; ' +
+      'class operator Add(const A, B: TV): TV; end; ' +
+      'class operator TV.Add(const A, B: TV): TV; begin Result.X := A.X + B.X; end; ' +
+      'begin end.'));
 end;
 
 procedure TParserTests.TestWith_AsIdentifier_StillParses;
