@@ -1,0 +1,63 @@
+[#adr-0043]
+= ADR-0043: Metaclass References
+:status: Accepted
+:date: 2026-05-05
+:area: Classes
+
+== Status
+
+Accepted, 2026-05-05.
+
+Moved from `docs/language-rationale.adoc`, section "Metaclass References", on 2026-12-09.
+
+== Decision
+
+A bare class type identifier (e.g. `EError`) used in a value position
+is a *metaclass reference*: a compile-time constant of type `Pointer`
+whose value is the class's typeinfo address.  This matches the value
+that `vtable[0]` holds for any instance of that class, so the
+identity comparison `Obj.ClassType = EError` is true exactly when
+`Obj` is an instance of (the same exact) `EError`.
+
+The semantic analyser sets `IsMetaclassRef := True` on the
+`TIdentExpr`, retypes the expression to `FTable.TypePointer`, and
+codegen emits `$typeinfo_<Name>` as an `l copy` immediate.
+
+== Rationale
+
+A class identifier in value position is the canonical Pascal/Delphi
+spelling for the runtime class object: `class of TObject` (i.e.
+`TClass`) values, `Obj is EError` checks, exception filters in `try ...
+except on E: EError do`, and the `AClass: TClass` parameter pattern
+all expect to receive the typeinfo pointer.  Without the metaclass
+ref, every such site has to be rewritten as `EError.ClassType` (which
+is a method call requiring an instance) or otherwise hand-rolled —
+none of which port cleanly from existing FPC/Delphi sources.
+
+The result type is `Pointer` rather than a dedicated `TClass`/`tyMetaclass`
+kind because most receiving signatures already use `Pointer` (the
+`AClass: Pointer` parameter of punit's `ExpectException`, the
+`TClass(EError)` cast result, etc.).  A dedicated `tyMetaclass` kind
+would be more precise and would enable RTTI dispatch on the metaclass
+itself, but is left for a future iteration.
+
+== Examples
+
+[source,delphi]
+----
+ExpectException('msg', EError);          // metaclass ref → Pointer
+P := Pointer(EFail);                     // explicit cast — same value
+if A.ClassType = EError then …            // identity match
+----
+
+== Alternatives rejected
+
+* *Require explicit `EError.ClassType` everywhere.*  Loses Delphi
+  source-level compatibility; every port has to be rewritten.
+* *Treat the bare identifier as type `tyClass` and rely on `tyClass`–
+  `tyPointer` compatibility at call sites.*  Rejected because codegen
+  would still try to load it through a non-existent variable slot.
+  The semantic mark-up has to drive the codegen path explicitly.
+* *Introduce a dedicated `tyMetaclass` kind right now.*  Defers the
+  feature until the symbol-table descriptor work lands and is not
+  necessary for the present porting needs.

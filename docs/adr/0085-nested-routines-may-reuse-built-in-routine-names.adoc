@@ -1,0 +1,69 @@
+[#adr-0085]
+= ADR-0085: Nested Routines May Reuse Built-in Routine Names
+:status: Accepted
+:date: 2026-11-13
+:area: Names and scope
+
+== Status
+
+Accepted, 2026-11-13.
+
+Moved from `docs/language-rationale.adoc`, section "Nested Routines May Reuse Built-in Routine Names", on 2026-12-09.
+
+== Decision
+
+A routine declared inside another routine may have the name of a built-in
+routine.  A bare call to that name inside the enclosing routine calls the
+nested routine, whatever its parameters.  Outside the enclosing routine the
+name means the built-in again.
+
+[source,pascal]
+----
+procedure Report;
+  function Length(const S: string): Int32;   { counts words, say }
+  begin
+    Result := 99;
+  end;
+begin
+  WriteLn(Length('a b c'));   { 99: the nested routine }
+end;
+----
+
+An implicit-`Self` method of the same name still takes precedence over the
+nested routine, as it did before.
+
+== Rationale
+
+The nested routine was already accepted, but whether a call reached it
+depended on the name.  `Inc`, `Delete` and `Halt` called the nested routine,
+while `Length`, `Copy`, `Sqrt`, `Abs`, `Ord` and `SetLength` ran the built-in
+instead, with no diagnostic
+(BUG-20261113-nested-builtin-routine-shadow-ignored).  A declaration that
+compiles and is then silently ignored is the worst outcome, so the choice
+was between making every such call reach the routine and rejecting the
+declaration.  Pascal scoping says an inner declaration hides an outer one,
+which is the behaviour a reader expects.
+
+== Mechanism
+
+The analyser and both backends recognise built-in calls by name, at several
+hundred sites.  The analyser resolves a bare call to a nested routine before
+any built-in check and marks the call node `ResolvesToUserRoutine`.  Every
+name check goes through `IsBuiltinCall`, which is false for a marked call.
+An unmarked call compiles exactly as before.
+
+Calls the compiler writes itself, such as the `Copy` and `Ord` that
+`WriteLn(B:6)` lowers to, are qualified as `System.Copy` and `System.Ord`,
+so a nested routine of the same name cannot capture them.
+
+== Alternatives considered
+
+* *Reject the nested declaration with `Duplicate identifier`*, as unit and
+  program level do.  Rejected: it would break code in which the nested
+  routine is called correctly today (`Inc`, `Delete`, `Halt`), and it hides
+  an outer name in the one place where Pascal scoping makes the intent
+  plainest.
+* *Guard each built-in name check against a resolved user declaration.*
+  Rejected as the mechanism: it would tie several hundred checks to how
+  the analyser happens to fill `ResolvedDecl` for each kind of call.  An
+  explicit mark set by the analyser states the fact directly, in one place.

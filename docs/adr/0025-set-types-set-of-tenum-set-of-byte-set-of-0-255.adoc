@@ -1,0 +1,223 @@
+[#adr-0025]
+= ADR-0025: Set Types (`set of TEnum` / `set of Byte` / `set of 0..255`)
+:status: Accepted
+:date: 2026-06-18
+:area: Types
+
+== Status
+
+Accepted, 2026-06-18.
+
+Moved from `docs/language-rationale.adoc`, section "Set Types (`set of TEnum` / `set of Byte` / `set of 0..255`)" (under "Platform Interoperability"), on 2026-12-09.
+
+== Decision
+
+Blaise supports Pascal bit-set types declared as `set of BaseType`, where
+`BaseType` is a previously-defined enumeration, one of the small ordinal
+types `Byte` (256 values, 0..255) or `Boolean` (2 values), or an integer
+subrange within 0..255 (e.g. `0..9`, `1..10`, `0..255`).  A set variable
+holds a bitmask in which bit N is set when the member with ordinal N is
+included.
+
+== Ordinal-based sets
+
+In addition to enum-based sets, Blaise supports `set of Byte` and
+`set of Boolean`.  These ordinal-base sets use the same bitmap
+representation as enum sets: `set of Boolean` is a 2-bit (1-byte) small
+set, while `set of Byte` is a 256-bit (32-byte) jumbo set.
+
+Set literals for ordinal-base sets accept integer literals and range
+expressions:
+
+[source,pascal]
+----
+type TByteFlags = set of Byte;
+var F: TByteFlags;
+begin
+  F := [1, 5, 10..20];
+  Include(F, 200);
+  if 15 in F then WriteLn('yes');
+end.
+----
+
+Integer range expressions `[lo..hi]` are expanded to individual members at
+compile time using `EvalConstIntExpr`.  Bounds are validated against the
+set's bit count (0..255 for Byte, 0..1 for Boolean).
+
+A Boolean operand is accepted on either side of `in` and as the second
+argument of `Include`/`Exclude` for a `set of Boolean`; the operand only
+needs to be ordinal-compatible with the set's base type, not strictly
+numeric.  `True in s` and `Include(s, False)` therefore work directly,
+without an intervening `Ord()`.
+
+Larger ordinal types (`Int32`, `UInt16`, `Int64`) are rejected because they
+would require impractically large bitmaps.
+
+== Integer-subrange base (`set of 0..255`)
+
+The set base may also be an anonymous integer subrange, `set of L..H`, as
+in standard Pascal, Delphi, and FPC:
+
+[source,pascal]
+----
+type TDigits = set of 0..9;          (* type-declaration form *)
+var Small: set of 1..10;             (* inline form in a var declaration *)
+begin
+  Small := [1, 5, 8];
+  if 5 in Small then WriteLn('yes');
+end.
+----
+
+The subrange lowers to the same bitmap machinery as `set of Byte`: the
+bitmap is sized to `H + 1` bits (member ordinals are the integer values
+themselves), so `set of 0..63` is a 64-bit small set and `set of 0..255` is
+a 256-bit jumbo set.  Both bounds may be integer literals, named constants,
+or constant expressions, resolved through the same `ResolveArrayBound` path
+used for static-array bounds.
+
+The lower bound must be `>= 0`, the upper bound `<= 255`, and the range must
+be ascending (`H >= L`).  A descending subrange (`set of 5..3`) is a
+semantic error rather than a silently-empty set, and an upper bound above
+255 is rejected for the same 256-element ceiling that applies to every set.
+The bitmap always starts at ordinal 0 — `set of 1..10` still reserves bits
+for 0 — which keeps the representation identical to `set of Byte` and avoids
+a base-offset in the `_Set*` RTL helpers.
+
+== Storage model
+
+Storage scales with the base type's value count, so the common small-set
+case stays a single fast machine register and larger sets remain correct:
+
+- ≤ 32 values: a single QBE `w` (32-bit word) register bitmask.
+- 33–64 values: a single QBE `l` (64-bit long) register bitmask.
+- 65–256 values ("jumbo" sets): an inline byte-array bitmap of `ceil(N/8)`
+  bytes (≤ 32 for the 256-value ceiling).  QBE has no integer type wider than
+  `l`, so a jumbo set cannot live in one register; it is treated as a value
+  aggregate (like a record or static array) — passed by reference, returned via
+  sret, zero-initialised with `memset`, copied with `memcpy` — and its
+  operations (`in`, `+`, `-`, `*`, `=`, `<>`, `Include`, `Exclude`, `for..in`)
+  are performed by the `_Set*` RTL helpers in `blaise_set.pas` rather than
+  inline register instructions.
+- More than 256 values: rejected by the semantic analyser.  256 is the classic
+  Pascal maximum — a byte-indexed set covering ordinals 0..255 — matching FPC's
+  32-byte fixed-size set.
+
+In every form, member ordinal N occupies bit `N mod 8` of byte `N div 8`, so
+the bitmap layout is identical whether the set lives in a register or memory.
+Sets are value types (copied on assignment), not heap-allocated.
+
+The Java `EnumSet` design is the closest analogue: ≤ 64 members use a single
+machine word (`RegularEnumSet`), and a wider universe transparently switches to
+a multi-word bitmap (`JumboEnumSet`) with the same operations applied across the
+words.
+
+== Set literal sizing (`X in [a, b, c]`)
+
+The anonymous set type synthesised for an `in`-literal is sized to the **largest
+ordinal actually listed** (when every element is a compile-time constant), not
+the base enum's full member count.  So `Token in [tkBegin, tkEnd]` over an
+86-member token enum stays a fast register set, and only widens to a jumbo set
+if a listed member's own ordinal is ≥ 64.  The register membership test carries
+a range guard so that testing an element whose ordinal exceeds the set's width
+correctly yields `False` (rather than relying on an out-of-range shift).  This
+keeps the compiler's own pervasive `Kind in [...]` token tests off the jumbo
+path and avoids a latent miscompile that the old fixed-`l` representation hid
+(any listed ordinal ≥ 64 was silently dropped).
+
+An integer left operand takes the literal as a `set of Byte` constructor, as in
+FPC and Delphi: `I in [1, 2, 5..6, J]` for any integer type. The literal is
+sized the same way, by its largest constant member. A non-constant member keeps
+the full 0..255 width. A constant member outside 0..255 is a semantic error,
+since it could never be a member. The membership test treats a left value
+outside the set's width, negative included, as not a member. It compares
+unsigned, at the operand's width, on every set size; for a jumbo set the
+compare guards the `_SetIn` call, which would otherwise index outside the
+bitmap.
+
+== Set literals and disambiguation
+
+Set literals use the same `[elem, ...]` bracket notation as array literals.
+The semantic pass resolves the ambiguity from the target type:
+
+- *Assignment* — when the LHS is a set type, the bracket expression is analysed
+  as a set literal; otherwise it is an array literal.
+- *Call argument* — a bracket literal passed where a `set of <enum>` parameter
+  is expected is treated as a set constructor.  Overload resolution matches it
+  when the members share the parameter's base enum (or the literal is empty);
+  the chosen call then re-types the argument to the parameter's set type so the
+  bitmask is emitted.  This means a set value can be passed inline, e.g.
+  `Configure([optA, optC])`, without a named intermediate variable.
+
+An empty literal `[]` carries no element type of its own, so it is only valid
+where a set target supplies the type — a set assignment or a `set of`
+argument.  Used anywhere else (e.g. assigned to a non-set variable) it is a
+semantic error, not a silent no-op.
+
+== Set operators
+
+[cols="1,2,2"]
+|===
+| Operator | Meaning | QBE IR
+
+| `S1 + S2` | union | `or`
+| `S1 - S2` | difference | `xor` then `and`
+| `S1 * S2` | intersection | `and`
+| `elem in S` | membership test | `shr` then `and 1`
+| `S1 = S2` | equality | `ceqw`
+| `S1 <> S2` | inequality | `cnew`
+|===
+
+== Include and Exclude
+
+`Include(S, elem)` and `Exclude(S, elem)` are built-in procedures (not
+language keywords) that modify a set variable in-place using bitwise OR and
+AND-NOT respectively.  This matches FPC's implementation model.
+
+== Set-valued constants
+
+A `const` may take a set literal on its right-hand side:
+
+[source,pascal]
+----
+type
+  TDir    = (dNorth, dSouth, dEast, dWest);
+  TDirSet = set of TDir;
+const
+  Both       = [dNorth, dEast];        // type inferred: set of TDir
+  Horizontal : TDirSet = [dEast, dWest]; // type annotated
+  None       : TDirSet = [];            // empty set
+----
+
+The members must all belong to a single enumeration.  The constant's type is
+that enum's set type: when the declaration is annotated (`: TDirSet`) that
+declared set type is used (and the members are checked against its base enum);
+otherwise the type is the inferred `set of <Enum>`.  The bitmask is folded at
+compile time into the constant's value, so a set const is emitted exactly like
+any other integer set value — referencing it costs nothing at runtime.
+
+Because set values are structural (not nominal), an inferred `set of TDir`
+constant is assignment-compatible with a variable declared as the named alias
+`TDirSet`; `CheckTypesMatch` treats two `tySet` types over the same base enum
+as the same type.
+
+The empty set `[]` is only allowed with a type annotation: with no members and
+no declared type there is nothing to infer the base enum from, so
+`const Bad = [];` is a semantic error.
+
+Set-const resolution runs in the second constant-analysis pass (alongside
+array constants), after enum types and their members have been registered —
+the member identifiers are not in scope during the first pass.
+
+== Rejected alternatives
+
+- *Heap-allocated bitsets* — rejected.  All current set uses are flag sets over
+  small enumerations (≤ 32 members).  A single word is the correct choice.
+- *`not` for set complement* — deferred.  Not required for current self-hosting
+  targets.  Can be added as a unary `not` on set operands when needed.
+- *`set of Int32`* — rejected.  Integer has 2^32 possible values; a bitmap
+  would require 512 MB.  Only Byte (256 values) and Boolean (2 values) are
+  accepted as ordinal base types alongside enumerations.
+- *Integer-literal set constants* — deferred.  The `const X = [1, 2, 3]`
+  parser path currently only accepts identifier (enum) members.  Ordinal-base
+  set literals work in var/assignment/argument context; set constants with
+  integer members require parser extensions.

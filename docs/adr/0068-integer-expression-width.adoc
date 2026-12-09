@@ -1,0 +1,135 @@
+[#adr-0068]
+= ADR-0068: Integer Expression Width
+:status: Accepted
+:date: 2026-10-27
+:area: Numbers
+
+== Status
+
+Accepted, 2026-10-27.
+
+Moved from `docs/language-rationale.adoc`, section "Integer Expression Width", on 2026-12-09.
+
+== Decision
+
+The width an integer expression is evaluated in, and therefore its type,
+follows three rules:
+
+* *Arithmetic is promoted.*  `+`, `-`, `*`, `div`, `mod`, unary minus and
+  the bitwise `and`, `or` and `xor`, applied to operands that are both
+  narrower than 64 bits (`Int8`, `Byte`, `Int16`, `UInt16`, `Int32`,
+  `UInt32`), are evaluated in, and typed, `Int64`.
+  `High(Int32) + 1` is `2147483648`, and `Byte(255) + Byte(1)` is `256`.
+  An operation with a 64-bit operand keeps the existing rule (`Int64`, or
+  `UInt64` when an operand is `UInt64`).
+* *Shifts keep their width.*  `shl`, `shr` and `sar` promote an 8- or
+  16-bit left operand to 32 bits (`UInt32` for an unsigned operand, `Int32`
+  for a signed one), so `B shl 8` keeps its bits.  A 32- or 64-bit left
+  operand keeps its type, and the shift wraps at that width:
+  `Int32(1) shl 31` is `Low(Int32)`, and `shr` of a negative `Int32`
+  shifts zeros in at bit 31 (`-1 shr 1` is `2147483647`).
+* *`not` keeps its operand's type.*  `not Byte(200)` is the `Byte` `55`.
+
+A constant expression is typed like a literal (see _Integer literal
+typing_): `N - 1` with `const N = 64` is `Int`, as is `2147483647 + 1`.  A
+promoted value stored into a narrower variable or passed to a narrower
+parameter is truncated, as any implicit narrowing is.
+
+Implicit narrowing is the language rule and is silent by default.  The
+opt-in `--warn-narrowing` flag reports every non-constant value of a wider
+integer type stored into a narrower one -- an assignment, a value argument
+or a `for`-loop bound -- as a migration aid for code that stores a `Length`,
+a `Count` or a promoted expression into an `Int32`.  An explicit
+conversion (`Int32(L)`) states the intent and is not reported, nor is a
+constant that fits its destination.
+
+Every integer value in a register holds the sign- or zero-extension of its
+own type's bits, so the value of an expression does not depend on what
+consumes it.
+
+== Rationale
+
+Before this rule the semantic pass typed `I + 1` as `Integer` while both
+backends computed it in a 64-bit register and narrowed it only at some
+consumers.  The same expression printed `-2147483648` on x86-64 and
+`2147483648` on arm64, while `(I + 1) div 2` was `1073741824` on both
+(BUG-20261027-int32-overflow-not-wrapped).  Either a consistent 32-bit wrap
+or a consistent promotion fixes that; the comparison below decided between
+them.
+
+[cols="1,2,2,2",options="header"]
+|===
+| Language | `Int32 + Int32` | 8/16-bit operands | 32-bit shift
+
+| FPC (64-bit target)
+| promoted to `Int64`
+| promoted
+| promoted to 32 bits, wraps at 32
+
+| Delphi
+| stays 32-bit, wraps
+| promoted to `Int32`
+| promoted to 32 bits, wraps at 32
+
+| Java, C#, C
+| stays 32-bit, wraps
+| promoted to `int`
+| stays 32-bit, wraps
+
+| Rust
+| same type required; overflow panics (debug) or wraps
+| no promotion
+| keeps its type
+
+| Swift
+| same type required; overflow traps
+| no promotion
+| keeps its type
+
+| Go
+| wraps at the type
+| no promotion, wraps at the type
+| keeps its type
+|===
+
+Arithmetic concerns numeric value, so promotion gives the answer the
+programmer meant: an intermediate such as `(A * B) div C` cannot overflow
+32 bits, `High(Int32) + 1 > High(Int32)` holds, and a comparison or
+`WriteLn` of an expression sees its true value.  It costs nothing on a
+64-bit target, matches FPC, which most ported code was written for, and
+agrees with the `Int`-by-default direction of the type standardisation
+(`docs/type-standardisation-design.adoc`, Phase 4).
+
+Shifts concern bit layout, and every language in the table agrees that a
+32-bit shift stays 32 bits.  A 32-bit rotate, `(H shl 13) or (H shr 19)`,
+and the hash functions built from such steps depend on it.  Promoting
+8- and 16-bit operands to 32 bits is the Java/C/FPC/Delphi rule, and it
+keeps the Pascal byte-packing idiom `(B shl 8) or C` working.
+
+== Consequences
+
+* Overload resolution follows the promoted type: with `F(Int32)` and
+  `F(Int64)` overloads, `F(I + 1)` calls `F(Int64)`.
+* Code that relied on 32-bit wraparound through `+`, `-` or `*` keeps the
+  same low 32 bits when the result is stored into a 32-bit variable; only a
+  consumer that reads the full value first (`div`, `mod`, `shr`, a
+  comparison, `WriteLn`) sees the difference.  Such code masks or stores
+  explicitly.
+* `UInt32 * UInt32` can exceed `High(Int64)`, and then wraps in `Int64`.
+
+== Alternatives Rejected
+
+*Wrap at 32 bits (Delphi, Java)* — consistent, but an overflow in an
+intermediate is silent, and it diverges from FPC for code ported from it.
+It also requires a narrowing instruction after every 32-bit operation on
+both ISAs.
+
+*No promotion (Rust, Swift, Go)* — each operation wraps at its operand
+type, so `Byte(255) + Byte(1)` is `0`.  Correct for a language designed
+around it with overflow traps and explicit widening casts; surprising in a
+Pascal dialect, where narrow arithmetic has always been promoted.
+
+*Promote the shifts as well* — one rule for every operator, but no
+mainstream language widens a 32-bit shift, and `shr` of a negative
+`Int32` would then yield `9223372036854775807` instead of
+`2147483647`.

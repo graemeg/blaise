@@ -1,0 +1,108 @@
+[#adr-0064]
+= ADR-0064: Array-of-enum Typed Constants
+:status: Accepted
+:date: 2026-05-14
+:area: Constants and variables
+
+== Status
+
+Accepted, 2026-05-14.
+
+Moved from `docs/language-rationale.adoc`, section "Array-of-enum Typed Constants", on 2026-12-09.
+
+== Decision
+
+Blaise supports array-typed constants whose index is an enum type:
+
+[source,pascal]
+----
+type
+  TWeather = (wtSunny, wtCloudy, wtRainy);
+
+const
+  WeatherNames: array[TWeather] of string = ('Sunny', 'Cloudy', 'Rainy');
+  WeatherCost:  array[TWeather] of Int = (0, 1, 2);
+----
+
+The element count in the value list must exactly match the number of enum
+members; a mismatch is a semantic error.  The index type must be an enum
+declared in the same or an enclosing scope, or `Boolean` — which is a
+two-member ordinal and folds to `array[0..1]`, exactly as it does in a type
+or var declaration (GH #181, GH #208):
+
+[source,pascal]
+----
+const
+  Answer: array[Boolean] of string = ('no', 'yes');
+----
+
+Both spellings are accepted and produce the same type: the inline form above,
+and the named form `type TA = array[Boolean] of string;` followed by
+`const Answer: TA = (...)`.  The inline form was rejected until GH #208 — an
+asymmetry with no justification, since the two declare the same thing.
+
+Supported element types: the same scalar types supported by scalar typed
+constants (`Int32`, `Int64`, `Float64`, `Float32`, `Boolean`, `string`).
+
+== Implementation
+
+Array-typed constants are emitted as pre-initialised global data objects in
+the QBE data section.  String elements are stored as immortal string pointer
+references (`$__sN + 12`); integer elements as `w`-typed words.
+
+The index type must be resolved before the const can be validated, so array
+const analysis is deferred to a second pass (`AnalyseArrayConstDecls`) that
+runs after `AnalyseTypeDecls` in every scope.  Scalar const analysis remains
+in the first pass (before type decls) so that constant values remain usable
+inside type declarations.
+
+== Rationale
+
+The canonical Pascal idiom for mapping enum values to strings is a `case`
+statement helper function, which is verbose and must be kept in sync with the
+enum manually.  An array-of-enum constant is more concise, checked at compile
+time (wrong element count is an error), and matches FPC/Delphi syntax exactly.
+
+This was the primary motivator: making the following program work as written,
+without any workaround:
+
+[source,pascal]
+----
+const
+  WetherNames: array[TWetherType] of string = ('Sunny', 'Cloudy', 'Rainy');
+var
+  t1: TWetherType;
+begin
+  t1 := wtSunny;
+  WriteLn('Wether: ', WetherNames[t1]);
+end.
+----
+
+== Index forms: enum, integer range, and multi-dimensional
+
+Both enum and integer-range indices are supported for const arrays:
+
+[source]
+----
+const Days: array[0..6] of string = ('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat');
+const Wether: array[TWetherType] of string = ('Sunny', 'Cloudy', 'Rainy');
+----
+
+Range-indexed const arrays extend to multiple dimensions, in either the comma
+form or the equivalent nested form:
+
+[source]
+----
+const M: array[0..1, 0..2] of Int = ((1, 2, 3), (4, 5, 6));
+const N: array[0..1] of array[0..1] of Int = ((10, 20), (30, 40));
+----
+
+A multi-dimensional const desugars to a nested static-array type (the comma and
+nested forms are interchangeable) and its initialiser values are stored
+flattened in row-major order — the same contiguous layout a `var`-declared
+multi-dimensional array uses.  The compiler validates that the number of
+initialiser leaves equals the product of the dimension extents.
+
+Enum indexing is intentionally limited to a single dimension: it ties the
+element count to a type whose cardinality the compiler already knows, and
+mixing enum and range dimensions buys little over the uniform range form.

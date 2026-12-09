@@ -1,0 +1,47 @@
+[#adr-0082]
+= ADR-0082: Platform constants — one name per concept
+:status: Accepted
+:date: 2026-06-05
+:area: Interoperability
+
+== Status
+
+Accepted, 2026-06-05.
+
+Moved from `docs/language-rationale.adoc`, section "Platform constants — one name per concept", on 2026-12-09.
+
+== Decision
+
+Delphi and FPC carry multiple aliases for the same platform constant:
+
+* `LineEnding` (FPC), `sLineBreak` (Delphi), and sometimes `LineBreak`
+* `DirectorySeparator` (both), `PathDelim` (Delphi SysUtils alias)
+* `PathSeparator` (both) — no alias, the one exception
+
+Blaise retains exactly three names, one per concept:
+
+[cols="1,1,1"]
+|===
+| Constant | POSIX value | Windows value
+
+| `LineEnding`
+| `#10`
+| `#13#10`
+
+| `DirectorySeparator`
+| `/`
+| `\`
+
+| `PathSeparator`
+| `:`
+| `;`
+|===
+
+*Dropped:* `sLineBreak`, `PathDelim`.  They were Delphi compatibility aliases
+that added no meaning — two names for the same value is a maintenance trap, not
+backwards compatibility.
+
+All three constants belong to the implicit `System` unit, whose symbols
+the compiler defines itself in `RegisterBuiltins`.  Their values are derived from the compilation
+target (`GTarget` in `blaise.codegen.target`), so cross-compilation to a
+different OS produces the correct constants without conditional compilation.

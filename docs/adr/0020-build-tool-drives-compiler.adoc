@@ -1,0 +1,37 @@
+[#adr-0020]
+= ADR-0020: Build-Tool-Drives-Compiler
+:status: Accepted
+:date: 2026-04-27
+:area: Toolchain
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "Build-Tool-Drives-Compiler" (under "Compiler / Build System Integration"), on 2026-12-09.
+
+== Decision
+
+The Blaise compiler accepts `--unit-path <dir>` (repeatable) to specify
+unit search directories, and resolves `uses` clauses by searching those
+directories for matching `.pas` files. No project file format is baked
+into the compiler.
+
+The build tool (PasBuild, or any Makefile / shell script) is responsible
+for passing the correct `--unit-path` flags. This mirrors the approach
+taken by Go (`go build` passes `--importcfg`), Rust (`cargo` passes
+`--extern`), and Swift (`swiftc` takes `-I` paths).
+
+== Alternatives rejected
+
+* *`--project project.xml`* — rejected. A compiler that requires a
+  project manifest couples the compiler to a specific build tool and file
+  format. Changes to the manifest format require compiler changes. All
+  modern compiled-language toolchains avoid this coupling.
+
+== FPC-style invocation
+
+When invoked with FPC-style single-dash flags (as PasBuild does when
+`--fpc /path/to/blaise` is configured), the compiler translates `-Fu<path>`
+to `--unit-path` entries internally. This allows PasBuild to drive the
+Blaise compiler without modification.

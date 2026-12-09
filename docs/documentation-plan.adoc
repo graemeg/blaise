@@ -356,12 +356,7 @@ docs/manual/<book>/
 docs/
   manual/
     README.adoc                    how to build the books; conventions
-    shared/                        canonical theme and lexer (see <<build>>)
-      blaise-theme.yml             asciidoctor-pdf theme
-      epub.css                     asciidoctor-epub3 styles
-      fonts/
-      rouge/blaise.rb              Rouge lexer for Blaise
-      attributes.adoc              attributes every book includes
+    LICENSE.adoc                   CC BY 4.0 text, examples as the code
     porting-guide/
       book.adoc
       images/
@@ -395,6 +390,13 @@ docs/
   grammar.ebnf                     unchanged; included by the Language Guide
   async-networking-design.adoc     design documents, unchanged
   ...
+plugins/
+  pasbuild-docs                    builds the books (see <<build>>)
+  pasbuild-docs-check              checks them
+  pasbuild-docs.d/                 what every repository's books share
+    themes/blaise-theme.yml        asciidoctor-pdf theme
+    rouge/blaise.rb                Rouge lexer for Blaise
+  tests/test-pasbuild-docs.sh
 ----
 
 .BlaiseUI
@@ -449,10 +451,12 @@ docs/
 ==== Decision: a `pasbuild docs` plugin
 
 *Decision.* The books are built by a PasBuild plugin, `pasbuild-docs`,
-kept in Blaise's `plugins/` with its theme, fonts and lexer in
-`plugins/pasbuild-docs.d/` (a copy of `docs/manual/shared/`), installed into
-`~/.pasbuild/plugins/` as the other plugins are.  In any repository,
-`pasbuild docs` builds every `docs/manual/*/book.adoc` into
+kept in Blaise's `plugins/` with its theme and lexer in
+`plugins/pasbuild-docs.d/`, the one copy of what the books share.  PasBuild
+finds plugins in a project's own `plugins/`, so Blaise uses them where
+they are; other repositories install them into `~/.pasbuild/plugins/`.  In any repository,
+`pasbuild docs` builds every `docs/manual/*/book.adoc`, and the
+decision records' `docs/adr/book.adoc` as the book `rationale`, into
 `target/docs/`:
 
 [source]
@@ -460,9 +464,20 @@ kept in Blaise's `plugins/` with its theme, fonts and lexer in
 target/docs/
   blaise-0.17.0-language-guide.pdf
   blaise-0.17.0-language-guide.epub
-  blaise-0.17.0-language-guide.html     one page, images embedded
+  html/
+    language-guide.html                 one page, images embedded
+    rationale.html
   ...
 ----
+
+The PDF and EPUB carry the version in their names, as release downloads.
+The HTML pages have stable names, as a GitHub Pages site serves them, so
+links into them survive a release.  A book links to another of the same
+repository with `link:{book-<book>}[...]`: the plugin defines the attribute
+as the other book's page beside it in HTML, and as that page on the
+repository's GitHub Pages site in PDF and EPUB.  Each book's header also
+defines it as the other book's source file, so the link works when
+browsing the repository.
 
 It runs `asciidoctor`, `asciidoctor-pdf` and `asciidoctor-epub3` with the
 shared theme and the Blaise Rouge lexer, and passes the version from the
@@ -483,10 +498,10 @@ moving them.
 ==== Releases
 
 * Each release attaches every book of that repository, as PDF and EPUB,
-  plus a ZIP of the HTML, to its GitHub release, and lists them in
+  plus a ZIP of `html/`, to its GitHub release, and lists them in
   `SHA256SUMS`.  Generated files are not committed.
 * Blaise's release also attaches _Blaise Language Design Rationale_, built
-  from `docs/adr/index.adoc`.
+  from `docs/adr/book.adoc`.
 * A book states the release it describes on its title page.  A feature
   added in a release is marked in the text ("Since 0.18.0") until the next
   minor release after 1.0, so readers on an older toolchain are not misled.
@@ -525,9 +540,9 @@ has to serve.
 
 Rouge has no Blaise lexer.  Its Pascal lexer mis-highlights `'''` text
 blocks, `->` lambdas, `reference to`, and keywords Blaise adds or drops.  A
-Rouge lexer for Blaise (`shared/rouge/blaise.rb`, a few hundred lines of
-Ruby) is written before the first book is published, with its keyword list
-checked against the compiler's lexer by a test.
+Rouge lexer for Blaise (`plugins/pasbuild-docs.d/rouge/blaise.rb`) is
+written before the first book is published, with its keyword list checked
+against the compiler's lexer by a test.
 
 [#examples]
 === Examples that are kept correct
@@ -552,10 +567,13 @@ WriteLn(S[0]);     // 66: the byte 'B'
 // end::subscript[]
 ----
 
-==== Decision: examples are checked by `pasbuild docs --check`
+==== Decision: examples are checked by `pasbuild docs-check`
 
-*Decision.* `pasbuild docs --check` (and CI in each repository) builds
-every example and, for single-file programs, runs it:
+*Decision.* `pasbuild docs-check` (and CI in each repository) checks that
+every book builds without a warning, and builds every example and, for
+single-file programs, runs it.  It is a goal of its own, the plugin
+`pasbuild-docs-check`, because PasBuild passes a plugin no arguments of
+its own, so `pasbuild docs --check` cannot be written:
 
 [cols="2,4",options="header"]
 |===
@@ -621,14 +639,21 @@ rather than retaken by hand.
 [source]
 ----
 docs/adr/
-  README.adoc                    what an ADR is, the template, the rules below
-  index.adoc                     every ADR by number, title and status;
-                                 also the master of the published book
+  README.adoc                    what an ADR is, the rules below, and the
+                                 index: every ADR by number, title, area
+                                 and status
+  book.adoc                      the master of the published book
   template.adoc
-  0001-string-is-utf8.adoc
-  0002-zero-based-string-indexing.adoc
+  0001-string.adoc
+  0002-0-based-string-indexing.adoc
   ...
 ----
+
+The index in `README.adoc` and the book's list of includes are generated
+from the ADRs' headers by `scripts/adr-index.sh` (`--check` reports when
+they are out of date).  The book's master sits beside the ADRs because
+Asciidoctor keeps a link between two included files inside the book only
+when the link's path matches the include's path.
 
 * A file is named `NNNN-<slug>.adoc`, the number four digits and never
   reused.  ADRs are cited as `ADR-0002`: in the books, commits, code
@@ -686,9 +711,10 @@ what is left open.
 Grammar productions, tests, design documents, other ADRs.
 ----
 
-The `:area:` attribute groups ADRs by topic (Strings, Types, Memory,
-Classes, Generics, Closures, Units, Toolchain, Interop, ...) in
-`index.adoc` and in the published book, which is ordered by area rather
+The `:area:` attribute groups ADRs by topic (Strings, Numbers, Types,
+Memory, Classes, Generics, Closures, Names and scope, Toolchain,
+Interoperability, ...; the full list is in `scripts/adr-index.sh`) in the
+published book, which is ordered by area rather
 than by number.
 
 ==== Status and change
@@ -729,18 +755,22 @@ rationale, so the books cite ADR numbers from the start.
   separate decisions with their own _Decision_ headings (Type System:
   String, 0-based indexing, no `Char`, `S[N]`, `Low` and `High`,
   iteration, character literals, `#N`, `PChar`, integer types, ...) is
-  split along those headings.  About 150 ADRs are expected.
-. The text moves unchanged.  An entry's _Decision_, _Rationale_,
-  _Alternatives rejected_ headings map onto the template's; text that
-  has no heading becomes _Context_; porting and migration notes go under
-  _Consequences_.  Rewording is left to later commits, so the migration
-  commit can be reviewed as a move.
+  split along those headings.  The split gave 142 ADRs.
+. The text moves unchanged.  Each ADR gains a _Status_ section; an
+  entry's own headings (_Decision_, _Rationale_, _Alternatives rejected_,
+  _Porting_ and the rest) are kept as they are, one level up; text before
+  the first heading becomes _Context_ when the entry has a _Decision_
+  heading, and _Decision_ when it has not.  Fitting the entries to the
+  template's order is left to later commits, so the migration commit can
+  be reviewed as a move.  Cross-references between entries become links
+  between the ADR files (two that never resolved were repaired).
 . ADRs are numbered in the order of the current document, which groups
   them by topic.  The `:date:` of each is when its entry first appeared,
   from `git log -S`.
-. "History" sections and prose saying that something was superseded become
-  separate ADRs with Superseded status, where the earlier decision is
-  worth keeping; otherwise the history moves under _Context_.
+. "History" sections, and prose saying that something was superseded,
+  stay in their ADRs.  Splitting an earlier decision out as a Superseded
+  ADR is done when that ADR is next changed, where the earlier decision is
+  worth keeping.
 . `language-rationale.adoc` becomes a short page mapping each former
   section title to its ADR, so that the 140 references in source comments
   (and others in 91 files) still lead somewhere.  The references are then
@@ -1060,8 +1090,8 @@ will not be rewritten.
 | Phase | Work | Why then
 
 | 1 (now)
-| `docs/manual/` in each repository; the `pasbuild docs` plugin with
-  `--check`; the shared theme; the Rouge lexer; BlaiseUI's
+| `docs/manual/` in each repository; the `pasbuild docs` and
+  `pasbuild docs-check` plugins; the shared theme; the Rouge lexer; BlaiseUI's
   `docs/guide/` moved in.  `language-rationale.adoc` split into ADRs.
 | Everything after depends on it.  The ADRs come first so that the books
   cite ADR numbers from their first chapter.

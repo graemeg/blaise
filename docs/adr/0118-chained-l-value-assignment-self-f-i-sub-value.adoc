@@ -1,0 +1,36 @@
+[#adr-0118]
+= ADR-0118: Chained L-value Assignment — `Self.F[i].Sub := value`
+:status: Accepted
+:date: 2026-06-23
+:area: Expressions and statements
+
+== Status
+
+Accepted, 2026-06-23.
+
+Moved from `docs/language-rationale.adoc`, section "Chained L-value Assignment — `Self.F[i].Sub := value`", on 2026-12-09.
+
+== Decision
+
+The left-hand side of an assignment may be a selector chain: after the first
+member, any sequence of `.Field`, `[Index]` (indexed-property or array-field
+element), and `.Method(...)` selectors, terminated by `:=`. For example
+`Self.FStack[0].Count := value`, `r.A[0] := 10`, and `obj.Items[i].Flag := True`.
+The bare implicit-`Self` field form (`A[0] := v` inside a method) follows the
+same rule.
+
+== Rationale
+
+The earlier parser accepted a single `.Field` (optionally one subscript)
+before `:=` but rejected a *chain* — `Self.FStack[0].Count := value` failed
+because the `Ident.Ident[Index]` path unconditionally expected `]:=` after the
+subscript. That is a routine and idiomatic Object Pascal l-value; rejecting it
+forced awkward temporaries and surprised anyone porting normal code. The chain
+loop after the subscript makes the read and write l-value grammars symmetric:
+anything that can be read as a designator can be assigned to.
+
+== Alternatives considered
+
+* *Require an intermediate variable (status quo).* Rejected — it is a
+  gratuitous restriction with no semantic justification; the read side already
+  supported the full chain, so write-side parity is the consistent choice.

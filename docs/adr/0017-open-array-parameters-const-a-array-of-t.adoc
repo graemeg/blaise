@@ -1,0 +1,151 @@
+[#adr-0017]
+= ADR-0017: Open Array Parameters (`const A: array of T`)
+:status: Accepted
+:date: 2026-04-27
+:area: Arrays
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "Open Array Parameters (`const A: array of T`)" (under "Parameters"), on 2026-12-09.
+
+== Decision
+
+Blaise supports open-array parameters using the two-value ABI inherited
+from FPC and Delphi.  An open-array parameter `A` is passed as two
+consecutive integer arguments:
+
+* the data pointer -- the address of the first element;
+* the high index (count − 1), a pointer-width `Int`; `-1` means the array
+  is empty.
+
+At entry the callee stores them in two frame slots: the parameter's own
+slot and its `A_high` companion.
+
+A `const` qualifier is accepted but advisory: no mutation check is
+performed. This matches FPC's treatment, where `const` on an open array
+prevents re-assignment of the parameter variable but does not enforce deep
+immutability of the referenced elements.
+
+`Low(A)` always returns the constant `0`. `High(A)` reads the high slot and
+is an `Int`; `Length(A)` is `High(A) + 1`.
+
+Element access `A[I]` computes `base + I × SizeOf(element)` and loads the
+element at its own width.
+
+== ABI rationale
+
+The two-value layout matches FPC/Delphi so that Blaise can eventually
+call RTL functions that accept open arrays, and so that ABI knowledge
+transfers directly from existing Pascal documentation.
+
+An alternative would be a single-pointer struct (pointer + length), but
+this would require a hidden temporary at every call site and would diverge
+from the established Pascal ABI without benefit.
+
+== Forwarding
+
+Passing an open-array parameter `A` to another open-array formal forwards
+both the data pointer and the high index as two separate arguments,
+preserving the ABI invariant.
+
+== For-in iteration
+
+`for X in A do` over an open-array parameter iterates elements `0..High(A)`,
+as FPC and Delphi do (GH #233). The bound is read from the companion high
+slot rather than from a dynamic-array length header: the caller's data may
+be a static array, a dynamic array or a stack-allocated literal, and only
+the dynamic array carries a header. An empty open array has `High = -1`,
+so the loop body never runs. The loop variable receives a copy of each
+element, exactly as for static and dynamic arrays.
+
+== Capture
+
+A classic nested routine may use its enclosing routine's open-array
+parameter: `High`, `Length`, subscripts, for-in and forwarding all work.
+Both halves of the (data, high) pair are captured by address, and the nested
+routine copies the pair into its own slots at entry; the pair never changes
+during the call, so the copy is exact.
+
+An anonymous method may NOT capture an open-array parameter, matching
+Delphi. A closure can outlive the call, while the array is the caller's
+temporary storage (often a stack-allocated literal), so there is nothing
+that can safely be moved into the heap environment. The diagnostic
+suggests copying the elements into a dynamic array first.
+
+== ARC exclusion
+
+Open-array parameters are excluded from the ARC addref/release loops
+emitted at function entry and exit. The array elements are owned by the
+caller; the callee holds only a borrowed pointer.
+
+== Array literal call sites
+
+Array literals `['a', 'b', 'c']` may be passed directly as arguments to
+open-array formals. The literal is a stack-allocated temporary:
+
+* A buffer of `N × sizeof(element)` bytes is allocated on the stack using
+  QBE's `alloc8` (for pointer-sized elements) or `alloc4` (for 32-bit
+  elements) at function entry.
+* Each element expression is evaluated and stored into the buffer at the
+  corresponding offset.
+* The high index `N − 1` is a compile-time constant; no hidden slot is
+  needed.
+* The call receives two QBE arguments: the buffer pointer and the literal
+  integer high index.
+
+The literal takes its type from the formal, element by element: each
+element must be assignable to the formal's element type, exactly as a
+scalar argument must be assignable to its parameter.  So `[Dog, Cat]` is a
+valid `array of TAnimal`, `[TDog, TCat]` a valid `array of TAnimalClass`,
+`[1, 2.5, I]` a valid `array of Float`, and `[0, 4]` a valid
+`array of Byte` (GH #233: an untyped integer constant converts to any
+integer element type, with the literal laid out at the formal's element
+width).  As with scalar constants, a plain `Byte` / `UInt16` destination is
+not range-checked; a subrange or enum element type rejects an out-of-range
+constant.  Integer variables are not narrowed implicitly, and a float never
+becomes an integer.
+
+The binding is scored as a conversion, so an overload whose element type
+the literal already has -- taken from its own elements, the first one
+deciding -- is still preferred: `Pick([1, 2])` chooses `array of Int32`
+over `array of Float`, while `Pick([1, 2.5])` can only be the latter.
+Until 2026-10-17 a literal had to match the formal's element type exactly,
+apart from the integer-constant case: `[Y]` with `Y: TDog` did not match an
+`array of TAnimal` at all.
+
+An empty literal `[]` passed to an open-array formal takes the formal's
+type and is passed as a zero-length array (`High = -1`).
+
+== Dynamic-array literals
+
+An array literal given a dynamic-array type builds a fresh dynamic array of
+its elements: `DA := [1, 2]`, as in Delphi (XE7 and later) and FPC.  The
+type comes from the context, exactly as a set literal's does — an
+assignment to a dynamic-array variable, field, class variable or `Result`,
+an argument to a dynamic-array formal, or an element of an enclosing
+dynamic-array literal (`M := [[1, 2], [3]]`).  `DA := []` assigns the empty
+(nil) array.
+
+Each element is checked as an assignment to the element type would be, so
+`[1.5, 2]` is a valid `array of Float` and `[1, 255]` a valid
+`array of Byte`.  Range checking follows the scalar rule too: a subrange or
+enum element type rejects an out-of-range constant, while a plain `Byte` or
+`UInt16` element, like a `Byte` variable, is not checked.  A `lo..hi` range is
+a set-literal form and is rejected here.
+
+The literal owns its array, like a call returning one: the target takes the
+reference without retaining it.  The elements are stored as the element
+write `DA[I] := V` stores them — a borrowed string, object, interface or
+dynamic array is retained, an owned one (a call result) moves in, and a
+record is copied with its managed fields retained.
+
+As an argument, a dynamic-array literal is a conversion in overload
+resolution, so an open-array overload of the same element type is
+preferred.
+
+Before this, an assignment gave the literal its own anonymous array type,
+which was never compatible with the target's, and the diagnostic printed the
+same type name twice (`expected 'array of Integer' but got 'array of
+Integer'`).

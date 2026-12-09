@@ -1,0 +1,77 @@
+[#adr-0081]
+= ADR-0081: Generic Methods
+:status: Accepted
+:date: 2026-06-16
+:area: Generics
+
+== Status
+
+Accepted, 2026-06-16.
+
+Moved from `docs/language-rationale.adoc`, section "Generic Methods", on 2026-12-09.
+
+== Decision
+
+A class or record method may declare its *own* type parameters, independent of
+any type parameters on the enclosing type:
+
+[source,pascal]
+----
+type
+  TUtil = class
+    function Pick<T>(cond: Boolean; a, b: T): T;
+      begin if cond then Result := a else Result := b end;
+  end;
+...
+  u.Pick<Int>(True, 7, 9);     // -> 7
+  u.Pick<string>(False, 'a', 'b'); // -> 'b'
+----
+
+The method is *monomorphised* on first use: each distinct set of explicit type
+arguments at a call site produces one concrete method body, named
+`<Owner>_<Method>_<Args>` (e.g. `TUtil_Pick_Integer`).  The implicit `Self` is
+preserved, so a generic method may read the receiver's fields and call its
+other methods.  Type arguments may be given at the call site
+(`u.Pick<Int32>(...)`) or inferred from the value arguments
+(`u.Pick(True, 7, 9)`), as for a generic function -- see "Generic
+Type-Argument Inference from Arguments".
+
+This is distinct from a method of a generic *class* (`TBox<T>` and its
+`function Get: T`), where the type parameter `T` is bound by the class
+instantiation, not the method.  The two compose: a generic class may have a
+method with its own additional type parameters.
+
+== Rationale
+
+Generic methods reuse the existing generic free-function machinery: the same
+on-demand instantiation, the same `<T>` type-parameter scoping during body
+analysis, and the same `QBEMangle`/`NativeMangle` name mangling (`<`/`,` ->
+`_`, `>` dropped).  The only addition over a free function is carrying the
+owner type and the implicit `Self` through to codegen, so the instance emits as
+an ordinary method.  Monomorphisation (rather than type erasure) keeps the
+model uniform with generic classes and records and needs no runtime type
+descriptors.
+
+Both declaration forms are accepted: the inline body written inside the class,
+and the out-of-line implementation `function TUtil.Pick<T>(...)` with the body
+separated from the class declaration (the body is transferred onto the in-class
+generic-method template before instantiation).
+
+A generic method may be `static`, and every call form an ordinary method has
+is open to a generic one: through an instance (`u.Pick<Int>(..)`), through the
+type name for a static method (`TUtil.Make<Int>(..)`), unqualified from the
+owner's own methods (`Pick<Int>(..)`, `Make<Int>(..)`), and as a statement.  A
+generic method declared by an ancestor is reached through a descendant, and is
+instantiated on the type that declares it, so `TDerived.Make<Int>` and
+`TBase.Make<Int>` are one instance.
+
+A unit's compiled interface (`.bif`) carries each generic method's template,
+body included, because the consumer is the one that monomorphises it.  An
+instance's visibility is judged against the unit that declared the template,
+not the one that happened to instantiate it, so a `private` generic method
+stays private however it is reached.
+
+When the type arguments cannot be inferred (a type parameter used only in
+the result), a call that omits them is reported as such ("give its type
+arguments explicitly") rather than as a failed overload match: there is no
+overload set for it to fail against.

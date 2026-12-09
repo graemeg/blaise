@@ -1,0 +1,223 @@
+[#adr-0123]
+= ADR-0123: `static` Class Members — One Keyword, No `class`-Keyword Overload
+:status: Accepted
+:date: 2026-06-28
+:area: Classes
+
+== Status
+
+Accepted, 2026-06-28.
+
+Moved from `docs/language-rationale.adoc`, section "`static` Class Members — One Keyword, No `class`-Keyword Overload", on 2026-12-09.
+
+== Decision
+
+Type-associated (class-level) members — fields, constants, methods, and
+properties that belong to the type itself rather than to an instance — are
+declared with the `static` keyword:
+
+[source,pascal]
+----
+type
+  TRegistry = class
+  private static var
+    FInstance: TRegistry;          { one shared slot, not per-instance }
+  private static const
+    MaxEntries = 256;
+  private
+    FItems: TList<TEntry>;         { ordinary instance field }
+    static function GetInstance: TRegistry;   { no Self; type-associated }
+    function GetItem(I: Int): TEntry;     { ordinary instance method }
+  public
+    static property Instance: TRegistry read GetInstance;
+    property Items[I: Int]: TEntry read GetItem;
+  end;
+
+static function TRegistry.GetInstance: TRegistry;   { out-of-line impl }
+begin
+  if FInstance = nil then
+    FInstance := TRegistry.Create();              { lazy singleton }
+  Result := FInstance;
+end;
+----
+
+`static` may appear in two positions:
+
+* as a *section qualifier* — `private static var`, `public static const`,
+  `protected static` — applying to every member declared until the next
+  visibility or section keyword; and
+* as a *member prefix* — `static function`, `static procedure`,
+  `static property` — applying to that one member.
+
+A `static` member receives no implicit `Self`. A `static var` / `static const`
+occupies a single shared storage slot for the whole type, addressed as a
+global; it does not advance the instance layout and is not copied per object.
+A `static function` / `static procedure` is an ordinary routine that happens to
+be name-qualified by its owning type and may read the type's other `static`
+members. A `static property` is pure sugar over a `static` getter/setter, or
+over a `static var` of its type (`static property Count: Int read FCount write
+FCount`, with `FCount` a static var).
+
+A static member is reached the same way whatever names it: through the type
+(`TFoo.P`), through an instance (`H.P` -- the instance only names the type
+and is not passed), or bare inside any method of the type, static or not
+(`P := V`, `P[I]`).  A static method called through an instance (`H.M()`)
+likewise takes no `Self`, and so does one called bare inside a method of its
+type (`M(X)` is `TFoo.M(X)`, from an instance method or a static method).  A
+bare call of an *instance* method from a static method is refused by name: a
+static method has no `Self` to call it on.  Each form lowers to the plain static call or the
+static var, so a value of any kind -- an owned object, a float, a record --
+travels exactly as in an explicit `TFoo.SetP(V)`.  A class reference names
+its declared class the same way: `C.M()` with `C: class of TFoo` is
+`TFoo.M()`, whichever class `C` holds at run time, and the receiver is not
+evaluated (see xref:0048-constructors-and-static-methods-through-a-receiver.adoc#adr-0048[ADR-0048: Constructors and Static Methods Through a Receiver]).
+(Delphi accepts the same forms for `class` members.  Until 2026-10-21 only the type-name read worked:
+a write through the type name was rejected, a bare use inside a method was
+undeclared, a static-var accessor was taken for a method, and through an
+instance the x86-64 backend passed the instance as a first argument.  Until
+2026-11-06 a bare static method call inside an instance method was taken for
+`Self.M(X)` -- the instance was passed as a hidden first argument, which the
+callee read as its first parameter -- and inside a static method it was
+undeclared.)
+
+Inside a record, a method declared `static` is the record's factory /
+namespaced-function form — it takes no hidden `Self` pointer and is called as
+`RecType.Method(...)`. (An ordinary record method still receives `Self` by
+pointer; see xref:0065-record-methods.adoc#adr-0065[ADR-0065: Record Methods].) Records may also carry `static var` and
+`static const` members.
+
+Blaise has *no* `class` keyword in member position. The word `class` appears
+only where it introduces a reference type (`T = class`), never as a member
+qualifier. There is also no `static constructor` / `static destructor` — see
+_No type-initialiser construct_ below.
+
+== Rationale
+
+Delphi and FPC overload the single word `class` into three unrelated meanings:
+the reference-type introducer (`T = class`), the member-association qualifier
+(`class var`, `class function`, `class property`), and the type-initialiser
+form (`class constructor`, `class destructor`). The three concepts have nothing
+in common; sharing one keyword forces the reader to disambiguate by position
+every time. Blaise has no existing source to keep compatible, so it splits the
+concerns: `class` keeps only its structural meaning, and `static` carries the
+member-association meaning it already carries in Java, C#, Swift, Rust, Go, and
+Kotlin (`companion`/`static`). One keyword, one meaning.
+
+The member-association concept is genuinely needed: the canonical singleton /
+registry pattern (a private shared instance reached through a type-level
+accessor) cannot be expressed with instance members alone. `static`
+delivers it with a single, universally-understood keyword.
+
+=== No type-initialiser construct (`static`/`class constructor`)
+
+Blaise deliberately omits Delphi's `class constructor` / `class destructor`
+(the run-once-at-startup type initialiser and its teardown counterpart). The
+construct is unnecessary in Blaise because the two jobs it does are already
+covered:
+
+* *Zeroing a `static var`.* Blaise guarantees every variable — including
+  globals — holds its zero value before any code runs (see
+  xref:0102-zero-initialisation-of-variables.adoc#adr-0102[ADR-0102: Zero-Initialisation of Variables]). A `static var FInstance: TRegistry`
+  is therefore `nil` at startup with no initialiser. Delphi needs the type
+  constructor here only because it makes no such guarantee.
+
+* *Non-trivial one-time setup or teardown.* A lazy singleton initialises itself
+  on first access inside its `static` getter (the `if FInstance = nil` pattern
+  above); eager setup or teardown that genuinely must run once belongs in the
+  unit's existing `initialization` / `finalization` sections, which live in the
+  implementation section where code is permitted and run once in dependency
+  order. This is exactly Go's package-level `init()` model.
+
+Re-using the spelling `static constructor Create` was rejected for the same
+reason `class` was: it overloads `constructor` for something that is not a
+callable constructor (it takes no arguments, is never invoked by name, and
+cannot be overloaded). A nameless `static begin … end` initialiser block (the
+Java/Kotlin shape) was also rejected: Pascal forbids code in the interface
+section, where the class declaration lives, so an inline initialiser block
+there would be alien to the language. The unit `initialization` section is the
+idiomatic Pascal home and needs no new syntax.
+
+== Cross-language comparison
+
+[cols="1,1,1,1,2", options="header"]
+|===
+| Language | Static field | Static method | Static property | Type initialiser
+
+| *Blaise*
+| `static var`
+| `static function`
+| `static property`
+| none — zero-init + unit `initialization`
+
+| Java
+| `static`
+| `static`
+| (getter)
+| `static { }` block (lazy)
+
+| C#
+| `static`
+| `static`
+| `static P { }`
+| `static TFoo()` static constructor (lazy)
+
+| Swift
+| `static let/var`
+| `static func`
+| `static var { }`
+| none — `static let` lazily initialised per-field
+
+| Rust
+| `static` / assoc `const`
+| assoc `fn` (no `self`)
+| (none)
+| none — `static` is const-expr; lazy is library-level
+
+| Go
+| package `var`
+| package func
+| (none)
+| `func init()` (package, once at startup)
+
+| Kotlin
+| `companion object`
+| companion `fun`
+| companion `val/var`
+| companion `init { }`
+
+| Delphi / FPC / Oxygene
+| `class var`
+| `class function`
+| `class property`
+| `class constructor` (lazy)
+|===
+
+The languages divide on the type-initialiser question. Java, C#, Kotlin, and
+the Delphi family provide an explicit type-constructor block because a static
+field can be left null/indeterminate and the programmer must run code to
+populate it. Swift, Rust, and Go barely need one — either every static is
+zero/const-initialised by the language, or lazy init is a per-field runtime
+feature. Blaise sits with the second group precisely because of its zero-init
+guarantee, so it follows Swift/Rust/Go and omits the type-constructor entirely
+rather than following the Java/C#/Delphi machinery.
+
+== Visibility
+
+`static` is orthogonal to visibility. It composes with `private`,
+`protected`, and `public` (and, once visibility enforcement lands, with
+`strict private`). `static` governs *storage and dispatch* — where the slot
+lives and whether `Self` is passed — not *who may see the member*. The two
+are independent axes and are implemented as independent features (see
+xref:0124-member-visibility-enforcement-private-protected-strict.adoc#adr-0124[ADR-0124: Member Visibility Enforcement — `private` / `protected` / `strict`]).
+
+== Alternatives rejected
+
+* *Keep Delphi's `class var` / `class function` / `class property`.* Rejected.
+  It preserves the `class`-keyword overload that is the whole confusion this
+  decision removes, for no compatibility benefit Blaise can collect.
+* *Infer static-ness of a record method from whether its body touches `Self`.*
+  Rejected. The hidden-`Self` ABI would then flip silently when an edit adds or
+  removes a `Self` reference. `static` makes the calling convention explicit at
+  the declaration. (See xref:0065-record-methods.adoc#adr-0065[ADR-0065: Record Methods].)
+* *Adopt a `static constructor` or `static begin … end` type initialiser.*
+  Rejected — see _No type-initialiser construct_ above.

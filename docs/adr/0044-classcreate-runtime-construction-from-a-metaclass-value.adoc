@@ -1,0 +1,68 @@
+[#adr-0044]
+= ADR-0044: `ClassCreate` — Runtime Construction from a Metaclass Value
+:status: Accepted
+:date: 2026-05-06
+:area: Classes
+
+== Status
+
+Accepted, 2026-05-06.
+
+Moved from `docs/language-rationale.adoc`, section "`ClassCreate` — Runtime Construction from a Metaclass Value", on 2026-12-09.
+
+== Decision
+
+The compiler exposes a built-in function `ClassCreate(Cls, ...args)` that
+allocates an instance of the class denoted by `Cls` (a value of type `class
+of T`) and dispatches the constructor body via vtable, so the most-derived
+override runs.
+
+[source,pascal]
+----
+var
+  Cls: class of TTestCase;
+  Inst: TTestCase;
+begin
+  Cls  := TFooTests;                       // metaclass = typeinfo pointer
+  Inst := ClassCreate(Cls, 'TestSomething'); // vtable dispatch → TFooTests.Create
+end;
+----
+
+The first argument is required and must be of type `tyMetaClass`.  Any
+remaining arguments are passed to the constructor on `Cls.BaseClass`.
+The result type is `Cls.BaseClass`, so the call expression assigns
+cleanly to a variable of the base class type.
+
+`ClassCreate` is the lower-level primitive; for most code the
+`MetaclassVar.Create(args)` syntax (see next section) is preferred.
+
+== Rationale
+
+The xUnit pattern needs to instantiate one test fixture per published
+test method, but the fixture class is only known through a `class of
+TTestCase` registered earlier.  Lowering this to the standard
+`TFoo.Create(args)` codegen path is impossible — that lowering bakes
+the concrete TotalSize, vtable label, and field-cleanup label into the
+emitted IR, all of which must come from the runtime class value.
+
+The split design — a generic RTL helper `_ClassCreate(TInfo)` that
+allocates and installs the vtable, plus a vtable-indirect call to the
+constructor body — dispatches to the most-derived constructor without
+the caller knowing the concrete class.  The helper reads the three
+additional typeinfo slots (totalsize, fieldcleanup, vtable) added in
+Step 11e for exactly this purpose.
+
+The constructor lookup is by name (`Create`).  Overload resolution on
+the constructor signature is not yet implemented; in practice the only
+two shapes used are `TObject.Create` (zero args) and `TTestCase.Create
+(AName: string)`, neither of which collide.  When a richer constructor
+mix appears, the resolution path can be widened without changing the
+ClassCreate surface.
+
+== Alternatives rejected
+
+* *Use a factory function pointer per class.*  Forces every test class
+  declaration to add `, @TFoo.Create` (or similar) at the
+  `RegisterTest` call site, polluting the cp.test.* migration
+  mechanically required by Step 11f.  The runtime construction path
+  exists either way; this just moves where the boilerplate lives.

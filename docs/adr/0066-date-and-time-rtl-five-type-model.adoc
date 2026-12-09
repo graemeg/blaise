@@ -1,0 +1,85 @@
+[#adr-0066]
+= ADR-0066: Date and Time RTL — Five-Type Model
+:status: Accepted
+:date: 2026-05-15
+:area: Standard library
+
+== Status
+
+Accepted, 2026-05-15.
+
+Moved from `docs/language-rationale.adoc`, section "Date and Time RTL — Five-Type Model", on 2026-12-09.
+
+== Decision
+
+The `DateUtils` unit replaces FPC/Delphi's `TDateTime`-as-`Double` with five
+distinct record types: `TDate`, `TTime`, `TDateTime`, `TInstant`, and
+`TDuration`, plus a `TTimeZoneOffset` helper.
+
+== Why not `TDateTime` as Double
+
+The Delphi/FPC convention encodes `TDateTime` as a `Double`: integer part
+is days since 1899-12-30, fractional part is the time of day.  This has
+three well-known problems:
+
+* *Precision loss.*  A `Float64` has 53 bits of mantissa.  Operations on
+  dates more than a few centuries from the epoch lose milliseconds and
+  eventually whole seconds.  Arithmetic round-trips do not preserve the
+  original value.
+* *Type confusion.*  The same type is used for a calendar date, a local
+  wall-clock instant, and a UTC point-in-time.  There is no way for the
+  type system to flag a function that adds a local-time value to a
+  UTC instant — both compile to `Float64 + Float64`.
+* *No timezone metadata.*  The bare `Float64` carries no information about
+  whether the encoded value is local time, UTC, or naive.  Reasoning about
+  DST transitions or cross-timezone arithmetic requires out-of-band
+  knowledge.
+
+The five-type model addresses all three: every value uses integer storage
+(no precision drift), the types name their semantic role, and timezone is
+explicit where it matters.
+
+== Type semantics
+
+`TDate` — calendar date (Year, Month, Day) without time or timezone.
+
+`TTime` — time of day (Hour, Minute, Second, Nanosecond) without date or
+timezone.
+
+`TDateTime` — local date+time without timezone.  Use when wall-clock fields
+are what matter and the timezone is implied or irrelevant.
+
+`TInstant` — unique point on the UTC timeline, stored as nanoseconds since
+the Unix epoch (signed `Int64`).  The right type for "when did this happen"
+across timezones, log timestamps, scheduling.
+
+`TDuration` — signed nanosecond interval (`Int64`).  Closed under addition
+and negation; not anchored to any point in time.
+
+== Timezone scope
+
+`TTimeZoneOffset` represents a fixed UTC offset (`+HH:MM` or `-HH:MM`).  Full
+IANA tzdata / DST rules are deferred to a future phase — they require a
+runtime tzdata reader and DST-aware arithmetic that would significantly
+expand the unit's scope.  The fixed-offset model covers ISO 8601 timestamp
+formatting and a substantial fraction of real-world timezone needs.
+
+== Why integer storage everywhere
+
+`TInstant` and `TDuration` use signed `Int64` nanoseconds — large enough to
+cover ±292 years from epoch with nanosecond precision.  `TDate` / `TTime` /
+`TDateTime` use `Int32` per sub-field.  `Byte`-sized fields now pack at
+their natural 1-byte stride, but the existing public API is locked in on
+`Int32` for the per-field accessors, so changing the storage type would
+break call sites for no observable benefit.
+
+== Alternatives Rejected
+
+*Single 128-bit instant type* — covers nanosecond precision over the full
+ICU calendar range, but requires emulated 128-bit arithmetic for every
+operation.  `Int64` nanoseconds with a ±292-year range is sufficient for
+all practical engineering uses.
+
+*ISO 8601 string as the canonical type* — readable but slow and
+allocation-heavy.  The wire format is ISO 8601 (`ToString` methods produce
+it); the in-memory representation is structured.

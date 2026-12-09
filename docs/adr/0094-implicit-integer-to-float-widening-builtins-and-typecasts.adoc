@@ -1,0 +1,51 @@
+[#adr-0094]
+= ADR-0094: Implicit Integer→Float Widening — Builtins and Typecasts
+:status: Accepted
+:date: 2026-06-11
+:area: Numbers
+
+== Status
+
+Accepted, 2026-06-11.
+
+Moved from `docs/language-rationale.adoc`, section "Implicit Integer→Float Widening — Builtins and Typecasts", on 2026-12-09.
+
+== Decision
+
+Integer-family values (`Int32`, `Int64`, `UInt32`, `UInt64`, `Int16`,
+`UInt16`, `Byte`) widen implicitly to `Float64` wherever a float is expected:
+
+* Assignment to a `Float32` or `Float64` variable (`d := i`).
+* Arguments to the float compiler builtins `Sqrt`, `Ceil`, `Floor`,
+  `Round` and `Trunc`, and to the `Math` unit's float routines (`Ln`,
+  `Exp`, `Power`, `Sin`, `Tanh`, `IsNaN` ...).  `Sin(12)` and `Tanh(I)`
+  are valid; the result is `Float64` for an integer argument (for a float
+  argument it continues to match the argument type —
+  `Float32`→`Float32`, `Float64`→`Float64`).  For the `Math` routines this
+  is overload resolution: an integer reaches the `Float64` overload
+  before the `Float32` one.
+* Explicit float typecasts: `Float64(I)` and `Float32(I)` perform a real
+  numeric conversion (never a bit reinterpretation).  Float-to-float
+  casts likewise convert: `Float32(D)` narrows, `Float64(S)` widens.
+
+== Rationale
+
+Both FPC and Delphi accept integer arguments at every float call site via
+implicit widening; rejecting them made Blaise's builtins stricter than the
+rest of the language for no benefit — plain assignment already widened
+implicitly, so `d := i; d := Tanh(d)` compiled while `d := Tanh(i)` did
+not.  Mixed integer/float arithmetic (`s * 1000`) was likewise already
+accepted by the semantic pass.  The widening is always to `Float64`
+(not `Float32`): it is the lossless choice for every 32-bit integer and
+matches the C math library signatures the builtins lower to.
+
+== Alternatives Rejected
+
+* *Require explicit float literals/casts* (status quo) — rejected: it
+  contradicts both Pascal tradition and Blaise's own assignment rule, and
+  the recommended workaround (`Tanh(Float32(I))`) did not work because
+  float typecasts were lowered as bit copies.
+* *Widen to `Float32` for small integer types* — rejected: `Float64`
+  represents every `Int32` exactly; `Float32` does not (24-bit
+  mantissa).  Precision should not silently depend on the argument's
+  declared integer width.

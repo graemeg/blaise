@@ -1,0 +1,243 @@
+[#adr-0134]
+= ADR-0134: Dynamic Array Indices Are Always Bounds-Checked
+:status: Accepted
+:date: 2026-11-27
+:area: Arrays
+
+== Status
+
+Accepted, 2026-11-27.
+
+Moved from `docs/language-rationale.adoc`, section "Dynamic Array Indices Are Always Bounds-Checked", on 2026-12-09.
+
+== Decision
+
+Every element access of a dynamic array (`tyDynArray`) checks its index against
+the array's current length at run time, in every build. An index outside
+`0..High(A)` raises `ERangeError` with the message `Range check error` when
+SysUtils is linked into the program, and is otherwise a fatal runtime error:
+`Runtime error 201: range check error` on standard error and exit code 201,
+FPC's range-check runtime error number (see xref:0037-fatal-runtime-errors.adoc#adr-0037[ADR-0037: Fatal runtime errors]).
+
+[source,pascal]
+----
+var
+  A: array of Int;
+begin
+  SetLength(A, 4);
+  A[3] := 1;     // fine
+  A[4] := 1;     // ERangeError: Range check error
+  A[-1] := 1;    // ERangeError
+end.
+----
+
+The check covers every form an element is reached through: a read, a write,
+the address of an element (`@A[I]`, a `var` argument `F(A[I])`, `Inc(A[I])`),
+a field of a record element (`A[I].F := V`), a dynamic-array field
+(`R.Arr[I]`, a field of `Self`), a `var` dynamic-array parameter, an array
+captured by a nested routine or closure, and each level of a multi-dimensional
+access (`M[I, J]`, `M[I][J]`). A `nil` array has length 0, so every index into
+it fails the check. Indices of every integer kind and of an enumeration are
+checked by value: a negative `Int8`, a `UInt64` above `High(Int64)` and an
+`Int64` that would truncate to an in-range 32-bit value all fail.
+
+The check does not apply to static arrays, strings, `PChar` or open-array
+parameters, and `for ... in` over a dynamic array performs none: the loop
+itself keeps its index within `0..High`.
+
+Taking an element's address is an access too, so `@A[0]` on an empty array
+and the one-past-the-end `@A[Length(A)]` raise.  Code that hands the data of
+a possibly empty array to a routine taking a pointer and a count writes
+`Pointer(A)`: the data pointer, `nil` for an empty array, never checked (as
+in Delphi and FPC).  Its argument must be a variable, field or element; the
+data of a dynamic array returned by a call is released at the end of the
+statement, so `Pointer(MakeArr())` is rejected.
+
+=== Order of evaluation in an element write
+
+An element write to a dynamic array -- `A[I] := V`, `R.Arr[I] := V`,
+`F()[I] := V`, `M[I][J] := V` -- runs in this order on every target:
+
+. The array, then the index `I`, are evaluated, left to right, each
+  exactly once: in `F()[G()] := V`, `F` runs before `G`, and in
+  `M[I()][J()] := V` the order is `I`, `J`.  A field array's receiver comes
+  first too: `MakeObj().Arr[Next()] := V` calls `MakeObj`, then `Next`.
+. `I` is checked against the array's current length.  Out of range, the
+  write raises `ERangeError` here: `V` is never evaluated, so
+  `A[99] := F()` does not call `F`.
+. `V` is evaluated.
+. The element's address is taken, and `I` is checked again against the
+  array's length at that moment.  A failure here raises `ERangeError` too,
+  after `V`'s side effects.
+. The value is stored.
+
+[source,pascal]
+----
+function Next: Int;
+begin
+  WriteLn('Next called');
+  Result := 1
+end;
+
+SetLength(A, 2);
+A[5] := Next();     // ERangeError; 'Next called' is not printed
+----
+
+Evaluating `V` may run code that resizes or replaces the array being
+written (`A[I] := Grow()`, where `Grow` calls `SetLength(A, ...)`).  What
+step 4 sees then depends on what the array is:
+
+* *A named array* -- a variable, a parameter, a field (`A`, `R.Arr`,
+  `Self.FArr`, a `var` parameter, a captured variable) -- is a storage
+  location, so it is read again after `V`: the value is stored in the array
+  as `V` left it.
+* *An array produced by an expression* -- an element of an outer array
+  (`M[I]` in `M[I][J] := V`) or a call result (`F()` in `F()[I] := V`) --
+  is evaluated once, in step 1, and kept alive until the store.  The value
+  is stored in that array, the one the statement started with.  If `V`
+  replaced it (`SetLength(M[I], ...)` copies a block that is shared), the
+  write lands in the old array and is lost along with it.
+
+Either way the store never reaches memory that has been freed.
+
+A multi-level write checks each level as it is reached: in `M[I][J] := V`
+the read of `M[I]` is checked first, then `J` against the inner array,
+both before `V`.
+
+Reads follow the same order: `X := F()[G()]` calls `F`, then `G`, and the
+array an expression produced is kept alive while the index is evaluated.
+Strings, `PChar` pointers and static arrays follow the same order, in reads
+and writes (`S[I()] := Chr(V())` evaluates `I`, then `V`).
+
+An array that is named by storage free of calls -- a variable, a field, an
+element with plain indices (`A`, `R.Arr`, `DA[I]`) -- has no side effects of
+its own, so it is located where it is used: after an index, or a value,
+that may run code.  `X := A[Shrink()]` and `X := H.Arr[Replace()]` read the
+array as the call left it, and `DA[0][2] := Grow()` stores into the static
+array where it lies after `Grow` resized `DA`.  Locating it earlier would
+not change what the program computes, only risk a pointer into a block the
+call freed.  Where no call is involved the backends are free to locate it
+in any order.
+
+Two shapes keep an older order, where the storage written to lives on
+the heap and cannot be held for the statement.
+
+* A byte of a string reached through a call inside a structure that is
+  neither a dynamic array nor a named static array -- `Items[M()].SA[K()][J()]
+  := Chr(V())` with `SA` a static-array field -- is located after the index
+  and the byte (`J`, `V`, then `M`, `K`), so a value that frees that
+  structure makes the locating check raise instead of writing to freed
+  memory.  (Through a dynamic array, `Strs[K()][J()]`, the array is held
+  and the order is left to right.)
+* An array field of a *record* returned by a call, `MkRec().Arr[I] := V`.  The record lives in a result buffer that
+evaluating `V` may reuse, so it cannot be held from step 1; it is
+evaluated once, after `V`, and `I` is checked only in step 4.  (A class
+receiver, `MakeObj().Arr[I]`, is an object reference and is held.)
+
+When the step 4 check fails, an owned value -- a string, an object, an
+interface, a closure, a record with managed fields, a dynamic array
+returned by a call -- is released before `ERangeError` is raised: the
+store that would have taken it over does not happen.
+
+==== Rationale
+
+* *A failed write has no side effects of its own.*  Evaluating `V` first
+  would run a call whose result is then discarded -- a log line written, a
+  counter bumped, an object created -- for a statement that did nothing.
+  Checking first means an out-of-range write raises with the program's
+  state exactly as the statement found it.
+* *No leak on the error path.*  An owned result of `V` (a string, an object,
+  a dynamic array returned by a call) is held in a temporary until it is
+  stored.  If the check raised after `V`, that temporary was never released:
+  the unwind cleanup releases a routine's variables, not the transient
+  values parked in the middle of a statement.
+* *The same program behaves the same on every target.*  Before 2026-11-27
+  x86-64 evaluated `V` before checking and arm64 checked first, except for
+  a record's dynamic-array field, where both evaluated `V` first.  The
+  observable difference -- whether `F` ran -- depended on the CPU.
+* *The write is memory-safe whatever `V` does.*  The length checked in
+  step 2 can be stale by step 4, so the address is taken afresh there and
+  the index re-checked.  Until 2026-11-27 arm64 took a named array's
+  element address before evaluating `V`, and x86-64 did so for a record
+  call or an interface value, so `A[0] := Grow()` stored into the block
+  `Grow` had just freed; a chained write did the same on both.
+* *A named array follows its variable; an expression's array is kept.*
+  Re-reading a variable after `V` is free of side effects and gives the
+  answer a reader expects (the write is visible in `A`).  Re-evaluating an
+  expression such as `M[I]` or `F()` would evaluate it, and its index, a
+  second time, breaking step 1; keeping the array alive instead costs one
+  retain and release, paid only when `V` contains a call.
+
+==== Alternatives considered
+
+* *Evaluate the value first, then check (Rust's order for `a[i] = f()`).*
+  Rejected: it runs `F` for a write that then fails and needs a cleanup of
+  `F`'s result on the failure path.  Rust can afford that order because its
+  values are dropped on unwind; Blaise's transients are not.
+* *Check only after the value.*  The earlier x86-64 behaviour; rejected for
+  the reasons above.
+* *Check only before the value.*  Rejected: a value that shrinks the array
+  would turn the store into an unchecked out-of-bounds write.
+* *Re-evaluate the array expression of a chained write after `V`.*
+  Rejected: `M[I]` -- and `I` -- would be evaluated twice, so a side effect
+  in either runs twice.
+* *Leave the order of the array and the index unspecified*, as Delphi and
+  FPC do.  Rejected (2026-11-27): the backends differed -- x86-64
+  evaluated a chained array before its index, arm64 the index first, and
+  a class receiver came after the value on both -- so a program with side
+  effects in both printed different output per CPU.  Left to right is the
+  order the source is read in.
+
+== Rationale
+
+A dynamic array's length is a run-time value, so the compile-time check on
+constant static-array indices cannot reach it. Before this rule an
+out-of-range index compiled cleanly and read or wrote whatever memory lay
+beyond the allocation (`BUG-20261027-dynarray-no-bounds-check`): a read
+returned garbage with exit status 0, and a write corrupted the heap with the
+failure surfacing, if at all, far from its cause. A dynamic array is the
+container whose size most often depends on input, so it is where such an
+error is most likely and least visible.
+
+The check is cheap. The data pointer of a dynamic array is preceded by its
+length, so the check is an inline nil test, one load and one unsigned compare;
+an unsigned compare rejects a negative index too, as it reads as a very large
+value. The failure path is a call to the RTL that never returns and is
+branched over on success. Measured on the compiler itself, which indexes
+dynamic arrays throughout and carries several hundred checked sites, a cold
+self-compile took the same time with and without the checks (8.1 s on
+macOS arm64) and the binary grew by 0.25 per cent.
+
+Reporting follows the existing runtime-error hooks (see "Integer division by
+zero"): the generated code calls `_Raise_RangeError` in the RTL whatever the
+unit has in scope, and SysUtils installs the routine that raises
+`ERangeError` from its initialization through `_SetRangeErrorHook`. A unit's
+object therefore never depends on whether the program it is linked into uses
+SysUtils. The hook has a setter of its own, as the convert-error hook does,
+so `_SetRuntimeErrorHooks` keeps its signature.
+
+== Alternatives rejected
+
+*Off by default behind `{$R+}`, as in Delphi and FPC.* Both compilers support
+range checking, and both leave it off unless the programmer asks. In practice
+release builds run without it, so the class of bug it exists to catch ships.
+Rust and Swift check every index unconditionally and provide unchecked
+access as a separate, explicit operation; given the low cost measured above,
+Blaise follows them.
+
+*Checked only under `--debug`.* A check that disappears in the build that
+meets real input protects the cases least in need of it, and makes a program
+behave differently in debug and release builds: one raises, the other
+silently corrupts memory.
+
+*An opt-in or opt-out compiler flag.* A flag splits the language into two
+dialects with different behaviour for the same source, and a library cannot
+know which one it is compiled under. An unchecked access, if it is ever
+needed for a measured hot loop, belongs in the source where the reader can
+see it, not in a build setting.
+
+*Checking static arrays and strings in the same change.* Both are worthwhile
+and remain open. They are separate decisions: a static array's variable index
+is checked against its declared bounds rather than a header, a string needs
+its own lowering and measurement, and keeping this change to dynamic arrays
+keeps it reviewable.

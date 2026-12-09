@@ -1,0 +1,37 @@
+[#adr-0022]
+= ADR-0022: C integer and float types
+:status: Accepted
+:date: 2026-10-20
+:area: Interoperability
+
+== Status
+
+Accepted, 2026-10-20.
+
+Moved from `docs/language-rationale.adoc`, section "C integer and float types" (under "Platform Interoperability"), on 2026-12-09.
+
+== Decision
+
+When transcribing a C declaration, use the fixed-width Blaise type that
+matches the C type's width on the target — never the pointer-sized `Int`
+for C `int`.  On every current target (all LP64):
+
+[cols="2,1",options="header"]
+|===
+| C type | Blaise type
+
+| `int`, `int32_t` / `unsigned int`, `uint32_t` | `Int32` / `UInt32`
+| `short`, `int16_t` / `unsigned short`, `uint16_t` | `Int16` / `UInt16`
+| `signed char`, `int8_t` / `unsigned char`, `uint8_t` | `Int8` / `UInt8`
+| `char` | `Byte` (its signedness is implementation-defined; it carries text)
+| `long`, `long long`, `int64_t` | `Int64`
+| `unsigned long`, `unsigned long long`, `uint64_t` | `UInt64`
+| `intptr_t`, `ssize_t`, `ptrdiff_t` | `Int`
+| `uintptr_t`, `size_t` | `UInt`
+| `float` / `double` | `Float32` / `Float64`
+|===
+
+The one trap is the short name: C `int` is 32 bits, Blaise `Int` is 64.
+Developers arriving from Go meet the same false friend, as do those from
+Kotlin, Java or C#, where `Int` / `int` is a fixed 32-bit type.  `bindgen`
+emits bindings by this table.

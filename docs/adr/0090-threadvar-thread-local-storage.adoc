@@ -1,0 +1,112 @@
+[#adr-0090]
+= ADR-0090: `threadvar` — Thread-Local Storage
+:status: Accepted
+:date: 2026-06-06
+:area: Concurrency
+
+== Status
+
+Accepted, 2026-06-06.
+
+Moved from `docs/language-rationale.adoc`, section "`threadvar` — Thread-Local Storage", on 2026-12-09.
+
+== Decision
+
+*Decision:* Blaise supports the `threadvar` keyword for declaring thread-local
+storage variables.  Syntactically it mirrors `var` but places the variable in
+TLS rather than the global data section.  Each thread receives its own copy,
+zero-initialised unless the declaration carries an initialiser.
+
+*Initialised threadvars:* a threadvar may carry an initialiser, exactly as a
+`var` declaration may (`threadvar Depth: Int32 = 1;`).  Every thread, not
+only the main thread, starts from the declared value.
+
+The initial value costs nothing at run time.  Both object formats already
+describe thread-local storage as an initialisation image followed by a
+zerofill tail: `.tdata` + `.tbss` in ELF (covered by `PT_TLS`), and
+`__thread_data` + `__thread_bss` in Mach-O.  The loader (or the freestanding
+`_start`) copies the image into each new thread's block, so an initialised
+threadvar is placed in the image and an uninitialised one in the zerofill
+tail.  A string initialiser is a pointer to an immortal literal, which the
+copy duplicates safely.
+
+Alternatives considered:
+
+* Reject an initialiser with a semantic error.  This matched the original
+  wording of this section ("zero-initialised copy"), but the grammar has always
+  accepted the form, and the x86-64 backend silently dropped the value, so a
+  program printed 0 where it declared 5.  Supporting it is cheaper than the
+  diagnostic would be, since the platform mechanism exists for this purpose.
+* Initialise in the main thread only, from the program's initialisation code.
+  Rejected: a worker thread would then see zero, which is the surprising
+  behaviour the declaration exists to avoid.
+
+*Managed threadvars and thread exit:* a threadvar of a managed type (string,
+dynamic array, interface, class reference, `reference to` closure, or a
+record or static array holding one) is released when its thread ends, exactly
+as a global is released at program exit.  Each such variable has a finaliser
+that releases the calling thread's copy and leaves it nil, and a node the
+runtime keeps on a process-wide list.  Every routine that touches the variable
+registers the node and arms its thread's exit hook on entry; the hook runs all
+registered finalisers on the exiting thread, newest first.  The main thread
+ends with `exit()` rather than a thread exit, so the program releases its
+copies itself, before the unit finalization sections run, which is the order
+a worker sees.  `[Weak]` threadvars are cleared through the weak table and
+`[Unretained]` ones are only set to nil.
+
+A finaliser runs after the thread's start routine has returned.  A destructor
+it triggers may assign a threadvar again; that value is not released (the
+list runs once), the same contract C++ gives `thread_local` objects created
+during thread teardown.
+
+The hook is the platform's thread-exit callback, not a pthread key
+destructor: `_tlv_atexit` on macOS, `__cxa_thread_atexit_impl` on Linux and
+FreeBSD (libc's under a dynamic link, the runtime's own in a `--static`
+binary, run by the thread trampoline).  A key destructor is not equivalent on
+macOS, where dyld frees a thread's TLV storage from its own key before ours
+runs, so the destructor sees freshly zeroed variables.
+
+Alternatives considered:
+
+* Document the leak and require threads to clear their threadvars before
+  finishing (the previous rule).  Rejected: a managed type is managed so that
+  no code has to remember this, and a `[Weak]` threadvar left registered in
+  the weak table points into a freed TLS block.
+* Arm the hook when a thread first allocates.  Rejected: a thread can hold a
+  reference it never allocated (`Held := Shared` only retains), and that
+  reference would leak.
+* Arm the hook on every access to the variable rather than once per routine.
+  Rejected: the call would sit in the middle of expression evaluation, where
+  argument and scratch registers are live; routine entry has none live.
+
+*Scope restriction:* `threadvar` is only allowed at program or unit scope (not
+inside procedures or methods).  Attempting to use it at local scope produces a
+parse error.
+
+*QBE backend:* The QBE IR uses QBE's native `thread` linkage qualifier.  Data
+declarations emit `export thread data $Name = { ... }`, and all load/store
+references use `thread $Name`.  QBE generates correct local-exec TLS access
+patterns on Linux x86_64 (`%fs:Name@tpoff`).
+
+*Native backend:* The x86_64 native backend emits threadvars in
+`.section .tbss,"awT",@nobits` (initialised ones in `.tdata`) and accesses
+them via `%fs:Name@tpoff` (local-exec TLS model).  Every lowering that
+needs a threadvar's address forms it as the thread pointer plus that offset.
+
+The arm64 backend (macOS) makes each threadvar a Mach-O thread-local variable:
+a `__thread_vars` descriptor whose thunk returns the calling thread's address
+of its storage in `__thread_data` / `__thread_bss`.  The storage has the
+layout a plain global of the same type would have (an interface is one
+16-byte obj + itab block), so every access path is shared with ordinary
+globals.
+
+*Unit interface serialisation:* The `IsThreadVar` flag is serialised through
+`.bif` files so that importing units correctly mark symbols as thread-local.
+
+*Alternatives considered:*
+
+* POSIX `pthread_key_t` / `pthread_getspecific` — more portable but slower
+  (function call per access vs. a single `%fs:` load).  The native TLS model
+  is the correct choice for a compiler targeting Linux x86_64.
+* Implicit TLS via runtime per-thread tables — rejected; the explicit keyword
+  makes the intent clear and matches established Pascal practice (Delphi, FPC).

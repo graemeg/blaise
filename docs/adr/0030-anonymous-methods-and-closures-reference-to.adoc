@@ -1,0 +1,471 @@
+[#adr-0030]
+= ADR-0030: Anonymous Methods and Closures (`reference to`)
+:status: Accepted
+:date: 2026-07-08
+:area: Closures
+
+== Status
+
+Accepted, 2026-07-08.
+
+Moved from `docs/language-rationale.adoc`, section "Anonymous Methods and Closures (`reference to`)", on 2026-12-09.
+
+== Decision
+
+Blaise implements Delphi-style anonymous methods: the
+`reference to procedure/function` type form and anonymous
+`procedure ... begin ... end` / `function ...: T begin ... end` literals in
+expression position.  A `reference to` value is a 16-byte fat value
+_(Code, Env)_ — the same shape as a method pointer, with the Data half
+holding an ARC-managed heap *environment record* instead of a `Self`
+receiver.  Full design: `docs/anonymous-methods-design.adoc`.
+
+Delivered in phases, each independently verified on both backends:
+
+- *Phase 0* — the `reference to` type form; assignment compatibility;
+  `@Routine` adapter coercion; `.bif` round-trip.
+- *Phase 1* — capture-free literals: the body is lifted to a hidden
+  module-level thunk `__closure_<n>` with a uniform closure ABI (hidden
+  `__env: Pointer` FIRST parameter, nil for capture-free closures).
+- *Phase 2* — strong capture of enclosing locals and value parameters.
+- *Phase 3* — capture inside instance-method bodies (including `Self`) and
+  method-pointer → `reference to` coercion.
+- *Phase 4* — block-scoped `var` statements with per-execution environments
+  (the loop-snapshot idiom).
+- *Phase 5* — `[Weak Self]` capture: the cycle-breaking escape.
+
+== Capture semantics (Phase 2)
+
+Capture is *by reference*, matching Delphi: all captured variables of one
+enclosing frame are promoted into ONE shared, heap-allocated environment
+record (`__env_<n>`, a synthetic record type), allocated by `_ClassAlloc`
+at frame entry and ARC-managed exactly like a class instance.  The
+enclosing frame and every closure it creates access the same fields, so a
+write in one is visible in the others.  The frame holds one strong
+reference (dropped at frame exit); each closure's fat value holds another
+(dropped when the closure value is released).  The env dies when the frame
+AND all closures derived from it are gone — refcount-driven, no compiler
+lifetime analysis.
+
+Implementation follows the *codegen-redirection* model, not AST rewriting:
+the semantic pass records the captured-name set (`TMethodDecl.EnvCaptured`)
+and the synthetic env record (`EnvType`); both backends redirect every
+access to a promoted name through the env base + field offset (QBE:
+per-name `%_env_<Name>` address temps; native: the existing `_cap_<Name>`
+pointer-slot indirection, filled from the env instead of hidden
+parameters).  Captured ARC-managed values (strings, class references,
+dynamic arrays, records) are released exactly once, by the env record's
+field-cleanup function at last release — the frame's scope-exit ARC pass
+skips promoted names.
+
+A captured value PARAMETER is snapshotted into the env field at frame
+entry (with its own retain for managed types); the parameter slot's
+entry/exit retain-release pair remains independent.
+
+== `Self` capture and method-body literals (Phase 3)
+
+A literal inside an INSTANCE method body captures the method's locals and
+parameters through the same env machinery, plus `Self` — captured
+*conservatively* (whether or not the body names it): implicit member
+access cannot be detected syntactically before analysis, the cost is one
+pointer field, and the strong retain matches the lifetime rule that a
+callback keeps its receiver alive.  `Self` is an ordinary class-typed env
+field: the env's cleanup releases it, and the lifted thunk materialises a
+real `Self` slot from it at entry, so implicit member access and virtual
+dispatch inside the closure body behave exactly as inside the method.
+
+Consequence (documented, pinned by a leak test): a closure capturing
+`Self` stored in the receiver's OWN field forms a strong cycle
+(`Self → field → env → Self`) and leaks — the same rule as `[Weak]` class
+fields, with the same escape:
+
+=== An unused `Self` is held unretained
+
+*Decision.*  The conservative capture is settled once every literal of the
+frame has been analysed.  If no literal in the frame uses `Self` -- no bare
+member, explicit `Self`, `inherited`, or nested routine or literal that
+does -- the env keeps its `Self` field (the class context and the layout
+are unchanged) but holds it *unretained*: the frame stores it without a
+retain and the env cleanup skips it.  A frame where any literal uses `Self`
+keeps the strong capture, so a callback that uses its receiver still keeps
+it alive.
+
+*Alternatives rejected.*
+
+* *Keep the conservative strong capture.*  A literal that never touches
+  `Self` still kept the object alive, so a closure stored in the object's
+  own graph was a cycle even though nothing in it referred to the object --
+  a signal wrapping each handler in a literal written in its own `Connect`
+  method could never be freed.  Nothing in the source shows the cycle.
+* *Treat `Self` like a `const` parameter (borrowed, never retained).*  A
+  `const` parameter is safe to borrow because the caller's reference
+  outlives the call.  A closure is usually stored and run after the method
+  returns, when nothing guarantees `Self` is alive: a borrowed `Self` that
+  the closure reads would dangle.  Borrowing is sound only for closures
+  that cannot escape, which needs non-escaping closure parameters (a
+  possible later step), not a change to every capture.
+* *Drop `Self` from the env entirely.*  The captured `Self` is what gives a
+  literal's body its class context, so it would have to be removed after
+  analysis, changing the env layout late; and a use the check missed would
+  read an unset slot.  An unretained field keeps the context and layout,
+  and a missed use reads a valid `Self` for as long as the object lives.
+* *Infer `[Weak Self]`.*  Weakness changes what a used `Self` means (it can
+  read back `nil`); this rule never applies to a used `Self`.
+
+*Rationale.*  A reference no code can read keeps nothing alive that the
+program can observe, so not owning it changes no behaviour except
+lifetime, and only in the direction of freeing objects that nothing uses.
+The check reuses the capture walker that nested routines of a method
+already rely on (the `IsImplicitSelf` annotations), run on the analysed
+bodies.  The explicit `[Weak Self]` remains the escape for a closure that
+does use `Self`.
+
+== `[Weak Self]` capture (Phase 5)
+
+`procedure [Weak Self] begin ... end` inside an instance method promotes
+the shared env's `Self` field as WEAK: stored via the weak registry
+(`_WeakAssign`, no refcount), auto-nil'd when the receiver dies
+(`_WeakZeroSlots`), and skipped by the env cleanup (`_WeakClear`) — all
+inherited from the `[Weak]` class-field machinery unchanged.  A weakly
+captured `Self` that has died reads back as `nil`; the closure body is
+responsible for the `nil` check (same contract as any `[Weak]` field).
+The default remains STRONG capture of a used `Self` — Blaise never infers weakness; the
+annotation is the explicit opt-in for the self-storing case, mirroring
+`[Weak]` fields.  Because the env's `Self` field is shared by every
+literal in one frame, all literals in that frame must agree on
+`[Weak Self]` (conflict = compile-time error).
+
+Literals inside RECORD methods and STATIC methods do not capture a
+receiver (records are caller-frame storage, not ARC instances; static
+methods have none); their member references fail with clear errors.
+
+A literal NESTED inside another literal (a closure that returns a
+closure, a handler that connects another handler) may use the variables
+of the routine around both literals, and `Self`: it SHARES the enclosing
+literal's environment, so a write from either level lands in the one heap
+record, also when the inner closure outlives both calls.  A name only the
+inner literal uses is captured by the outer one too, so it is in that
+environment.  Capturing the enclosing literal's OWN parameters, locals or
+`Result` would need the inner environment to reach the outer literal's
+frame (environment chaining), which is deferred, so that remains a clear
+compile-time error rather than a silently wrong capture.
+
+== Method-pointer → `reference to` coercion (Phase 3)
+
+An `of object` value of matching callable signature (flags aside) assigns
+directly into a `reference to` slot: the uniform closure ABI makes
+`code(env, args)` and `method(Self, args)` the SAME call shape, so NO
+adapter thunk is needed — `Code` is the method's code pointer
+(vtable-resolved for virtual/override methods, so `@Obj.M` captures the
+dynamic override) and `Env` is the receiver, which the closure slot
+STRONG-retains (unlike a bare method pointer).  This deliberately changes
+lifetime: the callback keeps its receiver alive, which is the correct ARC
+behaviour for an escaping callback.
+
+The conversion applies wherever a value meets a `reference to` target — a
+variable, a field, an array element, `P^`, a property, a function result or
+an argument — and so does the `@Routine` adapter coercion.  Both were first
+implemented for a plain variable only, so `Obj.OnEvent := @Handler` or
+`Subscribe(@Obj.M)` was a type error while `F := @Obj.M` compiled; a
+conversion that depends on the syntactic shape of the destination is not a
+rule a reader can predict.
+
+The `@Routine` adapter is a capture-free literal even inside a method body.
+Literals in a method capture `Self` conservatively, but the adapter names
+only its own parameters and a standalone routine, so capturing `Self` for it
+bought nothing and turned `FHandler := @Routine` into a reference cycle (the
+object holds the closure, the closure's environment holds the object).
+
+The reverse direction stays an error, now with its reason: a `reference to`
+value cannot become an `of object` method pointer, because the closure may
+own its environment or receiver, and an `of object` value holds its Data
+half unretained — nothing would keep that alive.
+
+A method of a receiver that only a call result holds — `@MkObj().M` — is a
+`reference to` value, not an `of object` one: nothing else owns that
+receiver, so the closure takes the call's reference and keeps the object
+alive exactly as long as itself (`Subscribe(@MkObj().M)` lives as long as the
+subscription).  Into an `of object` target it is therefore a compile-time
+error.  Rejected alternatives (decided 2026-10-20): keep the object alive
+for ever, which is what FPC and Delphi do by default only because they have
+no ARC (the object leaks unless freed by hand); or release it at the end of
+the statement, which leaves the method pointer dangling.  Whether the
+receiver is a call result is decided by the same ownership rule the backends
+lower by (`ArcExprOwnsRef`): a function or method call, a getter-backed
+property, a cast of one.
+
+Consequence (documented trap, also Delphi's behaviour): a loop variable
+captured by closures created inside the loop is ONE shared env field —
+after the loop, every such closure observes the final value.  Per-iteration
+snapshots require a block-scoped fresh binding (Phase 4).
+
+== Anonymous methods inside record methods
+
+A literal inside a record method may capture that method's locals and
+parameters, but may not use `Self` — the record's fields, methods or `Self`
+itself.  A record method's `Self` is the caller's record, held by address
+(effectively a `var` parameter, which closures cannot capture either), and a
+closure can outlive it: a closure that read a field after the record went
+out of scope read freed stack.  This is Delphi's rule ("Cannot capture
+symbol 'Self'").  The rejected alternative was to capture a copy of the
+record — safe, but a write inside the closure would then silently miss the
+original (decided 2026-10-20).  The message suggests copying what the
+closure needs into a local first.  Literals in CLASS methods keep capturing
+`Self` (an ARC instance) as before.
+
+== Block-scoped `var` and per-iteration capture (Phase 4)
+
+Phase 4 adds a *block-scoped variable declaration statement* —
+`var Name: Type [:= Expr]` inside a `begin..end` block — reversing the
+earlier "no inline var" stance for exactly one reason: by-reference capture
+plus one-env-per-frame makes the loop-capture trap (`3,3,3`) unavoidable,
+and the standard Delphi remedy is a fresh per-iteration binding.  Without
+block scoping, per-iteration capture requires a factory-function detour.
+
+Deliberately minimal v1 surface (each restriction is a clear error):
+
+- one name per declaration, explicit NAMED type — no type inference and no
+  inline type constructions (`array of`, `^T`, …);
+- visible from the declaration to the end of the enclosing block; the
+  declaration statement RE-RUNS on every execution (zero-init or the `:=`
+  initialiser applies per iteration);
+- may not shadow an existing local or parameter;
+- only inside routine/method bodies (not the program main body).
+
+Capture semantics: a block-scoped variable captured by an anonymous method
+belongs to a per-EXECUTION environment allocated at the declaring
+statement — each loop iteration that creates closures gives them a fresh
+env, so the stored closures observe their own iteration's values
+(`0, 1, 2`), while routine-level captures keep the shared-env Delphi
+behaviour (`3, 3, 3`).  One closure may not mix block-scoped and
+routine-level (or `Self`) captures — environment chaining is deferred.
+
+The compiler warns about the trap rather than leaving it to be found at run
+time.  A closure literal inside a loop body (`for`, `for ... in`, `while`,
+`repeat`) is reported when it captures a variable that every iteration of
+that loop shares: the loop's control variable, or a routine-level local
+assigned earlier in the body.
+
+[source,pascal]
+----
+for I := 1 to 3 do
+begin
+  S := 'item' + IntToStr(I);
+  L.Add(procedure begin WriteLn(I, ' ', S) end);   { warning: I, and S }
+end;
+----
+
+----
+Warning: closure captures 'I', which every iteration of the enclosing loop
+shares (capture is by reference): to capture this iteration's value, copy it
+into a block-scoped 'var' inside the loop body
+----
+
+The behaviour is unchanged -- the closures above still print `4 item3` three
+times -- and a closure that runs before its iteration ends (a callback
+handed to a call that invokes it at once) is correct as written; a
+block-scoped copy silences the warning there too.  A block-scoped `var`, a
+variable the loop does not assign, and a closure made after the loop are not
+reported.
+
+== Generics interaction (Phase 6)
+
+Blaise generics are reified/monomorphised, and closures compose with them:
+
+- A *generic procedural-type alias* is a first-class template:
+  `TGetter<T> = reference to function(): T;` registers a `TGenericProcDef`
+  and instantiates on demand exactly like class/record/interface templates.
+  A monomorphised procedural type is pure type metadata — it defines a
+  concrete `TProceduralTypeDesc` (e.g. `reference to function(): Int32`)
+  and emits no code.
+- A closure literal inside a generic class/record body is monomorphised
+  with the body: each instantiation gets its own thunk and environment
+  record, and a `T`-typed capture becomes a concrete env field whose ARC
+  treatment is decided after substitution (managed at `T = string`, plain
+  value at `T = Int32`).  Because the lifted thunk is analysed later in
+  module scope — where the instantiation's `T` binding is gone — the
+  literal's declared type names are substituted to their concrete forms at
+  analysis time, while the binding is still active.
+- Generic bodies containing closures serialise as `.bif` templates
+  (`TAnonMethodExpr` travels inside the encoded block) and are
+  re-monomorphised at the importing site, so closures work across unit
+  boundaries with no source available.
+
+== Nested routines in method bodies (BUG-008 outcome)
+
+Nested routines declared inside a *method* body historically miscompiled
+(they were never emitted; only small inlinable nested functions worked by
+accident).  The rule now is:
+
+- Self-contained nested routines, and captures of the method's ordinary
+  locals and parameters, are fully supported on both backends.
+- `Self`, implicit or explicit, is captured like any other outer variable:
+  it reaches the nested routine as a hidden by-pointer capture parameter, so
+  fields, methods, properties and `inherited` calls all resolve against the
+  enclosing class.
+- An anonymous method declared inside a nested routine of a method cannot
+  capture `Self` yet (the env-fill machinery has no path from the hidden
+  capture parameter to a heap env field); that case is rejected.
+
+== Calling a nested routine from an anonymous method
+
+An anonymous method may call any nested routine in scope where it is
+written, as in Delphi.  The literal's body is lifted into a module-level
+thunk and analysed after its enclosing routine, so the nested routines that
+were in scope are made visible to it again.
+
+A nested routine that captures variables receives their addresses as hidden
+parameters, so the literal captures those variables too: they move into the
+heap environment, shared by the routine, the nested routine and the closure.
+A closure that outlives its routine therefore still calls the nested routine
+safely.
+
+The variables must belong to the routine that declares the literal.  One
+that belongs to a routine further out is reached there only through a hidden
+pointer.  An environment built from it would hold a copy, so the closure's
+writes would be lost.  That case is rejected until environments can be
+chained across routine levels:
+
+----
+procedure Outer;
+var G: Int;
+  procedure Mid;
+  var P: TProc;
+  begin
+    P := procedure begin G := G + 2 end;   { rejected: G belongs to Outer }
+    P()
+  end;
+begin ... end;
+----
+
+Before 2026-10-24 this compiled, and `G` was left unchanged.
+
+== The address of a nested routine
+
+`@Inner` is a bare code pointer.  A nested routine that uses its enclosing
+routine's variables, `Self` included, receives them as hidden capture
+parameters that no plain procedural call supplies, so calling such a pointer
+read garbage (BUG-032).  The rule:
+
+- `@Inner` of a nested routine that captures nothing is an ordinary routine
+  address and is accepted for any procedural target.
+- `@Inner` of a capturing nested routine is rejected:
+  `'Inner' uses variables of its enclosing routine ('V'), so '@Inner' cannot
+  be a plain procedure pointer`.  The capture may be indirect, through a
+  sibling nested routine that `Inner` calls.
+- `@Inner` into a `reference to` target is accepted, capturing or not.  The
+  `@Routine` adapter is an anonymous method whose body calls `Inner`, so it
+  follows the rule below.
+
+The recommended form for the rejected case is an anonymous method assigned
+to a `reference to` variable.  It carries its captures in a heap environment
+with defined lifetime, which a procedure pointer has no room for.
+
+Delphi (E2094) and FPC both reject the address of *any* local routine for an
+ordinary procedural type; FPC accepts it only for its `is nested` procedural
+types.  Blaise is deliberately looser for the capture-free case: such a
+routine needs no hidden parameters, so its address is exactly that of a
+top-level routine, and rejecting it would only force the routine to be moved
+out of the scope it belongs in.
+
+Alternatives considered:
+
+- *Reject every nested-routine address, as Delphi and FPC do.*  This is
+  safe, but it refuses code that is correct by construction.
+- *Accept capturing routines and pass a static link (FPC's `is nested`
+  procedural types).*  This needs a new procedural-type kind and a second
+  calling convention for one corner case that closures already cover.
+
+== Closure and method-pointer parameter passing (Phase 7)
+
+A `reference to` (or `of object`) value parameter is passed as the ADDRESS
+of the caller's 16-byte `(Code, Data)` fat value — one register slot, the
+same convention as jumbo sets — and the callee copies the 16 bytes into its
+own slot at entry.  Semantics are borrow-in: the callee takes no reference
+for the parameter itself (the caller's value outlives the call), while
+storing the parameter onward (into a variable or field) takes the normal
+strong retain.  An anonymous literal in argument position materialises into
+a hidden per-literal frame slot whose environment reference is balanced by
+the ordinary scope-exit release, so `Group.Spawn(procedure ... end)` in a
+loop passes N distinct per-iteration environments with no leak.
+
+This phase also delivers the structured-concurrency hookup: the closure-typed
+`TTaskGroup.Spawn` overload (`async.sync`).  The group keeps each spawned
+closure (and thus its captured environment) alive in an owned box list until
+the group is freed — the group outlives its children by construction.  The
+loop-spawn idiom with a block-scoped `var` spawns distinct snapshots; the
+routine-level shared-variable form remains the documented trap (every child
+observes the final value).
+
+== Terse `->` lambdas (Phase 9a)
+
+`(A, B) -> A + B`, `x -> WriteLn(x)`, `() -> 'value'` and the block-bodied
+`(A, B) -> begin ... end` all parse as sugar over the anonymous-method
+literal — the parser produces the same `TAnonMethodExpr`, so capture, ARC
+and codegen are untouched.  `->` was chosen over `=>` because Blaise uses a
+single `=` for equality, so `=>` would sit one glyph from `=` and visually
+mirror `>=`/`<=`; `->` is entirely free (pointer dereference is `^`).
+
+Target-typed inference in this phase is deliberately *cheap*: an arrow's
+untyped parameters and its return type are filled from the target
+`reference to` type where that target is known without overload resolution —
+assignment to a typed variable or field, `Result :=`, and block-scoped
+`var` initialisers.  A single-expression body desugars to `Result := E`
+for function targets and to a call statement for procedure targets.
+
+Phase 9b extends inference to ARGUMENT position with a two-phase deferred
+analysis: a `->` lambda argument is skipped by the bottom-up argument pass
+(it cannot be typed without the target), scored during overload resolution
+purely by SHAPE (it matches a `reference to` formal with the same
+parameter count), and analysed only after the winning candidate's parameter
+types are pushed in as its target.  `Obj.Method(x, N -> N > Limit)` and
+overload sets mixing lambda-taking and plain formals both resolve; two
+same-shape lambda-taking overloads remain ambiguous and are rejected.  An
+arrow in a position with no inferable target (e.g. immediately invoked)
+still gets the directed diagnostic.
+
+== Eager LINQ-lite on `TList<T>` (Phase 10)
+
+`TList<T>` gains closure-taking operators — `Map<R>`, `Where`, `Reduce<R>`,
+`ForEach`, `Any`, `All`, `Find` — plus a `TComparison<T>`-ordered in-place
+`Sort` and `BinarySearch`.  Operators are EAGER: `Map`/`Where` allocate and
+return new lists the caller owns (lazy pipelines are deferred).  `Sort` is
+a stable straight-insertion sort; `BinarySearch` reports the insertion
+point on a miss and requires the list already ordered by the same
+comparison.  The generic-method-on-generic-class machinery this needs
+(`TList<T>.Map<R>` — the design's gate probe) required: preserving
+method-level type parameters through class instantiation and the `.bif`
+template (TRoutineSig gains TypeParams), nested-aware type-argument
+substitution in method instantiation (`TSel<Int32, R>` at `R = string`),
+scoped binding of the method's own type params during instance body
+analysis (so `TList<R>.Create()` canonicalises), and skipping generic
+templates at emission on both backends.
+
+== Restrictions in this phase (clear compile-time errors)
+
+- Capturing a `var`/`out` parameter is rejected — the env would have to
+  store the caller frame's address, which dangles once the closure
+  escapes.  Escape analysis that could allow the non-escaping subset is
+  deferred; the documented idiom is capturing a local copy.
+- `[Weak]` capture applies to `Self` only (`procedure [Weak Self] ...`
+  inside an instance method).  Weak capture of ordinary variables is a
+  later extension.
+- A literal nested inside another literal cannot capture the outer
+  routine's variables through the intermediate closure (multi-level env
+  chains are a later phase); the reference fails with an
+  undeclared-identifier error at the thunk's module-scope analysis.
+
+== Alternatives rejected
+
+- *AST rewriting* of captured references to explicit `env^.Field` nodes —
+  rejected in favour of codegen-level redirection: both backends already
+  funnel name→storage resolution through a single point (`VarRef` /
+  `EmitVarBaseToReg`), and the nested-procedure `_cap_` machinery provides
+  the exact indirection precedent.  Rewriting would duplicate type/ARC
+  logic already keyed off the resolved AST.
+- *Capture by value* — no Delphi precedent; by-reference sharing is
+  required for two closures in one scope to agree on state.  The
+  block-scoped `var` idiom provides per-iteration value capture without a
+  language qualifier.
+- *One environment per closure* — rejected: two closures in one frame must
+  observe each other's writes, which requires a single shared record.

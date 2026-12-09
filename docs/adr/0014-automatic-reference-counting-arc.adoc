@@ -1,0 +1,182 @@
+[#adr-0014]
+= ADR-0014: Automatic Reference Counting (ARC)
+:status: Accepted
+:date: 2026-04-27
+:area: Memory
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "Automatic Reference Counting (ARC)" (under "Memory Management"), on 2026-12-09.
+
+== Decision
+
+Blaise uses Automatic Reference Counting (ARC) for all class instances
+and strings. There is no garbage collector. `Free` is retained as a
+manual release operation (it calls `_StringRelease` / decrements the
+refcount) to ease porting, but under ARC it is optional for correctly
+written code.
+
+== Alternatives rejected
+
+* *Manual memory management* (as in C, original FPC default) — rejected.
+  The primary motivation for Blaise is a safer, more maintainable Pascal
+  dialect. Requiring explicit `Free` everywhere is the dominant source of
+  bugs and leaks in FPC codebases.
+
+* *Tracing garbage collection* — rejected. GC introduces unpredictable
+  pause times and makes the runtime significantly more complex. ARC gives
+  deterministic destruction timing, which matters for resource management
+  (file handles, network connections) and is more predictable in
+  latency-sensitive or systems contexts.
+
+== A constructor call returns an owned reference
+
+`TFoo.Create(...)` hands back a reference the consumer OWNS, exactly as a
+function result does: the instance is retained right after it is allocated,
+before the constructor body runs, and the assignment, argument, field store
+or `raise` that receives it takes that reference over (an expression that
+discards it — `TFoo.Create().Run()`, `TFoo.Create(3).N` — releases it at the
+end of the statement).  A constructor called through a metaclass
+(`Cls.Create`) always worked this way (`_ClassCreate` returns +1).
+
+Originally a plain constructor call allocated at refcount 0 and the
+consumer added the first reference.  That left every instance at 0 while its
+own constructor ran, so any retain/release pair inside the body freed it
+under the constructor: `Self` passed to a routine whose local retained and
+dropped it, a closure capturing `Self` and then cleared, or a worker thread
+started from the constructor (`TThread.Create(False)`) whose closure captured
+`Self` and was released at thread exit.  The instance was destroyed before
+the caller ever saw it — and destroyed again when the caller dropped it.
+A temporary constructed object (`TFoo.Create(3).N`) was also never freed.
+Owned construction is the Swift / Objective-C rule (`alloc` returns +1) and
+removes the whole class: an object under construction cannot reach 0.
+
+An exception follows the same rule: the in-flight exception owns one
+reference.  `raise` hands an owned operand's reference over (or retains a
+borrowed one, `raise E`), and the handler that catches it takes it over.
+A handler without a variable gets a hidden one, so every handler owns its
+exception the same way.  The handler releases the reference however it is
+left: falling off its end, `Exit`, `Break`, a new `raise`, or an exception
+escaping a call it makes.  So an exception is freed when its handler ends,
+as in Delphi, unless the program kept another reference.  A bare `raise;`
+moves the handler's reference back out and re-raises the exception that
+handler caught, even after a nested `try ... except` in its body has
+handled an exception of its own.
+
+== A receiver stays alive for the call
+
+A method runs on its receiver, and nothing stops it dropping the last
+reference to that receiver: a dialog's button closing the dialog, a handler
+that disconnects itself, `Holder.Close()` where `Close` does `Holder := nil`.
+The rest of the method must still run on a live object, so the *caller*
+keeps the receiver alive for the length of the call, as Swift does.
+
+A reference of the caller's own already does that for `Self` (the caller's
+caller holds it), for `Result`, and for a strong local or by-value parameter,
+which the frame releases at scope exit.  Every other receiver is retained
+before the call and released at the end of the statement:
+
+* a global, a field (`FChild.Run()`, `A.B.Run()`), an array element;
+* a `[Weak]` or `[Unretained]` variable -- a weak reference read as a
+  receiver is strong for the call;
+* a `var`, `out` or `const` parameter (the caller's variable may be cleared);
+* a variable captured by a closure or a nested routine.
+
+The same holds for the calls that take a hidden receiver: a property getter,
+an interface method (the backing instance is held), a method pointer
+(`procedure of object`, whose receiver it does not own), and a closure, whose
+environment is held while its body runs -- so a handler may clear the field
+it is stored in.
+
+[source,pascal]
+----
+procedure TPanel.CloseAndReport;
+begin
+  Holder := nil;                 { the last strong reference }
+  WriteLn('still alive: ', Name) { safe: the caller holds Self }
+end;
+----
+
+The hold costs one retain and one release per such call.  Calls on `Self`
+and on strong locals -- the common case inside a method -- pay nothing.  A
+`raise` operand is the one exception: `raise Factory.MakeError()` does not
+hold `Factory`, because nothing runs after the `raise` to release it.
+
+An instance that is being destroyed is never destroyed twice.  Its destructor
+and field cleanup may reach code that retains and releases it through a
+reference that does not own it (an `[Unretained]` back-pointer from a child
+it is freeing); the reference count is parked away from zero for the length
+of the destruction, so such a pair has no effect.
+
+== Known limitation: reference cycles
+
+ARC cannot automatically collect reference cycles. Blaise provides two
+non-owning reference attributes to break cycles and to model borrowed
+references — `[Weak]` and `[Unretained]` — applied to class- or
+interface-typed fields and local variables. Identifying cycles in a codebase
+is the principal migration cost when porting from manual-free FPC code.
+
+=== `[Weak]`
+
+`[Weak]` (analogous to `weak` in Swift) is a *safe* non-owning reference. The
+runtime registers each weak slot in a weak table; when the referent is freed,
+every weak slot pointing at it is automatically zeroed. Reading a weak slot
+therefore yields either a live object or `nil` — never a dangling pointer.
+
+[source,pascal]
+----
+TObserver = class
+  [Weak] FSubject: TSubject;  { does not keep FSubject alive }
+end;
+----
+
+Assignment lowers to `_WeakAssign` (which registers the slot) and scope
+exit / field cleanup lowers to `_WeakClear` (which unregisters it). There is
+a per-assignment cost for the registry bookkeeping.
+
+Use `[Weak]` when the referent may be destroyed while the reference is still
+reachable, and the holder must observe that (the slot going `nil`).
+
+=== `[Unretained]`
+
+`[Unretained]` (analogous to `unowned(unsafe)` in Swift) is an *unsafe*
+non-owning reference. It performs *no* reference counting and *no* weak-table
+registration: the field assignment is a plain pointer store, and field
+cleanup does nothing for it. There is zero per-assignment overhead.
+
+[source,pascal]
+----
+TNode = class
+  [Unretained] Parent: TNode;  { back-pointer; parent outlives the child }
+end;
+----
+
+Because there is no auto-nil, an `[Unretained]` field becomes a dangling
+pointer if the referent is freed first. Use it *only* when the referent is
+guaranteed to outlive the field — for example a back-pointer to an owner, or
+a reference into a long-lived pool (the Blaise compiler uses it for the
+`ResolvedType` set by semantic analysis, which points into the symbol table's
+type pool that outlives the AST).
+
+`[Weak]` and `[Unretained]` are mutually exclusive on the same declaration.
+
+=== Choosing between them
+
+[cols="1,1,1", options="header"]
+|===
+| | `[Weak]` | `[Unretained]`
+
+| Keeps referent alive | no | no
+| Auto-nil on referent free | yes | no (dangles)
+| Per-assignment cost | weak-table register | none (plain store)
+| Use when | referent may die first | referent outlives the field
+|===
+
+== Porting note
+
+The migration analyser (Phase 8) is intended to identify `try..finally
+Obj.Free` patterns and flag them for removal. The `Free` call itself
+is harmless under ARC (it simply triggers an early release) but is
+unnecessary and misleading in new code.

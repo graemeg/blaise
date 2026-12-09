@@ -1,0 +1,44 @@
+[#adr-0015]
+= ADR-0015: `out` Parameters
+:status: Accepted
+:date: 2026-04-27
+:area: Routines
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "`out` Parameters" (under "Parameters"), on 2026-12-09.
+
+== Decision
+
+`out` parameters are parsed and treated identically to `var` parameters
+at the code-generation level: both are passed by pointer (the caller
+passes the address of the variable; the callee writes through it).
+
+The `out` mode is, however, recorded distinctly from `var` on the AST:
+`TMethodParam.IsOutParam` is set in addition to `IsVarParam`. The flag is
+carried through unit-interface export/import (bit 3 of the param-flags pack
+in the `.bif` format) so that tooling — the loader's `TRoutineSig`, the
+debugger, and any future static-analysis pass — can recover the original
+declared mode rather than seeing every by-reference parameter as `var`.
+
+== Rationale
+
+In FPC/Delphi, the semantic distinction between `var` and `out` is:
+
+* `var` — the callee may read the initial value before writing.
+* `out` — the initial value is undefined; the callee must write before
+  reading. Some compilers zero-initialise `out` parameters on entry.
+
+At the machine level both are pointer parameters, so they produce
+identical QBE IR. The distinction is purely a static-analysis /
+documentation concern and is not yet enforced — but it is now *preserved*
+in the AST and interface metadata (`IsOutParam`), which is the prerequisite
+for enforcing it later.
+
+== Future work
+
+A future lint pass could warn when an `out` parameter is read before it
+has been assigned within the callee, and could zero-initialise `out`
+parameters on entry. Both are now unblocked by the `IsOutParam` flag.

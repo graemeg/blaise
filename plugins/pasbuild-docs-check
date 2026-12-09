@@ -1,0 +1,25 @@
+#!/bin/sh
+#
+# Blaise — An Object Pascal Compiler
+# Copyright (c) 2026 Graeme Geldenhuys
+# SPDX-License-Identifier: Apache-2.0 WITH Swift-exception
+# Licensed under the Apache License v2.0 with Runtime Library Exception.
+# See LICENSE file in the project root for full license terms.
+#
+# pasbuild-docs-check — Check the books under docs/manual/: that each builds
+# without a warning, and that its examples compile, run and print what they
+# should.  See pasbuild-docs, which does the work.
+#
+# Phase: none  (standalone — invoke as: pasbuild docs-check)
+#
+# PasBuild passes a plugin no arguments of its own, so the check is a goal
+# of its own rather than "pasbuild docs --check".
+
+case "$1" in
+  --pasbuild-phase)
+    echo "none"
+    exit 0
+    ;;
+esac
+
+exec "$(dirname "$0")/pasbuild-docs" --check "$@"

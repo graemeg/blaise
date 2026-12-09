@@ -1,0 +1,28 @@
+# Blaise — An Object Pascal Compiler
+# Copyright (c) 2026 Graeme Geldenhuys
+# SPDX-License-Identifier: Apache-2.0 WITH Swift-exception
+#
+# The asciidoctor-pdf theme for the Blaise, BlaiseUI and Hexagram books
+# (docs/documentation-plan.adoc).  A4 only.
+extends: default
+page:
+  size: A4
+  margin: [2cm, 2cm, 2.2cm, 2cm]
+base:
+  font-size: 10.5
+  line-height: 1.4
+heading:
+  font-color: '#1F3A5F'
+link:
+  font-color: '#1F5FA8'
+code:
+  font-size: 9
+  background-color: '#F6F8FA'
+  border-color: '#E1E4E8'
+  border-width: 0.5
+codespan:
+  font-color: '#8B2252'
+admonition:
+  icon:
+    note:
+      stroke-color: '#1F5FA8'

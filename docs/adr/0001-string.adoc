@@ -1,0 +1,47 @@
+[#adr-0001]
+= ADR-0001: String
+:status: Accepted
+:date: 2026-04-27
+:area: Strings
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "String" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+Blaise has exactly one string type: a reference-counted, UTF-8 encoded
+byte sequence, compatible with FPC's `AnsiString` memory layout
+(12-byte header: refcount / length / capacity, followed by character
+data and a null terminator).
+
+== Alternatives rejected
+
+* *Multiple string types* (ShortString, AnsiString, WideString,
+  UnicodeString as in FPC/Delphi) — rejected. The primary source of
+  confusion in FPC codebases is implicit conversion between string kinds
+  and the mismatch between storage width and semantic meaning. A single
+  type eliminates the entire class of bugs and portability issues that
+  arise from that multiplicity.
+
+* *UTF-16 internal encoding* (as used by Java, C#, Delphi's
+  UnicodeString, Swift prior to 5) — rejected. UTF-8 is the dominant
+  encoding for files, network protocols, and operating system interfaces
+  on all target platforms. Storing UTF-16 internally would require
+  conversion at every system boundary. UTF-8 also preserves ASCII
+  compatibility, which matters for the common case of identifier-like
+  strings in compiler and tool code.
+
+* *Immutable value-type strings* (as in Go, Rust `str`) — deferred.
+  ARC reference counting gives near-value semantics for most practical
+  purposes without the allocation cost of copy-on-write. Revisit if
+  concurrency becomes a first-class concern.
+
+== Open questions
+
+* Code page annotation on the string header exists in the current layout
+  (inherited from FPC) but is not yet used. Blaise strings are always
+  UTF-8; whether the code page field should be removed or remain as a
+  compatibility shim is undecided.

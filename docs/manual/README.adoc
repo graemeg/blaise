@@ -1,0 +1,144 @@
+= The Blaise Books
+:toc: left
+:sectnums:
+
+The user documentation for Blaise: books about the language, the compiler
+and the standard library, published as HTML, PDF and EPUB with every
+release.  `docs/documentation-plan.adoc` sets out the plan; this page is
+what a writer needs day to day.
+
+The design documents directly under `docs/` are for people working on
+Blaise.  The decisions behind the language are in `docs/adr/`.
+
+== The books
+
+[cols="2,3,1",options="header"]
+|===
+| Directory | Book | Status
+
+| `porting-guide/`
+| _Coming to Blaise from Delphi and Free Pascal_
+| Planned
+
+| `language-guide/`
+| _The Blaise Language Guide_
+| Planned
+
+| `compiler-guide/`
+| _The Blaise Compiler User's Guide_
+| Planned
+
+| `stdlib-guide/`
+| _The Blaise Standard Library Guide_
+| Later
+
+| `../adr/book.adoc`
+| _Blaise Language Design Rationale_: the decision records, by subject
+  (the book `rationale`)
+| Published
+|===
+
+== Building
+
+[source,sh]
+----
+pasbuild docs          # target/docs/: html/<book>.html, and a PDF and EPUB of each
+pasbuild docs-check    # every book builds cleanly; every example is right
+----
+
+The plugins are `plugins/pasbuild-docs` and `plugins/pasbuild-docs-check`,
+with the theme and the Blaise highlighter in `plugins/pasbuild-docs.d/`.
+PasBuild finds them in `plugins/` when run in this repository.  For
+BlaiseUI, Hexagram and other projects, install them once:
+
+[source,sh]
+----
+cp -R plugins/pasbuild-docs plugins/pasbuild-docs-check plugins/pasbuild-docs.d \
+  ~/.pasbuild/plugins/
+----
+
+They need Asciidoctor and asciidoctor-pdf, which bundle Rouge, and
+asciidoctor-epub3 for EPUB.  On macOS:
+
+[source,sh]
+----
+brew install asciidoctor                     # with asciidoctor-pdf and Rouge
+gem install asciidoctor-epub3 rouge          # with Homebrew's Ruby
+----
+
+If asciidoctor-epub3 is not on `PATH`, the plugin looks in the usual gem
+directories, or set `ASCIIDOCTOR_EPUB3` to it.  The tests for the plugins
+are `plugins/tests/test-pasbuild-docs.sh`.
+
+== A book's directory
+
+[source]
+----
+<book>/
+  book.adoc        the master: title, attributes, the chapters it includes
+  chapters/        NN-<topic>.adoc, one per chapter
+  images/
+  examples/        the book's code, checked by pasbuild docs-check
+----
+
+A short book may keep everything in `book.adoc`.  The PDF and EPUB are
+named `blaise-<version>-<book>.<ext>` and the HTML `html/<book>.html`; the
+version comes from `project.xml`, and `{revnumber}` holds it in the text.
+
+A book links to another with `link:{book-<book>}[...]`, for example
+`link:{book-rationale}[Blaise Language Design Rationale]`.  Define the
+attribute in the book's header as the other book's source
+(`:book-rationale: ../../adr/book.adoc`), so the link works when browsing
+the repository; `pasbuild docs` points it at the published page.  A
+reference to an undefined attribute, or a cross-reference to an id that
+does not exist, fails `pasbuild docs-check`.
+
+== Code
+
+Mark Blaise code `[source,blaise]`.  Code the reader is meant to trust comes
+from a file under `examples/`, never typed into the chapter, so that
+`pasbuild docs-check` can prove it right:
+
+[source,asciidoc]
+------
+[source,blaise]
+----
+\include::../examples/04-strings/indexing.pas[tag=subscript]
+----
+------
+
+In the example, `// tag::subscript[]` and `// end::subscript[]` mark the
+lines shown.  What the check does with an example:
+
+[cols="2,3",options="header"]
+|===
+| Example | Check
+
+| `<name>.pas` with `<name>.out`
+| Compiled and run; its output must match `<name>.out`.
+
+| `<name>.pas` alone
+| Compiled.
+
+| `<name>.pas` whose first line is `// doc-example: rejected "<message>"`
+| Must fail to compile with a diagnostic containing `<message>`.  For code
+  Blaise does not accept, such as Delphi or Free Pascal constructs.
+
+| A directory with `project.xml`
+| Built with PasBuild, and tested when it has `src/test`.
+|===
+
+A fragment too small to be a program (a single declaration shown in
+passing) may be written in the chapter, but anything a reader might copy
+belongs in `examples/`.
+
+== Writing
+
+* British spelling.  A warm, direct tone: the reader is a programmer who
+  wants to get something done.
+* State rules, and link to the ADR for the reasons: `<<...>>` within a
+  book, and the published rationale for an ADR (`ADR-0002`).
+* A feature new in a release is marked "Since 0.18.0" where it is
+  described.
+* Each book's copyright page states the licence (see `LICENSE.adoc`): text
+  under CC BY 4.0, examples under the code's licence.

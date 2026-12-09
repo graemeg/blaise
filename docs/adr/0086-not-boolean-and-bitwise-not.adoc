@@ -1,0 +1,56 @@
+[#adr-0086]
+= ADR-0086: `not` — Boolean and Bitwise NOT
+:status: Accepted
+:date: 2026-06-06
+:area: Expressions and statements
+
+== Status
+
+Accepted, 2026-06-06.
+
+Moved from `docs/language-rationale.adoc`, section "`not` — Boolean and Bitwise NOT", on 2026-12-09.
+
+== Decision
+
+The `not` operator accepts both Boolean and integer operands:
+
+* On a Boolean operand, `not` performs logical negation.  The result type
+  is `Boolean`.
+* On an integer operand (`Byte`, `Int16`, `UInt16`, `Int32`, `Int64`,
+  `UInt64`), `not` performs bitwise complement — every bit is inverted.
+  The result has the operand's type: `not Byte(200)` is the `Byte` `55`.
+* On a floating-point operand (`Float32`, `Float64`), `not` is a semantic
+  error.
+
+This matches Delphi and Free Pascal, where `not` is overloaded on the
+operand type.
+
+== Rationale
+
+Bitwise complement is essential for bitmask patterns such as
+`Flags := Flags and (not MASK)` (clear specific bits).  Without `not` on
+integers, the programmer must use `xor` with a hand-computed all-ones
+constant — error-prone and width-dependent.
+
+The result keeps the operand's type, as in FPC (verified: `not M` with
+`M: Byte = $0F` is `240`, in both objfpc and delphi modes), Delphi ("the
+result of a not operation is of the same type as the operand"), Rust
+(`!`), Swift (`~`) and Go (`^`).  C and Java alone promote the operand to
+`int` first.  An earlier revision of this section widened narrow operands
+to `Int32`, so that `Flags and (not M)` acted as a full-width mask, and
+stated that this matched Delphi and FPC; it did not, and it also turned
+`not` of a `UInt32` into a negative `Int32`.  It changed with the
+integer expression width rules (see "Integer Expression Width").  To
+complement at full width, widen first: `Flags and not Int32(M)`.
+
+== Alternatives Rejected
+
+*Require a separate `bitnot` keyword* — adds a keyword that no Pascal
+dialect uses.  The overloaded `not` is unambiguous because the operand
+type determines the operation, and both Delphi and FPC programmers
+expect this behaviour.
+
+*Return the same type as the operand for narrow types* — a `Byte` result
+of `not B` where `B = 3` would be `252`, which is surprising when the
+value is used as a bitmask in a wider expression.  Promoting to `Int32`
+is consistent with how other arithmetic operators handle narrow operands.

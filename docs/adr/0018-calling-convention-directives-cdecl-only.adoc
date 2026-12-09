@@ -1,0 +1,138 @@
+[#adr-0018]
+= ADR-0018: Calling-Convention Directives: `cdecl` Only
+:status: Accepted
+:date: 2026-11-10
+:area: Interoperability
+
+== Status
+
+Accepted, 2026-11-10.
+
+Moved from `docs/language-rationale.adoc`, section "Calling-Convention Directives: `cdecl` Only" (under "Parameters"), on 2026-12-09.
+
+== Decision
+
+`cdecl` is the only calling-convention directive.  It means "the platform C
+calling convention" and marks a routine that lives in a C library or that
+foreign code calls back.  A routine without a directive uses the Blaise
+convention.
+
+`stdcall`, `safecall`, `register` and `pascal` are compile errors in directive
+position.  The message for `stdcall` and `safecall` points to `cdecl`; the
+message for `register` and `pascal` says to delete the directive.  `winapi` is
+not added.  The four words remain ordinary identifiers elsewhere, so a
+variable or routine named `Register` keeps working.
+
+`varargs` is valid only on a C-convention routine: one that writes `cdecl`,
+or one that names its library with `external '<lib>'` (which implies the C
+convention).  A library-less `external name 'sym'` binding a C variadic such
+as `fcntl` or `open` must write `cdecl`.
+
+An `external` routine without a `name` clause binds the C symbol of its own
+Pascal name, wherever it is declared.  The unit prefix and overload signature
+that Blaise routines take are part of Blaise's own symbol scheme, and a
+foreign symbol has neither: `function getpid(): Int32; cdecl; external 'c';`
+in a unit calls `getpid`, as it does in a program.  (Until 2026-12 the unit
+form called a unit-prefixed symbol that no library exports, and the link
+failed.)
+
+The directive is recorded on the declaration (`TMethodDecl.CallingConv`),
+carried into the exported interface signature (`TRoutineSig.CallingConv`) and
+persisted in the `.bif` interface metadata.
+
+== Procedural types
+
+The calling convention is part of a procedural type.  `cdecl` follows the
+signature, with or without the semicolon, as in FPC and Delphi:
+
+[source,pascal]
+----
+type
+  TCompare = function(A, B: Pointer): Int32; cdecl;
+  TVisit = procedure(Node: Pointer) cdecl;
+var
+  OnDone: procedure(Code: Int32); cdecl;   { inline form }
+----
+
+A routine is of the C convention when it is declared `cdecl` or names its
+library (`external '<lib>'`).  A procedural value of one convention given to a
+procedural type of the other -- `@Routine`, another procedural variable, an
+argument -- is:
+
+* a *compile error* on a target where the two conventions differ
+  (`windows-x86_64`), because the call would pass its arguments in the wrong
+  registers;
+* a *portability warning* on every other target, where they coincide today
+  and the program works, but would not on Windows.
+
+`of object` and `reference to` types cannot be `cdecl`: a C caller supplies
+neither a receiver nor a closure environment.  A routine of either convention
+can still become a `reference to` value, because the adapter that wraps it
+calls it in its own convention.
+
+Rationale: a callback is the one place where the convention is not visible
+at the call.  The C library calls the routine, through a pointer whose type
+says how; if the type did not carry the convention, a Blaise-convention
+routine handed to Windows would be entered with its arguments in the wrong
+registers, and nothing would report it until the program crashed.  Making the
+convention part of the type turns that crash into a compile error at the
+assignment.  The warning on the other targets is the valuable half: it tells
+a Linux or macOS developer that a callback will not work on Windows before
+anyone tries it there.
+
+Alternatives rejected:
+
+* _Convention outside the type_ (FPC and Delphi on 64-bit targets, where
+  the directive is ignored).  A mismatch is then undetectable.
+* _A mismatch is an error on every target._  Correct in principle, but it
+  would break, at once, code that is correct on every target it runs on
+  today; the warning gives the same information without the break.
+* _Silently convert by generating an adapter._  Converting `@Routine` into a
+  `cdecl` value would need a thunk per routine and target, and hides which
+  routines are entered from foreign code -- something a reader of a binding
+  should see in the declaration.
+
+== Rationale
+
+The distinctions these directives draw — who pops the arguments, in which
+order they are pushed, whether arguments travel in registers — exist only on
+32-bit x86, which Blaise does not target.  On every 64-bit target FPC and
+Delphi accept them and ignore them, because their default convention already
+is the platform C convention.  Accepting them would preserve legacy syntax
+with no meaning, which the language's design goal rules out (see "FPC and
+Delphi Constructs Blaise Omits — Recognise, Reject, Explain").
+
+The concept itself is not legacy.  On Windows x86_64 the Blaise convention
+(System V AMD64, on every target) differs from the C convention (Microsoft
+x64), so exactly one marker is needed to say "this routine crosses into or
+out of C" (`windows-x86_64-backend-design.adoc`, decisions D1 and D5).  On
+Linux, FreeBSD and macOS the two conventions coincide, so `cdecl` has no code
+generation effect there yet.
+
+The two messages differ because the directives meant different things.
+`stdcall` and `safecall` marked a Windows API binding or callback — the case
+`cdecl` now covers.  `register` and `pascal` asked for the language's own
+convention, which is what a routine without a directive already gets;
+replacing them with `cdecl` would wrongly turn a Blaise routine into a
+C-convention one.  `safecall` additionally wrapped COM calls in HRESULT
+checks, which Blaise does not do; a binding checks the result explicitly.
+
+`varargs` requires the C convention because a variadic call follows the C
+rules for the extra arguments, and on Windows a library-less `external name`
+binding is otherwise a Blaise-convention call.
+
+== Alternatives rejected
+
+* _`cdecl`, `stdcall` and `winapi` as synonyms._  Familiar to FPC and Delphi
+  users, but three spellings of one meaning, two of them named after a
+  distinction that no longer exists.
+* _Accept and ignore every directive_ (the previous behaviour).  Code then
+  carries markers that mean nothing, and the one marker that matters on
+  Windows cannot be told apart from the noise.
+
+== Migration
+
+`stdcall` and `safecall` become `cdecl`; `register` and `pascal` are deleted.
+The migration analyser (`tools/migration-analyser`, `cp-migrate <file-or-dir>`)
+reports each occurrence with its replacement, in every conditional-compilation
+branch, since it reads the token stream rather than the parse tree.

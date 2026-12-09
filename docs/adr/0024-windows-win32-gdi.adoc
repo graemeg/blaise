@@ -1,0 +1,56 @@
+[#adr-0024]
+= ADR-0024: Windows Win32 / GDI
+:status: Accepted
+:date: 2026-04-27
+:area: Interoperability
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "Windows Win32 / GDI" (under "Platform Interoperability"), on 2026-12-09.
+
+== Decision
+
+Win32 provides two API variants:
+
+* `A` (ANSI) — accepts code-page-dependent byte strings. Not suitable
+  for Unicode-correct code; should not be targeted.
+* `W` (Wide) — accepts `wchar_t*`, which is UTF-16LE null-terminated.
+
+Blaise always targets the `W` variants. Since Blaise strings are UTF-8
+internally, a UTF-8 to UTF-16LE conversion is required at each Windows
+API call site.
+
+== Chosen approach: RTL boundary conversion
+
+The conversion is handled entirely by the RTL, not the language. The
+language does not gain a UTF-16 string type. Instead:
+
+* The RTL provides a `PWideChar` pointer type (an opaque 64-bit pointer,
+  analogous to `PChar`).
+* An RTL function `_StringToWideZ(str: string): PWideChar` converts a
+  Blaise string to a temporary null-terminated UTF-16LE buffer using the
+  platform's `MultiByteToWideChar` or equivalent.
+* Windows RTL wrapper functions accept Blaise strings directly and perform
+  the conversion internally before forwarding to the `W` API.
+
+User code calls the RTL wrapper and passes a Blaise string; the UTF-16
+buffer is created, used, and freed within the wrapper. The conversion
+never surfaces in user code.
+
+== Rationale for not adding a UTF-16 string type
+
+Every major cross-platform toolkit (Qt, Java, .NET, Go, Python, Swift)
+that adopted UTF-16 internally has accumulated conversion overhead and
+complexity at POSIX boundaries. The boundary conversion problem does not
+disappear — it simply moves from the Windows boundary to the POSIX
+boundary. Keeping UTF-8 as the single internal encoding and converting
+only at the Windows API boundary is strictly simpler and is the approach
+now recommended by Microsoft's own documentation for new cross-platform
+code.
+
+== Implementation status
+
+_Deferred to Phase 6 (LLVM backend + Windows target). No implementation
+required for the current Linux x86_64 target._

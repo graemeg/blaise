@@ -1,0 +1,20 @@
+[#adr-0059]
+= ADR-0059: Integer Width
+:status: Proposed
+:date: 2026-04-27
+:area: Numbers
+
+== Status
+
+Proposed: under consideration, not yet decided.
+
+Moved from `docs/language-rationale.adoc`, section "Integer Width" (under "Open Language Questions"), on 2026-12-09.
+
+== Decision
+
+*Resolved:* `Int` is the pointer-sized integer (64-bit on every current
+target) and the default for counts, indices and general arithmetic; every
+other integer type states its width (`Int32`, `UInt16`, ...).  The classic
+`Integer` is not a builtin; `ClassicPascalTypes` supplies it as `Int32`,
+the width FPC gives it.  See the _Integer Types_ section in the Type System
+chapter for the full decision, rationale, and alternatives rejected.

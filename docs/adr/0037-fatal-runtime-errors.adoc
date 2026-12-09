@@ -1,0 +1,98 @@
+[#adr-0037]
+= ADR-0037: Fatal runtime errors
+:status: Accepted
+:date: 2026-12-03
+:area: Exceptions and runtime errors
+
+== Status
+
+Accepted, 2026-12-03.
+
+Moved from `docs/language-rationale.adoc`, section "Fatal runtime errors" (under "Exception Handling"), on 2026-12-09.
+
+== Decision
+
+A fatal error that has no exception object to raise ends the program
+through one runtime routine, `_RuntimeError(ACode, AMsg)` in
+`runtime.exc`.  It writes `Runtime error <code>: <text>` to standard error
+and calls `exit(<code>)`, so at-exit handlers still run.  The code is FPC's
+runtime-error number for the same condition:
+
+[cols="1,3,3",options="header"]
+|===
+| Code | Condition | Message text
+
+| 101 | `WriteFile`/`AppendFile` failed, without `SysUtils`
+| `cannot write <path> (OS error <n>)`
+| 200 | integer `div` or `mod` by zero, without `SysUtils`
+| `division by zero`
+| 201 | dynamic-array index out of range, without `SysUtils`
+| `range check error`
+| 210 | `_CheckNil`: a method called on a nil object
+| `method call on nil object`
+| 211 | an abstract method called
+| `abstract method called`
+| 217 | an exception no handler catches
+| `unhandled exception <Class>`, then `: <Message>` when `SysUtils` is linked
+| 219 | a failed `as`, without `SysUtils`
+| `invalid typecast`
+|===
+
+With `SysUtils` linked, 101, 200, 201 and 219 are exceptions instead
+(`EInOutError`, `EDivByZero`, `ERangeError`, `EInvalidCast`), and reach
+runtime error 217 only when nothing catches them.  For the unhandled
+exception report, `SysUtils` installs a hook
+(`_SetExceptionMessageHook`) that returns an `Exception`'s message.
+Without it, the runtime names only the class, which it reads from the
+type information.
+
+Internal consistency checks are not runtime errors.  A corrupt string header
+in `_StringRelease`, or a double free caught under `BLAISE_MEMDEBUG`, means
+memory is already damaged.  These still call `abort`, which leaves a core
+dump to inspect.
+
+`_RuntimeError` is also the debugger's hook.  pdr sets internal breakpoints
+on `_Raise` (an exception, with an object to inspect) and on
+`_RuntimeError` (a fatal error, with its code and message in the first two
+argument registers).  The name and the signature are a contract with the
+debugger.
+
+== Rationale
+
+Before this decision each path ended the program its own way.  An
+unhandled exception called `abort` with no message at all (exit status
+134).  A failed cast and an abstract call printed a message and called
+`abort`.  A range error exited with 201.  Division by zero trapped with a
+different signal on each ISA.  A script or a test could not tell these
+apart, a user saw a bare `Abort trap` for the most common one, and a
+debugger needed to break on a growing list of routines.  One routine gives
+one message format, distinct exit codes that match FPC's documentation,
+and a single place to stop in a debugger.
+
+== Alternatives Rejected
+
+* *Make every path call `_Raise`* -- the runtime has no exception object
+  to raise: `ERangeError`, `EInvalidCast` and the rest are `SysUtils`
+  classes, and the runtime deliberately does not depend on `stdlib`.
+* *Have the debugger break on each routine* -- a new fatal path would
+  silently escape the debugger until it learned another symbol name.
+* *Keep `abort`* -- the core dump matters only for memory damage, which
+  keeps it.  For a user error it hides the cause behind a signal and gives
+  every error the same exit status.
+
+== Rationale
+
+An `as` cast is a checked assertion about a run-time type; Delphi and FPC
+both report a failed one as `EInvalidCast`, and code written for them
+catches it.  Earlier Blaise always aborted the process, which made the check
+unrecoverable and diverged from both dialects without a reason of its own.
+Following the `EDivByZero` design keeps one rule for runtime errors that
+surface as stdlib exception classes.
+
+== Alternatives Rejected
+
+* *Keep the fatal abort* -- uncatchable, and a silent divergence from Delphi
+  and FPC.
+* *Define `EInvalidCast` in the always-linked runtime* -- rejected for the
+  same reason as `EDivByZero`: exception classes are a stdlib concern and
+  the runtime carries no class machinery.

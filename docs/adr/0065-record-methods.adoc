@@ -1,0 +1,169 @@
+[#adr-0065]
+= ADR-0065: Record Methods
+:status: Accepted
+:date: 2026-05-15
+:area: Records
+
+== Status
+
+Accepted, 2026-05-15.
+
+Moved from `docs/language-rationale.adoc`, section "Record Methods", on 2026-12-09.
+
+== Decision
+
+Blaise records may declare methods alongside fields:
+
+[source,pascal]
+----
+type
+  TPoint = record
+    X, Y: Int;
+    function Distance(Other: TPoint): Int;
+    function ToString: string;
+  end;
+
+function TPoint.Distance(Other: TPoint): Int;
+begin
+  Result := Abs(Self.X - Other.X) + Abs(Self.Y - Other.Y)
+end;
+----
+
+== Calling Convention
+
+Record methods receive `Self` by pointer (functionally a `var` parameter at
+the QBE ABI level).  The language preserves value semantics: assignments copy
+the record content, parameters pass by value unless `var` is specified.  The
+pointer-pass for `Self` is an implementation detail — within a method body
+`Self.Field := V` mutates the caller's record, the same as in any imperative
+record method.
+
+== Restrictions
+
+Records cannot have constructors, destructors, or virtual methods.  There is
+no inheritance: a record `type` declaration cannot list a parent.  Records do
+not participate in the vtable / RTTI system; they have no class identity.
+
+== Why no constructors
+
+Pascal records have always been initialisable by struct-style assignment
+(`P.X := 1; P.Y := 2`) or by `MakePoint(1, 2)`-style factory functions.
+Adding constructor syntax would either require introducing a *new*
+two-keyword construction form (Delphi's `record constructor`) or overloading
+the existing `Create` method name with new semantics — both add complexity
+without enabling anything that factory functions don't already cover.  The
+five-type date/time RTL (`DateUtils`) settled the question in practice: the
+`Make*` factory pattern reads cleanly, threads through `with` blocks, and
+keeps record literal construction (the common case) free of method-call
+overhead.
+
+== Alternatives Rejected
+
+*Record inheritance* (Delphi extended records with parent) — would require
+either a vtable per record (defeating the cost model — records are meant to
+be value types, fast to copy, no indirection) or a single-inheritance chain
+without polymorphism (no semantic advantage over composition).  Classes
+already cover the cases where inheritance is wanted.
+
+*Virtual methods on records* — same as above: needs a vtable, conflicts with
+copy-by-value, and the design pressure for it (polymorphism) is satisfied by
+interfaces over classes.
+
+== Record properties
+
+A record may declare properties exactly as a class does, with the same
+syntax in Delphi and FPC advanced records: read and write through a field
+or a method, an index parameter, `default`, and `static`.
+
+[source,pascal]
+----
+type
+  TVec = record
+  private
+    FX, FY: Int;
+    function GetLength: Float;
+    procedure SetX(AValue: Int);
+  public
+    property X: Int read FX write SetX;
+    property Y: Int read FY write FY;
+    property Length: Float read GetLength;
+  end;
+----
+
+A field-backed property is its field.  A method-backed one is the record
+method call, which takes the receiver by address like any record method: a
+write through `V.X := 5` reaches `V` itself, from a local, a global, a var
+parameter, a captured variable, a record held in a class field, or `Self`
+inside the record's own methods.  Reading through a call result
+(`MakeVec().Length`) works; a write through a record that is itself read
+through a getter is rejected, because the setter would modify a temporary
+copy.
+
+Records had methods but no properties until 2026-10-21, an omission rather
+than a decision (found while working the arm64 property gaps); the rejected
+alternative, keeping records property-free so that property syntax implies a
+reference type, buys nothing — the receiver rules above are the record-method
+rules already in force.
+
+== Writing through a default property on a call result
+
+`F()[I] := V` is a write through the default indexed property of whatever
+`F` returns, lowered to the setter call on that result:
+
+[source,pascal]
+----
+Registry.Current()[Key] := Value;   // class result: the object is updated
+MakeVec()[0] := 5;                  // record result: warning, see below
+----
+
+FPC 3.2.2 accepts both forms in `{$mode delphi}` and `{$mode objfpc}`, and
+Delphi accepts them too, so Blaise does the same.  For a class result the
+write reaches the object the call returned, which is useful when that object
+is also held elsewhere (a singleton, a field returned by a getter).  A fresh
+object nobody else holds is released at the end of the statement, as any
+discarded call result is.
+
+For a record result the setter runs on a temporary that is thrown away
+straight after the statement, so the write can only have side effects
+inside the setter.  It is almost always a mistake, so Blaise accepts it
+with a warning; FPC is silent.  The warning is not issued when the record
+is storage (an array element, `RA[I][J] := V`), where the write sticks.
+A setter-backed non-default property on a record result
+(`MakeVec().Prop := 5`) gets the same warning.  A plain field write through
+a record result (`MakeVec().X := 5`, `MakeVec().Inner.X := 5`) is an error,
+as in FPC and Delphi: there is no setter to run, only a copy to lose.
+Writes that only pass through the temporary to shared storage, such as an
+element of its dynamic array or a field of an object it references, stay
+legal (FPC accepts them too).  Before 2026-10-21 Blaise compiled the field
+write silently and dropped it.
+
+Until 2026-10-21 the form was a parse error, found while closing the arm64
+property gaps.
+
+== Writing an element of an array a call returns
+
+`F()[I] := V` on a function that returns a *dynamic* array writes element
+`I` of that array in place.  A dynamic array is shared storage: the call
+returns a reference to the same array its variable or field holds, so the
+write is seen through every other reference to it, as Delphi accepts it.
+The reference the call returned is released at the end of the statement,
+after the store.
+
+[source,pascal]
+----
+function TGrid.Row(I: Int): TCells;  // returns FRows[I], a dynamic array
+...
+Grid.Row(2)[5] := Wall;              // writes the grid's own row
+----
+
+On a *static*-array result the same write is an error: a static array is a
+value, so the element belongs to a temporary copy discarded after the
+statement and the write could only be lost.  A string result is rejected
+for the same reason (a byte of a temporary string).  This mirrors the record
+rule above: a write that reaches shared storage is legal, a write into a
+temporary is not.
+
+The dynamic-array form compiled to a missing release on x86-64 (a leaked
+reference per write) and an internal error on arm64 until 2026-11-27
+(BUG-20261017); the static-array form compiled silently and dropped the
+write.

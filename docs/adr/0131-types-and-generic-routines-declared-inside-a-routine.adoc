@@ -1,0 +1,51 @@
+[#adr-0131]
+= ADR-0131: Types and Generic Routines Declared Inside a Routine
+:status: Accepted
+:date: 2026-12-03
+:area: Routines
+
+== Status
+
+Accepted, 2026-12-03.
+
+Moved from `docs/language-rationale.adoc`, section "Types and Generic Routines Declared Inside a Routine", on 2026-12-09.
+
+== Decision
+
+A routine's own `type` section may declare records, enumerations, aliases,
+pointer, set and array types and interfaces.  A type with METHODS — a class,
+or a record with methods — is a compile-time error there ("declare it at
+program or unit level").  The compiler never emitted the method bodies of a
+routine-local type, so such a program used to fail only at link time (an
+undefined vtable or method symbol).  FPC and Delphi reject a local class as
+well; supporting local types with methods would need their bodies lifted to
+module level and is not planned.
+
+A generic routine (`procedure Inner<T>(X: T)`) declared inside a routine or
+method is rejected the same way.  Such a template used to be emitted as an
+ordinary routine, so code generation stopped with an internal error on its
+parameter of type `T`.
+Every instance of a generic routine is analysed at program or unit level,
+where the enclosing routine's locals are out of reach, so a local template
+would gain nothing from being local.  Declare it at program or unit level,
+or, when only one class needs it, as a private generic method of that class:
+
+[source,pascal]
+----
+type
+  TExample = class
+  private
+    function FirstOr<T>(Items: TList<T>; ADefault: T): T;
+  public
+    procedure Process();
+  end;
+
+procedure TExample.Process();
+begin
+  WriteLn(FirstOr<string>(Names, ''));
+end;
+----
+
+Java takes the same position: a generic method may be declared only in a
+class, interface, record or enum body, never inside a method, and the
+accepted workaround is the same private helper method.

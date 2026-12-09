@@ -1,0 +1,75 @@
+[#adr-0073]
+= ADR-0073: Builtins and the Math Unit
+:status: Accepted
+:date: 2026-11-27
+:area: Numbers
+
+== Status
+
+Accepted, 2026-11-27.
+
+Moved from `docs/language-rationale.adoc`, section "Builtins and the Math Unit", on 2026-12-09.
+
+== Decision
+
+Six math routines are compiler builtins, available in every program:
+`Abs`, `Sqrt`, `Trunc`, `Round`, `Floor` and `Ceil`.  Every other math
+routine is declared in the `Math` unit and needs `uses Math`: `Exp`,
+`Expm1`, `Ln`, `Log2`, `Log10`, `Power`, `Sin`, `Cos`, `Tan`, `ArcSin`,
+`ArcCos`, `ArcTan`, `ArcTan2`, `Sinh`, `Cosh`, `Tanh`, `IsNaN`,
+`IsInfinite`, alongside `Min`, `Max`, `Frac`, `Random` and the rest.
+
+The rule for which is which: a routine is a builtin only when the
+compiler must do something an ordinary routine cannot.
+
+* `Trunc` and `Round` are a single conversion instruction, and with
+  `Floor` and `Ceil` they return `Int64` for every float argument.
+* `Sqrt` is a single instruction on x86-64 and keeps its argument's float
+  type.
+* `Abs` takes every integer kind and both float kinds and returns the
+  argument's own type: ten overloads otherwise.
+
+The transcendental functions met none of these: both backends lowered
+them to plain calls into `runtime.math`.  In the `Math` unit the `Float64`
+form of each is bound to that same kernel by `external name`
+(`function Sin(X: Float64): Float64; overload; external name
+'_BlaiseSin';`), so a call compiles to the same single call instruction
+as before, with no wrapper.  The `Float32` form widens, calls and rounds
+once, as the builtin did.  The result types are unchanged: `Float32` in,
+`Float32` out, an integer argument gives `Float64`, and `Ln`, `Log2`,
+`Log10` and `Power` always return `Float64`.  The one difference is
+`ArcTan2` with one `Float32` and one `Float64` argument, which now
+returns `Float64` (the `Float64` overload) where the builtin followed the
+first argument.
+
+Calling one of these without `uses Math` is an error that names the unit:
+
+----
+Undeclared function 'Sin' (it is in unit Math: add 'uses Math')
+----
+
+The names are no longer reserved, so a program may declare its own `Sin`.
+
+== Rationale
+
+A user should not need to know how the compiler implements a routine to
+know where it lives.  Before this change Blaise followed neither FPC nor
+a rule of its own: `Sin` and `Ln` were builtins (FPC: `System`), so were
+`Power`, `Log2`, `ArcSin` and `IsNaN` (FPC: the `Math` unit), while
+`Min`, `Max` and `Sign` were in `Math`.  The split had grown from
+implementation history -- the float builtins predate reliable
+`Float32`/`Float64` overload resolution -- and it showed: whether a
+`uses Math` was needed had to be learnt routine by routine.  "The
+primitive conversions are built in; everything else is `uses Math`" can
+be stated in one sentence.
+
+== Alternatives Rejected
+
+* *Keep the transcendental functions as builtins.*  No codegen benefit,
+  and it keeps the split unexplainable.
+* *Make every math routine a builtin.*  The compiler would carry a
+  special case for each, and programs could no longer define a routine
+  with any of those names.
+* *Follow FPC's split exactly.*  FPC's line is historical too
+  (`Sin` in `System` but `ArcSin` in `Math`); it would replace one list
+  to memorise with another.

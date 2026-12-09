@@ -1,0 +1,82 @@
+[#adr-0012]
+= ADR-0012: Indexed Properties
+:status: Accepted
+:date: 2026-04-29
+:area: Classes
+
+== Status
+
+Accepted, 2026-04-29.
+
+Moved from `docs/language-rationale.adoc`, section "Indexed Properties" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+Blaise supports indexed properties — a class property with a single
+index parameter:
+
+----
+property Items[Index: Int]: Pointer read Get write Put;
+----
+
+The index parameter is declared inside square brackets in the property
+declaration and is automatically passed to the getter and setter
+accessors.  An indexed property read `Obj.Items[I]` emits a call to the
+getter with `(Self, I)`.  An indexed write `Obj.Items[I] := V` emits a
+call to the setter with `(Self, I, V)`.
+
+Only a single index parameter is supported.  Multi-index properties (as
+in Delphi) are not implemented.
+
+== Rationale
+
+Indexed properties are required for `TObjectList.Items[i]`,
+`TStringList.Strings[i]`, and `TStringList.Objects[i]` — the three
+list-access patterns used throughout the multi-file compiler source.
+Without them, every list access requires a direct method call rather than
+the idiomatic subscript syntax the compiler source already uses.
+
+== Alternatives rejected
+
+* *Array-typed plain properties* — the getter and setter approach is how
+  FPC and Delphi implement all container properties.  Returning an array
+  would require value-copy semantics and would not allow write access
+  through the subscript.
+
+* *Untyped `__getitem__`/`__setitem__` hooks* — the explicit getter/setter
+  names in the declaration are more transparent and consistent with the
+  existing non-indexed property design.
+
+== Element writes through an array-typed property
+
+A *non-indexed* property whose type is an array — `property AP: TArr read
+FArr write FArr` — is not an indexed property, but `Obj.AP[I] := V` (and a
+bare `AP[I] := V` inside a method) is still meaningful when the property is
+read straight from a field: the element lives in that field, so the write
+goes to `FArr[I]`.  This is the Delphi rule — an element write follows the
+*read* specifier — and it holds whatever the write specifier is.  A property
+read through a method is rejected: the getter returns a copy, so the element
+would be written into a temporary and lost.
+
+== Default array property
+
+An indexed property may carry the `default` directive, marking it as the
+class's default array property:
+
+----
+property Items[I: Int]: T read Get write Put; default;
+----
+
+A subscript applied directly to an object of that class — `Obj[I]` — is then
+sugar for `Obj.Items[I]`: it lowers to the getter on read and the setter on
+write, exactly as the named form does.  This is the mechanism behind the
+familiar `List[i]` syntax.  Resolution walks the inheritance chain, so a
+default property declared on a base class is usable through a derived class.
+The `default` flag is carried across units in the `.bif` interface so a
+default property declared in one unit keeps its subscript sugar when the unit
+is used elsewhere.
+
+Only one default property per class is meaningful (the first one found wins);
+the directive is only valid on an indexed property.  The accessor dispatch
+honours `virtual`/`override` on the getter/setter, the same as a named indexed
+property access.

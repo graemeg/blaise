@@ -1,0 +1,235 @@
+[#adr-0042]
+= ADR-0042: Default Parameter Values
+:status: Accepted
+:date: 2026-05-05
+:area: Routines
+
+== Status
+
+Accepted, 2026-05-05.
+
+Moved from `docs/language-rationale.adoc`, section "Default Parameter Values", on 2026-12-09.
+
+== Decision
+
+Trailing parameters of a procedure, function, constructor, destructor,
+class method or interface method may carry a default value introduced
+with `=`.  A call site may omit any trailing argument whose corresponding
+parameter has a default.  The compiler fills the missing slots with a
+fresh AST clone of the default expression at each call site.  A call
+through an interface takes the defaults declared on the interface
+method, not those of the implementing class, since the call site sees
+only the interface.
+
+A default value is permitted only when *all three* conditions hold:
+
+* the parameter group declares a single name (no comma list);
+* the parameter is not `var`/`out`;
+* the parameter is not an open array.
+
+A default value must be a literal of the parameter's type or a named
+constant whose resolved type matches.  Permitted forms: integer
+literal, float literal, string literal, the `nil` keyword, and a bare
+identifier that resolves to a `skConstant` symbol.  A `set of`
+parameter may also default to a set constant whose elements are literals
+or named constants, ranges included: `M: TModifiers = []`,
+`M: TModifiers = [mCtrl, mAlt]`, `B: TBytes = [Lo..4, 9]`.  Arbitrary
+constant expressions are *not* permitted in this iteration.
+
+== Rationale
+
+Default values close the most common ergonomics gap between FPC and
+Blaise: porting library code (such as the `punit` test framework's
+`AddTest('name', @proc)` four-arity wrapper around the three-arity
+core) requires either a small explicit overload pyramid or default
+arguments.  The pyramid bloats the source and the QBE IR by a constant
+factor; default values let one declaration cover all the omission
+patterns Delphi callers expect.
+
+Restricting the default to literals and named constants keeps the
+constant-expression evaluator out of the parameter-decl path.  An
+arbitrary constant expression would require running the full constant
+folder during forward-decl analysis, which currently happens only
+during statement analysis.  Literals and named constants suffice for
+the FPC RTL, the Blaise RTL, and every port we have surveyed; the
+restriction can be relaxed later without invalidating earlier code.
+
+Restricting to single-name groups keeps the syntax unambiguous —
+`A, B, C : Int32 = 0` could plausibly mean "all three default to
+zero" or "only `C` has a default", and the compiler refuses to guess.
+
+== Forward declarations and overrides
+
+A default value declared on a *forward* (unit interface) declaration
+is transferred by ownership to the matching parameter on the
+*implementation* declaration during interface↔impl reconciliation
+(`TransferDefaultValues` in `uSemantic`).  This means a unit author
+writes the default once, on the interface, and the implementation may
+either repeat it or omit it — both are accepted.
+
+Defaults are not inherited by overrides: a descendant's overriding
+method must repeat any defaults it wants to expose.  This matches
+Delphi semantics and avoids surprising callers of an override that the
+defaults silently changed underneath them.
+
+== `inherited` in expression position
+
+`inherited Method(args)` is accepted both as a statement and as an
+*expression*.  The statement form (`inherited Setup();`) calls the
+parent method for its side effects; the expression form lets an
+overriding *function* build on its parent's result:
+
+[source,pascal]
+----
+function TDerived.Value: Int; override;
+begin
+  Result := inherited Value() + 100;   // call parent, then extend
+end;
+----
+
+Both forms lower to the same thing — a *static* (non-virtual) call to
+the parent's method slot, bypassing vtable dispatch (that is the whole
+point of `inherited`: reach the specific parent implementation, not
+re-dispatch to `Self`).  The only difference is what happens to the
+result: the statement form stores it into the current method's `Result`
+slot (so `inherited F();` still sets `Result`), while the expression
+form yields the value to the surrounding expression.
+
+Like every other call, an `inherited` call carries mandatory
+parentheses even with no arguments (see _Mandatory parentheses on
+zero-argument calls_): `inherited Create()`, never `inherited Create`.
+`inherited` is not an exception to that rule — it is an ordinary method
+call that happens to target the parent slot, so a bare `inherited
+Method` is rejected at parse time with the same _requires () for a
+call_ diagnostic as any other parenless call.
+
+The expression form was added because the statement-only form forced an
+awkward two-step (`inherited F(); X := Result + 1;`) and could not be
+used inside a larger expression at all.  AST: `TInheritedCallExpr`
+(the sibling of `TInheritedCallStmt`); both resolve and lower through
+the same parent-method lookup and the same static-dispatch call
+sequence (`EmitInheritedCallSeq` on native, `EmitInheritedCallExpr` on
+QBE).
+
+== Overloads in generic types
+
+Methods, constructors and virtual methods of a generic class or record may
+be overloaded under the same rules as a non-generic type.  Each overload of
+an instance is keyed by its parameter list *after* substitution, so
+`TBox<Int32>.Put(A: T)` and `TBox<string>.Put(A: T)` are told apart
+from each other and from their siblings exactly as hand-written overloads
+would be.
+
+Substitution can make two overloads identical: `Put(A: T)` and
+`Put(A: Integer)` in `TBox<Integer>`.  As in Delphi, the instance is still
+valid and only a call that cannot choose between them is an "ambiguous
+overload" error; `TBox<string>` keeps both overloads callable.  Rejecting
+the instance instead would make a generic's validity depend on which
+argument it is given for reasons the generic's author cannot see.
+
+Overriding one overload of a generic base needs `overload; override;`, as
+for a non-generic class.  An override that matches no virtual slot is an
+error in a generic instance too; before this rule it was dropped silently,
+and every call went to the base method.
+
+== Overload resolution and tie-break
+
+The arity filter in `ResolveStandaloneOverload` and
+`ResolveMethodOverload` accepts a candidate when
+`MinArity(Cand) <= ArgCount <= ParamCount(Cand)`, where `MinArity` is
+the count of leading parameters before the first one carrying a
+default.  Where two candidates score equally on type compatibility,
+the one needing fewer defaulted slots wins:
+
+[source]
+----
+CompositeScore = (TypeScore * 16) - (ParamCount - ArgCount)
+----
+
+So given:
+
+[source,delphi]
+----
+function F(A: Int; B: Int = 0): Int; overload;
+function F(A: Int): Int; overload;
+----
+
+the call `F(42)` resolves to the second overload (no defaulting
+needed), not the first — even though both type-score equally.
+
+When candidates still tie, the one with more exact-type arguments wins.
+After that, the *closest* implicit conversions win.  Each widened argument
+has a distance: integer to a wider integer costs twice the growth in bytes,
+plus one for a change of signedness; `Float32` to `Float64` costs one; an
+integer to a float costs more than any integer widening, and an integer to
+`Float32` costs one more than an integer to `Float64`.  The candidate
+with the smallest total wins, so a `Byte` or `Int8` argument reaches an
+`Int32` overload before an `Int64` one, a `Byte` reaches `UInt16` before
+`Int16`, an `Int32` reaches `Int64` before `Float64`, and any integer
+reaches `Float64` before `Float32`.  Only an equal total is ambiguous —
+for example `F(Int64; Int32)` against `F(Int32; Int64)` called with two
+`Int32` arguments.
+
+A *narrowing* conversion -- an `Int64` argument to an `Int32` formal, a
+`Float64` to a `Float32` -- costs more than any sum of widenings, so it
+is chosen only when no candidate holds the argument, and then the
+smallest loss wins (an `Int32` reaches `Int16` before `Int8`).  With
+`F(Int32, Int32)` and `F(Int64, Int64)`, `F(I32, I64)` calls the `Int64`
+candidate; with `G(Float32, Float32)` and `G(Float64, Float64)`,
+`G(S, D)` calls the `Float64` one.  The integer distance used to go
+negative for a narrowing and a `Float64`-to-`Float32` conversion cost
+nothing, so the narrowing candidate was the *cheapest*: `F(1, 5000000000)`
+truncated its second argument to 705032704 without a word.  FPC chooses
+the wide candidates in both cases.
+
+An integer prefers `Float64` because `Float64` holds every 32-bit integer
+exactly, where `Float32` holds them only up to 2^24, and because the math
+builtins (`Sqrt`) already widen an integer argument to `Float64`.  Before this rule an integer argument tied the two, so the
+`Math` unit's `Float32`/`Float64` overload pairs (`Frac`, `DegToRad`)
+could not be called with an integer (GH #266).  FPC resolves the same call
+to `Single` for every integer kind, `Int64` included, silently dropping
+precision; Blaise deliberately chooses the lossless candidate.
+
+FPC and Delphi both prefer the closest widening.  Before this rule Blaise
+rated every widening alike and reported such calls as ambiguous — a
+frequent nuisance with the narrow integer types (`AssertEquals(Msg, 1, B)`
+with `B: Int8`).  The closest-widening rule only decides calls that were
+previously rejected.  The narrowing cost does change the target of calls
+that compiled before -- each of them was silently truncating an argument,
+and two tests in Blaise's own suite were found relying on it.
+
+An enumeration argument takes part in the same ranking.  Blaise lets an
+enum value reach an integer formal through the enum/integer ordinal
+crossover, and the distance treats it as the signed 4-byte ordinal it is
+stored as.  So against `Int32`, `Int64` and `UInt32` overloads an enum
+argument reaches `Int32`.  Before this rule an enum tied `Int32` with
+`Int64`, and the hashed generic containers could not take an enum key:
+`TDictionary<TColour, string>` failed inside the template with
+"Ambiguous overload of 'GCHashOf'" (GH #268).  FPC and Delphi do not
+convert an enum to an integer implicitly at all; their containers hash
+through RTTI-driven comparers, so they never face the choice.  Blaise's
+containers hash through `GCHashOf` overloads chosen at monomorphisation,
+which makes this tie-break the natural place to support enum keys: it adds
+no per-enum overload and no special case in the containers.
+
+== Alternatives rejected
+
+* *Hash enum keys with a dedicated `GCHashOf` overload or an `Ord()` in
+  the container bodies.*  An overload cannot be written once for every
+  enum type, and an `Ord()` call in the shared template body would not
+  compile for string or float keys.  Ranking the enum as the ordinal it is
+  fixes the call in the compiler, for every overload set rather than only
+  the containers.
+* *No default values; force explicit overload pyramids.*  Every port
+  that wants `AddTest('name', @proc)` short-form would have to either
+  add an explicit two-arg overload or rewrite the call site.  For a
+  feature whose semantic and codegen impact is small (literal clone +
+  arity-range filter + tie-break), the porting cost outweighed the
+  saving in compiler complexity.
+* *Default values as arbitrary constant expressions.*  Requires
+  hoisting the constant folder into forward-decl analysis.  Deferred
+  until a real use case appears.
+* *Defaults stored as a token sequence and re-parsed at each call
+  site.*  Would avoid the AST-clone step.  Rejected because it
+  fragments the semantic model — every other AST node is fully parsed
+  before semantic analysis begins.

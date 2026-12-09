@@ -1,0 +1,311 @@
+[#adr-0010]
+= ADR-0010: Integer Types
+:status: Accepted
+:date: 2026-04-29
+:area: Numbers
+
+== Status
+
+Accepted, 2026-04-29.
+
+Moved from `docs/language-rationale.adoc`, section "Integer Types" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+Blaise's builtin integer types state their width, apart from the
+pointer-sized `Int` and `UInt`:
+
+[cols="1,1,2", options="header"]
+|===
+| Type | Width | Aliases
+
+| `Int8`    | 8-bit signed    |
+| `Int16`   | 16-bit signed   |
+| `Int32`   | 32-bit signed   |
+| `Int64`   | 64-bit signed   | `Int` (on 64-bit targets)
+| `UInt8`   | 8-bit unsigned  | `Byte`
+| `UInt16`  | 16-bit unsigned |
+| `UInt32`  | 32-bit unsigned |
+| `UInt64`  | 64-bit unsigned | `UInt` (on 64-bit targets)
+|===
+
+Every fixed-width type is the same width on every platform.  `Int` is the
+default for counts, indices and general arithmetic; a fixed width is chosen
+where the width is part of a contract (a C signature, a binary format, a
+wraparound or a record layout).  Diagnostics, RTTI and the debugger print
+the fixed-width spelling: an `Int` prints as `Int64` on a 64-bit target.
+
+The classic names (`Integer`, `Cardinal`, `SmallInt`, `Word`, `QWord`,
+`PtrUInt`, `Single`, `Double`) are not builtins.  The stdlib unit
+`ClassicPascalTypes` supplies them, together with their `P`-prefixed
+pointer types, for code ported from FPC or Delphi.
+
+`Byte` and `UInt8` occupy 1 byte in fields and array elements, consistent
+with FPC.
+
+== Platform-honest type names
+
+The names were set out in `docs/type-standardisation-design.adoc`
+(discussion #106):
+
+* `Int` / `UInt` — the pointer-sized signed / unsigned integer.  Every
+  current target is 64-bit, so they are `Int64` / `UInt64`; a future 32-bit
+  target would make them 32-bit.
+* `Int32`, `Int16`, `UInt16`, `UInt8` — the fixed-width names, joining
+  `Int64`, `UInt32` and `UInt64`.
+* `Int8` — the 8-bit signed integer (-128..127).  Unlike the names above it
+  is a type of its own, not an alias: Blaise had no signed 8-bit type
+  before.  It sign-extends wherever it is read, widens implicitly into every
+  wider integer type, and follows the same constant-assignment rule as
+  `Byte` (plain integer types are not range-checked; subranges and enums
+  are).  `F(Int8)` and `F(Byte)` are a genuine overload pair.
+* `Float64`, `Float32` — the fixed-width floating-point types.
+* `Float` — always `Float64`, on every platform.
+
+Each is a *transparent alias*: the same type as the name it aliases, not a
+distinct type of equal width.  The spellings therefore assign freely, share
+generic instances, and form one overload signature — `F(Int)` and
+`F(Int64)` is a duplicate declaration and is rejected as such.
+
+*Why the names.*  FPC and Delphi froze `Integer` and `Cardinal` at 32 bits
+when 64-bit platforms arrived, so the classic names no longer mean what
+they suggest, and developers arriving from Go, Swift or Rust expect `Int` to
+be the machine's natural integer.  New names were chosen rather than
+redefining `Integer`, because a redefined `Integer` would silently change
+the meaning of ported code without changing its text.
+
+*Why `Float` is not platform-sized.*  `Int` follows the platform word
+because pointers, indices and sizes do.  Floats have no such coupling: a
+32-bit CPU computes 64-bit doubles natively in hardware.  And whereas a
+narrower integer only narrows the *range*, a narrower float changes the
+*rounding of every calculation*, so one program would print different
+results on different targets — and constant folding would depend on the
+target.  No mainstream language sizes its default float by platform.
+
+*Alias rather than distinct type.*  Go and Swift make `int` / `Int` a
+distinct type from the 64-bit integer, which keeps `F(Int)` / `F(Int64)` a
+legal pair on every target but costs a conversion at every boundary between
+general and fixed-width code.  The transparent alias avoids that friction;
+its one cost, that the pair above collides on a 64-bit target, is a
+compile-time error rather than a change of meaning.
+
+*`Byte` stays.*  `Byte` is kept as a builtin alias of `UInt8` rather than
+retired with the other classic names: it means "one raw octet" rather than
+"a small number", reads naturally in binary I/O over `RawBytes`, and Go
+keeps `byte` beside `uint8` for the same reason.  The remaining classic
+names (`Integer`, `Cardinal`, `SmallInt`, `Word`, `QWord`, `PtrUInt`,
+`Single`, `Double`) carry FPC's frozen-width connotations and are retired.
+
+*Retirement, without deprecation warnings.*  The classic names were removed
+as builtins in one step (v0.16) and moved to the opt-in stdlib unit
+`ClassicPascalTypes`, which also supplies the FPC / Delphi names Blaise
+never had as builtins (`LongInt`, `ShortInt`,
+`NativeInt`, `Real`, `Extended`, ... -- `Extended` is `Float64`, not the
+x87 80-bit type).  There is deliberately no deprecation-warning period:
+Blaise is young and its users expect change between releases, and a warning
+cycle would delay the removal by a whole release for little benefit.
+Migration guidance comes from the compiler's error, which names the
+replacement (`'Integer' is not a builtin type: use Int32 (or Int for counts
+and indices), or add uses ClassicPascalTypes`), and from BlaiseGuard rule
+BL-2006, which reports every classic type name with its replacement as a
+quick-fix.  `Integer` is not always `Int32`: a count or an index is better
+served by `Int`, so each use deserves a decision rather than a rename.
+
+*Delivered with the retirement.*  Three changes came with it in the v0.16
+cycle, because each one changes the meaning of existing code:
+
+* *Context-typed integer literals* (delivered in v0.16, Phase 4.3).  A
+  literal takes its type from its context and defaults to `Int` where the
+  context gives none, replacing the magnitude rule.  See _Integer literal
+  typing_ below.
+* *`Length`, `Count`, `SetLength`, `IndexOf` and friends use `Int`.*  Lengths
+  and counts widen to the pointer-sized integer, lifting the
+  2^31^-element ceiling on strings, `RawBytes` and collections.  All of them
+  move together; a surface where `Length` is 64-bit but `Count` is 32-bit
+  would be permanently inconsistent.  The builtins are delivered (v0.16,
+  Phase 4.4): `Length`, `Pos`, `PosEx`, `SizeOf`, `Ord` and the index
+  `High`/`Low` of strings and arrays return `Int`, and `Copy`, `Delete`
+  and `SetLength` take `Int` counts; the string and dynamic-array headers
+  store 64-bit lengths (Phase 4.5), so a string or array may exceed 2^31^
+  elements.  The collections are delivered (Phase 4.6): `Count`,
+  `Capacity`, indices and index parameters of `TList<T>`, `TStack<T>`,
+  `TQueue<T>`, `TSet<T>`, `TDictionary<K, V>`, `TOrderedDictionary<K, V>`,
+  `IMap<K, V>`, `TStringList`, `TComponent` and `TObjectList` are `Int`.
+  Hash values and comparison results stay `Int32`.
+* *Counts stay signed.*  `Length` and `Count` return the signed `Int`, so
+  `for I := Count - 1 downto 0` cannot underflow — the reason Go made
+  `len()` signed.  `UInt` and the unsigned fixed-width names are for bit
+  manipulation, hashes and formats defined as unsigned, and a `downto 0`
+  loop over an unsigned variable is warned about (Phase 4.1).
+
+`docs/type-standardisation-design.adoc` records how each phase was carried
+out, and what was found and fixed on the way.
+
+== Int64 ↔ UInt64 conversion is explicit
+
+`Int64` and `UInt64` are not implicitly compatible — mixing them in an
+arithmetic or comparison expression is a type error.  An explicit cast
+(`UInt64(x)` or `Int64(x)`) is required, and the cast reinterprets the
+bit pattern rather than performing a numeric conversion.  This matches
+FPC's strict-mode behaviour and avoids the silent footgun where a
+negative `Int64` becomes a huge `UInt64` (or vice versa) without
+warning.  All narrower integer types (`Int32`, `UInt32`, `Byte`) widen
+implicitly into both `Int64` and `UInt64`.
+
+A compile-time constant is the exception: a non-negative integer constant
+converts to `UInt64` implicitly (`U := 1`, `F(5)` for a `UInt64`
+parameter, `V and (Buckets - 1)`), because its value is known to fit.
+Without it, making unhinted literals `Int` would have required a cast on
+every unsigned 64-bit constant.
+
+An `Int` that cannot be negative by construction converts the same way:
+`Length`, `SizeOf`, and `Ord` of an unsigned ordinal (`Byte`, `UInt16`,
+`UInt32`, `Boolean`, a character `S[I]`, an enumeration with no negative
+ordinal).  These were `Int32` before they became `Int`, and an `Int32`
+widens into `UInt64`, so a hash such as `H := (H xor Ord(S[I])) * Prime`
+over a `UInt64` keeps compiling.  The exception covers the call itself,
+not an expression built from it: `Length(S) - 1` may be negative.  `Pos`,
+`PosEx` and `High` return `-1` for "none", so they, `Ord` of a signed
+value and every other non-constant `Int64` still need the cast.
+
+`-9223372036854775808` is read as one literal, `Low(Int64)`, wherever a
+literal is written.  Read as a minus applied to `9223372036854775808`, its
+magnitude is above `High(Int64)` and so a `UInt64`, and the negation of a
+`UInt64` is a `UInt64`: the most negative `Int64` could not be written at
+all, in a constant (a parse error) or an expression (a type mismatch).  FPC,
+Rust and Swift all accept it.  Negating any other `UInt64` constant of 2^63
+or more has no `Int64` value and is an error; the constant folder used to
+negate the 64-bit pattern instead, so `-9223372036854775809` silently became
+`9223372036854775807`.
+
+== 16-bit integer types: Int16 / UInt16
+
+`Int16` (16-bit signed, range −32768..32767) and `UInt16` (16-bit
+unsigned, range 0..65535) are provided alongside the 32-/64-bit integer
+types so that `record` field layouts can match fixed-width binary formats
+without packing tricks.  `ClassicPascalTypes` supplies `SmallInt` and
+`Word` for them.
+
+In registers and temporaries both types are widened; only field and array
+element storage uses 2 bytes per element (sign-extended loads for `Int16`,
+zero-extended for `UInt16`).  Implicit widening into `Int32`, `Int64`,
+`UInt32` and `UInt64` is permitted in the same way `Byte` widens, since
+16-bit values fit losslessly in all of those.
+
+== Integer literal typing
+
+An integer literal, and an untyped integer constant (`const N = 42;`), is
+typed by its context, in the manner of Go's untyped constants:
+
+. *A hint.*  With an assignment target, a parameter, a typed constant, an
+  array element, a `for` bound or a `case` label to go by, a literal takes
+  that integer type when its value fits: `B := 200` with `B: Byte` holds a
+  `Byte` literal.  A constant expression (`N - 1`) keeps `Int` and is
+  narrowed on store, which gives the same value.
+. *A typed operand.*  Beside a typed integer operand of a binary operator,
+  a literal, a negated literal or a constant identifier takes that
+  operand's type when its value fits, so `I = 5` with `I: Int32` compares
+  two `Int32` values.  A shift is excluded: its right operand is a count,
+  not a peer, so `1 shl N` is a 64-bit shift whatever `N` is.
+. *Otherwise `Int`*, or `UInt64` for a value above `High(Int64)`.
+
+The effects of the default are confined to positions with no context:
+`F(42)` against `F(Int32)` and `F(Int64)` reaches `F(Int64)` (it used to be
+ambiguous), `1 shl 31` is `2147483648`, `-1 shr 1` shifts 64 bits, and
+`SizeOf(N)` of an untyped constant is 8.
+
+*Overloads.*  A constant matches every integer parameter that can hold its
+value equally well, like an untyped constant in Pascal; among those, the
+one closest to the constant's own type wins, signed before unsigned.  So
+`F(42)` picks `Int64` over `Int32`, `F(5)` picks `Int32` over `Byte`, and
+`AssertEquals('n', 1, L.Count)` picks the `Int32` overload because
+`L.Count` is exact there.  A parameter too narrow for the value is no
+match: `F(300)` cannot choose `F(Byte)` and truncate.  A bracket literal
+of constants ranks the same way, element by element, so `[1, 2]` reaches
+`array of Int32` before `array of Byte`.
+
+*`array of const`.*  An integer constant that fits in 32 bits is passed as
+`vtInteger`, as in FPC and Delphi, although its type is `Int`: code that
+reads an `array of const` commonly handles `vtInteger` alone, and a ported
+`Format` or logging helper would otherwise lose every literal argument.
+
+FPC and Delphi instead type a constant by the smallest type that holds
+it.  A single default, the platform's natural integer, is easier to
+predict, and the hint and operand rules leave the meaning of existing
+32-bit code unchanged: on the compiler's own source the change altered
+no computed value, only the width of a few constant comparisons and
+conversions (`docs/type-standardisation-design.adoc`, step 4.3).
+
+== Radix prefixes
+
+Integer literals may be written in four radixes, following FPC (not
+Delphi):
+
+* decimal — `42`
+* hexadecimal — `$2A` (also Delphi)
+* binary — `%101010` (Delphi 11+ also accepts this)
+* octal — `&52` (FPC only; Delphi has never supported octal — there `&`
+  is the identifier-escape prefix)
+
+Underscore digit separators are permitted in any radix (`$FF_FF`,
+`%1010_1010`).  All four forms are accepted everywhere an integer literal
+is — scalar and typed constants, expressions, static-array bounds, and
+*array-constant element lists*.  The last was the gap behind issue #129:
+`array[0..1] of Int64 = ($1, $2)` rejected the hex elements while the
+scalar form `= $1` accepted them.  Array-constant elements now fold
+through the same `ParseIntLiteral` radix parser the rest of the compiler
+uses, so every radix behaves identically inside an initialiser.
+
+The decision to keep FPC's `&` octal (rather than Delphi's no-octal /
+`&`-as-escape) follows the project rule of preferring FPC syntax where the
+two dialects diverge; the lexer already tokenised all four radixes, so the
+fix only made the array-constant path consistent with the rest of the
+language.
+
+== Built-in constant
+
+`MaxInt` is a compiler built-in constant equal to `High(Int)`, typed
+`Int`: 9223372036854775807 on every current (64-bit) target.  Its common
+use is the "to the end of the string" count in `Copy(S, N, MaxInt)` and
+`Delete(S, N, MaxInt)`; the RTL clamps any count beyond the remaining
+length to the remainder, comparing against `Length - N` so that the
+largest count cannot overflow.
+
+The name refers to `Int`, so its value follows `Int` (type
+standardisation, Phase 4.7).  This matches FPC, where `MaxInt` is
+`High(SizeInt)`.  Until Phase 4.7 it was the 32-bit maximum,
+2147483647, because `Copy`'s count parameter was a 32-bit `Integer`;
+Phase 4.4 widened the count to `Int`, and Phase 4.5 lifted the string
+length beyond 2^31^, where a 32-bit "to the end" would stop short.
+
+Storing `MaxInt` into a 32-bit variable truncates to -1 under the
+implicit narrowing rule.  Declare the variable `Int`, or use
+`High(Int32)` for the 32-bit maximum.
+
+== Conversion built-ins
+
+[cols="2,1,2", options="header"]
+|===
+| Built-in | Signature | Notes
+
+| `IntToStr` | `(Int32): string` | 32-bit integer to decimal string; when the argument resolves to `Int64` the codegen automatically routes the call to `_Int64ToStr`, and when it resolves to `UInt64` to `_UInt64ToStr`, matching FPC's overloaded resolution
+| `Int64ToStr` | `(Int64): string` | 64-bit signed integer to decimal string
+| `UInt64ToStr` | `(UInt64): string` | 64-bit unsigned integer to decimal string
+| `StrToInt` | `(string): Int32` | Decimal string to 32-bit integer; truncates silently on overflow
+| `StrToInt64` | `(string): Int64` | Decimal string to 64-bit signed integer
+|===
+
+== Alternatives rejected
+
+* *Redefining `Integer` as platform-native* — rejected.  A 64-bit `Integer`
+  on 64-bit targets would break FPC ABI compatibility and cause silent data
+  loss when interoperating with existing 32-bit FPC code or C functions that
+  expect `int32_t`.  The platform-native integer is instead the new name
+  `Int` (see _Platform-honest type names_), leaving `Integer` at 32 bits.
+  This bullet originally rejected platform-native width outright; the
+  type-standardisation design superseded that, by giving it a name of its
+  own.
+
+* *`LongInt` alias* — not a builtin.  The FPC/Delphi `LongInt` name maps
+  to `Int32`; `ClassicPascalTypes` supplies it with the other classic
+  names.

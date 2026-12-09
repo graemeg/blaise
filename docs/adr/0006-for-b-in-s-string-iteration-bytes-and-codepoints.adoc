@@ -1,0 +1,91 @@
+[#adr-0006]
+= ADR-0006: `for B in S` — String Iteration (Bytes and Codepoints)
+:status: Accepted
+:date: 2026-06-07
+:area: Strings
+
+== Status
+
+Accepted, 2026-06-07.
+
+Moved from `docs/language-rationale.adoc`, section "`for B in S` — String Iteration (Bytes and Codepoints)" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+The loop variable's declared type selects the iteration mode:
+
+* `Byte` — iterates raw UTF-8 bytes (one byte per iteration)
+* `Int32` — iterates Unicode codepoints (one codepoint per iteration,
+  advancing 1–4 bytes as needed)
+* Any other type — compile-time error
+
+There is no `Char` type in Blaise — both modes expose numeric values.
+
+== Rationale
+
+Since Blaise has no `Char` type (see xref:0003-no-char-type.adoc#adr-0003[ADR-0003: No Char Type]), the natural
+element type for string iteration is `Byte` (raw bytes) or `Int32`
+(codepoints).  Byte iteration is consistent with `S[N]` returning `Byte`.
+Codepoint iteration provides the API users expect for Unicode text
+processing without requiring a separate function or iterator wrapper.
+
+The loop variable type acts as a discriminator: `Byte` signals intent to
+work with raw encoding units (systems code, protocol parsing), while
+`Int32` signals intent to work with Unicode characters (text processing).
+
+== Byte iteration
+
+The compiler desugars `for B: Byte in S do Body` as:
+
+[source,pascal]
+----
+__idx := 0;
+while __idx < Length(S) do
+begin
+  B := S[__idx];
+  Body;
+  Inc(__idx);
+end;
+----
+
+The synthetic `__idx` variable is injected into the enclosing function's
+local variable scope.  No heap allocation is required; iteration is a
+simple index-and-load loop.
+
+== Codepoint iteration
+
+The compiler desugars `for CP: Int32 in S do Body` as:
+
+[source,pascal]
+----
+__idx := 0;
+while __idx < Length(S) do
+begin
+  packed := _Utf8DecodeAt(PChar(S), __idx);
+  CP := packed and $FFFFFFFF;        { low 32 bits = codepoint value }
+  __adv := packed shr 32;            { high 32 bits = byte advance }
+  Body;
+  __idx := __idx + __adv;
+end;
+----
+
+`_Utf8DecodeAt` is a runtime helper that decodes one UTF-8 codepoint at
+a given byte offset.  It returns both the codepoint value and the byte
+count packed into a single `Int64` (byte count in upper 32 bits, codepoint
+in lower 32 bits).  This avoids a double call and keeps the loop to one
+function-call per iteration.
+
+Both synthetic variables (`__idx` and `__adv`) are injected into the
+local scope.
+
+== Alternatives rejected
+
+* *Loop variable typed as `Char`* — rejected.  Blaise has no `Char` type.
+  See xref:0003-no-char-type.adoc#adr-0003[ADR-0003: No Char Type] for the full rationale.
+* *Separate `Runes(S)` iterator function* — rejected.  The type-based
+  dispatch is simpler to use and does not require importing a separate unit
+  or learning a new API.
+* *Allowing `UInt16`, `Int16`, or other ordinals for codepoint iteration*
+  — rejected.  Codepoints range from 0 to U+10FFFF (1,114,111), which
+  does not fit in 16-bit types.  Restricting to `Int32` avoids silent
+  truncation bugs.

@@ -1,0 +1,77 @@
+[#adr-0061]
+= ADR-0061: `Result` vs Return Variable
+:status: Proposed
+:date: 2026-04-27
+:area: Routines
+
+== Status
+
+Proposed: under consideration, not yet decided.
+
+Moved from `docs/language-rationale.adoc`, section "`Result` vs Return Variable" (under "Open Language Questions"), on 2026-12-09.
+
+== Decision
+
+Blaise currently follows FPC's `Result` convention inside functions.
+No change is planned, but this should be formally documented.
+
+== `Exit(Value)` function-result shorthand
+
+Inside a function, `Exit(X)` is shorthand for `Result := X; Exit;` — it assigns
+`X` to `Result` and returns immediately.  This matches Delphi/FPC and makes
+early returns with a value concise:
+
+[source,pascal]
+----
+function Classify(N: Int): Int;
+begin
+  if N < 0 then Exit(-1);
+  if N = 0 then Exit(0);
+  Result := 1
+end;
+----
+
+`Exit(X)` is only valid inside a function (a procedure has no `Result`); using
+it in a procedure is a semantic error.  `X` must be assignment-compatible with
+the return type — the same check (and the same widening / ARC handling for
+string and class returns) as a direct `Result := X`.
+
+Implementation: the parser attaches the parsed `X` to the `TExitStmt`; the
+semantic pass rewrites it into a synthesised `Result := X` assignment (so it
+reuses the full assignment-analysis path) which codegen emits immediately
+before the normal exit jump.  A bare `Exit` is unchanged.
+
+== `Result` inside a nested routine
+
+A nested routine may read and assign the `Result` of its enclosing function,
+as in FPC and Delphi (both modes of FPC accept it):
+
+[source,pascal]
+----
+function Build: TArr;
+
+  procedure Fill;
+  begin
+    Result[0] := 1;     // the enclosing function's result
+  end;
+
+begin
+  Fill();
+end;
+----
+
+`Result` is captured like any other outer local: the nested routine receives
+its address as a hidden by-pointer parameter.  The nearest enclosing
+*function* supplies it, through any intermediate procedures, and a nested
+function's own `Result` shadows it.  For a function whose result is returned
+through a caller-supplied buffer (a static array, or a record too large for
+registers), the captured address is that buffer.
+
+An *anonymous method* cannot capture `Result`, and that is rejected, as in
+Delphi.  Its captures are moved into a heap environment that outlives the
+call, and a function's result cannot live there.  A nested routine never
+outlives its enclosing call, so it needs no environment.
+
+Until 2026-10-23 the semantic pass accepted `Result` in a nested routine, but
+never captured it: x86-64 linked it as an external C symbol named `Result`
+and crashed, and arm64 stopped with an internal error.

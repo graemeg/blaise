@@ -1,0 +1,34 @@
+[#adr-0008]
+= ADR-0008: Numeric Char Literals (#N)
+:status: Accepted
+:date: 2026-04-27
+:area: Strings
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "Numeric Char Literals (#N)" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+`#N` (decimal) and `#$H` (hexadecimal) denote a Unicode code point and
+contribute its UTF-8 encoding to the string they are part of: `#65` is
+`'A'`, `#$E9` is the two bytes C3 A9, `#$20AC` the three bytes of the euro
+sign.  The literal is always a string, and adjacent literals merge into one
+constant (`#72#73'!'` is `'HI!'`).  A value outside 0..U+10FFFF, or in the
+surrogate range U+D800..U+DFFF, is a compile error, so a string constant is
+always valid UTF-8.
+
+== Rationale
+
+Blaise has no `Char` type and its strings are UTF-8, so a code point is the
+one meaning of `#N` that holds for every value: FPC's byte reading of `#233`
+depends on the source code page, and a byte above 127 on its own is not valid
+UTF-8.  An earlier version of this section said `#N` was the byte N (0..255);
+the code-point form replaced it (commit 09c2d1a0) and the section was not
+updated with it.
+
+A raw byte above 127 is written `Chr(N)`, which is the one byte N.  Code ported
+from FPC that builds binary data with `#N` literals must switch to `Chr(N)` or
+an `array of Byte`.

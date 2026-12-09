@@ -1,0 +1,28 @@
+[#adr-0023]
+= ADR-0023: POSIX and Xlib (Linux, macOS BSD layer)
+:status: Accepted
+:date: 2026-04-27
+:area: Interoperability
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "POSIX and Xlib (Linux, macOS BSD layer)" (under "Platform Interoperability"), on 2026-12-09.
+
+== Decision
+
+POSIX APIs accept `char*` — null-terminated byte strings. Modern Linux
+and macOS (POSIX layer) are universally UTF-8. Blaise's `PChar(str)` cast
+returns a pointer to the string's character data, which is already
+null-terminated by the RTL. This is a valid `char*` with no conversion
+required.
+
+Xlib provides two generations of text functions. The older functions
+(e.g. `XDrawString`) treat strings as Latin-1 bytes. The modern
+`Xutf8*` family (e.g. `Xutf8DrawString`) accept UTF-8 directly. Blaise
+code targeting Xlib should use the `Xutf8*` functions; `PChar(str)` is
+the correct way to obtain the argument.
+
+fpGUI already targets the Xlib UTF-8 functions on Linux. No conversion
+layer is needed.

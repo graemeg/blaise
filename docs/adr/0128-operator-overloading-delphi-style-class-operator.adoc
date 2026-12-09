@@ -1,0 +1,141 @@
+[#adr-0128]
+= ADR-0128: Operator Overloading — Delphi-style `class operator`
+:status: Accepted
+:date: 2026-07-19
+:area: Expressions and statements
+
+== Status
+
+Accepted, 2026-07-19.
+
+Moved from `docs/language-rationale.adoc`, section "Operator Overloading — Delphi-style `class operator`", on 2026-12-09.
+
+== Decision
+
+A record or class may declare overloaded operators using the Delphi
+`class operator` form, inside the type body:
+
+[source,pascal]
+----
+type
+  TRect = record
+    L, T, R, B: Int;
+    class operator Add(const A, C: TRect): TRect;
+    class operator Equal(const A, C: TRect): Boolean;
+  end;
+
+class operator TRect.Add(const A, C: TRect): TRect;
+begin
+  Result.L := A.L + C.L;
+  { ... }
+end;
+----
+
+The reserved operator names are `Add`, `Subtract`, `Multiply`, `Divide`,
+`Equal`, `NotEqual`, `LessThan`, `GreaterThan`, `LessThanOrEqual`,
+`GreaterThanOrEqual` and `Negative` (unary minus).  They are *contextual*
+identifiers, recognised only after `class operator`; a field or method named
+`Operator` or `Add` is unaffected.  `Implicit` and `Explicit` conversion
+operators are deliberately *not* accepted.
+
+Operators that share a name are told apart by their full signature, with no
+`overload` directive: `Multiply(const A: TVec; B: Int32)` and
+`Multiply(A: Int32; const B: TVec)` may both be declared, and each
+out-of-line body is matched to its declaration by signature.  An operator may
+also share its name with an ordinary method of the same type (`TDecimal`'s
+`class operator Add` beside its `Add` method).  They are different kinds of
+member: an operator is reached only through operator resolution and is
+emitted under a signature-mangled symbol, so neither needs `overload`, and an
+operator body never implements the method or the reverse.
+
+An operator declaration is a *static method* declaration: it receives no
+implicit `Self` and takes its operands as explicit parameters.
+
+== Rationale
+
+* *Reuses the existing method machinery.* The operator name is an ordinary
+  identifier where a method name goes, so the existing method-declaration
+  parser, the `'Type.Method'` method-group index, `MangleTypeCode`-based link
+  symbols, overload scoring and the record-return (sret) / ARC codegen paths
+  all apply verbatim.  The FPC standalone form (`operator + (A, B: TFoo)`)
+  would put a *symbol* token where a method name belongs, requiring a separate
+  operator-name table and raising unit-visibility questions the type-scoped
+  form sidesteps entirely.
+* *Type-scoped visibility.* An operator belongs to a type, and a type is
+  already resolved through the `uses` chain — so operator visibility is
+  exactly type visibility, with no new lookup rule and no `uses`-order
+  sensitivity.
+* *Built-in operators always win.* Operator resolution is a *fallback*: it is
+  consulted only after every built-in rule (set algebra, `in`, logical ops,
+  comparisons, string `+`, pointer arithmetic, shifts, numeric arithmetic)
+  has declined.  `string + string`, `Int32 + Int32` and set algebra are
+  therefore untouched by definition, not by careful ordering.
+* *Class `=` keeps reference identity.* Because the built-in class-identity
+  comparison is tried first, declaring `class operator Equal` on a *class*
+  does **not** change the meaning of `Obj1 = Obj2` — it stays pointer
+  equality.  This is a deliberate divergence from Delphi: silently converting
+  identity comparisons to value comparisons would break identity-based
+  collection lookups in existing code.  Records have no built-in `=`, so for
+  a record the declared `Equal` operator is the only meaning of `=` and there
+  is no conflict.  A class author who wants value equality should expose an
+  `Equals` method or an `IEqualityComparer<T>`.
+* *A record comparison without an operator is an error.* `A = B`, `A < B`
+  and the rest on records with no matching `class operator` are rejected
+  with a message naming the operator to declare.  There is no built-in
+  value comparison to fall back on: a byte-wise compare would be wrong for
+  managed fields (two equal strings at different addresses), for floats
+  (`-0.0 = 0.0`, NaN) and for padding.  Until this rule was enforced the
+  front end let such comparisons through and each backend compared
+  something different -- the record addresses on x86-64, a single word on
+  arm64 -- and the declared comparison operators were never called at all.
+  Static arrays have no comparison operators either, as in Delphi and FPC.
+* *In a generic, the error waits for a call.* A generic body that compares
+  `T` (`TList<T>.IndexOf` does, with `Ptr^ = Value`) can still be
+  instantiated with a record that declares no `Equal`: `TList<TMatch>` is
+  a useful list even though `IndexOf` has no meaning for it.  The routine
+  whose body needs the missing operator is marked unavailable for that
+  instance, the mark passes to every routine of the instance that calls it
+  (directly or not), and only a *call* of a marked routine from outside a
+  generic body is an error, naming the operator to declare:
+  `'TList<TMatch>.IndexOf' is not available for its type arguments:
+  Operator '=' is not defined for record type 'TMatch'; declare class
+  operator Equal`.  Rejecting the instantiation outright would make every
+  record element type declare comparison operators it may never need; a
+  byte-wise default (Delphi's `TEqualityComparer` for records) would
+  compare managed fields by address and be silently wrong.
+* *`<>` is not derived from `=`.* "You wrote it, it exists" — a type must
+  declare `NotEqual` explicitly.  Auto-derivation is a possible later
+  convenience; synthesising behaviour nobody wrote is the surprising default.
+* *Resolution is lowered, not special-cased in the backends.* When an operator
+  resolves, the semantic pass rewrites the binary expression into a
+  synthesised static method call (`TBinaryExpr.LoweredCall`).  Codegen then
+  emits an ordinary method call, so record sret returns, managed-field ARC and
+  the calling convention are inherited rather than reimplemented three times
+  (QBE, x86-64, arm64).  The correctness argument is equivalence: `A + B`
+  emits the same code the explicit call `TRect.Add(A, B)` would.
+
+== Alternatives considered
+
+* *FPC standalone `operator + (A, B: TFoo): TFoo;`* — rejected: symbol-token
+  method names, a separate name table, and unresolved unit-visibility
+  semantics.  It could later be added as alternative syntax mapping onto the
+  same declaration node.
+* *Full Delphi semantics for class `Equal`* (operator overrides identity) —
+  rejected as a silent behaviour change for existing code; see above.
+* *`Implicit` / `Explicit` conversion operators* — deferred.  They perturb the
+  whole type-compatibility surface (assignment checking, argument binding,
+  casts) and can create conversion ambiguities.  The operator-kind enum
+  reserves both values so adding them later needs no `.bif` format bump.
+* *Operators on generic types* — rejected for now: candidate gathering would
+  need per-instantiation keying of the method-group index and a
+  generic-template `.bif` round-trip for the operator fields.  Declaring a
+  `class operator` inside a generic record or class is a parse error.
+  Operator *use* inside a generic body is unaffected and resolves per
+  monomorphised instantiation, exactly as method calls on `T` already do.
+* *Recognising `Negative` from a desugared `0 - A`* — rejected.  The parser
+  once rewrote `-A` as `0 - A`, which would have required the semantic pass to
+  spot a synthesised zero by its source position and to tell it apart from a
+  written `0 - A`.  Unary minus is instead its own node (see "Unary Minus"),
+  so `-R` on a record resolves `class operator Negative` directly, and a
+  record without one is rejected with a message naming `Negative` rather than
+  silently running a `Subtract(Int32, TRec)` operator.

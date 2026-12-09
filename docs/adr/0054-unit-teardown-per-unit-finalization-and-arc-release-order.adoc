@@ -1,0 +1,73 @@
+[#adr-0054]
+= ADR-0054: Unit Teardown — Per-unit `finalization` and ARC Release Order
+:status: Accepted
+:date: 2026-07-20
+:area: Units and programs
+
+== Status
+
+Accepted, 2026-07-20.
+
+Moved from `docs/language-rationale.adoc`, section "Unit Teardown — Per-unit `finalization` and ARC Release Order", on 2026-12-09.
+
+== Decision
+
+Every unit that has a `finalization` section and/or ARC-managed
+module-level variables (interface *or* implementation section) exports a
+per-unit teardown procedure, `<Unit>_fini`, emitted in the unit's own
+translation unit.  At program exit the whole teardown runs in *reverse
+initialization order*: first the program's own globals are released (the
+program body runs after every unit's initialization, so it is the last
+thing initialised), then the startup code calls every registered
+`<Unit>_fini`, last initialised first.  Inside one unit's teardown the
+order is:
+
+1. The unit's user `finalization` statements — they may still read the
+   unit's globals.
+2. The ARC release walk over the unit's managed module globals
+   (thread-vars excluded — per-thread lifetime; `[Unretained]` excluded —
+   non-owning; `[Weak]` slots are cleared, not released).
+
+The program's own globals are released before any unit teardown runs.
+
+== Rationale
+
+* *Implementation-section privacy.*  Implementation-section globals are
+  invisible outside their unit (see "Implementation-section Declarations
+  are Unit-private"), so no other translation unit — including the
+  program's — can legally name them.  Only a teardown procedure emitted
+  *inside the unit* can release them; a centralised walk in `main` cannot.
+* *Reverse initialization order* mirrors every Pascal lineage (and C++
+  static destruction): a unit may depend on units initialised before it,
+  so it must be torn down before them.
+* *Finalization before release* — a `finalization` block exists precisely
+  to run last-minute code against the unit's state; releasing the globals
+  first would hand it dangling references.
+* *Program globals first* — this is the reverse-initialization rule applied
+  to the program itself, and FPC does the same (checked with FPC 3.2.2: a
+  program-global interface's object is destroyed before the finalization
+  section of the unit it uses runs).  An object a
+  program global holds, such as an application object and the windows and
+  threads it owns, uses the program's units; releasing it first means its
+  destructor, and a thread it stops and joins, still find those units
+  alive.  The order was once the opposite ("program globals last"): a
+  program's `TApplication` was destroyed after the units it used had been
+  finalised, and a thread it owned kept running while a unit freed the
+  table that thread was reading.  The reason given for that order -- a
+  unit's `[Unretained]` reference into an object graph only the program
+  owns -- is a unit depending on its own dependent, which the units cannot
+  name and should not rely on.
+* *No empty teardown* — a unit with neither a `finalization` section nor
+  managed globals exports no `<Unit>_fini` and costs no call; binaries do
+  not grow.
+
+== Alternatives rejected
+
+* *Releasing unit globals from the program's exit walk* — cannot reach
+  implementation-section privates, and in separate compilation the
+  program's translation unit does not even see the unit's variable
+  declarations.  This was the shape of the historical gap in which unit
+  globals were never released at all under the default incremental build.
+* *`atexit`-style runtime registration* — dynamic registration costs
+  startup work and hides the teardown order from the emitted code; the
+  static reverse-order call list is deterministic and inspectable.

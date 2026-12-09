@@ -1,0 +1,38 @@
+[#adr-0007]
+= ADR-0007: Char Literal Coercion
+:status: Accepted
+:date: 2026-04-27
+:area: Strings
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "Char Literal Coercion" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+A single-quoted string literal that contains exactly one byte (i.e. a
+single ASCII character, U+0000..U+007F) is implicitly coerced to its
+`Ord` value when used in a comparison with a `Byte` (or `Int32`) value.
+
+A single-quoted literal that encodes to more than one byte (e.g. an emoji
+or any non-ASCII codepoint) in that context is a compile-time error.
+
+== Rationale
+
+This allows ported FPC code of the form `if S[1] = '-' then` to compile
+unchanged, without introducing a `Char` type. The coercion is always
+safe because:
+
+. The literal value is known at compile time.
+. Whether the literal fits in one byte is checkable at compile time.
+. An emoji or non-ASCII character in this position is almost certainly a
+  mistake; making it an error is the safest default.
+
+== Example error
+
+[source,pascal]
+----
+if S[1] = '😀' then  { Error: literal '😀' is 4 bytes; cannot coerce to Byte }
+----

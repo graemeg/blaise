@@ -1,0 +1,83 @@
+[#adr-0104]
+= ADR-0104: Initialised Global Variables
+:status: Accepted
+:date: 2026-06-13
+:area: Constants and variables
+
+== Status
+
+Accepted, 2026-06-13.
+
+Moved from `docs/language-rationale.adoc`, section "Initialised Global Variables", on 2026-12-09.
+
+== Decision
+
+A global variable declaration may carry an initialiser:
+
+[source,pascal]
+----
+var
+  G: Int = 42;
+  S: string = 'hello';
+  A: array[0..2] of Int = (10, 20, 30);
+  F: TFlags = [fRead, fWrite];
+----
+
+The value is folded at compile time and emitted directly into the data
+section, so the variable holds its initial value before the program body
+runs.  This matches FPC and Delphi.
+
+The initialiser uses the same value grammar as a typed constant — a scalar,
+string, boolean, real, or a parenthesised aggregate list — and is restricted
+as follows:
+
+* *Global scope only.*  Initialisers are accepted on program-level and
+  unit-level variables.  A local variable initialiser is rejected: locals are
+  zero-initialised and then assigned in the body, keeping the data-section
+  path the single source of truth for static initial values.
+* *Single name.*  `var A, B: Int32 = 1` is a parse error — an initialiser
+  applies to exactly one variable, avoiding the ambiguity of whether the value
+  is shared or per-name.
+* *Arrays and sets for aggregates.*  Array initialisers reuse the existing
+  array-constant machinery.  A set initialiser folds exactly as a set constant
+  does (members and ranges resolved against the variable's own set type), to a
+  bitmask for a small set or a byte bitmap for a jumbo set.  Record
+  initialisers are not yet supported (Blaise has no record-constant
+  infrastructure) and are rejected with a clear diagnostic rather than
+  silently mis-emitted.
+* *nil for references.*  `P: Pointer = nil` is accepted for every type nil
+  may be assigned to: pointers, PChar, classes, interfaces, metaclasses,
+  procedural types and dynamic arrays.  It documents intent and eases porting
+  from FPC and Delphi, which accept it.  Because every variable is already
+  zero-initialised, the initialiser is type-checked and then dropped; it never
+  reaches the data section.  `N: Int32 = nil` is rejected.
+* *The same in a unit.*  A unit's initialisers are folded and checked on every
+  path, including the normal build where the unit is compiled with the program
+  that uses it.  Until 2026-10-22 that path skipped them: an expression or
+  named-constant initialiser silently started at 0, and a set initialiser
+  compiled to an empty set where a program rejected it.
+
+== Rationale
+
+Reusing the constant pipeline (parse → fold → data-section emit) keeps the
+feature small and consistent: an initialised global is, in effect, a constant
+value placed in mutable storage.  The folded value is emitted as a typed data
+slot in both backends — a single field for scalars/strings (a string global
+points at an immortal static header, `__sN + 12`), and an inline element list
+for arrays (identical layout to an array constant).  No runtime initialiser
+code is generated; the loader provides the value.
+
+== Alternatives considered
+
+* *Emit an assignment at program start instead of static data.*  Rejected:
+  it defeats the point (the variable would be zero until the assignment runs)
+  and bloats the entry path.  Static data is what FPC/Delphi emit and what the
+  debugger expects.
+* *Allow local initialisers (assignment at scope entry).*  Deferred.  It is a
+  reasonable future extension but mixes two emission models; the global
+  data-section path is the clean baseline.
+* *Support record initialisers now.*  Deferred until record-constant
+  infrastructure exists; rejecting them keeps the feature honest.  (Set
+  initialisers were deferred on the same grounds until 2026-10-22: the set
+  folder defined a constant symbol that would clash with the variable.  The
+  folding is now separate from defining the symbol.)

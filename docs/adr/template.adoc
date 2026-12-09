@@ -1,0 +1,37 @@
+[#adr-NNNN]
+= ADR-NNNN: Title of the decision
+:status: Proposed
+:date: YYYY-MM-DD
+:area: Strings
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Proposed, YYYY-MM-DD.
+
+== Context
+
+What made a decision necessary: the problem, the constraints, and what
+Delphi, Free Pascal and other languages do.
+
+== Decision
+
+What Blaise does, stated as rules a reader can check.
+
+== Rationale
+
+Why this decision, over the alternatives.
+
+== Alternatives rejected
+
+Each alternative, and why it lost.
+
+== Consequences
+
+What follows: for users (porting notes), for the compiler and runtime
+library, and what is left open.
+
+== References
+
+Grammar productions, tests, design documents, other records.

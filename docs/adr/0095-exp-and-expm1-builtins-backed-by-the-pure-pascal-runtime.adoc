@@ -1,0 +1,57 @@
+[#adr-0095]
+= ADR-0095: `Exp` and `Expm1` — Builtins Backed by the Pure-Pascal Runtime
+:status: Accepted
+:date: 2026-11-09
+:area: Numbers
+
+== Status
+
+Accepted, 2026-11-09.
+
+Moved from `docs/language-rationale.adoc`, section "`Exp` and `Expm1` — Builtins Backed by the Pure-Pascal Runtime", on 2026-12-09.
+
+== Decision
+
+(Superseded in part by _Builtins and the Math Unit_: `Exp` and `Expm1`,
+like `Ln` and the trig functions, are now `Math`-unit routines bound to
+the same kernels.  The rest of this section still describes them.)
+
+`Exp` and `Expm1` were added as compiler builtins like `Sqrt`, `Ln` and
+the trig functions:
+
+* available without `uses Math`, in the system namespace (Delphi's
+  `System.Exp` and FPC's intrinsic) -- no longer the case;
+* one argument of any float or integer type, widened by the same implicit
+  rule as every other float builtin (see the next section);
+* the result type matches the argument's float type (`Float32`→`Float32`,
+  `Float64`→`Float64`, integer→`Float64`), the same rule `Sqrt`, `Sin` and
+  `Sinh` follow;
+* they lower to `_BlaiseExp` / `_BlaiseExpm1` in `runtime.math`, on both
+  backends.
+
+== Rationale
+
+* *No libm.*  Blaise binaries are freestanding for everything Blaise uses
+  (issue #199): `runtime.math` is the whole of libm Blaise needs, in pure
+  Pascal.  `Exp`/`Expm1` were ported there from the start (`_BlaiseExp` /
+  `_BlaiseExpm1`, musl `exp.c`/`expm1.c`); issue #252 was only their
+  missing front-end registration and backend lowering.  Binding the host
+  libm instead would have made results depend on the host C library and
+  broken `--static` builds.  `Expm1` is wired in the same change because
+  it is the numerically necessary companion: for small `x`,
+  `Exp(x) - 1` loses the `x^2/2` term entirely (for `|x| < 2^-52` it
+  returns exactly 0), so any code checking small growth rates or doing
+  `Log(x + 1)` via `Expm1`/`Log1P` needs the combined kernel, exactly as
+  C's `expm1` exists for the same reason.
+* *No hardware intrinsic.*  Neither x86-64 SSE2 nor arm64 has an `exp`
+  instruction (unlike `sqrt`); the x87 `f2xm1/f2scale` sequence Delphi's
+  32-bit codegen uses is out of scope — the backends compute in SSE/NEON
+  doubles.  The pure-Pascal port is therefore the lowering on every
+  target, which also makes results bit-identical across targets at a ~1
+  ulp accuracy contract, pinned by the glibc reference vectors in
+  `runtime/src/test/pascal/test_blaise_math.pas`.
+* *Result type follows the argument*, consistent with the `Float32
+  Evaluation Precision` rule: a `Float32` computation wants a `Float32`
+  result, and `Exp` narrows through the shared Single-narrowing path.
+  (`Ln`, `Log2`, `Log10` and `Power` predate that decision and still
+  return `Float64` unconditionally; unifying them is a follow-up.)

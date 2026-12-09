@@ -1,0 +1,28 @@
+[#adr-0036]
+= ADR-0036: Failed `as` cast
+:status: Accepted
+:date: 2026-10-07
+:area: Exceptions and runtime errors
+
+== Status
+
+Accepted, 2026-10-07.
+
+Moved from `docs/language-rationale.adoc`, section "Failed `as` cast" (under "Exception Handling"), on 2026-12-09.
+
+== Decision
+
+`Obj as TSomeClass` (and `Obj as ISomeInterface`) on an object that is not
+an instance of the target raises a catchable `EInvalidCast` exception
+(declared in `SysUtils`, a subclass of `Exception`) with the message
+`Invalid class typecast`.  The check behind every `as` calls `SysUtils`'
+the runtime's `_Raise_InvalidCast` when it fails, which raises through the
+hook `SysUtils`' initialization installs (`_RaiseInvalidCast`), exactly as
+for division by zero.  Without `SysUtils` in the program a failed cast
+remains a fatal runtime error: `Runtime error 219: invalid typecast`, exit
+code 219 (see xref:0037-fatal-runtime-errors.adoc#adr-0037[ADR-0037: Fatal runtime errors]).
+
+`StrToInt` and `StrToInt64` follow the same rule.  They call the runtime's
+validating `_StrToIntChecked`: a string that is not a whole integer
+(`'42abc'`) raises `EConvertError` through `SysUtils`' convert-error hook,
+and without `SysUtils` gives the lenient result (the leading digits, 42).

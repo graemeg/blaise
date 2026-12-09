@@ -1,0 +1,169 @@
+[#adr-0004]
+= ADR-0004: String Subscript S[N]
+:status: Accepted
+:date: 2026-04-27
+:area: Strings
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "String Subscript S[N]" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+`S[N]` returns the Nth byte of the string (0-based), as `Byte` (stored
+as `Int32` in the current implementation). Indexing is into raw UTF-8
+bytes, not into Unicode codepoints.
+
+== Rationale
+
+UTF-8 encodes ASCII characters (U+0000..U+007F) as single bytes that never
+appear as part of a multi-byte sequence. The overwhelming majority of
+string subscript operations in systems and compiler code check for or
+compare against ASCII characters (delimiters, flags, punctuation). Byte
+indexing is correct for all such uses.
+
+Byte indexing also matches Go's `string[N]` semantics, which has proven
+workable in practice.
+
+== Writable subscript — `S[N] := <byte>`
+
+`S[N]` is also assignable: it overwrites the Nth byte of the string in
+place.  The right-hand side is a single byte ordinal — an integer value, a
+`Chr(n)` call, or a one-character string literal or named constant (Blaise
+has no `Char` type, so these are the byte-shaped forms used in its place),
+symmetric with what the read side yields.  A `PChar` element write
+`P[N] := V` takes the same forms.
+
+Any other string value is rejected: `S[0] := UpCase(S[0])`, a string
+variable, `''` or `'ab'`.  Each is a string pointer, not a byte, and storing
+it kept only the pointer's low byte, silently.  Code ported from FPC, where
+`S[N]` is a `Char` and `UpCase` returns one, writes exactly this, so the
+compile error is what tells the porter to change it.  Converting a
+one-character string value to its byte at run time was considered and
+rejected: it would hide a length that is only checked at run time, and the
+byte forms say what is meant.  A float, accepted before by the same oversight,
+is rejected as well.
+
+Because Blaise strings are reference-counted and string literals are
+immortal (RefCount = −1, stored in read-only memory), an in-place byte
+write must not touch a buffer that is shared or constant.  `S[N] := b`
+therefore performs *copy-on-write*: the RTL helper `_StringUnique(S)`
+returns the string unchanged when it is uniquely owned (RefCount = 1), and
+otherwise allocates a fresh RefCount = 1 copy, releases the old reference,
+and returns the copy.  The compiler stores the (possibly new) pointer back
+into the variable slot before the `storeb`, so the slot keeps exactly one
+owned reference.  This matches Delphi/FPC `UniqueString` semantics: mutating
+one alias never disturbs another, and a literal reused elsewhere stays
+pristine.  Both backends emit the same `_StringUnique` → write-back →
+`storeb` sequence.
+
+The target may be any string that is storage: a variable or parameter, a
+field (`R.S[N]`, `Obj.S[N]`, `A.B.S[N]`, a bare `S[N]` or `Self.S[N]` inside
+a method), an array element (`SA[I][N]`), a field-backed property
+(`Obj.P[N]`, written in its read field) or a static variable.  The
+copy-on-write happens in that slot, so writing a byte of a field never
+disturbs another variable sharing the string, exactly as for a local.  As
+in Delphi and FPC, a property read through a getter is rejected -- the byte
+would land in a temporary copy -- and so is any other value that is not
+storage.  (Until 2026-10-17 only a variable or parameter was accepted:
+fields gave "Field 'S' is not an array" and elements "Multi-dimensional
+subscript base must be a static or dynamic array".)
+
+== Address of a byte — `@S[N]`
+
+`@S[N]` is the address of the Nth byte and has type `^Byte`, matching what
+`S[N]` reads.  (The subscript value is held as an `Int32`, so the pointer
+type used to come out `^Int32`, and `P^` read four bytes.)  A pointer
+handed out may be written through, so taking the address performs the same
+copy-on-write as `S[N] := b`: the string is made unique in its own slot
+first.  The string must be a variable, parameter or field: `@F()[N]` is
+rejected, because the address of a byte of a temporary string would dangle
+as soon as the statement ended.
+
+== What is not supported
+
+Codepoint-level indexing is not supported via subscript syntax.  Use
+`CodePointAt(S, N)` from the `StrUtils` unit for O(N) codepoint-indexed
+access, or `for CP: Int32 in S do` for sequential codepoint iteration.
+
+Assigning a multi-byte value through `S[N] :=` is not meaningful: the
+subscript addresses a single byte, so only a byte-sized right-hand side is
+accepted.
+
+== Implementation note — string memory layout and pointer convention
+
+Blaise uses the *data-pointer convention*: the 8-byte slot in a variable or
+field holds a pointer directly to the first character byte.  The 24-byte ARC
+header (capacity, refcount, length) lives immediately before that pointer at
+negative offsets:
+
+----
+data_ptr − 24  Capacity  (Int64)
+data_ptr − 16  (padding, 4 bytes)
+data_ptr − 12  RefCount  (Int32; −1 = immortal literal)
+data_ptr −  8  Length    (Int64; byte count)
+data_ptr +  0  char data (Length UTF-8 bytes, null-terminated)
+----
+
+`S[N]` therefore emits: `byte_ptr = data_ptr + N`, followed by a byte load.
+This is simpler than the header-pointer form because there is no header
+skip — the pointer already is the character data.
+
+Lengths are 64-bit since v0.16 (type standardisation, Phase 4.5); before,
+the header was 12 bytes with a 32-bit Length and Capacity at `data_ptr − 8`
+and `data_ptr − 4`.  RefCount and Length kept their offsets, so only their
+widths changed.  The refcount stays 32-bit: it is shared with the class
+refcount helpers, and 2^31^ live references to one string are not
+reachable.  The 24-byte header leaves the data 8-aligned (the 12-byte one
+left it 4-aligned).
+
+`PChar(s)` is an identity operation: the data pointer is already a valid C
+`char*` with no arithmetic needed.
+
+This layout matches how class instance pointers work (the user pointer points
+to the first user field; the ARC header is at negative offsets before it),
+making the two reference-counted types fully consistent.
+
+== Why data-pointer rather than header-pointer
+
+The original implementation used a *header-pointer* convention (the variable
+slot held a pointer to the start of the ARC header block, with character data
+12 bytes later).  That was changed for several reasons:
+
+* *Consistency with class objects* — class instances already use the
+  data/user-pointer convention (`user_ptr` points to the vtable; the ARC
+  header lives at `user_ptr − 16`).  Strings following the same idiom means
+  there is one rule for all reference-counted types, not two.
+
+* *Simpler subscript arithmetic* — `S[N]` with header-pointer required
+  `ptr + 12 + (N − 1)`.  With data-pointer it is `ptr + (N − 1)`, matching
+  C array indexing.
+
+* *Zero-cost `PChar` cast* — the `PChar(str)` cast is an identity operation;
+  no `+ 12` is needed.  This matters for cross-platform C interop even on
+  non-Win32 targets: POSIX `write(2)`, `fopen`, and similar system calls all
+  take `char*`.
+
+== Why not the FPC convention
+
+FPC also uses a data-pointer convention, but the signed offsets differ: FPC's
+header on x86-64 places length at `data_ptr − 8` (SizeInt, 8 bytes), refcount
+at `data_ptr − 12`, codepage at `data_ptr − 16`, and element-size at
+`data_ptr − 14`.  Blaise's Length and RefCount sit at the same offsets, but it
+has no codepage or element-size fields because it has a single string type;
+it keeps a capacity at `data_ptr − 24` instead.
+
+FPC's choice of data-pointer was driven by Delphi compatibility and Win32 API
+usage where `PChar(s)` had to be a zero-cost cast — exactly the same
+motivation applies to Blaise's cross-platform C interop requirement.  The
+header layout differs, but the pointer-to-content invariant is shared.
+
+== Implication for the Migration Analyser (Phase 8)
+
+FPC code that manually accesses the `AnsiString` header via pointer arithmetic
+(e.g. `PInt32(PChar(s) - 12)^` to read the refcount) uses negative offsets
+which are correct in Blaise too.  Code that used the old Blaise header-pointer
+form (positive offsets from a header pointer) is a porting error that the
+Migration Analyser should flag.

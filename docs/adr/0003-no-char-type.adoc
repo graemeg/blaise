@@ -1,0 +1,63 @@
+[#adr-0003]
+= ADR-0003: No Char Type
+:status: Accepted
+:date: 2026-04-27
+:area: Strings
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "No Char Type" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+Blaise does not have a `Char` type. String subscript (`S[N]`) returns
+`Byte`. Single-quoted ASCII literals coerce to their `Ord` value (a
+`Byte`) when used in a context that expects a numeric type.
+
+== Alternatives rejected
+
+* *`Char` as a one-byte alias for `Byte`* — rejected. The name `Char`
+  implies a Unicode character (a codepoint), but a one-byte value can
+  only represent code points U+0000..U+00FF. Naming it `Char` reproduces
+  the original sin of FPC's `AnsiChar`: code that operates on `Char`
+  values silently breaks on any input outside the ASCII range. `Byte` is
+  honest about what is actually being held.
+
+* *`Char` as a 16-bit UTF-16 code unit* (as in Java, C#, Delphi
+  `WideChar`) — rejected for the same reason, one level higher. Java's
+  experience demonstrates that a 16-bit `char` that cannot represent
+  supplementary characters (U+10000 and above) creates persistent
+  confusion: `String.charAt(n)` returns a UTF-16 code unit, not a
+  codepoint, and most Java code silently ignores the distinction.
+
+* *`Char` as a full Unicode codepoint (21-bit, stored as 32-bit
+  integer)* — rejected for now. A codepoint subscript on a UTF-8 string
+  requires an O(N) walk to find the Nth codepoint, which is incompatible
+  with the mental model that subscript is O(1). If codepoint-level access
+  is needed, use `CodePointAt(S, N)` from `StrUtils` or iterate with
+  `for CP: Int32 in S do`.
+
+== Consequences for porting
+
+Code ported from FPC that declares `var C: Char` and assigns `C := S[1]`
+will require mechanical substitution of `Char` with `Byte`. This is
+intentional friction: it forces the porting author to reason about whether
+byte access is actually what is intended.
+
+== `Ord()` is not needed for strings
+
+In FPC and Delphi, `for C: Char in S do` yields a `Char` value, so
+developers must call `Ord(C)` to obtain the numeric byte value.  In
+Blaise, `for B in S do` already yields a `Byte` (or any compatible
+ordinal), and `S[N]` already returns `Byte` — the numeric value is
+available directly.  There is nothing to convert.
+
+`Ord()` remains meaningful in Blaise for enumerations (obtaining the
+underlying integer of an enumeration value), but it has no role in
+string processing.
+
+== Related
+
+See xref:0004-string-subscript-s-n.adoc#adr-0004[ADR-0004: String Subscript S[N\]] and xref:0007-char-literal-coercion.adoc#adr-0007[ADR-0007: Char Literal Coercion].

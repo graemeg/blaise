@@ -1,0 +1,120 @@
+[#adr-0019]
+= ADR-0019: Static Arrays (`array[L..H] of T`)
+:status: Accepted
+:date: 2026-04-27
+:area: Arrays
+
+== Status
+
+Accepted, 2026-04-27.
+
+Moved from `docs/language-rationale.adoc`, section "Static Arrays (`array[L..H] of T`)" (under "Parameters"), on 2026-12-09.
+
+== Decision
+
+Blaise supports fixed-size, stack-allocated arrays declared as
+`array[L..H] of T`, where `L` and `H` are compile-time integer literals and
+`T` is any scalar or record type.
+
+* The array occupies a contiguous block of `(H − L + 1) × sizeof(T)` bytes
+  on the stack, allocated with QBE's `alloc4` or `alloc8` instruction.
+* The block is zero-initialised with `memset` at function entry (Pascal
+  default initialisation semantics; also required by QBE's SSA checker).
+* Element access uses `base + (I − L) × sizeof(T)`.  Non-zero-based ranges
+  are supported: `array[5..9] of Int32` stores 5 elements; `A[5]` maps to
+  offset 0.
+* `sizeof(T)` for array element sizing uses the _raw_ byte footprint of the
+  element type: 1 for `Byte`/`Boolean`, 4 for `Int32`/`UInt32`, 8 for
+  `Int64`/`UInt64`/`String`/pointer types.  This differs from the
+  standalone-variable allocation size on the stack, which always allocates
+  at least 4 bytes (QBE's smallest `alloc4`), because array elements are
+  packed consecutively.
+* Write access `A[I] := val` is parsed as a `TStaticSubscriptAssign`
+  statement node distinct from `TAssignment`, because the LHS is not a bare
+  identifier.
+* Read access `A[I]` in an expression is handled by the existing
+  `TStringSubscriptExpr` / `EmitStringSubscriptExpr` dispatch, extended with
+  a `tyStaticArray` branch before the `tyOpenArray` branch.
+
+== Syntax variants and scope
+
+[cols="2,1"]
+|===
+| Syntax | Status
+
+| `array[0..N] of T` — zero-based
+| Supported
+
+| `array[L..H] of T` — non-zero-based
+| Supported
+
+| `array[TEnum] of T` — enum-type index
+| Supported
+
+| `array[Boolean] of T` — Boolean index
+| Supported. Boolean is a 2-element ordinal, so `array[Boolean] of T` folds to `array[0..1] of T`, indexed by `False` (0) and `True` (1). Rejecting it was an oversight — the ordinal-index resolver only admitted enum and subrange kinds (GH #181).
+
+| `array[Byte] of T` — 8- or 16-bit integer-type index
+| Supported for `Byte`, `Int8`, `Word` and `Int16` (and their classic aliases): the type indexes its whole range, so `array[Byte] of T` folds to `array[0..255] of T` and `array[Int8] of T` to `array[-128..127] of T`, as in FPC and Delphi. `Int32` and wider are rejected — 2^32 elements is never what was meant (FPC rejects it as too large). Found missing by the ordinal types × constructs matrix (2026-10-21).
+
+| `array[TSubrange] of T` — named integer-subrange index
+| Supported. The subrange (`type TIdx = lo..hi;`) supplies the index range, so `array[TIdx] of T` folds to `array[lo..hi] of T`; the subrange's values remain ordinary unchecked integers of its underlying storage type.
+
+| `type TSub = lo..hi;` — named enum-member subrange
+| Supported (GH #182). A subrange whose bounds are members of the same enumerated type has that enum as its base type; the bounds are the members' ordinals. It is unchecked like the integer subrange — the ordinals are metadata: `High`/`Low` yield the bound members, and `array[TSub] of T` folds to the subrange's ordinal range (not the full enum). The parser distinguishes it from a simple type alias by a leading identifier followed by `..`. Both forms of `High`/`Low` on the subrange type itself (not just an array indexed by it) read this metadata (GH #160) — a subrange keeps its base type's `Kind`, so the fold must consult the subrange bounds explicitly rather than the base type's extremes.
+
+| `array[L..H, M..N] of T` — multi-dimensional
+| Supported
+
+| `array of array of T` — multi-dim open array
+| Separate feature
+
+| `type TArr = array[L..H] of T` — named array type alias in type section
+| Supported
+|===
+
+== Named array type aliases
+
+A named type alias for a static array may be declared in a `type` section:
+
+[source,pascal]
+----
+type
+  TByteBuffer = array[0..63] of Byte;
+  TIntRange   = array[1..10] of Int;
+var
+  Buf: TByteBuffer;
+  R:   TIntRange;
+----
+
+The alias name is registered as a `tyStaticArray` symbol in the symbol table,
+identical to an inline anonymous declaration.  Any context that accepts an
+inline `array[L..H] of T` declaration also accepts a named alias.
+
+*Decision rationale:* The parser already handled `array[L..H] of T` as part of
+`ParseTypeName` (used in variable declarations, parameter types, and record
+fields), but the `ParseTypeDecl` path did not include `tkArray` as a valid
+token on the right-hand side of a `type` section alias.  The fix adds `tkArray`
+to the existing `tkCaret | tkIdent` branch (which handles pointer aliases and
+simple name aliases) so all three use the same `TTypeAliasDef` → `ParseTypeName`
+path.  The semantic pass already resolved `'array[L..H] of T'` style names via
+`FindTypeOrInstantiate`; the only change needed there was to try that function
+when `FTable.Lookup` returns nil for a type-alias name, rather than immediately
+raising an error.
+
+*Alternatives rejected:*
+
+* Storing the array alias as a `TStaticArrayTypeDef` node: would require a new
+  AST node type and a new semantic pass.  The alias-via-string-name approach
+  reuses the existing on-demand instantiation machinery at zero code cost.
+* Requiring the alias to use a distinct keyword or syntax: rejected because FPC
+  and Delphi both use the plain `type TArr = array[...] of T` form.
+
+== Deferred items
+
+* `Low(A)` and `High(A)` for static arrays (returns `LowBound`/`HighBound`).
+* `@A[I]` — address-of subscript.
+* Global static array variables (require QBE data-section layout for
+  variable-size blocks).
+* Static arrays as value parameters (pass-by-copy semantics).
+* Chained subscript on record fields: `Rec.Arr[I]` (local arrays only for now).

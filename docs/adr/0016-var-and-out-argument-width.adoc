@@ -1,0 +1,45 @@
+[#adr-0016]
+= ADR-0016: `var` and `out` Argument Width
+:status: Accepted
+:date: 2026-10-29
+:area: Routines
+
+== Status
+
+Accepted, 2026-10-29.
+
+Moved from `docs/language-rationale.adoc`, section "`var` and `out` Argument Width" (under "Parameters"), on 2026-12-09.
+
+== Decision
+
+A numeric or `Boolean` argument passed to a `var` or `out` parameter
+must have the parameter's width.  Passing an `Int64` variable where the
+parameter is `var X: Int32`, or a `Byte` where it is `var X: Int32`,
+is a compile-time error:
+
+[source,pascal]
+----
+procedure SetI(var X: Int32);
+var L: Int64;
+begin
+  SetI(L);   { error: var argument 1 of 'SetI' is Int64 but the
+               parameter is Int32 }
+end;
+----
+
+An alias of the parameter's type is the same type and is accepted:
+`Int` for `Int64` on a 64-bit target.
+
+== Rationale
+
+The callee writes the parameter's width through the address it is given.
+Before the check, a wider argument kept a stale upper half (an `Int64`
+holding -1 read back as -4294967291 after the callee stored 5), and a
+narrower one had the bytes after it overwritten.  FPC and Delphi require a
+`var` argument to match the parameter's type exactly; Blaise checks the
+width, which is the property the memory layout depends on, and leaves the
+wider identity rule to a later decision.
+
+The rule became visible with the type standardisation work (Phase 4.6):
+`TStringList.Find` and `TList<T>.BinarySearch` return their index through
+an `Int` parameter, so a caller's index variable is declared `Int`.

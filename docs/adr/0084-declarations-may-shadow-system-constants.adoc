@@ -1,0 +1,91 @@
+[#adr-0084]
+= ADR-0084: Declarations May Shadow `System` Constants
+:status: Accepted
+:date: 2026-11-13
+:area: Names and scope
+
+== Status
+
+Accepted, 2026-11-13.
+
+Moved from `docs/language-rationale.adoc`, section "Declarations May Shadow `System` Constants", on 2026-12-09.
+
+== Decision
+
+A unit or program may declare a routine, variable, type or constant with the
+name of a built-in `System` constant (`TargetOS`, `PathSeparator`, `MaxInt`,
+...).  The declaration shadows the constant wherever the declaration is
+visible: in its own unit, and in a unit or program that uses that unit.
+Everywhere else the name still means the `System` constant, and
+`System.TargetOS` always does.
+
+[source,pascal]
+----
+unit Build.Info;
+interface
+function TargetOS: string;     { shadows System.TargetOS for users of Build.Info }
+implementation
+function TargetOS: string;
+begin
+  Result := 'custom';
+end;
+end.
+----
+
+Three kinds of `System` name stay reserved, with `Duplicate identifier` as
+before:
+
+* `True` and `False`.
+* Built-in routines (`WriteLn`, `Length`, `Inc`, ...), at unit and program
+  level.  A routine nested inside another routine may reuse one: see
+  _Nested Routines May Reuse Built-in Routine Names_.
+* A name the same unit or program already declares.
+
+== Rationale
+
+A constant declaration could already shadow a `System` constant.  A routine,
+variable or type could not, and was rejected with `Duplicate identifier`.  The
+rule depended on what kind of declaration reused the name, which nothing in
+the language explains.
+
+The rule also decides whether a new `System` constant is a breaking change.
+When `TargetOS` and `TargetCPU` were added, any existing unit with a function
+or variable of either name stopped compiling.  With the rule above, adding a
+`System` constant breaks no code that already uses the name.
+
+Cold and warm builds also disagreed.  A unit loaded from the unit cache
+already replaced a `System` name of any kind, while the same unit compiled
+from source was rejected.
+
+FPC and Delphi treat `System` as an ordinary unit, implicitly first in every
+`uses` clause, so any later declaration shadows any `System` name.  This
+decision follows that model for constants.
+
+== Mechanism
+
+The compiler keeps every unit's names in one shared table.  A declaration
+that reuses a `System` name takes that name's slot in the table, and the
+displaced `System` symbol is kept beside the table
+(`TSymbolTable.ShadowedBuiltin`).  A lookup from a unit that cannot see the
+displacing declaration resolves to the kept `System` symbol, and
+`System.Name` always does.  Without this, a unit that did not use the
+shadowing unit failed with `Undeclared identifier` for a name it had never
+redeclared.
+
+== Alternatives considered
+
+* *Shadow built-in routines at unit and program level as well* (the FPC and
+  Delphi behaviour).  Deferred: calls to built-in routines are recognised by
+  name, and a call to a unit- or program-level routine is resolved through
+  the global overload index, after the built-in checks.  Nested routines
+  are marked so that the built-in checks skip them (see _Nested Routines May
+  Reuse Built-in Routine Names_).  Extending that mark to unit- and
+  program-level routines is what `ShadowsBuiltin` needs before it can admit
+  routines.
+* *Keep the `Duplicate identifier` error for routines, variables and types.*
+  Rejected: every new `System` constant would be a breaking change, and the
+  rule would still differ between constants and the other declaration kinds,
+  and between cold and warm builds.
+* *Shadow `True` and `False`.*  Rejected: no program means anything useful by
+  redefining them, and doing so would change the meaning of every Boolean
+  literal in the program.

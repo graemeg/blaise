@@ -1,0 +1,55 @@
+[#adr-0005]
+= ADR-0005: `Low` and `High` on Strings
+:status: Accepted
+:date: 2026-05-12
+:area: Strings
+
+== Status
+
+Accepted, 2026-05-12.
+
+Moved from `docs/language-rationale.adoc`, section "`Low` and `High` on Strings" (under "Type System"), on 2026-12-09.
+
+== Decision
+
+`Low(S)` always returns the constant `0`.  `High(S)` returns
+`Length(S) - 1`, i.e. the index of the last valid byte.  Both return
+`Int`.  For an empty string, `High(S)` returns `-1`; a standard
+`for I := Low(S) to High(S)` loop executes zero iterations, which is the
+correct behaviour.
+
+== Rationale
+
+Blaise strings are 0-based.  `Low` and `High` exist on arrays to make
+`for I := Low(A) to High(A)` idiomatic regardless of whether the array
+is zero-based or non-zero-based.  Extending the same intrinsics to strings
+means that developers do not need to remember a different idiom when
+iterating a string by index:
+
+[source,pascal]
+----
+for I := Low(S) to High(S) do
+  Process(S[I]);
+----
+
+`Low(S)` is a compile-time constant `0` — no runtime overhead.
+`High(S)` loads the length field from the ARC header (`data_ptr - 8`) and
+subtracts one, identical to `Length(S) - 1`.
+
+== Preferred idiom
+
+For simple byte iteration, prefer `for B in S do` (see
+xref:0033-for-in-loop-enumerators.adoc#adr-0033[ADR-0033: `for..in` Loop — Enumerators]), which avoids index arithmetic
+entirely and reads the intent clearly.  `Low`/`High` are intended for
+cases where the index itself is needed (e.g. comparisons, slice
+computations, or passing the position to another function).
+
+== Alternatives rejected
+
+* *`Low(S)` returning `1`* — rejected.  Blaise is 0-based; returning `1`
+  would be a lie that silently reintroduces the 1-based confusion the
+  0-based design was adopted to eliminate.
+* *Not supporting `Low`/`High` on strings at all* — rejected.  The
+  intrinsics already exist for arrays; omitting them for strings would
+  create an arbitrary inconsistency that forces developers to write
+  `0` and `Length(S) - 1` as magic constants.

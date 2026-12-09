@@ -1,0 +1,77 @@
+[#adr-0129]
+= ADR-0129: Unary Minus — Its Own Node, IEEE Negation
+:status: Accepted
+:date: 2026-10-27
+:area: Expressions and statements
+
+== Status
+
+Accepted, 2026-10-27.
+
+Moved from `docs/language-rationale.adoc`, section "Unary Minus — Its Own Node, IEEE Negation", on 2026-12-09.
+
+== Decision
+
+`-X` is a unary negation (`TNegExpr`), not the subtraction `0 - X`.
+
+[source,pascal]
+----
+var Z, N: Float64;
+begin
+  Z := 0.0;
+  N := -Z;              { -0.0 }
+  WriteLn(N, ' ', 1.0 / N);   { prints: -0 -inf }
+end.
+----
+
+The rules:
+
+* *Floats* negate by flipping the sign bit, as IEEE 754 defines negation:
+  `-(+0.0)` is `-0.0`, `-(-0.0)` is `+0.0`, and the sign of a NaN flips.  The
+  result keeps the operand's width: `-S` of a `Float32` is a `Float32`.
+* *Integers* keep the result type and value `0 - X` gives: `Byte`,
+  `UInt16`, `Int8`, `Int16`, `UInt32` and `Int32` operands are promoted
+  to `Int64` (so `-Low(Int32)` is `2147483648`; a negated literal is a
+  constant and is typed by magnitude), and `Int64` and `UInt64` keep their
+  type and wrap at the boundary (`-Low(Int64)` is `Low(Int64)`,
+  `-UInt64(1)` is `High(UInt64)`).  See "Integer Expression Width".
+* *Records and classes* negate only through a declared
+  `class operator Negative`; without one, `-R` is an error naming the operator
+  to declare.
+* *Default values* may be a negated literal or named constant:
+  `procedure F(A: Int32 = -1; B: Float64 = -0.5)`.
+
+== Rationale
+
+* *`0 - X` is not negation for floats.* Under round-to-nearest, `0.0 - 0.0`
+  is `+0.0`, so the subtraction lost the sign of a zero, and it left a NaN's
+  sign bit unchanged.  Signed zero carries meaning in exactly the code that
+  cares about it: `1/x` (`-inf` against `+inf`), `ArcTan2` and the branch cuts
+  of complex functions, and values round-tripped through text.  Printing was
+  never the problem -- `WriteLn`, `DoubleToStr` and `Format` already showed a
+  genuine `-0.0` as `-0` -- only producing one with a minus sign was.  Every C
+  compiler, FPC and Delphi emit a sign flip for unary minus.
+* *For integers the two are bit-identical*, so the integer rules are chosen to
+  match the old typing exactly; no integer program changes meaning.
+* *`-S` stays `Single`.* The old desugaring typed `-S` as `Double`, because
+  the synthesised `0` was an `Integer` and `Integer - Single` promotes.  That
+  silently selected a `Float64` overload for `F(-S)`.  A negation has one
+  operand, so it keeps that operand's width.
+* *One node, one meaning.* A synthesised zero had to be recognised wherever
+  negation mattered (the `Negative` operator, constant folding, default
+  values), and it could not be told apart from a written `0 - X` except by
+  comparing source positions.  A dedicated node removes the special case
+  from every consumer.
+* *Negated defaults.* `= -1` is among the most common default values in
+  Pascal code.  It was rejected only because the desugared `0 - 1` was not a
+  literal; as a negation of a literal it is plainly a constant.
+
+== Alternatives considered
+
+* *Keep `0 - X` and special-case floats in the backends* -- rejected: it
+  fixes the sign of zero but leaves `-S` typed as `Float64`, leaves `Negative`
+  needing the synthesised-zero recognition, and keeps negated defaults
+  rejected.
+* *Desugar to `-1 * X`* -- rejected: it produces the right sign for floats
+  but is a multiplication in the emitted code and has the same typing and
+  operator problems as `0 - X`.

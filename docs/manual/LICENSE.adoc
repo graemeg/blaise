@@ -1,0 +1,18 @@
+= Licence of the Blaise books
+
+Copyright (c) 2026 Graeme Geldenhuys
+
+The text and images of the books in this directory are licensed under the
+Creative Commons Attribution 4.0 International licence (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+
+You may share and adapt them for any purpose, including commercially, as
+long as you give appropriate credit, link to the licence, and say whether
+you made changes.
+
+The code examples (every file under a book's `examples/` directory, and the
+code shown from them) are licensed as Blaise's source code is: the Apache
+License v2.0 with the Runtime Library Exception
+(SPDX: `Apache-2.0 WITH Swift-exception`).  See `LICENSE` in the root of
+the repository.  Code taken from a book may be used in your programs on
+the same terms as code taken from Blaise itself.

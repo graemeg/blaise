@@ -1,0 +1,57 @@
+[#adr-0111]
+= ADR-0111: Enum-Indexed Static Arrays in Var and Type Declarations
+:status: Accepted
+:date: 2026-06-17
+:area: Arrays
+
+== Status
+
+Accepted, 2026-06-17.
+
+Moved from `docs/language-rationale.adoc`, section "Enum-Indexed Static Arrays in Var and Type Declarations", on 2026-12-09.
+
+== Decision
+
+Static-array declarations in `var` and `type` sections accept an enumeration
+type as the index, matching the form already supported for const-array
+declarations:
+
+[source,pascal]
+----
+type
+  TColor = (Red, Green, Blue);
+  TColorNames = array[TColor] of string;   { type declaration }
+var
+  Costs: array[TColor] of Int;         { var declaration }
+----
+
+The array is sized `Ord(Low(TColor))..Ord(High(TColor))` — the enum's minimum
+to maximum *declared ordinal* — and subscript access uses the enum ordinal
+value directly.  For an enum that does not assign ordinals explicitly, which
+is the common case, that is exactly `0..Members.Count-1`.  For one that does,
+see xref:0136-an-explicitly-numbered-enum-indexes-an-array-over-its.adoc#adr-0136[ADR-0136: An Explicitly-Numbered Enum Indexes an Array Over Its Ordinal Span].
+
+== Rationale
+
+Enum-indexed const arrays (`const Names: array[TColor] of string = (...)`) were
+already supported; extending the same syntax to `var` and `type` declarations
+completes the feature and eliminates the asymmetry.  The codegen required no
+changes — enum values are integer ordinals and the subscript arithmetic already
+handles the zero-based static-array case correctly.
+
+The parser detects the `array[Ident]` pattern (identifier followed by `]` with
+no `..`) and encodes it as a special marker in the type-name string.  The
+semantic pass resolves the enum type, reads its member count, and creates a
+standard `TStaticArrayTypeDesc` with bounds `0..N-1`.
+
+== Alternatives considered
+
+* *Support non-enum ordinal index types (`array[Byte]`, `array[Boolean]`).*
+  Deferred at first, since the enum form covered the primary use case; both
+  have since been implemented — `array[Boolean]` for GH #181, and the 8- and
+  16-bit integer types (`array[Byte]`, `array[Int8]`, `array[UInt16]`,
+  `array[Int16]`) on 2026-10-21 (see the static-array feature table).
+* *Store the enum type in `TStaticArrayTypeDesc`.*  Rejected.  The type
+  descriptor erases the index origin after semantic analysis, storing only
+  integer bounds.  This simplifies the codegen and is consistent with how
+  const-array enum indexing already works.

@@ -1,0 +1,51 @@
+[#adr-0097]
+= ADR-0097: Interface Properties
+:status: Accepted
+:date: 2026-06-11
+:area: Interfaces
+
+== Status
+
+Accepted, 2026-06-11.
+
+Moved from `docs/language-rationale.adoc`, section "Interface Properties", on 2026-12-09.
+
+== Decision
+
+Interfaces may declare properties.  Accessors must be methods of the
+interface itself or an inherited parent interface — interfaces have no
+fields, so field-backed accessors cannot exist:
+
+[source,pascal]
+----
+type
+  IValued = interface
+    function GetValue(): Int;
+    procedure SetValue(AValue: Int);
+    property Value: Int read GetValue write SetValue;
+  end;
+----
+
+`I.Value` lowers to the getter dispatched through the itab; `I.Value := X`
+lowers to the setter dispatch with `X` as the single argument.  Properties
+are pure compile-time sugar: they occupy no itab slots, change no layout,
+and have no ARC implications beyond the underlying method calls.  Child
+interfaces see inherited properties.  Read-only (`read` only) and
+write-only (`write` only) properties are supported; accessing the missing
+direction is a compile-time error.
+
+== Rationale
+
+Both FPC and Delphi support interface properties with identical syntax —
+there is no dialect fork to choose from.  Without them, interface
+consumers are forced back to raw getter/setter calls even when the
+implementing class exposes a property, which defeats the purpose of
+publishing the interface as the API surface.
+
+== Limitations (v1)
+
+* Property access requires a plain interface-typed variable as the
+  receiver; access through record/class fields holding interfaces or
+  through chained expressions is not yet wired.
+* Indexed and default array properties in interfaces are not yet
+  supported.

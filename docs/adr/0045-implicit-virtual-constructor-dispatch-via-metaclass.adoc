@@ -1,0 +1,89 @@
+[#adr-0045]
+= ADR-0045: Implicit-Virtual Constructor Dispatch via Metaclass
+:status: Accepted
+:date: 2026-06-17
+:area: Classes
+
+== Status
+
+Accepted, 2026-06-17.
+
+Moved from `docs/language-rationale.adoc`, section "Implicit-Virtual Constructor Dispatch via Metaclass", on 2026-12-09.
+
+== Decision
+
+When a constructor is called through a metaclass-typed variable
+(`C.Create(args)` where `C: class of TBase`), the compiler emits
+runtime vtable dispatch so the most-derived constructor body runs.
+Direct calls (`TFoo.Create(args)` where `TFoo` is a concrete type
+name) remain fully static.
+
+Constructors are auto-slotted into the vtable by the semantic pass.
+A constructor name that matches an ancestor's constructor overrides
+the ancestor's vtable slot; new constructor names get a fresh slot.
+No `virtual` or `override` keywords are required on constructors —
+the dispatch is implicit and transparent.
+
+[source,pascal]
+----
+type
+  TAnimal = class(TObject)
+    constructor Create;
+  end;
+  TDog = class(TAnimal)
+    constructor Create;             // implicitly overrides TAnimal.Create's vtable slot
+  end;
+var
+  C: class of TAnimal;
+begin
+  C := TDog;
+  C.Create();                       // dispatches to TDog.Create via vtable
+  TAnimal.Create();                 // static call to TAnimal.Create (no dispatch)
+end;
+----
+
+The lowering is:
+
+1. `_ClassCreate(C)` — reads totalsize, fieldcleanup, and vtable from the
+   typeinfo pointer `C`; allocates and zeroes the instance; installs the
+   vtable; calls `_ClassAddRef`.
+2. Load the vtable pointer from the new instance (`[instance+0]`), index
+   into the constructor's slot, and call indirectly.
+
+Both the `C.Create(args)` syntax and `ClassCreate(C, args)` use this path.
+
+== Rationale
+
+The xUnit test runner instantiates fixtures through `class of TTestCase`
+and must run the derived class's constructor, not the base.  Without
+virtual dispatch, `ClassCreate` called the base constructor statically —
+a derived class with initialisation in its own `Create` would silently
+skip it.
+
+Making constructors implicitly virtual only through metaclass-typed
+receivers preserves the zero-overhead guarantee for direct
+`TFoo.Create` calls (the overwhelming majority) while giving metaclass
+dispatch the polymorphic behaviour users expect.  Requiring explicit
+`virtual`/`override` on constructors was considered and rejected: it
+would force boilerplate on every class in the hierarchy, and the mental
+model of "metaclass dispatch = polymorphic" is intuitive without it.
+
+The vtable slot is assigned by constructor name (same name = same slot,
+new name = new slot), matching the existing virtual-method slot
+assignment algorithm.
+
+== Alternatives rejected
+
+* *Require `virtual`/`override` on constructors.* Imposes annotation
+  burden on every class for a behaviour that only manifests through
+  metaclass dispatch.  Direct `TFoo.Create` does not benefit from the
+  annotation.  The implicit model is simpler and matches Delphi's
+  `virtual constructor` behaviour without the keyword noise.
+* *Dispatch constructors through a separate RTTI table instead of the
+  vtable.*  Adds a parallel lookup mechanism that must be kept in sync.
+  Constructors are regular methods with a `Self` parameter; the vtable
+  is the natural dispatch vector.
+* *Keep constructors static even through metaclass dispatch.*  This was
+  the original `ClassCreate` implementation.  It fails the test-runner
+  use case: the derived fixture's constructor never runs, so the test
+  fixture is uninitialised.

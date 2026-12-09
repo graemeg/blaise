@@ -1,0 +1,125 @@
+[#adr-0029]
+= ADR-0029: Procedural Types (`function`/`procedure` pointers)
+:status: Accepted
+:date: 2026-05-03
+:area: Routines
+
+== Status
+
+Accepted, 2026-05-03.
+
+Moved from `docs/language-rationale.adoc`, section "Procedural Types (`function`/`procedure` pointers)" (under "Platform Interoperability"), on 2026-12-09.
+
+== Decision
+
+Blaise supports two procedural type forms:
+
+- *Bare procedural types* — pointers to standalone (non-method) functions.
+  Storage: a single QBE `l` (8-byte code pointer).
+- *Method-pointer types* — declared with the `of object` suffix.  Pointers
+  to instance methods carry both a code pointer and a `Self` pointer.
+  Storage: a 16-byte block, `Code` at offset 0, `Data` at offset 8.
+
+[source,pascal]
+----
+type
+  TIntFn      = function: Int;
+  TStrFn      = function(const S: string): Int;
+  TLogProc    = procedure(Level: Int; const Msg: string);
+  TRunMethod  = procedure of object;
+  TIsTrue     = function (X: Int): Boolean of object;
+
+var
+  F: TIntFn;
+  G: TRunMethod;
+begin
+  F := @MyFn;
+  X := F();                          // indirect bare-pointer call
+  G := TRunMethod(SomeMethod);       // assigned via TMethod cast
+  G;                                 // calls Code(Data, ...)
+end;
+----
+
+A bare-procedural variable holds a single function code pointer.  An
+indirect call `F(args)` loads the pointer from `F` and emits a QBE
+indirect call.
+
+A method-pointer variable holds a 16-byte block.  An indirect call loads
+both halves, then emits `call code(l data, args...)` — `Data` is passed
+as the implicit first argument so the callee sees it as `Self`.  The
+intrinsic record `TMethod = record Code, Data: Pointer end` has the
+exact same byte layout, so the cast `TMyMethod(m)` for `m: TMethod` is a
+no-op at the QBE level.  This is the canonical xUnit dispatch pattern:
+
+[source,pascal]
+----
+m.Code := MethodAddress(Self, FName);
+m.Data := Self;
+RunMethod := TRunMethod(m);
+RunMethod;
+----
+
+A method pointer is written `@Obj.Method` (the receiver is any class
+expression: a variable, `Self`, a field, a chain).  Inside a method body
+`@Method` and `@FField.Method` mean `@Self.Method` and `@Self.FField.Method`,
+exactly as a bare `Method()` call or `FField.Method()` call does there; both
+forms were rejected ("Bare reference to 'Method' requires () for a call")
+until the implicit receiver was resolved for `@` as it is for a call.  A
+local, a parameter or a standalone routine of the same name shadows the
+method, again as for a call.
+
+A `static` method has no receiver, so `@Obj.S` (and `@S` inside a method) is
+a compile-time error rather than a method pointer: there is no `Self` to put
+in the Data half, and a pointer built anyway called `S` with the object in
+its first parameter.  Taking a static method's address as a plain procedure
+pointer (Delphi's `@TFoo.ClassStaticMethod`) is not supported yet.
+
+A property of procedural type is called like the field behind it:
+`Obj.OnChange(Sender)`, and `OnChange(Self)` inside the class, call through
+the stored value — the Delphi and FPC event idiom (`if Assigned(OnChange)
+then OnChange(Self)`), which Blaise rejected as "no method 'OnChange'".  A
+field-backed read (`read FOnChange`) resolves to its backing field, so the
+call is exactly a procedural-field call and the property's visibility is
+checked as for a read.  A getter-backed property is not callable yet and
+says so; reading it into a variable first works.
+
+Type compatibility requires return types to match (both nil or both the
+same `TTypeDesc`), parameter lists to match pairwise on type and mode
+(`var`/`const`/value), AND the `IsMethodPtr` flag to match — a bare
+procedural pointer and a method pointer with otherwise-identical
+signatures are *not* compatible.  Parameter names do not participate.
+
+== Rejected / deferred
+
+- *`reference to function/procedure`* (anonymous methods / closures) —
+  now IMPLEMENTED (Phases 0-2); see the dedicated *Anonymous Methods and
+  Closures* section below.
+- *The `cdecl` marker* on procedural types — now IMPLEMENTED: the calling
+  convention is part of a procedural type
+  (`type TCallback = function(X: Int32): Int32; cdecl;`), and a value of the
+  other convention does not convert to it.  See "Calling-Convention
+  Directives: `cdecl` Only", _Procedural types_.
+
+== Rationale
+
+Bare procedural types are sufficient for callback APIs that do not need
+instance state (the original punit RTL test framework's `TTestRun` /
+`TTestSetup` hooks, sort comparators, signal handlers).
+
+Method pointers are required by every xUnit-style test framework: both
+fpcunit (`TRunMethod = procedure of object`) and fptest
+(`TTestMethod = procedure of object`) dispatch their tests through them.
+The 16-byte fat-pointer representation matches FPC and Delphi exactly;
+the byte-equivalence with `TMethod` lets the canonical
+`TRunMethod(LMethod)` cast pattern work unchanged in ported code.
+
+A single `IsMethodPtr` flag on the type descriptor keeps both forms in
+one descriptor class.  The flag participates in `IsCompatibleWith` so a
+method pointer cannot accidentally bind to a bare-procedural variable,
+preventing ABI mismatches at call sites that would otherwise corrupt
+arguments.
+
+The `reference to` form is deliberately scoped out: closures interact
+with ARC lifetimes through the environment record's captured class
+references, which would push the design into territory that no current
+Blaise consumer requires.

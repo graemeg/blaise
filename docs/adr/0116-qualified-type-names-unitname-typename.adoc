@@ -1,0 +1,52 @@
+[#adr-0116]
+= ADR-0116: Qualified Type Names — `UnitName.TypeName`
+:status: Accepted
+:date: 2026-06-23
+:area: Names and scope
+
+== Status
+
+Accepted, 2026-06-23.
+
+Moved from `docs/language-rationale.adoc`, section "Qualified Type Names — `UnitName.TypeName`", on 2026-12-09.
+
+== Decision
+
+A type reference may be written with a unit qualifier, e.g.
+`SysUtils.TFormatSettings`, and the qualifier may itself be dotted, e.g.
+`System.SysUtils.TFormatSettings`. The parser reads the full dotted path;
+a type is always named by its *final* component, and the leading components
+name a unit already brought in by the `uses` clause. The qualifier is
+informational — it does not select between units at resolution time; the
+final identifier is resolved against the symbol table as usual.
+
+== Rationale
+
+Object Pascal source in the wild routinely qualifies type names with their
+declaring unit, both for documentation and to disambiguate when two used
+units export the same name. Rejecting `SysUtils.TFormatSettings` as a parse
+error blocked porting otherwise-portable FPC/Delphi code for no language
+benefit. Accepting the qualifier and resolving by the final component matches
+how FPC and Delphi treat a unit-qualified type in the common (non-ambiguous)
+case, while keeping resolution simple.
+
+== Alternatives considered
+
+* *Full unit-scoped resolution (the qualifier selects the unit).* Deferred.
+  It requires per-unit symbol scoping at the resolution site and only matters
+  when two used units export the same type name — rare, and the duplicate
+  case can be resolved today by ordering the `uses` clause. Resolving by the
+  final identifier covers the motivating real-world code without that
+  machinery, and can be tightened later without changing the syntax.
+
+== The type operand of `is` and `as`
+
+The right-hand operand of `is` and `as` accepts the same qualified form, e.g.
+`O is nsu.EMine`.  This matters most when a program declares a class with
+the same name as one in a used unit: the bare name binds the program's own
+class, and the qualified name is the only way to test for the unit's.  The
+operand resolves like any other qualified type reference, so the unit's own
+export is found first, before the bare-name fallback.
+
+Accepting only a bare identifier, as Blaise did before, made the unit's class
+unreachable in that case.  Delphi and FPC both accept a qualified operand.

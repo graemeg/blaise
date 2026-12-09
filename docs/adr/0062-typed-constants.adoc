@@ -1,0 +1,128 @@
+[#adr-0062]
+= ADR-0062: Typed Constants
+:status: Accepted
+:date: 2026-05-14
+:area: Constants and variables
+
+== Status
+
+Accepted, 2026-05-14.
+
+Moved from `docs/language-rationale.adoc`, section "Typed Constants", on 2026-12-09.
+
+== Decision
+
+Blaise supports typed constant declarations with the form:
+
+[source,pascal]
+----
+const
+  Pi: Float64 = 3.14159265358979323846;
+  MaxItems: Int = 100;
+  Greeting: string = 'hello';
+----
+
+The type annotation is optional; untyped constants (`const N = 42`) continue
+to work unchanged with inferred types.
+
+== Supported types
+
+Scalar typed constants: `Int32`, `Int64` (and so `Int`), `Float64`,
+`Float32`, `Boolean`, `string`.
+
+Array typed constants: `array[EnumType] of ScalarType` — see
+_Array-of-enum typed constants_ below.
+
+Record typed constants: `const C: TRec = (Field: value; ...)` — see
+_Record typed constants_ below.
+
+Class and pointer typed constants are not supported: a class instance has no
+compile-time value, and a pointer constant needs address-of in a constant
+expression.  Both may still be initialised to `nil` as variables.
+
+== Rationale
+
+Typed constants give the programmer explicit control over the type of a
+constant value.  Without them, `const Pi = 3.14159` infers `Float64`, which is
+correct, but `const Scale = 2` infers `Int` — there is no way to declare a
+`Float32` or `Int32` constant without a typed form.
+
+The primary motivator was `Pi: Double` in `math.pas`, where the untyped form
+would have ambiguous type inference across platforms and makes the intent
+opaque.
+
+== Alternatives Rejected
+
+*Using type-cast syntax* (`const Pi = Float64(3.14159)`) — requires the parser
+to distinguish a type-cast expression from a function call inside a const
+initialiser, which is more complex than a simple colon annotation and is not
+the FPC/Delphi convention.
+
+== Record typed constants
+
+=== Decision
+
+A record constant names its fields, as FPC and Delphi do:
+
+[source,pascal]
+----
+const
+  DrainPause: TTimeSpec = (tv_sec: 0; tv_nsec: 1000000);
+  Route: TRoute = (Name: 'r1'; Start: (X: 1; Y: 2); Steps: (3, 4, 5));
+var
+  Cfg: TConfig = (Port: 8080);
+----
+
+The same `(Field: value; ...)` form initialises a record variable.  The
+rules:
+
+* Fields are given in declaration order.  A field may be left out, and is
+  zero, as every Blaise variable starts zeroed.  Naming a field twice, out of
+  order, or one the record does not have is an error.
+* A field of a record type takes a nested record value; a field of a static
+  array type takes a parenthesised list with one value per element, so an
+  array of records is written as a list of record values.
+* A string field holds an immortal literal.  A managed field of any other
+  kind (dynamic array, class, interface, closure) can only be `nil`.
+* A record constant is read-only storage.  Assigning it, writing a field or
+  an element of it, or passing any part of it as a `var` or `out` argument is
+  an error; taking its address with `@` is allowed.  The same rule now
+  covers an array constant: `K[1] := 9` on a constant array used to reach the
+  code generators, which reported an internal error.
+* A record constant may be declared at program or unit level, in either unit
+  section, and in a routine.  It is not accepted in a class or record body.
+
+=== Rationale
+
+Record constants are common in ported code: C structure values handed to
+system calls (`TTimeSpec` for `nanosleep`), lookup tables of records and
+default configurations.  Without them each needs initialisation code that
+runs at start-up, which is longer and loses the read-only guarantee.
+
+Leaving a field out gives zero rather than an error because that is what the
+storage holds anyway: a record variable in Blaise is zeroed before use, and
+naming every field of a large C structure to write `0` adds nothing.  The
+order rule stays, so the value reads in the same order as the declaration.
+
+A record constant is stored as a read-only global variable with an
+initialiser, which reuses the data emission, unit export and debug-info paths
+that initialised variables already have.  In a routine its storage is a
+hidden global, as a typed constant's is in FPC and Delphi, and the routine's
+local name is a read-only copy made on entry; the copy cannot be told apart
+from the original, since neither can be written.
+
+=== Alternatives Rejected
+
+*FPC's rule exactly*, where only trailing fields may be omitted: a gap before
+a given field is no less clear than a gap after it, and both are zero.
+
+*Every field required*: strict, but it makes a C structure with many
+reserved or rarely used fields tedious to write, for no gain in safety.
+
+*Writable typed constants* (FPC's `{$J+}`, Delphi's `{$WRITEABLECONST ON}`):
+a constant that can change is a variable, and Blaise already accepts the same
+value form as a variable initialiser.
+
+*Positional values*, `(0, 1000000)`: shorter, but the value no longer says
+which field it fills, and adding a field to the record silently shifts every
+later value.

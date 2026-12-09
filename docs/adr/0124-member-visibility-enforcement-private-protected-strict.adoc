@@ -1,0 +1,78 @@
+[#adr-0124]
+= ADR-0124: Member Visibility Enforcement — `private` / `protected` / `strict`
+:status: Accepted
+:date: 2026-06-28
+:area: Classes
+
+== Status
+
+Accepted, 2026-06-28.
+
+Moved from `docs/language-rationale.adoc`, section "Member Visibility Enforcement — `private` / `protected` / `strict`", on 2026-12-09.
+
+
+
+_Decided; implemented as the second half of the static-members work. This entry
+records the decision; the spelling and enforcement rules below are the
+committed design._
+
+== Decision
+
+Visibility modifiers on class and record members are *enforced*, not merely
+parsed. A member declared `private` is visible only within the unit that
+declares the owning type; a `protected` member is additionally visible within
+descendant types; a `public` (or `published`) member is visible everywhere the
+type is. Blaise additionally supports `strict private` and `strict protected`,
+which narrow visibility to the declaring *type* itself (and, for
+`strict protected`, its descendants) rather than the whole declaring unit.
+
+`strict` composes with `static`: `strict private static var FInstance: TFoo;`
+is permitted, exactly as in Delphi. The `strict`-ness (who may see the member)
+is independent of the `static`-ness (where the slot lives and whether `Self`
+is passed).
+
+A non-`strict` `private` member remains visible to the unit's
+`initialization` / `finalization` sections and to other code in the same unit,
+because those sections are part of the declaring unit. A `strict private`
+member is *not* visible to them — it is reachable only from the methods of the
+declaring type. This is the one interaction point between visibility and the
+static-members feature: a `static var` that the unit `initialization` section
+must populate eagerly must therefore not be `strict private`.
+
+== Rationale
+
+Before this change, Blaise parsed `private` / `protected` / `published` but
+enforced none of them, and had no `strict` keyword at all. `private` was
+effectively a comment. Enforcing visibility closes a real gap — a unit's
+internal class members were silently part of its usable surface — and makes the
+`static` singleton pattern honest: a `private static var FInstance` can now be
+genuinely unreachable from outside while the `public static property Instance`
+is the sole entry point.
+
+`strict` is included because the unit-scoped `private` of classic Pascal is
+looser than most programmers coming from Java, C#, Swift, or Rust expect; those
+languages scope `private` to the *type*. Offering both the Pascal unit-scoped
+`private` and the type-scoped `strict private` lets the author choose, matching
+Delphi and FPC.
+
+== Implementation order
+
+Visibility enforcement lands *after* the `static`-members feature, as a
+separate commit. Static members are on the critical path (they unblock real
+code and exercise the codegen/OPDF stack); visibility enforcement is a pure
+rejection pass with no codegen impact, and is cleaner to write once against the
+complete, final set of member kinds (instance and static fields, methods, and
+properties) than to write first and revisit when `static` arrives.
+
+== Alternatives rejected
+
+* *Leave visibility unenforced (status quo).* Rejected — `private` that
+  protects nothing is a latent footgun and undermines the `static` singleton
+  pattern's encapsulation.
+* *Enforce only the unit-scoped `private` (no `strict`).* Rejected — the
+  type-scoped `strict private` is the form most non-Pascal programmers expect,
+  and omitting it would force every genuinely type-private member to leak to
+  the whole unit.
+* *Bundle visibility enforcement into the static-members commit.* Rejected —
+  the two are independent axes; sequencing them keeps each commit focused and
+  lets the codegen-touching feature accumulate field exposure first.

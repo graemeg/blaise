@@ -1,0 +1,122 @@
+[#adr-0103]
+= ADR-0103: Multi-Dimensional Static Arrays
+:status: Accepted
+:date: 2026-06-13
+:area: Arrays
+
+== Status
+
+Accepted, 2026-06-13.
+
+Moved from `docs/language-rationale.adoc`, section "Multi-Dimensional Static Arrays", on 2026-12-09.
+
+== Decision
+
+Static arrays may declare and index multiple dimensions using either a
+comma-separated form or nested single-dimension arrays, and the two are
+exactly equivalent:
+
+[source,pascal]
+----
+var
+  A: array[0..1, 0..2] of Int;        // comma form
+  B: array[0..1] of array[0..2] of Int; // nested form
+begin
+  A[i, j] := v;   // comma indexing
+  A[i][j] := v;   // chained indexing — identical to the line above
+end;
+----
+
+The comma form is *syntactic sugar*: the parser desugars
+`array[L1..H1, L2..H2] of T` into `array[L1..H1] of array[L2..H2] of T`,
+and a comma index list `A[i, j]` into chained subscripts `A[i][j]`.
+Dimensions extend to any depth (`array[0..1, 0..1, 0..1] of T`).
+
+== Rationale
+
+Representing a multi-dimensional array as nested single-dimension arrays
+keeps the type system, symbol table, sizing, ARC, and the OPDF debug
+emitter free of any special "rank" concept.  An inner dimension is simply
+the element type of the outer one, so a 2-D array is laid out as a flat,
+row-major block of contiguous inline storage (no per-row indirection),
+which is the conventional Pascal layout and the most cache-friendly.
+
+The element-address computation already existed for single-dimension
+arrays; the only codegen gap was that a static-array *element* was loaded
+as a value rather than returned as an address, which broke a further
+subscript on it.  Both backends now return the inline sub-array's address
+(mirroring how record and interface elements are already handled), so a
+chained subscript indexes into it correctly.
+
+Because the comma forms desugar to the nested forms before semantic
+analysis, both notations are interchangeable in every position: a value
+declared with one form can be indexed with the other.
+
+Every dimension takes the same index types as a single-dimension array: an
+integer range, an enumeration or enum subrange, Boolean, an 8- or 16-bit
+integer type, or a named integer subrange (`array[Boolean, 0..1]`,
+`array[Byte, TColor]`).  One function in the semantic pass,
+`OrdinalIndexRange`, gives the bounds of an index type for both forms, so
+the two cannot drift.  They had drifted: until 2026-10-23 a
+multi-dimensional dimension named by a type had to be an enumeration, and
+`array[Boolean, 0..1]` was rejected with "Unknown enum type 'Boolean'".
+
+== Alternatives considered
+
+* *A dedicated multi-dimensional array type descriptor carrying a list of
+  bounds.* Rejected: it would duplicate the element-address logic, require
+  a new OPDF record shape, and complicate sizing/ARC for no behavioural
+  gain over the nested representation.
+* *Supporting only the comma form (no bare chained writes).* Rejected as
+  inconsistent: the desugared target `A[i][j] := v` would then be a form
+  the user could not write directly, even though the read form `A[i][j]`
+  was always legal.
+
+== OPDF debug emission
+
+No new debug record is required.  A nested array emits one `recArray`
+(`Dimensions = 1`) per dimension, with each dimension's element type
+pointing at the next inner `recArray`.  The reference debugger (pdr)
+follows the element chain and renders the value as a true multi-dimensional
+structure, e.g. `array[0..1] of array[0..2] of Int32 = [[0,0,0],[0,0,0]]`.
+
+== Constant initialisers
+
+Multi-dimensional *const* arrays use the same nested desugaring and
+row-major layout.  Both the comma form (`array[0..1, 0..2] of Int32`)
+and the nested form (`array[0..1] of array[0..1] of Int32`) are accepted
+in a const type annotation, and the initialiser nests one parenthesised
+group per dimension (`((1, 2, 3), (4, 5, 6))`).  The values are flattened
+to row-major order at parse time, so codegen emits a single contiguous data
+blob identical to what the equivalent runtime assignments would produce.
+See the "Array-of-enum Typed Constants" section for the value-count
+validation rule.
+
+== Dynamic-array nesting (jagged arrays)
+
+A *dynamic* array of dynamic arrays (`array of array of T`) supports the
+same chained subscript forms for both reading and writing:
+
+[source,pascal]
+----
+var m: array of array of Int;
+begin
+  SetLength(m, 2);
+  SetLength(m[0], 3);     // each row sized independently — rows may be jagged
+  m[0][1] := 5;           // chained element write
+  WriteLn(m[0][1]);       // chained element read
+end;
+----
+
+The representation differs from the static case: each level is a separate
+heap allocation, so an inner row is reached through a pointer rather than
+inline storage.  The chained-write codegen therefore evaluates the base
+expression (`m[i]`) to the inner array's *data pointer* and indexes into
+it, whereas the static path computes an inline offset.  This indirection
+is what makes jagged arrays possible — distinct rows may have distinct
+lengths, set independently with `SetLength(m[i], n)`.
+
+The element type of a chained write may be any managed or unmanaged type
+(integers, strings, records, classes); the store path applies the same
+ARC retain/release discipline used for a single-dimension dynamic-array
+element write.

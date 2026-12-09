@@ -1,0 +1,317 @@
+#!/bin/sh
+#
+# Blaise — An Object Pascal Compiler
+# Copyright (c) 2026 Graeme Geldenhuys
+# SPDX-License-Identifier: Apache-2.0 WITH Swift-exception
+# Licensed under the Apache License v2.0 with Runtime Library Exception.
+# See LICENSE file in the project root for full license terms.
+#
+# pasbuild-docs — Build the books under docs/manual/ (docs/documentation-plan.adoc).
+#
+# Phase: none  (standalone — invoke as: pasbuild docs)
+#
+# Builds every docs/manual/<book>/book.adoc, and docs/adr/book.adoc (the
+# decision records collected as the book "rationale"; its master must sit
+# beside the ADRs for their links to one another to stay inside the book),
+# into target/docs/ as
+#
+#   html/<book>.html               one page, images embedded: the pages a
+#                                  GitHub Pages site serves, by stable names
+#   <name>-<version>-<book>.pdf    A4
+#   <name>-<version>-<book>.epub   when asciidoctor-epub3 is installed
+#
+# <name> and <version> are the project's, from its project.xml; the version
+# is also the books' {revnumber}.  A book links to another of the project's
+# books with link:{book-<other>}[...]: in HTML the other book's page beside
+# it, in PDF and EPUB that page on the project's GitHub Pages site (from the
+# GitHub remote).  A reference to an attribute that does not exist is an
+# error, so a mistyped book name is caught.  The theme
+# and the Blaise lexer for Rouge come from pasbuild-docs.d/ beside this
+# script, so every repository's books look the same.
+#
+# With --check (pasbuild docs-check runs it so) nothing is kept: it checks
+# that every book builds without a warning, and that every example under
+# docs/manual/<book>/examples/ is right:
+#
+#   <name>.pas with <name>.out   compiled, run, its output compared with .out
+#   <name>.pas alone             compiled
+#   <name>.pas whose first line is
+#     // doc-example: rejected "<message>"
+#                                must fail to compile, saying <message>
+#   a directory with project.xml built with PasBuild, and tested when it
+#                                has src/test
+#
+# Needs asciidoctor and asciidoctor-pdf (with Rouge), and asciidoctor-epub3
+# for EPUB ($ASCIIDOCTOR_EPUB3 names it when it is not on PATH).  The
+# compiler for examples is $BLAISE, else $PASBUILD_COMPILER, else the
+# project's own compiler/target/blaise, else blaise on PATH.
+#
+# Install by copying this script, pasbuild-docs-check and pasbuild-docs.d/
+# to ~/.pasbuild/plugins/.  In the Blaise repository PasBuild finds them in
+# plugins/ without that.
+
+set -u
+
+case "${1:-}" in
+  --pasbuild-phase)
+    echo "none"
+    exit 0
+    ;;
+esac
+
+MODE=build
+if [ "${1:-}" = "--check" ]; then
+  MODE=check
+  shift
+fi
+
+PROJ="${PASBUILD_PROJECT_DIR:-${1:-$(pwd)}}"
+MANUAL="$PROJ/docs/manual"
+if [ "$MODE" = check ]; then TAG="[docs-check]"; else TAG="[docs]"; fi
+
+# This script's directory, through any symbolic link, for its data.
+SELF="$0"
+while [ -L "$SELF" ]; do
+  LINK=$(readlink "$SELF")
+  case "$LINK" in
+    /*) SELF="$LINK" ;;
+    *) SELF="$(dirname "$SELF")/$LINK" ;;
+  esac
+done
+DATA="$(cd "$(dirname "$SELF")" && pwd)/pasbuild-docs.d"
+
+BOOKS=""
+if [ -d "$MANUAL" ]; then
+  BOOKS=$(find "$MANUAL" -mindepth 2 -maxdepth 2 -name book.adoc | sort)
+fi
+if [ -f "$PROJ/docs/adr/book.adoc" ]; then
+  BOOKS="$BOOKS $PROJ/docs/adr/book.adoc"
+fi
+if [ -z "$(echo $BOOKS)" ]; then
+  echo "$TAG no docs/manual/<book>/book.adoc or docs/adr/book.adoc: nothing to do"
+  exit 0
+fi
+
+# A book's name: its directory's, or "rationale" for the decision records.
+slug_of() {
+  if [ "$1" = "$PROJ/docs/adr/book.adoc" ]; then
+    echo rationale
+  else
+    basename "$(dirname "$1")"
+  fi
+}
+
+if [ ! -f "$DATA/rouge/blaise.rb" ]; then
+  echo "$TAG ERROR: $DATA is missing: install pasbuild-docs.d/ beside the plugin" >&2
+  exit 1
+fi
+
+# The first <name> and <version> in project.xml: the project's own.
+xml_value() {
+  sed -n "s:.*<$1>\(.*\)</$1>.*:\1:p" "$PROJ/project.xml" | head -1
+}
+NAME=$(xml_value name)
+VERSION=$(xml_value version)
+
+require_tool() {
+  if ! command -v "$1" > /dev/null 2>&1; then
+    echo "$TAG ERROR: $1 not found: $2" >&2
+    exit 1
+  fi
+}
+
+# asciidoctor-epub3 is a gem: often installed with a Ruby whose gem
+# directory is not on PATH.
+find_epub3() {
+  if [ -n "${ASCIIDOCTOR_EPUB3:-}" ]; then
+    echo "$ASCIIDOCTOR_EPUB3"
+    return
+  fi
+  if command -v asciidoctor-epub3 > /dev/null 2>&1; then
+    command -v asciidoctor-epub3
+    return
+  fi
+  for G in /opt/homebrew/lib/ruby/gems/*/bin/asciidoctor-epub3 \
+           /usr/local/lib/ruby/gems/*/bin/asciidoctor-epub3 \
+           "$HOME"/.gem/ruby/*/bin/asciidoctor-epub3; do
+    if [ -x "$G" ]; then
+      echo "$G"
+      return
+    fi
+  done
+}
+
+# The project's GitHub Pages site, from its first GitHub remote, or empty.
+site_url() {
+  git -C "$PROJ" remote -v 2>/dev/null \
+    | sed -n 's|.*github\.com[:/]\([^/]*\)/\([^ ]*\) .*|\1 \2|p' | head -1 \
+    | while read -r OWNER REPO; do
+        echo "https://$OWNER.github.io/${REPO%.git}"
+      done
+}
+SITE=$(site_url)
+
+# -a book-<slug>=<prefix><slug>.html for every book of the project.
+book_attrs() {
+  for B in $BOOKS; do
+    S=$(slug_of "$B")
+    printf ' -a book-%s=%s%s.html' "$S" "$1" "$S"
+  done
+}
+if [ -n "$SITE" ]; then SITE_PREFIX="$SITE/"; else SITE_PREFIX=""; fi
+HTML_LINKS=$(book_attrs "")
+SITE_LINKS=$(book_attrs "$SITE_PREFIX")
+
+# Run an Asciidoctor converter ($1) on a book ($2) into a file ($3), with
+# the attributes every book shares, failing on any warning.
+convert() {
+  TOOL="$1"
+  BOOK="$2"
+  OUTFILE="$3"
+  shift 3
+  "$TOOL" -r "$DATA/rouge/blaise.rb" \
+    -a source-highlighter=rouge -a rouge-style=github \
+    -a revnumber="$VERSION" -a sectanchors -a attribute-missing=warn \
+    -a pdf-theme="$DATA/themes/blaise-theme.yml" \
+    --failure-level=WARN "$@" -o "$OUTFILE" "$BOOK"
+}
+
+# ---- Build -------------------------------------------------------------------
+if [ "$MODE" = build ]; then
+  require_tool asciidoctor "install Asciidoctor (https://asciidoctor.org)"
+  require_tool asciidoctor-pdf "install asciidoctor-pdf"
+  EPUB3=$(find_epub3)
+  OUTDIR="$PROJ/target/docs"
+  mkdir -p "$OUTDIR/html"
+  STATUS=0
+  for BOOK in $BOOKS; do
+    SLUG=$(slug_of "$BOOK")
+    BASE="$OUTDIR/$NAME-$VERSION-$SLUG"
+    echo "$TAG $SLUG"
+    # shellcheck disable=SC2086 # the link attributes are words of their own
+    convert asciidoctor "$BOOK" "$OUTDIR/html/$SLUG.html" -a data-uri -a toc=left@ $HTML_LINKS || STATUS=1
+    # shellcheck disable=SC2086
+    convert asciidoctor-pdf "$BOOK" "$BASE.pdf" $SITE_LINKS || STATUS=1
+    if [ -n "$EPUB3" ]; then
+      # shellcheck disable=SC2086
+      convert "$EPUB3" "$BOOK" "$BASE.epub" $SITE_LINKS || STATUS=1
+    fi
+  done
+  if [ -z "$EPUB3" ]; then
+    echo "$TAG note: asciidoctor-epub3 not found, so no EPUB was built"
+  fi
+  if [ "$STATUS" -eq 0 ]; then
+    echo "$TAG built into $OUTDIR"
+  fi
+  exit "$STATUS"
+fi
+
+# ---- Check -------------------------------------------------------------------
+require_tool asciidoctor "install Asciidoctor (https://asciidoctor.org)"
+
+if [ -n "${BLAISE:-}" ]; then
+  COMPILER="$BLAISE"
+elif [ -n "${PASBUILD_COMPILER:-}" ]; then
+  COMPILER="$PASBUILD_COMPILER"
+elif [ -x "$PROJ/compiler/target/blaise" ]; then
+  COMPILER="$PROJ/compiler/target/blaise"
+else
+  COMPILER=$(command -v blaise || true)
+fi
+PASBUILD="${PASBUILD_EXECUTABLE:-pasbuild}"
+
+WORK="$PROJ/target/docs-check"
+rm -rf "$WORK"
+mkdir -p "$WORK"
+CHECKED=0
+FAILED=0
+
+failed() {
+  FAILED=$((FAILED + 1))
+  echo "$TAG FAIL $1"
+  if [ -n "${2:-}" ]; then
+    printf '%s\n' "$2" | sed 's/^/    /'
+  fi
+}
+
+rel() {
+  echo "${1#"$PROJ"/}"
+}
+
+# Every book builds, with no warning (a missing include, a missing
+# attribute) and no cross-reference to an id that does not exist, which
+# Asciidoctor only reports, as information, when verbose.
+for BOOK in $BOOKS; do
+  CHECKED=$((CHECKED + 1))
+  # shellcheck disable=SC2086
+  if ! LOG=$(convert asciidoctor "$BOOK" "$WORK/book.html" $HTML_LINKS --verbose 2>&1); then
+    failed "$(rel "$BOOK") does not build cleanly" "$LOG"
+  elif printf '%s\n' "$LOG" | grep -q 'possible invalid reference'; then
+    failed "$(rel "$BOOK") has broken cross-references" \
+      "$(printf '%s\n' "$LOG" | grep 'possible invalid reference')"
+  fi
+done
+
+# Example projects: built (and tested) with PasBuild.
+PROJECTS=$(find "$MANUAL"/*/examples -name project.xml -not -path '*/target/*' 2>/dev/null | sort)
+for PX in $PROJECTS; do
+  DIR=$(dirname "$PX")
+  CHECKED=$((CHECKED + 1))
+  GOAL=compile
+  if [ -d "$DIR/src/test" ]; then GOAL=test; fi
+  if ! LOG=$(cd "$DIR" && "$PASBUILD" "$GOAL" 2>&1); then
+    failed "$(rel "$DIR") ($GOAL)" "$(printf '%s\n' "$LOG" | tail -20)"
+  fi
+done
+
+in_project() {
+  for PX in $PROJECTS; do
+    case "$1" in
+      "$(dirname "$PX")"/*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Single-file examples.
+for SRC in $(find "$MANUAL"/*/examples -name '*.pas' -not -path '*/target/*' 2>/dev/null | sort); do
+  if in_project "$SRC"; then
+    continue
+  fi
+  CHECKED=$((CHECKED + 1))
+  NAME_REL=$(rel "$SRC")
+  if [ -z "$COMPILER" ]; then
+    failed "$NAME_REL" "no compiler: set BLAISE or PASBUILD_COMPILER"
+    continue
+  fi
+  BIN="$WORK/$(echo "$NAME_REL" | sed 's:/:_:g; s:\.pas$::')"
+  EXPECT=$(head -1 "$SRC" | sed -n 's|^// doc-example: rejected "\(.*\)"[[:space:]]*$|\1|p')
+  LOG=$("$COMPILER" --source "$SRC" --output "$BIN" --unit-path "$(dirname "$SRC")" 2>&1)
+  RC=$?
+  if [ -n "$EXPECT" ]; then
+    if [ "$RC" -eq 0 ]; then
+      failed "$NAME_REL compiled, but should be rejected with: $EXPECT"
+    elif ! printf '%s\n' "$LOG" | grep -qF -- "$EXPECT"; then
+      failed "$NAME_REL was rejected, but not with: $EXPECT" "$LOG"
+    fi
+    continue
+  fi
+  if [ "$RC" -ne 0 ]; then
+    failed "$NAME_REL does not compile" "$LOG"
+    continue
+  fi
+  OUTFILE="${SRC%.pas}.out"
+  if [ -f "$OUTFILE" ]; then
+    "$BIN" > "$BIN.actual" 2>&1
+    if ! DIFF=$(diff -u "$OUTFILE" "$BIN.actual"); then
+      failed "$NAME_REL: output differs from $(basename "$OUTFILE")" "$DIFF"
+    fi
+  fi
+done
+
+if [ "$FAILED" -eq 0 ]; then
+  echo "$TAG $CHECKED checked, all correct"
+  exit 0
+fi
+echo "$TAG $CHECKED checked, $FAILED failed"
+exit 1

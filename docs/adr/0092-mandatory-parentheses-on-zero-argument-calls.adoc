@@ -1,0 +1,157 @@
+[#adr-0092]
+= ADR-0092: Mandatory parentheses on zero-argument calls
+:status: Accepted
+:date: 2026-06-06
+:area: Expressions and statements
+
+== Status
+
+Accepted, 2026-06-06.
+
+Moved from `docs/language-rationale.adoc`, section "Mandatory parentheses on zero-argument calls", on 2026-12-09.
+
+== Decision
+
+*Decision*: every function, procedure, method, and constructor call requires
+parentheses, even when there are no arguments.  `Obj.Free()`, `Create()`,
+`WriteLn()`, `Foo()` — never `Obj.Free`, `Create`, or `Foo` without `()`.
+This includes `inherited` calls (`inherited Create()`, not `inherited
+Create`) and constructor dispatch through a metaclass variable
+(`C.Create()`, not `C.Create`).
+
+The `@` (address-of) operator is the sole exception: `@Obj.Method` takes a
+method reference and does not invoke the method, so no `()` is written.
+
+The same rule makes a call through a procedural value an *element* or a
+*dereference* holds unambiguous as a statement: `Handlers[I](X);` and
+`P^(X);` are calls, where Delphi and FPC must infer from context whether a
+bare `Handlers[I]` in statement position calls the handler or merely names
+it.  Both compilers accept the call form, so the statement is ordinary
+Pascal; Blaise simply never has the bare form to disambiguate.  (The
+expression form `Y := Handlers[I](X)` was already supported; only the
+statement form was missing, because the parser treated a subscript in
+statement position as the start of an assignment or a member access.)
+
+In standard Object Pascal (Delphi and FPC), a bare identifier that resolves
+to a parameterless function or procedure is ambiguous: it can be either a
+call or a reference to the function's `Result` variable (inside the function
+body) or a method reference (with `@`).  The compiler resolves the ambiguity
+by context — statement position means call, expression position means call
+unless `@` is present — but this creates several problems:
+
+* *Readability*: `F := Foo;` — is `Foo` a variable, a constant, or a
+  function call?  The reader must consult the declaration to know.
+* *Compiler complexity*: the compiler must synthesise invisible call nodes
+  for zero-argument functions and track `IsNoArgFuncCall` / `NoArgFuncDecl`
+  flags through the AST to distinguish calls from variable reads.  This
+  introduces a class of latent bugs whenever a new AST consumer (codegen
+  backend, semantic pass) forgets to check the flag.
+* *Grep-ability*: searching for all call sites of `Foo` requires semantic
+  analysis; a textual search for `Foo(` misses the zero-arg calls.
+
+Requiring `()` eliminates all three problems.  The syntax is unambiguous at
+the lexical level: `Foo()` is always a call, `Foo` is always a read.  The
+compiler AST becomes simpler — `TMethodCallExpr` for calls with explicit
+parentheses, `TFieldAccessExpr` only for field/property reads.
+
+The rule applies in *statement* position as well as expression position: a
+bare `Foo;`, `Obj.Method;`, or `Obj.Free;` used as a statement is a parse
+error (issue #148).  Earlier the statement parser silently accepted the
+bare form — expression position was already enforced, but statement-position
+parameterless calls slipped through and built a paren-less `TProcCall` /
+`TMethodCallStmt`.  Both now raise the same "requires () for a call"
+diagnostic the `inherited` and expression-position paths use.
+
+The receiver's kind makes no difference.  A bare `S.Area` through an
+*interface* (a variable, or a chained base such as `R.F.Area`) was once
+accepted and dispatched as a call, while the same text on a class receiver
+or on a value of a constrained type parameter `T: IShape` was rejected.  An
+interface receiver now follows the rule too: a parameterless interface
+method is called `S.Area()`, and only an interface *property* reads bare.
+The same holds for a chained statement: `A[0].Proc;`, `C.Inner.Proc;` and
+`P^.Proc;` were once parsed as calls and are now rejected like the bare
+`Obj.Proc;`.
+
+== Statement keywords take no parentheses
+
+The rule cuts the other way for `Exit`, `Break`, and `Continue` (issue
+#203 asked for `Exit()` to be accepted).  These are *statements*, not
+procedures: `Exit` returns from the enclosing routine through any
+`finally` blocks it sits inside, `Break`/`Continue` transfer control
+within the enclosing loop, and `Exit(Value)` assigns the enclosing
+function's `Result` — all context a real procedure could never have.
+Because every genuine call carries mandatory `()`, a construct that never
+takes `()` is *visibly not a call*; the two syntax classes stay disjoint:
+
+* `Exit;`, `Break;`, `Continue;` — statement keywords, bare.
+* `Exit(Value);` — the one special form, and the parentheses there
+  delimit the value expression, not a call.
+
+Accepting an *optional* empty `()` on these three would have created the
+only place in a statement or expression where parentheses are optional
+(routine *declarations* are a different matter; see _Parentheses in
+routine declarations_ below), reintroducing
+in miniature the two-spellings ambiguity this whole section exists to
+eliminate.  Instead the parser rejects `Exit()`, `Break()` and
+`Continue()` with a diagnostic that names the rule ("'Exit' is a
+statement, not a procedure call — write 'Exit;' or 'Exit(Value);'")
+rather than the generic "Expected expression" that prompted the issue.
+
+== Alternatives considered
+
+* *Deprecation warning period* — rejected.  Blaise is in alpha; there is no
+  stable public API to preserve.  A deprecation cycle adds complexity for
+  no practical benefit when the migration is a mechanical find-and-replace.
+* *Optional parentheses (status quo)* — rejected.  The ambiguity is the
+  root cause of multiple latent codegen bugs discovered during this change:
+  `IsBuiltinToString` applied to record methods, `IsVarParam` not set for
+  record value parameters in `TMethodCallExpr`, and native backend missing
+  `leaq` for record receivers.  All were masked by the old
+  `TFieldAccessExpr.IsMethodCall` path.
+
+== Parentheses in routine declarations
+
+*Decision*: a parameterless routine heading may be written with or without
+an empty parameter list.  `procedure Foo;` and `procedure Foo();`,
+`function Count: Int;` and `function Count(): Int;`, and the same for
+methods, constructors, destructors, forward and external declarations, are
+all accepted and mean the same thing.  The mandatory-parentheses rule
+applies to *calls* only.
+
+Issue #192 proposed extending the rule to declarations, for symmetry with
+call sites and to remove an optional piece of syntax.  The proposal was
+declined.
+
+*Rationale*: the call-site rule exists to resolve an ambiguity, not to make
+calls and declarations look alike.  A bare `Foo` in an expression could be
+a variable, a constant, a call or a read of `Result`, and each of the three
+problems listed above (readability, compiler complexity, grep-ability)
+follows from that.  A declaration has none of them:
+
+* *Nothing to misread.*  The `procedure`, `function`, `constructor` or
+  `destructor` keyword already states that a routine is being declared.
+* *Nothing to infer.*  After the routine name, the next token (`;`, `:` or
+  `(`) determines the shape of the heading.  The parser synthesises no
+  hidden node and the AST records no flag.
+* *Nothing gained for search.*  Requiring `procedure Foo();` does not make
+  call sites of `Foo` any easier to find.
+
+Declaration syntax elsewhere is likewise free of parentheses that carry no
+information (`var X: Int32;`, `property P: Int32 read FP;`,
+`TProc = procedure;`).  Making `()` mandatory in headings would also change
+almost every parameterless routine in existing Object Pascal code, and in
+the compiler, RTL and stdlib, for no change in meaning.
+
+*Alternatives considered*:
+
+* *Require `()` in declarations* (the #192 proposal) — rejected for the
+  reasons above.
+* *Reject `()` in declarations*, so that the traditional bare form is the
+  only spelling — rejected.  It removes an option some authors prefer, and
+  like the proposal it is a style preference rather than a correctness
+  rule.
+
+A project that wants one spelling throughout can enforce it with
+BlaiseGuard rule BL-1007 (DeclarationParentheses), which reports a
+parameterless heading written without `()`.  The rule is disabled by
+default, and the Blaise project itself does not enable it.

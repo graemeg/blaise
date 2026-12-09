@@ -1,0 +1,152 @@
+[#adr-0102]
+= ADR-0102: Zero-Initialisation of Variables
+:status: Accepted
+:date: 2026-06-12
+:area: Constants and variables
+
+== Status
+
+Accepted, 2026-06-12.
+
+Moved from `docs/language-rationale.adoc`, section "Zero-Initialisation of Variables", on 2026-12-09.
+
+== Decision
+
+Every variable in Blaise is guaranteed to hold its zero value before any
+explicit assignment.  This is a *language semantic*, not an implementation
+detail.  The guarantee covers all storage categories and all type kinds:
+
+[cols="2,1", options="header"]
+|===
+| Type kind | Zero value
+
+| Every integer type (`Int`, `Int32`, `Byte`, `UInt64`, ...) | `0`
+| `Float32`, `Float64` | `0.0` (positive zero — all bits 0)
+| Boolean | `False`
+| Byte (used as Char) | `#0`
+| Enum | ordinal `0` (first declared member)
+| Set | empty set (all bits 0)
+| Pointer, typed pointer, PChar | `nil`
+| Class reference | `nil`
+| Interface (both fat-pointer slots) | `nil` (`obj = 0` and `itab = 0`)
+| Metaclass (class-of) | `nil`
+| Procedural / method pointer | `nil` (both slots for method pointers)
+| String | `''` (nil data pointer)
+| Dynamic array | `nil` (length 0)
+| Static array | every element zero-initialised
+| Record | every field recursively zeroed
+|===
+
+The guarantee applies to: local variables, global variables, class fields
+(at `ClassAlloc`), record fields (at declaration/allocation), static-array
+elements, threadvars, and the `Result` variable of value-returning functions.
+Open-array parameters are excluded — they are caller-owned and the callee
+receives a pointer to the caller's storage.
+
+The grammar is unchanged.
+
+== Rationale
+
+Zero-initialisation removes an entire category of undefined-behaviour bugs
+(reading an uninitialised variable).  It also simplifies ARC correctness:
+every managed slot starts `nil`, so a `Release(nil)` on the first-write path
+is always safe.
+
+Blaise is a systems-capable language but not a C replacement.  The audience
+expects the safety of a managed language first and the performance escape
+hatches of a systems language second.  The Principle of Least Surprise
+favours predictable zeroes over garbage.
+
+== Alternatives Considered and Rejected
+
+*Garbage-by-default for performance.* C/C++ leave locals uninitialised.  The
+performance argument is real for large hot static arrays, but profiling shows
+the cost is negligible in practice: the QBE backend's dead-store elimination
+removes the zero store whenever the first use is an assignment; the native
+backend emits one extra store per scalar local (acceptable).  If a future
+profiling run ever identifies a hot large array as a bottleneck, the agreed
+escape hatch is a `{$noinit}` attribute — *not implemented now*; mention here
+serves as the single authoritative record of that decision.
+
+*Definite-assignment analysis instead of zero-initialisation.* A compiler
+that rejects programs reading a variable before explicit assignment provides
+the same safety with no runtime cost.  This is the approach taken by Java,
+C#, and Rust.  Blaise does not rule it out — a future diagnostic pass could
+warn on read-before-explicit-assignment as a lint on top of the
+zero-init guarantee — but it is not a substitute for it.  Zero-init is a
+runtime guarantee; definite-assignment analysis is a static check that
+does not cover all cases (pointers, out-params, aliasing).
+
+== Implementation
+
+* The QBE backend zeroes every local in `EmitVarAllocs` (alloc + store/memset).
+  QBE's dead-store elimination removes the store when the first use is an
+  assignment.
+* The native x86-64 backend zeroes every local in `EmitFunctionDef` using
+  `movl $0` / `movq $0` / `xorpd + movsd` / `memset` as appropriate for
+  the type width.  An exhaustive `case` with an `else raise` ensures no
+  new type kind is silently skipped.
+* Global variables are placed in the `.data` section with explicit zero
+  directives (`.quad 0`, `.long 0`, etc.); threadvars are placed in `.tbss`
+  (zero-initialised thread-local storage), or `.tdata` when they carry an
+  initialiser.
+* Class instances are zeroed by `_ClassAlloc` via `memset` before the
+  constructor runs.
+
+== Consequence: no `Default(T)` intrinsic
+
+Delphi and FPC provide `Default(T)`, an intrinsic yielding the zero value of a
+type.  Blaise deliberately omits it, because zero-initialisation already
+provides the same thing through an ordinary declaration:
+
+[source,pascal]
+----
+function TBox<T>.Empty(): T;
+var
+  Zero: T;        // guaranteed zero for every type kind
+begin
+  Result := Zero
+end;
+----
+
+`Default(T)` exists in Delphi and FPC *because* those languages leave locals
+and `Result` holding garbage.  Without it there is no way to spell "the zero
+value of T" inside a generic body, where `0` is wrong for `string` and `''` is
+wrong for `Int32`.  Blaise removes the premise: declaring a variable of type
+`T` yields that zero value, for scalars, strings, classes, interfaces,
+pointers, dynamic arrays, static arrays and records with managed fields alike,
+per the table above.
+
+A function that never assigns `Result` therefore already returns the zero
+value, which covers the most common use directly:
+
+[source,pascal]
+----
+function TBox<T>.Empty(): T;
+begin
+  // no assignment — Result is already T's zero value
+end;
+----
+
+Adding `Default(T)` would introduce a second spelling of a guarantee the
+language already makes, at the cost of an arm in all three backends plus
+aggregate-return handling, and with no new capability in exchange.  The
+`var Zero: T` idiom is the idiomatic form in Blaise.
+
+This is a deliberate divergence from Delphi/FPC and a porting consideration:
+code using `Default(T)` must be rewritten to the idiom above.  The compiler
+rejects it as an undeclared function rather than silently accepting it.
+
+Note this reasoning is specific to producing a zero VALUE.  It says nothing
+about whether an API should *return* a zero value — `TStack.Peek` deliberately
+raises on an empty stack rather than returning a zero, because a zero is a
+legitimate element value and would be indistinguishable from a stored one.
+
+== Future Roadmap (not implemented)
+
+* `{$noinit}` attribute — opt-out for a specific variable when the profiler
+  identifies the zero-store as a measurable hot-path cost.  Agreed as the
+  escape hatch if ever needed; not to be added speculatively.
+* Definite-assignment warning — a lint diagnostic for
+  read-before-explicit-assignment.  Zero-init is the hard guarantee; the
+  warning is advisory and will be implemented as a separate analysis pass.

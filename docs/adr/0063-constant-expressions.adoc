@@ -1,0 +1,122 @@
+[#adr-0063]
+= ADR-0063: Constant Expressions
+:status: Accepted
+:date: 2026-06-13
+:area: Constants and variables
+
+== Status
+
+Accepted, 2026-06-13.
+
+Moved from `docs/language-rationale.adoc`, section "Constant Expressions", on 2026-12-09.
+
+== Decision
+
+A constant declaration may take a compile-time *integer expression* on the
+right-hand side, not just a single literal:
+
+[source]
+----
+const
+  A = 2 * 3;            // 6
+  B = 2 + 3 * 4;        // 14 — '*' binds tighter than '+'
+  C = (2 + 3) * 4;      // 20 — parentheses override precedence
+  D = 100 div 7;        // 14
+  Base = 10;
+  Derived = Base * 2 + 1; // 21 — references a prior constant
+  Flags = (1 shl 4) or 3; // 19 — arithmetic and bitwise mixed
+----
+
+Supported operators are `+ - * div mod` and the bitwise/shift set
+`and or xor shl shr`, together with unary minus and parentheses, using the same
+precedence as the executable-expression grammar.  Operands are integer
+literals and references to previously declared integer constants.
+
+== Rationale
+
+The right-hand side is parsed with the existing full-precedence expression
+parser into a normal expression AST, then folded to a single `Int64` by the
+semantic pass.  Folding in the semantic pass (rather than at parse time) is
+what makes forward references to other constants work: every constant in scope
+is registered before any expression is folded, so `Derived = Base * 2 + 1`
+resolves `Base` cleanly regardless of declaration order within the block.
+
+Reusing the executable-expression parser means operator precedence,
+associativity, and parenthesised grouping are encoded in the AST shape for
+free — there is no separate, precedence-unaware constant evaluator to keep in
+sync.  This supersedes the earlier flat bit-op token-chain representation,
+which only handled a single left-to-right precedence level and could not
+express `2 + 3 * 4` correctly.
+
+== Scope
+
+Integer expressions fold as described above; float expressions are covered in
+_Floating-Point Constant Expressions_.  Static-array bounds are constant
+expressions too (`array[0..N - 1]`, `array[Low(Int8)..High(Int8)]`), folded
+by the same evaluator.
+
+== `SizeOf`, `High` and `Low`
+
+`SizeOf(T)` folds to the byte size of type `T`, and `High(T)` / `Low(T)` to
+the limits of an ordinal type or static array `T` -- the same values those
+calls give at run time:
+
+[source]
+----
+type
+  TR = record A: array[0..2] of Int32; B: Byte; end;
+const
+  RecSize = SizeOf(TR);                       // 16
+  Last = High(UInt16);                        // 65535, an UInt16
+type
+  TByteTable = array[0..High(Byte)] of Int32;
+  TSigned = array[Low(Int8)..High(Int8)] of Byte;
+----
+
+*The argument must be a type, or a typed constant.*  A variable is
+rejected with a message naming the fix, `SizeOf(<its type>)`: a block's
+constants are folded before its variables are declared, so a variable has
+no type yet, and FPC's acceptance of `SizeOf(V)` would mean folding constants
+after variables, which a variable's array bounds then cannot name.  The type
+is the thing whose size is constant; naming it says so.
+
+*`High(T)` and `Low(T)` are typed `T`*, as at run time.  `High(UInt64)` is
+therefore the `UInt64` 18446744073709551615, not the `Int64` -1 that its bit
+pattern would read as.  `SizeOf` is an integer constant like any other.
+
+A classic name hidden in `ClassicPascalTypes` (`High(Word)`) reports
+"Unknown type 'Word'" with the width-stating replacement, as everywhere else
+(D11).
+
+Until 2026-11-24 none of these folded: `SizeOf(TR)` and `High(Byte)` were
+"not a compile-time integer", and a low bound starting with a name
+(`array[Low(Int8)..`) did not even parse, because the parser took any name not
+followed by `..` for an index-type dimension (`array[TColour]`).  A dimension
+name must now end the dimension, being followed by `,` or `]`.
+
+== Typing by Operand
+
+A constant takes its type from what its value is made of, as in Delphi and
+FPC:
+
+[cols="2,1",options="header"]
+|===
+| Declaration | Type of `K`
+| `K = A` (`A` a constant) | the type of `A` -- an alias
+| `K = eGreen` (an enum member) | the enum
+| `K = True` | `Boolean`
+| `K = TColour(1)` | `TColour`
+| `K = S + 'x'` (`S` a string constant) | `string`
+| `K = High(T)`, `K = Low(T)` | `T`
+| `K = A + 1`, `K = Ord(eGreen)`, `K = SizeOf(T)` | an integer type wide enough for the value
+|===
+
+A constant that names an enum member or a type declared in the same block is
+folded after the block's type declarations, because constants are otherwise
+analysed first (array bounds may name them).
+
+Until 2026-10-15 the parser sent every value that began with an identifier to
+the string-concatenation path: `B = A` with an integer `A` produced an empty
+*string*, `B = A` with a float `A` produced the string `'2.5'`, `A + 1` was a
+parse error, and `K = eGreen` was "Undeclared constant".  None of this was a
+decision -- the grammar already allowed identifier-led arithmetic.

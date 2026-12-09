@@ -1,0 +1,120 @@
+[#adr-0033]
+= ADR-0033: `for..in` Loop — Enumerators
+:status: Accepted
+:date: 2026-10-22
+:area: Expressions and statements
+
+== Status
+
+Accepted, 2026-10-22.
+
+Moved from `docs/language-rationale.adoc`, section "`for..in` Loop — Enumerators" (under "Iteration"), on 2026-12-09.
+
+== Decision
+
+Blaise supports `for X in Collection do` iteration via the _GetEnumerator
+protocol_, matching FPC and Delphi semantics exactly:
+
+. The collection expression must be a class, record or interface instance.
+. It must have a zero-argument method `GetEnumerator` returning a class, a
+  record or an interface.
+. The enumerator must have a `MoveNext: Boolean` method and a
+  `Current: T` property whose getter yields the element type.
+. The loop variable must be compatible with the element type `T`.
+
+The compiler desugars the loop as follows:
+
+[source,pascal]
+----
+{ for X in Collection do Body }
+__enum := Collection.GetEnumerator;
+while __enum.MoveNext do
+begin
+  X := __enum.Current;
+  Body
+end;
+----
+
+The synthetic `__enum` variable is injected into the enclosing function's
+local variable scope by the semantic pass so that ARC scope-exit cleanup
+releases the enumerator automatically.
+
+A record enumerator is the allocation-free idiom: the enumerator lives in
+the synthetic variable itself, so a loop over a record collection with a
+record enumerator touches no heap at all.  An interface enumerator is
+released by ARC like any other interface reference.  Record and interface
+enumerators (and record or interface collections) are lowered by the
+semantic pass to exactly the loop above, built from ordinary assignment,
+method-call and `while` nodes (`TForInStmt.Lowered`), so both backends
+emit them with no enumerator-specific code.  A class collection with a
+class enumerator keeps its dedicated lowering.  Until 2026-10-22 only
+class collections with class enumerators were accepted.
+
+== What is supported
+
+* Class-based enumerators (Step 7a): any class with `GetEnumerator` /
+  `MoveNext` / `Current` property — covers `TStringList`, `TObjectList`,
+  and user-defined collections.
+* Record and interface enumerators, and record or interface collections:
+  any combination of a class, record or interface collection with a class,
+  record or interface enumerator.
+* Static arrays (Step 7b): `for X in Arr do` where `Arr: array[L..H] of T`
+  uses index-based iteration; non-zero-based ranges are supported.
+* String byte iteration (Step 7c): `for B in S do` iterates the raw UTF-8
+  bytes of `S`.  The loop variable must be an ordinal type (`Byte`, `Int32`,
+  etc.); each iteration yields one byte via `loadub`.  There is no `Char` type
+  in Blaise — `S[N]` and `for B in S do` both expose bytes, not codepoints.
+  This is consistent with the language-rationale decision documented under
+  _No Char Type_.
+* Generic collection iteration (Step 9b): `for X in List do` where `List` is
+  a generic class instantiation (e.g. `TList<Int32>`) — requires
+  `GetEnumerator` / `MoveNext` / `Current` property on the instantiated type.
+  Property cloning in `InstantiateGeneric` is implemented; works for any
+  generic class that exposes the enumerator protocol.
+* Set iteration (Step 7d): `for X in S do` where `S` is a `set of TEnum`
+  value — iterates the members of the set in ascending ordinal order.  The set
+  expression is evaluated once before the loop begins.  The loop variable must
+  be an ordinal type compatible with the set's base enum.
+
+== What is not yet supported
+
+All known for..in collection kinds are now implemented.
+
+== Set iteration desugaring
+
+`for X in S do Body` where `S: set of TEnum` desugars to a bit-scan loop:
+
+[source,pascal]
+----
+{ for X in S do Body }
+__setmask := S;          { evaluate S exactly once }
+__idx := 0;
+while __idx < BitCount do
+begin
+  if (__setmask shr __idx) and 1 <> 0 then
+  begin
+    X := TEnum(__idx);
+    Body
+  end;
+  __idx := __idx + 1
+end;
+----
+
+The set expression is evaluated into a synthetic `__setmask` slot before the
+loop so that side effects (if any) occur once, matching Delphi semantics.
+Iteration is always in ascending ordinal order (bit 0 first), regardless of
+the order in which members were added to the set literal.
+
+The loop variable must be an ordinal type; using a non-ordinal variable (e.g.
+`string`) is a semantic error.  Assigning to an `Int32` variable is
+permitted (enum/integer ordinal compatibility applies, as elsewhere in Blaise).
+
+== Alternatives rejected
+
+* *FPC-style `IEnumerable` interface* — Blaise does not require the
+  collection to implement an interface.  The structural protocol
+  (GetEnumerator / MoveNext / Current) is checked by the semantic pass
+  via name lookup.  Requiring an interface declaration would add
+  boilerplate for simple use cases.
+* *Index-based desugaring for arrays* — deferred to a follow-on commit;
+  using the same protocol for all iterable types keeps the compiler simpler.

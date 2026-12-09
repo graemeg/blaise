@@ -1,0 +1,144 @@
+[#adr-0041]
+= ADR-0041: Function and Method Overloading
+:status: Accepted
+:date: 2026-05-04
+:area: Routines
+
+== Status
+
+Accepted, 2026-05-04.
+
+Moved from `docs/language-rationale.adoc`, section "Function and Method Overloading", on 2026-12-09.
+
+== Decision
+
+Blaise supports overloading of standalone procedures, standalone
+functions, and class methods.  The `overload` directive is *required* on
+every declaration that participates in an overload set: omitting the
+directive on any same-named declaration is a compile-time
+"duplicate identifier" error.  Resolution at the call site follows
+Delphi semantics — exact-type match is preferred over widening match,
+and an unresolvable tie is a compile-time "ambiguous overload" error.
+
+Two overloads whose parameters are the *same types* are a duplicate
+declaration, rejected at the second one — including when the types are
+spelled differently through a type alias: `F(Int)` and `F(Int64)` on a
+64-bit target, or `F(UInt8)` and `F(Byte)`.  The message names the alias
+pair (`'Int' and 'Int64' are the same type`).  Signatures are compared
+in the form that names the emitted symbol, so the check catches exactly the
+pairs that would otherwise collide.
+
+== Rationale
+
+Requiring the directive on every overload (rather than inferring it
+from duplicate names, as FPC's `{$mode objfpc}` does) keeps overload
+sets explicit at the source level: a reader can see at a glance that a
+declaration is intended to participate in dispatch, and accidental
+shadowing of an unrelated symbol cannot silently introduce an
+overload.  Delphi's preference for exact match avoids the "promotion
+ambiguity" pitfalls that surface when an `Int32` argument matches
+both an `Int32` and a `Float64` overload — exact match always wins,
+ambiguity is escalated to the user.
+
+== Overload sets merge across inheritance
+
+When a derived class declares an `overload` method whose name matches an
+overload inherited from a base class, the two sets *merge*: both the
+inherited and the newly declared variants remain callable on the derived
+type.
+
+[source,pascal]
+----
+TBase = class
+  function F(x: Int): string; overload;
+end;
+TDerived = class(TBase)
+  function F(s: string): string; overload;   // adds to, does not replace
+end;
+var d: TDerived;
+begin
+  d.F(5);     // resolves to TBase.F(Int)
+  d.F('a');   // resolves to TDerived.F(string)
+end;
+----
+
+This follows Delphi: a derived method marked `overload` extends the
+inherited overload set rather than hiding it.  A derived method declared
+*without* `overload` still hides every inherited variant of that name (the
+conventional "redeclaration hides" rule) — only the `overload` directive
+opts into merging.  Resolution collects candidates up the inheritance
+chain until it reaches a level that declares the name without `overload`,
+then scores the combined set with the normal exact-over-widening rules.
+
+== Name mangling
+
+Each overload is emitted under a distinct QBE symbol name derived from
+its parameter signature.  The mangling scheme uses short type codes
+appended after `$`:
+
+[cols="1,3"]
+|===
+| Code | Meaning
+
+| `i` | `Int32`
+| `l` | `Int64` (and so `Int`)
+| `d` | `Float64`
+| `s` | `Float32`
+| `b` | Boolean
+| `y` | Byte
+| `S` | string
+| `p` | Pointer / PChar
+| `R<Name>` | record or class type
+| `^X` | typed pointer to X
+| `@X` | var/out parameter of X
+|===
+
+Example: `procedure Log(const S: string; N: Int32); overload;` is
+named `Log$Si` after type-code mangling, then escaped through `QBEMangle`
+to the QBE symbol `$Log_D_Si` (the leading `$` sigil is preserved; any
+embedded sigil characters are escaped as listed below).  Phase A of the
+implementation uses an arity-only suffix (`$N<arity>`) as a temporary
+mangling — the type-code scheme above becomes the permanent form once
+Phase B (type-distinct resolution) lands.
+
+The mangled name still contains the original sigil characters (`$`,
+`@`, `^`) which conflict with the QBE symbol grammar in some downstream
+toolchains.  `QBEMangle` rewrites them as alphabetic escapes before the
+name is emitted to IR:
+
+[cols="1,3"]
+|===
+| Sigil | Escape
+
+| `$` | `_D_` (overload delimiter)
+| `@` | `_V_` (var-param prefix)
+| `^` | `_P_` (pointer prefix)
+|===
+
+Function definitions, call sites, and vtable data entries all route
+through `QBEMangle`, so the same overload always reaches the same QBE
+symbol — a previous mismatch between definition and call site is now
+covered by the regression tests in `cp.test.overload.pas`.
+
+== Alternatives rejected
+
+* *Implicit overloading on duplicate names.*  FPC's objfpc mode allows
+  this.  Rejected because it makes accidental shadowing
+  indistinguishable from intentional overloading.
+* *Numeric suffixes (`Greet$1`, `Greet$2`).*  Simpler to implement but
+  obscures the signature in debugger backtraces and IR diffs.  Type
+  codes are deterministic and human-decodable.
+* *FPC-style "first-fit" resolution.*  Picks the first declared
+  overload whose parameters can be coerced.  Rejected in favour of
+  Delphi's exact-match preference, which surfaces ambiguity rather
+  than silently picking an order-dependent answer.
+
+== Class methods
+
+A virtual method that is overloaded must carry both `virtual` and
+`overload`.  Overrides in descendants must carry both `override` and
+`overload`.  Each `(virtual, overload)` pair is a *distinct* vtable
+slot — the override targets the slot whose mangled signature matches
+its own.  This means you cannot override the wrong overload by
+accident, and the compiler will report a missing override target if
+the descendant's signature matches no base-class slot.

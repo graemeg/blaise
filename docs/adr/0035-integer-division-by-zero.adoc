@@ -1,0 +1,80 @@
+[#adr-0035]
+= ADR-0035: Integer division by zero
+:status: Accepted
+:date: 2026-06-16
+:area: Exceptions and runtime errors
+
+== Status
+
+Accepted, 2026-06-16.
+
+Moved from `docs/language-rationale.adoc`, section "Integer division by zero" (under "Exception Handling"), on 2026-12-09.
+
+== Decision
+
+Integer `div` and `mod` by zero raise a catchable `EDivByZero` exception
+(declared in `SysUtils`, a subclass of `Exception`) rather than trapping in
+hardware.  The code generator emits a divisor-equals-zero check before each
+integer divide; when the divisor is zero it calls the runtime routine
+`_DivByZero`, which raises `EDivByZero('Division by zero')` through the
+normal exception machinery when `SysUtils` is in the program.  Without
+`SysUtils` it is runtime error 200 (see xref:0037-fatal-runtime-errors.adoc#adr-0037[ADR-0037: Fatal runtime errors]).
+
+Whether the zero divisor becomes an exception is decided at run time, not
+at compile time.  The guard is emitted on every division and calls the
+runtime routine `_DivByZero`.  `SysUtils`' initialization installs
+`_RaiseDivByZero` as the runtime's division-by-zero hook, and `_DivByZero`
+calls it.  So the exception is catchable whenever `SysUtils` is part of the
+program, including a division in a unit that does not use `SysUtils` itself
+(`Generics.Collections`, say).  A program without `SysUtils` cannot name the
+exception class anyway: there `_DivByZero` ends the program with
+`Runtime error 200: division by zero` and exit code 200.  This mirrors
+Delphi and FPC, where `SysUtils` turns runtime errors into exceptions by
+installing a hook (`ErrorProc`) in the `System` unit.
+
+Until 2026-12 `_DivByZero` returned without `SysUtils`, and the code trapped
+as an unguarded division does: `SIGFPE` (`STATUS_INTEGER_DIVIDE_BY_ZERO` on
+Windows) from the divide itself on x86-64, and a deliberate `brk` on arm64,
+whose `sdiv` yields 0 instead of trapping.  The same error thus ended the
+program with a different signal per ISA, and with no message.  The
+backends still emit the trap after the call, now unreachable.
+
+The rule used to be decided at compile time: the guard was emitted, calling
+`SysUtils__RaiseDivByZero` directly, only when `EDivByZero` resolved
+through the symbol table of the compilation.  When a unit was compiled for a
+program, that symbol table was the program's, so a unit's object depended on
+the program that built it.  A cached unit object compiled for a program with
+`SysUtils` named a `SysUtils` symbol that a later program without it lacked,
+and the link failed.  In the other order a program using `SysUtils` silently
+lost the guard (`BUG-20261113-unit-object-depends-on-program`).  The failed
+`as` cast and `StrToInt` had the same flaw and use the same mechanism.
+
+== Rationale
+
+A bare hardware trap is uncatchable: a `try`/`except` around `a div b`
+cannot recover from a zero divisor, so a single bad input terminates the
+whole process.  Routing division by zero through the exception system makes
+it recoverable, matching standard Pascal/Delphi semantics and the
+expectations of code that validates input by catching the exception rather
+than pre-checking every divisor.
+
+== Alternatives Rejected
+
+* *Leave it as a hardware trap* — zero runtime cost, but a zero divisor
+  crashes hard and uncatchably; unacceptable for code that handles untrusted
+  input.
+* *Define `EDivByZero` in the always-linked runtime* — the runtime
+  deliberately does not depend on stdlib, and exception classes (with their
+  vtable + TypeInfo) are a stdlib concern.  The hook keeps the runtime free
+  of class machinery: it holds a procedure pointer, nothing more.
+* *Keep the compile-time rule and make it part of the unit cache's key*,
+  recompiling a unit whose cached object was built with a different answer
+  -- the smallest change, but a unit's behaviour would still depend on the
+  program it is built for, and a cache shared by programs with and without
+  `SysUtils` (the test suites) would rebuild on every switch.
+* *Decide per unit, from the unit's own uses* -- deterministic, but a
+  division inside `Generics.Collections` would stay uncatchable even in a
+  program that uses `SysUtils`.
+* *Raise from the hardware trap's handler* -- no guard at all, but raising
+  from a signal handler (or a vectored exception handler on Windows) is not
+  portable, and arm64 has no trap to begin with.

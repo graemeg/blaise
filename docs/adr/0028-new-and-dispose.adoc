@@ -1,0 +1,53 @@
+[#adr-0028]
+= ADR-0028: `New` and `Dispose`
+:status: Accepted
+:date: 2026-12-04
+:area: Memory
+
+== Status
+
+Accepted, 2026-12-04.
+
+Moved from `docs/language-rationale.adoc`, section "`New` and `Dispose`" (under "Platform Interoperability"), on 2026-12-09.
+
+== Decision
+
+`New(P)` allocates `SizeOf(T)` bytes for a typed pointer `P: ^T` and
+zero-fills them; `Dispose(P)` releases what the pointee holds (strings,
+dynamic arrays, objects, interfaces and closures, at any depth of nested
+records and static arrays) and frees the memory.  Only the procedure forms
+are supported, which FPC and Delphi share.  `New` takes a variable, field
+or element to store the pointer in; `Dispose` takes any pointer expression,
+evaluated once (`Dispose(PRec(List[I]))`).  `P` is not set to `nil`
+afterwards, as in FPC and Delphi.
+
+The semantic pass lowers both to statements every backend already emits:
+`New(P)` becomes `(@P)^ := GetMem(SizeOf(T)); ZeroMem(P, SizeOf(T))`, and
+`Dispose(P)` becomes `P^ := Z; FreeMem(P)`, where `Z` is a hidden,
+never-written global of type `T`; an argument that is not a variable is
+first copied into a block-scoped temporary, so it is evaluated once (in a
+routine; at program level a managed pointee needs a variable).  The
+assignment of a zero value releases
+the old content exactly as any record or string assignment does, so no
+backend needs a finaliser of its own.
+
+== Rationale
+
+Records on the heap are common in ported code (pdr's OPDF adapter keeps its
+type, scope and unwind tables that way), and their fields are often
+managed.  `GetMem` and `FreeMem` cannot serve: `GetMem` hands back
+uninitialised bytes, which ARC would read as references on the first
+assignment, and `FreeMem` frees the block without releasing its strings or
+objects, which leaks them.  Zero is the valid starting state of every
+managed slot, as for every Blaise variable.
+
+== Alternatives rejected
+
+* *FPC's function form `P := New(PRec)`.*  FPC only; Delphi has no such
+  form.  It saves no more than the procedure form, and one form keeps one
+  rule.
+* *A per-backend finaliser walking the type.*  It would duplicate, in each
+  backend, the field-release logic the assignment path already has.
+* *Setting `P` to `nil` in `Dispose`.*  Neither FPC nor Delphi does, and
+  ported code that copies the pointer first would still dangle; it would
+  only hide the mistake for one of the copies.
