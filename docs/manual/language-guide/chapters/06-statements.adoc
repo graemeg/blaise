@@ -1,0 +1,195 @@
+[#statements]
+== Statements
+
+Statements are separated by semicolons.  `begin` and `end` group several
+statements into one, wherever the language expects a single statement.
+
+=== Assignment and calls
+
+`:=` assigns a value.  A procedure call is a statement on its own, and so
+is a function call whose result is not wanted; the result is discarded
+(ADR-0050).  Every call has parentheses, even with no arguments:
+`WriteLn()`, `List.Clear()` (ADR-0092).
+
+=== `if`
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/ifcase.pas[tag=if]
+----
+
+An `else` belongs to the nearest `if` without one.  There is no semicolon
+before `else`, since `if ... then ... else ...` is one statement.
+
+=== `case`
+
+`case` chooses a branch by an ordinal value or a string.  A label is a
+value, a list of values, or a range; the `else` branch runs when no label
+matches:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/ifcase.pas[tag=case]
+----
+
+[source]
+----
+include::../examples/06-statements/ifcase.out[]
+----
+
+`case` on a string compares the labels in order (see xref:strings[]).
+
+=== Loops
+
+==== Counted loops: `for ... to` and `downto`
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/loops.pas[tag=counted]
+----
+
+The counter is a local or global variable of an ordinal type: an
+integer, an enumeration or `Boolean`.  The start and end values are
+evaluated once, before the loop starts, and the loop ends when the
+counter reaches the end value, so it cannot overrun even at the edge of
+the counter's type.  The value of the counter afterwards is defined
+(ADR-0142):
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/counter.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/06-statements/counter.out[]
+----
+
+After `Break`, `Exit` or an exception, the counter keeps the value it had
+in the iteration that left.  Only the loop changes the counter; the body
+cannot assign to it:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/counter-assign.pas[lines=2..-1]
+----
+
+`+'I' is the counter of the enclosing for loop: the loop body cannot
+assign to it (only the loop steps it; use a while loop to change it
+freely)+`.
+
+==== `while` and `repeat`
+
+`while` tests before each pass, and may run its body no times; `repeat`
+tests after, and always runs it at least once:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/loops.pas[tag=while]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/loops.pas[tag=repeat]
+----
+
+`repeat ... until` needs no `begin` and `end`: the two keywords enclose
+its statements.
+
+==== `Break` and `Continue`
+
+`Break` leaves the innermost loop; `Continue` starts its next pass:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/loops.pas[tag=break]
+----
+
+[source]
+----
+include::../examples/06-statements/loops.out[]
+----
+
+==== `for ... in`
+
+`for X in C do` visits each element of `C`: an array, a string (see
+xref:strings[]), a set, or any collection that provides an enumerator.
+The loop variable is a copy of each element, so assigning to it does not
+change the collection:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/forin.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/06-statements/forin.out[]
+----
+
+A loop over a bracketed list of values is not supported at present:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/forin-list.pas[lines=2..-1]
+----
+
+`+for-in over a bracketed list is not supported at present: loop over a
+set or array variable, or a typed constant+`.
+
+===== Writing an enumerator
+
+A type supports `for ... in` by providing a `GetEnumerator` method.  It
+returns an enumerator with a `MoveNext` function, which advances and
+reports whether there is an element, and a `Current` property, which
+gives it (ADR-0033).  The collection and the enumerator can each be a
+class, a record or an interface; records make the loop allocate nothing:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/enumerator.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/06-statements/enumerator.out[]
+----
+
+=== Leaving a routine: `Exit`
+
+`Exit` returns from the current routine.  In a function, `Exit(Value)`
+sets `Result` to `Value` and returns:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/exits.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/06-statements/exits.out[]
+----
+
+Blaise has no `goto`.  `Exit`, `Break`, `Continue` and `try ... finally`
+cover what it was used for (ADR-0139).
+
+=== Variables declared in a block
+
+Inside a routine's body, `var` can declare a variable in the middle of a
+block.  It names its type, may have an initial value, and is visible from
+there to the end of the enclosing `begin ... end`:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-statements/blockvar.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/06-statements/blockvar.out[]
+----
+
+The initial value is assigned each time the declaration is reached, so
+each pass of a loop starts afresh.  The name may not hide another local
+variable.  Such a declaration is allowed in a routine's body, not in the
+main program's block.

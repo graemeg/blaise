@@ -1,0 +1,111 @@
+[#introduction]
+== Introduction
+
+Blaise is an Object Pascal language and compiler.  It keeps what makes
+Pascal pleasant to read and maintain: a clear, keyword-led syntax, strong
+static types, units with separate interfaces and implementations, and fast
+compilation to native code.  It modernises the rest.  Strings are UTF-8,
+memory is managed by automatic reference counting, and generics,
+closures, threads and fibers are part of the language and its library.
+
+The compiler is written in Blaise and produces native executables for
+Linux, macOS, FreeBSD and Windows with its own assembler and linker, so a
+build needs no C toolchain.
+
+=== Hello, world
+
+[source,blaise,indent=0]
+----
+include::../examples/01-introduction/hello.pas[]
+----
+
+A program starts with `program` and a name, and its statements sit
+between `begin` and `end.`, with a full stop after the final `end`.
+`WriteLn` writes its arguments and a line break.
+
+Save it as `hello.pas`, then compile and run it:
+
+[source,sh]
+----
+blaise --source hello.pas --output hello
+./hello
+----
+
+[source]
+----
+include::../examples/01-introduction/hello.out[]
+----
+
+=== A first look
+
+A slightly longer program shows more of the language: a function, a
+generic dictionary from the standard library, and two kinds of loop.
+
+[source,blaise,indent=0]
+----
+include::../examples/01-introduction/first-look.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/01-introduction/first-look.out[]
+----
+
+A few things to notice, each covered in its own chapter:
+
+* `uses` names the units the program needs: `SysUtils` for `LowerCase`,
+  `StrUtils` for `SplitChar`, and `Generics.Collections` for the
+  dictionary (xref:program-structure[]).
+* Inside a function, `Result` holds the value it returns.
+* `TOrderedDictionary<string, Int>` is a generic type, given its key and
+  value types in angle brackets.  `TOrderedDictionary<>.Create()` leaves
+  the brackets empty: the compiler takes the type arguments from the
+  declared type of `Result`.  Writing them out in full,
+  `TOrderedDictionary<string, Int>.Create()`, works just as well; which
+  to use is a matter of taste.  The dictionary is never freed: Blaise frees
+  an object when the last reference to it goes; the chapter on memory
+  management explains how.
+* Every call has parentheses, even with no arguments: `Create()`,
+  `WriteLn()`.
+* `for W in ...` visits each element of a collection; `for I := 0 to ...`
+  counts (xref:statements[]).
+* Comments start with `//`, or sit between `{` and `}`.
+
+=== Building with PasBuild
+
+Calling `blaise` directly suits a single file.  Anything larger is built
+with PasBuild, the build tool for Blaise projects, which finds the
+sources, compiles the units in the right order, runs the tests and
+packages the result.
+
+`pasbuild init` creates a project.  Its heart is `project.xml`:
+
+[source,xml]
+----
+include::../examples/01-introduction/greeter/project.xml[]
+----
+
+The program's source goes in `src/main/pascal/`, here
+`src/main/pascal/Main.pas`:
+
+[source,blaise,indent=0]
+----
+include::../examples/01-introduction/greeter/src/main/pascal/Main.pas[]
+----
+
+`pasbuild compile` builds it into `target/greeter`, and `pasbuild test`
+builds and runs the tests in `src/test/pascal/`.  The
+link:https://github.com/graemeg/PasBuild[PasBuild documentation] covers
+dependencies, modules and profiles.
+
+=== How this book is organised
+
+Part I introduces the language a topic at a time.  It starts with how a
+program is put together (xref:program-structure[]), then the basic types,
+strings, expressions and statements.  Later chapters cover arrays,
+records, routines, classes, memory management, interfaces, generics,
+closures, exceptions, operator overloading, concurrency and working with
+C.
+
+Part II, the reference, will state each rule exactly.  The grammar is in the
+Blaise repository as `docs/grammar.ebnf`.

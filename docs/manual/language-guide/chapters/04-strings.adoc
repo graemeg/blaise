@@ -1,0 +1,201 @@
+[#strings]
+== Strings and text
+
+Blaise has one string type, `string`.  A string holds UTF-8 text, is
+reference-counted, and is copied only when one of its holders changes it
+(ADR-0001).  There is no separate character type: a string's elements are
+bytes, and a character is a string of its own.
+
+=== Working with strings
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/basics.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/04-strings/basics.out[]
+----
+
+Positions count from 0.  `Copy(S, Index, Count)` returns part of a string,
+`Pos(Sub, S)` finds the first occurrence of `Sub` and returns -1 when there
+is none, and `Delete(S, Index, Count)` removes bytes in place (ADR-0002).
+`Length` is the length in bytes.  Comparison with `=`, `<` and the rest
+compares bytes, so every capital letter sorts before every small one;
+`SameText` and `CompareText` compare without regard to case.
+
+The units `SysUtils` and `StrUtils` provide the everyday routines:
+
+[cols="1,3",options="header"]
+|===
+| Unit | Routines
+
+| `SysUtils`
+| `UpperCase`, `LowerCase`, `Trim`, `IntToStr`, `StrToInt`,
+  `StrToIntDef`, `TryStrToInt`, `IntToHex`, `FloatToStr`, `Format`,
+  `SameText`
+
+| `StrUtils`
+| `StartsStr`, `EndsStr`, `Replace`, `ReplaceAll`, `SplitChar`,
+  `SplitLines`, `JoinStr`, `TrimLeft`, `TrimRight`, `DupeString`,
+  `ReverseString`, the `CodePoint...` routines, and `TStringBuilder`
+|===
+
+=== Copying is cheap
+
+Assigning a string copies a reference, not the text.  The text is copied
+when one holder changes it while another still shares it, so a change made
+through one variable is never seen through another:
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/cow.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/04-strings/cow.out[]
+----
+
+=== Bytes: `S[N]`
+
+`S[N]` is the byte at position `N`, a `Byte` (ADR-0004).  `Low(S)` is 0
+and `High(S)` is `Length(S) - 1`, so a loop over a string is written like
+a loop over an array, and runs no times when the string is empty
+(ADR-0005).  A one-character literal compared with a byte stands for that
+byte, so `S[1] = 'l'` reads naturally (ADR-0007):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/bytes.pas[tag=subscript]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/bytes.pas[tag=loop]
+----
+
+[source]
+----
+include::../examples/04-strings/bytes.out[]
+----
+
+Assigning to `S[N]` writes a byte.  There is no `Char` type:
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/char-type.pas[lines=2..-1]
+----
+
+`+Unknown type 'Char' ('Char' is not a Blaise type: a string's byte S[N] is
+a Byte, and a character is a string)+` (ADR-0003).
+
+=== UTF-8 text
+
+Text outside ASCII takes more than one byte per character: `é` is two
+bytes and `€` three.  `Length` counts bytes; `CodePointLength` in
+`StrUtils` counts code points.  A `for ... in` loop over a string visits
+its bytes when the loop variable is a `Byte`, and its code points when it
+is an `Int32` (ADR-0006):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/utf8.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/04-strings/utf8.out[]
+----
+
+Byte positions are what `Pos`, `Copy` and `Delete` use, and they are
+always right for searching and slicing: UTF-8 never mistakes part of one
+character for another.  Count code points only when the count itself
+matters, such as for aligning text in columns.
+
+=== String literals
+
+A literal is written in single quotes, with a quote inside it doubled.
+`+#N+` is the character with code point `N`, stored as UTF-8, and `+#$N+`
+the same in hexadecimal; literals written side by side join into one
+(ADR-0008):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/literals.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/04-strings/literals.out[]
+----
+
+==== Text blocks
+
+Three quotes start a text block, which runs over several lines.  The
+indentation of the closing quotes is removed from every line, so the
+block can be indented with the code around it, and a single quote inside
+it needs no doubling (ADR-0052):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/textblock.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/04-strings/textblock.out[]
+----
+
+The opening quotes end their line, and the closing quotes stand on a line
+of their own.  The block's value ends with a line break.
+
+=== `case` on a string
+
+A `case` statement can select on a string.  The labels are compared in
+the order written (ADR-0051):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/casestr.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/04-strings/casestr.out[]
+----
+
+=== Converting to and from strings
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/conversions.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/04-strings/conversions.out[]
+----
+
+`StrToInt` accepts an optional sign and decimal digits, or `$` and
+hexadecimal digits, and nothing else: surrounding spaces make the text
+invalid, and `StrToInt` raises `EConvertError` (ADR-0038).  Use
+`TryStrToInt` where the text may not be a number, and `Trim` first where
+it may be padded.  `Format` takes a format string and an array of values;
+`%s`, `%d` and `%.2f` are the commonest specifiers.
+
+=== Building strings
+
+Joining strings with `+` in a loop is fine for a handful of pieces.  For
+many, `TStringBuilder` appends into one growing buffer:
+
+[source,blaise,indent=0]
+----
+include::../examples/04-strings/builder.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/04-strings/builder.out[]
+----

@@ -1,0 +1,297 @@
+[#basic-types]
+== Basic types
+
+This chapter covers the simple types: integers, floating-point numbers,
+Booleans, enumerations, subranges and sets, and how constants of them are
+declared.  Strings have a chapter of their own (xref:strings[]).
+
+=== Integers
+
+Every integer type states its width in its name, apart from `Int` and
+`UInt`, which are the width of a pointer: 64 bits on every current
+target (ADR-0010).
+
+[cols="1,1,2",options="header"]
+|===
+| Type | Width | Range
+
+| `Int8` | 8 bits | -128 .. 127
+| `Int16` | 16 bits | -32768 .. 32767
+| `Int32` | 32 bits | about ±2.1 × 10^9^
+| `Int64` | 64 bits | about ±9.2 × 10^18^
+| `Byte` (also `UInt8`) | 8 bits | 0 .. 255
+| `UInt16` | 16 bits | 0 .. 65535
+| `UInt32` | 32 bits | 0 .. about 4.3 × 10^9^
+| `UInt64` | 64 bits | 0 .. about 1.8 × 10^19^
+| `Int` | pointer width | as `Int64`
+| `UInt` | pointer width | as `UInt64`
+|===
+
+Use `Int` for counts, indices and general arithmetic: `Length` returns
+one, and so do the collections' `Count` properties.  Choose a fixed width
+where the width is part of a contract: a binary file format, a C
+function's signature, a record laid out to match something else.
+
+`Low` and `High` give a type's range:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/integers.pas[tag=ranges]
+----
+
+[source]
+----
+include::../examples/03-types/integers.out[]
+----
+
+The classic Pascal names `Integer`, `Cardinal`, `Word`, `SmallInt` and
+the rest are not built in.  For porting, the unit `ClassicPascalTypes`
+declares them.
+
+==== Integer literals
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/literals.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/literals.out[]
+----
+
+`$` starts a hexadecimal literal, `%` a binary one and `&` an octal one,
+and an underscore may group the digits of any of them.
+
+=== Floating-point numbers
+
+`Float64` is a 64-bit IEEE 754 double, and the type to use for most
+real-number arithmetic.  `Float32` is the 32-bit single-precision form,
+for large arrays and for C and graphics interfaces that use it.
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/floats.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/floats.out[]
+----
+
+`WriteLn` prints a `Float64` with 15 significant digits and a `Float32`
+with 7, so the printed value shows the precision the type holds
+(ADR-0088).  An arithmetic operation on two `Float32` values is computed
+in single precision (ADR-0093).
+
+An integer becomes a float wherever a float is expected, with no cast
+(ADR-0094).  The other way round is never implicit: a float becomes an
+integer only through a function that says how the fraction goes (ADR-0096):
+
+[cols="1,3",options="header"]
+|===
+| Function | Result
+
+| `Round(X)`
+| the nearest integer; an exact half goes to the even neighbour, so
+  `Round(2.5)` is 2 and `Round(3.5)` is 4 (ADR-0074)
+
+| `Trunc(X)`
+| the fraction dropped, towards zero
+
+| `Floor(X)`, `Ceil(X)`
+| the next integer down or up (unit `Math`)
+|===
+
+All four return `Int64` (ADR-0075).  `Frac(X)` in `Math` gives the
+fractional part, with the sign of `X` (ADR-0071).  A cast is not a
+conversion:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/float-to-int.pas[lines=2..-1]
+----
+
+`+Illegal type conversion from 'Float64' to 'Int32' (use Trunc or Round to
+convert a float to an integer)+`.
+
+For money and other decimal quantities, where `0.1 + 0.2` must be exactly
+`0.3`, use `TDecimal` from the unit `Numerics.Decimal` (ADR-0113).
+
+=== Booleans
+
+`Boolean` has the values `True` and `False`.  `and`, `or`, `xor` and `not`
+combine them, and `WriteLn` prints them by name (ADR-0087):
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/booleans.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/booleans.out[]
+----
+
+`and` and `or` stop as soon as the result is known; see
+xref:expressions[].
+
+=== Enumerations
+
+An enumeration names a fixed set of values:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/enums.pas[tag=decl]
+----
+
+The values are numbered from 0 in the order written, unless they are
+given numbers explicitly, as in `THttpStatus`.  `Ord` gives the number,
+`Succ` and `Pred` the next and previous value, and `Low` and `High` the
+first and last.  An enumeration can be the type of a counted loop's
+counter, and the index type of an array.  An array indexed by the
+enumeration is the usual way to give each value a name or a property:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/enums.pas[tag=names]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/enums.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/enums.out[]
+----
+
+A cast such as `TSuit(3)` turns a number into a value of the enumeration.
+An enumeration is stored as 32 bits (ADR-0060).
+
+=== Subranges
+
+A subrange is a range of an integer or enumeration type, written with its
+bounds:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/subranges.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/subranges.out[]
+----
+
+An integer subrange is stored in the smallest integer type that holds its
+bounds: one byte for `0..9` and for `0..100`.  A constant outside the
+range is a compile-time error (ADR-0135):
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/subrange-constant.pas[lines=2..-1]
+----
+
+`+Constant 12 is out of range for 'TDigit' (valid range is 0..9)+`.  A
+value computed at run time is not checked.
+
+=== Sets
+
+A set holds any combination of the values of an enumeration, or of a
+small ordinal type, each at most once:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/sets.pas[tag=decl]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/sets.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/sets.out[]
+----
+
+[cols="1,3",options="header"]
+|===
+| Operation | Meaning
+
+| `[A, B]`, `[A..C]`
+| a set literal; a range includes both ends (ADR-0108)
+
+| `S + T`, `S - T`, `S * T`
+| union, difference, intersection
+
+| `X in S`
+| membership
+
+| `S = T`, `S <> T`, `+S <= T+`, `S >= T`
+| equality, and subset and superset
+
+| `Include(S, X)`, `Exclude(S, X)`
+| add or remove one value
+
+| `for X in S do`
+| each member, in ascending order
+|===
+
+The base type of a set may be an enumeration, `Byte`, `Boolean`, or an
+integer subrange within 0..255 (ADR-0025).  `set of Byte` is a handy way
+to test a byte against a group of characters:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/byte-sets.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/byte-sets.out[]
+----
+
+=== Constants
+
+A constant is a name for a value fixed at compile time.  Without a type,
+its type comes from the value; with one, it is a _typed constant_
+(ADR-0062).  The value may be a constant expression, using literals,
+earlier constants and the arithmetic, bitwise and shift operators
+(ADR-0063, ADR-0109):
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/constants.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/constants.out[]
+----
+
+A typed constant can also be an array, a record or a set, written as a
+parenthesised list of values.
+
+=== Variables and their initial values
+
+Every variable starts at its type's zero value: 0, `0.0`, `False`, the
+empty string, `nil`, the empty set, an empty dynamic array, or a record or
+array with every part zeroed.  This holds for local and global variables,
+fields, array elements and a function's `Result` alike, so reading a
+variable before assigning it is never undefined (ADR-0102).
+
+A global variable may also be given an initial value in its declaration
+(ADR-0104).  A local variable is assigned in the routine's body instead.
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/zero-init.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/zero-init.out[]
+----

@@ -1,0 +1,200 @@
+[#program-structure]
+== Program structure
+
+A Blaise program is one _program_ file and any number of _units_.  The
+program holds the statements that run first; each unit is a named
+collection of types, constants, variables and routines that programs and
+other units use.
+
+=== Programs
+
+A program file has a header, an optional `uses` clause, declarations, and
+a main block:
+
+[source,blaise]
+----
+program Name;
+
+uses
+  UnitA, UnitB;
+
+// declarations: const, type, var, routines
+
+begin
+  // statements
+end.
+----
+
+The declaration sections may come in any order and repeat, but a name
+must be declared before it is used.
+
+=== Units
+
+A unit has two parts.  The `interface` section declares what other code
+may use; the `implementation` section holds the bodies of its routines
+and anything private to it.  Optional `initialization` and `finalization`
+sections run when the program starts and ends.
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/shapes.pas[]
+----
+
+A program that uses it:
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/use-shapes.pas[]
+----
+
+[source]
+----
+include::../examples/02-structure/use-shapes.out[]
+----
+
+The unit lives in a file named after it, in lower case: `Shapes` is
+`shapes.pas` (ADR-0021).  The compiler finds it on the unit path, and
+PasBuild sets that path from the project's layout.
+
+==== Initialization and finalization
+
+Each unit's `initialization` section runs before the program's main
+block, in the order the units are first used: a unit's own dependencies
+initialise before it.  The `finalization` sections run after the main
+block, in the reverse order, so a unit can still rely on the units it
+uses while it cleans up (ADR-0054).
+
+A unit cannot use a bare `begin ... end.` block in place of
+`initialization`, as Turbo Pascal allowed (ADR-0053):
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/unit-begin.pas[lines=2..-1]
+----
+
+`+A unit body cannot use a bare 'begin' block; use an 'initialization'
+section instead+`.
+
+=== What a unit exports
+
+Only what the `interface` section declares is visible outside the unit.
+`Square`, declared in the implementation of `Shapes`, is private to it
+(ADR-0121):
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/private-helper.pas[lines=2..-1]
+----
+
+`+Undeclared function 'Square'+`.
+
+A `uses` clause in the implementation section brings in units that only
+the implementation needs, as `Shapes` does with `Math` for `Pi`.  Code
+that uses `Shapes` does not see `Math` through it.
+
+=== What a `uses` clause makes visible
+
+A program or unit sees the names of exactly the units in its own `uses`
+clause.  Using a unit does not make the units _it_ uses visible
+(ADR-0122).  Here `Geometry` uses `BaseTypes`, which declares `TPoint`:
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/geometry.pas[]
+----
+
+A program that uses only `Geometry` cannot name `TPoint`:
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/uses-visibility.pas[lines=2..-1]
+----
+
+`+Unknown type 'TPoint' ('TPoint' is declared in unit 'BaseTypes', which
+is not in the uses clause)+`.  Adding `BaseTypes` to the `uses` clause
+fixes it.  A value of that type can still be used without naming the type:
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/uses-value.pas[]
+----
+
+The rule keeps a unit's dependencies honest: everything a unit names is
+listed at its top, and changing how one unit is implemented cannot break
+the code that uses it.
+
+=== Names and qualified names
+
+A program may declare a name that a used unit also exports.  A bare name
+means the _nearest_ declaration: the program's or unit's own first, then
+the units in its `uses` clause, the last-listed first.  The unit's name
+reaches its own declaration whatever hides it (ADR-0116, ADR-0117):
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/qualified.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/02-structure/qualified.out[]
+----
+
+Types can be qualified in the same way: `BaseTypes.TPoint`.  Names are
+not case-sensitive: `writeln`, `WriteLn` and `WRITELN` are the same
+routine.
+
+The program's own name, and the names of the units it uses, are reserved
+at the top level of that file: a variable cannot be called `SysUtils` in a
+program that uses `SysUtils` (ADR-0101).
+
+=== Conditional compilation
+
+`{$DEFINE Name}` defines a symbol, and `{$IFDEF Name}`, `{$IFNDEF Name}`,
+`{$ELSE}` and `{$ENDIF}` include or skip code according to whether a
+symbol is defined.  A conditional tests only whether a symbol is defined;
+there are no conditional expressions (ADR-0115).
+
+[source,blaise,indent=0]
+----
+include::../examples/02-structure/conditional.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/02-structure/conditional.out[]
+----
+
+Symbols are not case-sensitive.  `{$UNDEF Name}` removes one.  A symbol can
+also be defined on the command line with `-d Name`, or in a PasBuild
+profile's `<defines>`.  The compiler predefines:
+
+[cols="1,2",options="header"]
+|===
+| Symbol | Defined when
+
+| `BLAISE`
+| always
+
+| `LINUX`, `DARWIN`, `FREEBSD`, `WINDOWS`
+| compiling for that operating system
+
+| `UNIX`
+| compiling for Linux, macOS or FreeBSD
+
+| `CPUX86_64` and `CPUAMD64`; `CPUARM64` and `CPUAARCH64`
+| compiling for that processor
+|===
+
+The symbols describe the target being compiled for, which differs from
+the machine running the compiler when cross-compiling.  A program can also
+read its target as data, from the constants `TargetOS` and `TargetCPU`
+(ADR-0083).
+
+Where most code differs only in a value, prefer those constants, or a
+routine in a unit per platform, to conditionals scattered through the
+code: the compiler checks every branch of an `if`, but only the selected
+branch of an `{$IFDEF}`.
+
+`{$IF}`, `{$ELSEIF}` and `{$I file}` (include files) are not part of
+Blaise, and are reported where they would take effect.

@@ -1,0 +1,57 @@
+= The Blaise Language Guide
+:author: Graeme Geldenhuys
+:doctype: book
+:title-separator: |
+:toc: left
+:toclevels: 2
+:sectnums:
+:sectnumlevels: 2
+:partnums:
+:icons: font
+:source-highlighter: rouge
+// Links to the other books; pasbuild docs points them at the published pages.
+:book-rationale: ../../adr/book.adoc
+:book-porting: ../porting-guide/book.adoc
+
+[preface]
+== About this book
+
+This book teaches the Blaise language.  Part I, the guide, introduces it a
+topic at a time, from a first program to classes, generics and
+concurrency.  Part II, the reference, will state each rule exactly, for
+looking up rather than reading through.
+
+The book assumes you have programmed before, though not necessarily in
+Pascal.  If you know Delphi or Free Pascal, read
+link:{book-porting}[Coming to Blaise from Delphi and Free Pascal] first:
+it covers what is different in a few short chapters, and this book fills
+in the rest.
+
+Every example in it is a program that is compiled, and where it prints
+something, run, each time the book is built.  An example marked as
+rejected is one the compiler is shown to refuse, with the message quoted
+in the text.
+
+Where a chapter says _why_ Blaise works as it does, it names the decision
+record, `ADR-0002` for example, collected in
+link:{book-rationale}[Blaise Language Design Rationale].
+
+This edition is being written chapter by chapter; the chapters present
+are complete for what they cover.
+
+The text is licensed under CC BY 4.0, and the code in it under Blaise's
+licence; see `docs/manual/LICENSE.adoc` in the Blaise repository.
+
+= The Guide
+
+include::chapters/01-introduction.adoc[]
+
+include::chapters/02-program-structure.adoc[]
+
+include::chapters/03-basic-types.adoc[]
+
+include::chapters/04-strings.adoc[]
+
+include::chapters/05-expressions.adoc[]
+
+include::chapters/06-statements.adoc[]

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>greeter</name>
+  <version>1.0.0</version>
+
+  <build>
+    <projectType>application</projectType>
+    <mainSource>Main.pas</mainSource>
+    <executableName>greeter</executableName>
+    <outputDirectory>target</outputDirectory>
+  </build>
+
+  <compilers>
+    <compiler>
+      <name>blaise</name>
+    </compiler>
+  </compilers>
+</project>

@@ -1108,7 +1108,8 @@ will not be rewritten.
 
 | 3 (now, continuing)
 | _The Blaise Language Guide_, Part I, chapter by chapter, settled features
-  first; Part II as Part I's chapters are finished.
+  first; Part II as Part I's chapters are finished.  Chapters 1 to 6
+  (introduction to statements) are written.
 | The core language is stable.  Features still being designed wait for
   their decision.
 

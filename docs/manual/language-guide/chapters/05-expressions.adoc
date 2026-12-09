@@ -1,0 +1,160 @@
+[#expressions]
+== Expressions and operators
+
+=== Precedence
+
+Operators bind in four levels, highest first.  Operators of the same
+level apply from left to right, and parentheses override the order.
+
+[cols="1,3,2",options="header"]
+|===
+| Level | Operators | Kind
+
+| 1 (highest)
+| `not`, unary `-`, `@`
+| unary
+
+| 2
+| `*`, `/`, `div`, `mod`, `and`, `xor`, `shl`, `shr`, `sar`
+| multiplying
+
+| 3
+| `+`, `-`, `or`
+| adding
+
+| 4 (lowest)
+| `=`, `<>`, `<`, `+<=+`, `>`, `>=`, `in`, `is`, `as`
+| comparing
+|===
+
+Because `and` and `or` bind more tightly than the comparisons, a
+comparison beside them needs parentheses: `(X > 0) and (X < 10)`.  An
+expression holds at most one operator of the lowest level, so `A = B = C`
+needs parentheses too.
+
+[source,blaise,indent=0]
+----
+include::../examples/05-expressions/compare.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/05-expressions/compare.out[]
+----
+
+A float compared with `=` must be exactly equal, and `0.1 + 0.2` is not
+exactly `0.3` in binary floating point; compare floats within a
+tolerance, or use `TDecimal` for decimal quantities.
+
+=== Arithmetic
+
+[source,blaise,indent=0]
+----
+include::../examples/05-expressions/arithmetic.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/05-expressions/arithmetic.out[]
+----
+
+`/` is real division and always gives a float, even of two integers.
+`div` is integer division, rounding towards zero, and takes only integers
+(ADR-0069).  `mod` is the remainder, which has the sign of the dividend;
+it also works on floats (ADR-0070).
+
+Integer division or `mod` by zero raises `EDivByZero`, which can be
+caught like any other exception (ADR-0035).  Float division by zero gives
+an infinity, as IEEE 754 arithmetic does:
+
+[source,blaise,indent=0]
+----
+include::../examples/05-expressions/div-by-zero.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/05-expressions/div-by-zero.out[]
+----
+
+=== The width of integer arithmetic
+
+Arithmetic on integers narrower than 64 bits is carried out in 64 bits,
+so an intermediate result does not overflow its operands' type.  The
+result is narrowed only when it is stored into a narrower variable, where
+it keeps its low bits.  64-bit arithmetic wraps round on overflow
+(ADR-0068):
+
+[source,blaise,indent=0]
+----
+include::../examples/05-expressions/width.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/05-expressions/width.out[]
+----
+
+The compiler option `--warn-narrowing` reports each place a wider value
+is stored into a narrower variable without an explicit cast.
+
+=== Bitwise operators and shifts
+
+On integers, `and`, `or`, `xor` and `not` work bit by bit.  `shl` shifts
+left; `shr` shifts right filling with zeros; `sar` shifts right copying
+the sign bit, so it divides a negative number by a power of two
+(ADR-0067).  `not` on an integer keeps its type: `not` of the `Byte` 200
+is the `Byte` 55 (ADR-0086).
+
+[source,blaise,indent=0]
+----
+include::../examples/05-expressions/bits.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/05-expressions/bits.out[]
+----
+
+A shift keeps its left operand's width, at least 32 bits: a `Byte` or
+16-bit value is widened to 32 bits first, and an `Int32` shifted past
+bit 31 loses the bits.  To shift into 64 bits, widen first, as
+`Int64(B) shl 40`.
+
+=== Boolean operators
+
+`and` and `or` on Booleans evaluate their right operand only when the
+left one does not decide the result:
+
+[source,blaise,indent=0]
+----
+include::../examples/05-expressions/shortcircuit.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/05-expressions/shortcircuit.out[]
+----
+
+So `(P <> nil) and P.Ready` is safe when `P` is `nil`.
+
+=== Conversions and casts
+
+A cast is written as the type's name applied to a value, as a call is.
+Between integer types it keeps the value's low bits; from an integer to
+a float it converts the value.  A float becomes an integer only through
+`Round` or `Trunc` (see xref:basic-types[]).
+
+[source,blaise,indent=0]
+----
+include::../examples/05-expressions/casts.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/05-expressions/casts.out[]
+----
+
+Conversions to and from strings are routines, not casts: `IntToStr`,
+`StrToInt`, `FloatToStr` and `Format` (xref:strings[]).  Casts between
+classes, with `is` and `as`, are covered with classes.
