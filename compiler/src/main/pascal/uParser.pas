@@ -173,6 +173,7 @@ type
     function  CollectConstBitOpExpr(const AFirstStr: string;
                                     AFirstIsIdent: Boolean): TStringList;
     function  ParseEnumDef: TEnumTypeDef;
+    function  ParseEnumForm: TEnumTypeDef;
     function  ParseSetDef: TSetTypeDef;
     function  ParseRecordDef: TRecordTypeDef;
     function  ParseProceduralTypeDef: TProceduralTypeDef;
@@ -1616,6 +1617,11 @@ begin
         TD.Def := ParseInterfaceDef()
       else if Check(tkLParen) then
         TD.Def := ParseEnumDef()
+      { 'enum' is contextual: it opens the enum ... end form only when a
+        member name follows; a type named Enum still aliases as before }
+      else if Check(tkIdent) and SameText(FCurrent.Value, 'enum') and
+              (PeekKind() = tkIdent) then
+        TD.Def := ParseEnumForm()
       else if Check(tkSet) then
         TD.Def := ParseSetDef()
       else if Check(tkFunction) or Check(tkProcedure) then
@@ -2643,6 +2649,68 @@ begin
       Inc(NextVal);
     end;
     Expect(tkRParen);
+  except
+    Result.Free();
+    raise;
+  end;
+end;
+
+{ The enum ... end form (ADR-0143): members as in (A, B, C), each of which
+  may give its display name in parentheses, for TEnum.NameOf and FromName:
+    TStatus = enum sOk = ('OK'), sNotFound = ('Not Found'), sTeapot end;
+  A ';' may follow the last member.  Ordinals count from 0; explicit
+  ordinals are given in the (A = 10, ...) form. }
+function TParser.ParseEnumForm: TEnumTypeDef;
+var
+  MName: string;
+  NextVal: Int;
+begin
+  Result := TEnumTypeDef.Create();
+  try
+    Result.Line := FCurrent.Line;
+    Result.Col  := FCurrent.Col;
+    Advance();  { consume the contextual 'enum' }
+    NextVal := 0;
+    while True do
+    begin
+      if not Check(tkIdent) then
+        raise EParseError.Create(Format(
+          'Expected enum member at line %d col %d in %s',
+          [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+      MName := FCurrent.Value;
+      Advance();
+      Result.AddMember(MName, NextVal);
+      Inc(NextVal);
+      if Check(tkEquals) then
+      begin
+        Advance();
+        if not Check(tkLParen) then
+          raise EParseError.Create(Format(
+            'In an enum ... end type a member gives its name in parentheses, ' +
+            '%s = (''Name''); explicit ordinals are written in the ' +
+            '(%s = 10, ...) form, at line %d col %d in %s',
+            [MName, MName, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+        Advance();
+        if not Check(tkStringLit) then
+          raise EParseError.Create(Format(
+            'Expected the name of %s as a string literal at line %d col %d in %s',
+            [MName, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+        if FCurrent.Value = '' then
+          raise EParseError.Create(Format(
+            '%s has an empty name: give it a name, or leave out the ' +
+            'parentheses to use %s itself, at line %d col %d in %s',
+            [MName, MName, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+        Result.SetDisplayName(Result.Members.Count - 1, FCurrent.Value);
+        Advance();
+        Expect(tkRParen);
+      end;
+      if not Check(tkComma) then
+        Break;
+      Advance();
+    end;
+    if Check(tkSemicolon) then
+      Advance();
+    Expect(tkEnd);
   except
     Result.Free();
     raise;

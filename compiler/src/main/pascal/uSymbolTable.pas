@@ -182,6 +182,9 @@ type
       High/Low fold from the real max/min ordinal rather than assuming a
       contiguous 0-based enum (BUG-20260720-enum-explicit-ordinal-highlow). }
     Members: TStringList;
+    { Owned — display names parallel to Members, '' where a member has none
+      (ADR-0143). }
+    DisplayNames: TStringList;
     constructor Create(const AName: string);
     destructor  Destroy; override;
     { Append a member with its ordinal.  Use this in preference to
@@ -197,6 +200,9 @@ type
       return 0 for an empty enum (never occurs — every enum has >= 1 member). }
     function    MaxOrdinal: Int;
     function    MinOrdinal: Int;
+    { The name TEnum.NameOf gives the member at AIndex: its display name, or
+      else its own name. }
+    function    NameAt(AIndex: Int): string;
   end;
 
   { Set type descriptor.  BaseType is the element type (enum or ordinal such
@@ -1916,17 +1922,28 @@ begin
   Kind    := tyEnum;
   Name    := AName;
   Members := TStringList.Create();
+  DisplayNames := TStringList.Create();
 end;
 
 destructor TEnumTypeDesc.Destroy;
 begin
   Members.Free();
+  DisplayNames.Free();
   inherited Destroy();
 end;
 
 procedure TEnumTypeDesc.AddMember(const AMember: string; AOrdinal: Int);
 begin
   Members.AddObject(AMember, TObject(Pointer(UInt(AOrdinal))));
+end;
+
+function TEnumTypeDesc.NameAt(AIndex: Int): string;
+begin
+  Result := '';
+  if AIndex < DisplayNames.Count then
+    Result := DisplayNames.Strings[AIndex];
+  if Result = '' then
+    Result := Members.Strings[AIndex];
 end;
 
 function TEnumTypeDesc.OrdinalAt(AIndex: Int): Int;

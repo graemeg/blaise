@@ -54,7 +54,9 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 40; { v40: a VAR entry carries IsTypedConst after IsThreadVar,
+  IFACE_VERSION = 41; { v41: an 'enum' TYPE entry carries its members'
+                          display names after the members (ADR-0143).
+                        v40: a VAR entry carries IsTypedConst after IsThreadVar,
                           so an importer keeps a record constant read-only.
                         v39: a generic class or record template carries its
                           member constants (ConstDecls), so an instance of a
@@ -499,6 +501,19 @@ begin
     if I > 0 then Acc := Acc + ',';
     Acc := Acc + AEnum.Members.Strings[I] + '=' + IntToStr(AEnum.OrdinalAt(I));
   end;
+  Result := EncodeLpstr(Acc);
+end;
+
+{ Enum display names: one lpstr per member ('' where it has none) inside
+  the outer lpstr, so a name may hold any character. }
+function EncodeEnumDisplayNames(AEnum: TEnumTypeDef): string;
+var
+  I: Int;
+  Acc: string;
+begin
+  Acc := '';
+  for I := 0 to AEnum.Members.Count - 1 do
+    Acc := Acc + EncodeLpstr(AEnum.DisplayNameAt(I));
   Result := EncodeLpstr(Acc);
 end;
 
@@ -1083,7 +1098,8 @@ begin
       if Kind = 'enum' then
         SB.AppendLine(EncodeLpstr('enum') +
                EncodeLpstr(E.Name) +
-               EncodeEnumMembers(TEnumTypeDef(E.Def)))
+               EncodeEnumMembers(TEnumTypeDef(E.Def)) +
+               EncodeEnumDisplayNames(TEnumTypeDef(E.Def)))
       else if Kind = 'set' then
         SB.AppendLine(EncodeLpstr('set') +
                EncodeLpstr(E.Name) +
@@ -3163,6 +3179,8 @@ procedure ReadTypes(const AText: string; var APos: Int;
 var
   Count:    Int;
   I:        Int;
+  K:        Int;
+  NamePos:  Int;
   Kind:     string;
   Name:     string;
   Payload:  string;
@@ -3184,6 +3202,10 @@ begin
       Payload := ReadLpstrAt(AText, APos);
       EnumDef := TEnumTypeDef.Create();
       LoadEnumMembers(Payload, EnumDef);
+      Payload := ReadLpstrAt(AText, APos);
+      NamePos := 0;
+      for K := 0 to EnumDef.Members.Count - 1 do
+        EnumDef.SetDisplayName(K, ReadLpstrAt(Payload, NamePos));
       Entry.Def := EnumDef;
     end
     else if Kind = 'set' then

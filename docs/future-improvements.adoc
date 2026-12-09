@@ -2099,8 +2099,9 @@ to distinguish this from simple enums so existing code is unaffected.
   auto-continuation for unlabelled members.
 . *Done* — Enum intrinsics: `Ord(E)`, `Succ(E)`, `Pred(E)`,
   `Low(TEnum)`, `High(TEnum)`.
-. *Medium-term* — Option B (built-in string names) — small compiler
-  change, large quality-of-life gain.  Compatible with existing `case`/`set`.
+. *Done* — Option B (built-in string names), as `TEnum.NameOf`,
+  `TEnum.FromName` and `TEnum.TryFromName` on every enumeration type, and
+  the `enum ... end` form for display names (ADR-0143).
 . *Long-term* — Option C (enum class with fields and methods) as a
   distinct `enum class` type form.  Breaking from simple enum semantics
   is acceptable provided it is a new keyword.

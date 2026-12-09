@@ -148,13 +148,14 @@ include::../examples/03-types/enums.pas[tag=decl]
 The values are numbered from 0 in the order written, unless they are
 given numbers explicitly, as in `THttpStatus`.  `Ord` gives the number,
 `Succ` and `Pred` the next and previous value, and `Low` and `High` the
-first and last.  An enumeration can be the type of a counted loop's
-counter, and the index type of an array.  An array indexed by the
-enumeration is the usual way to give each value a name or a property:
+first and last.  `TSuit.NameOf(S)` gives a value's name.  An enumeration
+can be the type of a counted loop's counter, and the index type of an
+array; an array indexed by the enumeration is the usual way to give each
+value a property:
 
 [source,blaise,indent=0]
 ----
-include::../examples/03-types/enums.pas[tag=names]
+include::../examples/03-types/enums.pas[tag=colours]
 ----
 
 [source,blaise,indent=0]
@@ -169,6 +170,47 @@ include::../examples/03-types/enums.out[]
 
 A cast such as `TSuit(3)` turns a number into a value of the enumeration.
 An enumeration is stored as 32 bits (ADR-0060).
+
+==== Names
+
+Every enumeration type has three routines for its names (ADR-0143):
+
+* `TEnum.NameOf(V)` gives the name of the value `V`.  A number that is no
+  member's, which only a cast can make, has an empty name.
+* `TEnum.TryFromName(S, V)` looks up the member named `S` and puts it in
+  the variable `V`.  It returns `False` when there is none, and `V` is
+  then `Low(TEnum)`.
+* `TEnum.FromName(S)` returns the member named `S`, and raises
+  `EConvertError` when there is none, so it needs `SysUtils` in the
+  `uses` clause.
+
+A member's name is the name it is declared with, unless it is given a
+display name.  The `+enum ... end+` form of the declaration gives one in
+parentheses after the member; a member without one keeps its own:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/enum-names.pas[tag=decl]
+----
+
+A lookup ignores the case of ASCII letters, so `'not found'` finds
+`sNotFound`.  No two members may have the same name, ignoring case, as a
+lookup could not tell them apart.
+
+[source,blaise,indent=0]
+----
+include::../examples/03-types/enum-names.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/03-types/enum-names.out[]
+----
+
+The `+enum ... end+` form numbers its members from 0; explicit numbers are
+given in the `+(A = 10, ...)+` form, whose members have their declared
+names.  `WriteLn` of an enumeration value writes its number, not its
+name.
 
 === Subranges
 

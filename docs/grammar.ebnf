@@ -124,6 +124,8 @@ DESTRUCTOR     = "destructor"     ;
 PROPERTY       = "property" ;   (* only in class bodies *)
 READ           = "read"     ;   (* only in property declarations *)
 WRITE          = "write"    ;   (* only in property declarations *)
+ENUM           = "enum"     ;   (* only after '=' in a type declaration,
+                                   followed by a member name: EnumForm *)
 
 (* Operators and punctuation *)
 ASSIGN        = ":="  ;
@@ -303,6 +305,7 @@ TypeDef
     | InterfaceDef
     | GenericInterfaceDef
     | EnumDef
+    | EnumForm
     | SetType
     | ProceduralType
     | IntSubrange    (* named integer subrange, e.g. TByte = 0..255 *)
@@ -1032,6 +1035,25 @@ EnumMember
  * the specified integer (optionally negated by MINUS) becomes the ordinal;
  * subsequent members without EQUALS continue incrementing from that value.
  * This matches Delphi and FPC semantics. *)
+
+(* The enum ... end form (ADR-0143): members numbered from 0, each of which
+ * may give its display name, the name TEnum.NameOf, TryFromName and FromName
+ * use; a member without one is named by its identifier.  ENUM is a soft
+ * keyword, recognised only when a member name follows, so a type named Enum
+ * still aliases.  No two members may share a name (ASCII case ignored), and a
+ * display name may not be empty.
+ *
+ * TEnum.NameOf(V), TEnum.TryFromName(S, V) and TEnum.FromName(S) apply to
+ * every enumeration type and are ordinary calls in the grammar (a
+ * TypeName.Ident(...) designator); a member of the same name is still
+ * reached without arguments, TEnum.NameOf. *)
+EnumForm
+    = ENUM EnumFormMember { COMMA EnumFormMember } [ SEMICOLON ] END
+    ;
+
+EnumFormMember
+    = IDENT [ EQUALS LPAREN STRING_LIT RPAREN ]
+    ;
 
 (* A set's element type is either an enumeration (named or anonymous inline)
  * or a small ordinal type (Byte, Boolean).  Inline set types are accepted

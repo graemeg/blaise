@@ -193,5 +193,6 @@ part of a decision is a new record that supersedes the old one.
 | xref:0140-fpc-and-delphi-constructs-blaise-omits-recognise-reject.adoc[ADR-0140] | FPC and Delphi Constructs Blaise Omits — Recognise, Reject, Explain | Omitted constructs | Accepted
 | xref:0141-move-and-fillbyte-intrinsics-for-unmanaged-data.adoc[ADR-0141] | `Move` and `FillByte` — Intrinsics for Unmanaged Data | Memory | Accepted
 | xref:0142-the-counted-for-loop-s-counter.adoc[ADR-0142] | The Counted `for` Loop's Counter | Expressions and statements | Accepted
+| xref:0143-enumeration-names.adoc[ADR-0143] | Enumeration Names | Types | Accepted
 |===
 // END GENERATED

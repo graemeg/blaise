@@ -1,0 +1,148 @@
+[#adr-0143]
+= ADR-0143: Enumeration Names
+:status: Accepted
+:date: 2026-12-09
+:area: Types
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-09.
+
+== Context
+
+A program often needs an enumeration value's name: to print it, to log it,
+or to read a setting back from a file.  Blaise had no way to get one.
+`WriteLn(Hearts)` writes the ordinal, `2`, and code kept a table such as
+`SuitNames: array[TSuit] of string`, written by hand and kept in step with
+the type by hand.
+
+Free Pascal writes an enumeration value's name in `WriteLn` and `WriteStr`,
+and offers `GetEnumName(TypeInfo(T), Ord(V))` and `GetEnumValue` through
+run-time type information (unit `TypInfo`).  Delphi offers the same
+functions, and `TRttiEnumerationType.GetName<T>` in `System.Rtti`.  Both
+rely on RTTI that Blaise does not generate.  Java enum constants have
+`name()` and `valueOf(String)`, and C# has `Enum.GetName` and `Enum.Parse`.
+None of these lets a value carry a display name other than its identifier,
+which code then maps by hand (`'Not Found'` for `sNotFound`).
+
+`docs/future-improvements.adoc` ("Enhanced Enumerations") surveyed the
+richer enum models of other languages and recommended, as its next step,
+"Option B": names built into the binary by the compiler, with an
+`+enum ... end+` form for display names, keeping enumeration values plain
+integers so that `case`, sets and arrays work unchanged.
+
+== Decision
+
+* Every enumeration type `TEnum` has three routines, written as calls on
+  the type:
+** `TEnum.NameOf(V)`: the name of the value `V`, a `string`.  A number that
+   is no member's ordinal (only a cast can make one) has the name `''`.
+** `TEnum.TryFromName(S, V)`: `True` and the member named `S` in the
+   variable `V` when there is one; otherwise `False`, with `V` set to
+   `Low(TEnum)`.
+** `TEnum.FromName(S)`: the member named `S`; when there is none it raises
+   `EConvertError` with the message `"S" is not a valid TEnum name`.  As
+   `EConvertError` is declared in `SysUtils`, a call needs `SysUtils` in
+   scope, and without it is rejected with a message that names `SysUtils`
+   and `TryFromName`.
+* A member's name is its identifier as declared, unless it has a display
+  name.  Lookups ignore the case of ASCII letters.
+* A new declaration form gives display names:
++
+[source,pascal]
+----
+type
+  TStatus = enum
+    sOk = ('OK'),
+    sNotFound = ('Not Found'),
+    sTeapot
+  end;
+----
++
+A member may give its name, a non-empty string literal, in parentheses; a
+member without one is named by its identifier.  Members are numbered from
+0.  A `;` may follow the last member.  `enum` is a soft keyword, recognised
+only after `=` in a type declaration when a member name follows, so a type
+or field named `Enum` is unaffected.  The type is an ordinary enumeration
+in every other respect.
+* No two members of a type may have the same name, ignoring ASCII case,
+  whether the names are display names or identifiers: a lookup could not
+  tell them apart.
+* A member named `NameOf` (or `FromName`, `TryFromName`) is still reached
+  as `TEnum.NameOf`; the routine is the form with arguments.
+* `WriteLn` of an enumeration value still writes its ordinal.
+
+== Rationale
+
+The names are known to the compiler, and a hand-written table repeats them
+and drifts from the type when a member is added.  Generating the lookup
+removes the table and the drift.
+
+Writing the routines as calls on the type (`TStatus.NameOf(S)`) puts them
+where a reader looks for something about the type, needs no unit and no
+run-time type information, and reads the same for every enumeration.  It
+follows the existing `TEnum.Member` qualified form.
+
+Each routine is generated per enumeration type, in each module that calls
+it, the first time it does so: a `case` over the ordinals for `NameOf`, and
+a comparison per member for the lookups.  The generated routines are
+ordinary functions, analysed and emitted as generic function instances
+are, so both backends, unit interfaces and debug information need nothing
+new.  A program pays for the names of only the types it asks about; the
+compiler's own enumerations, some with hundreds of members, add nothing.
+
+Display names keep the value of a plain enumeration (an integer that works
+with `case`, sets and arrays) while letting the user-facing name differ
+from the identifier, which in Pascal style carries a prefix and no spaces.
+Rejecting two members with one name keeps `FromName` well defined.
+
+`FromName` raises, as `StrToInt` does, for code where a bad name is a
+fault; `TryFromName` follows `TryStrToInt` for code where it is expected,
+such as user input, and needs nothing from `SysUtils`.
+
+== Alternatives rejected
+
+* *Run-time type information*, `GetEnumName(TypeInfo(T), Ord(V))` as in
+  FPC and Delphi.  Blaise does not generate RTTI for enumerations, and the
+  form is long, untyped (an ordinal in, an ordinal out) and needs a unit.
+* *`WriteLn` writes the name*, as in FPC.  It changes the output of
+  existing programs, and still gives no string to keep, compare or parse.
+* *A name table emitted for every enumeration type*, indexed by ordinal.
+  Every enumeration in every unit would cost data whether its names were
+  used or not, and an enumeration with widely spaced ordinals would need a
+  sparse table or a search anyway.
+* *Display names in the parenthesised form*, `+(sOk = 'OK', ...)+`.  `=`
+  already gives an ordinal there, and a value that is sometimes a number
+  and sometimes a name reads poorly.  A separate form leaves room for the
+  Java-style enumeration with fields ("Option C" in
+  `future-improvements.adoc`), whose members take a parenthesised list.
+* *Case-sensitive lookups*.  Pascal identifiers ignore case, and so do
+  FPC's `GetEnumValue` and the usual reading of a setting.
+
+== Consequences
+
+* Ported code replaces `GetEnumName` and `GetEnumValue` with
+  `TEnum.NameOf` and `TEnum.FromName` or `TryFromName`, and hand-written
+  name tables can go.
+* The `+enum ... end+` form takes no explicit ordinals; an enumeration that
+  needs both explicit ordinals and display names is not yet expressible.
+  Members with explicit ordinals use the `+(A = 10, ...)+` form and are named
+  by their identifiers.
+* Case is ignored for ASCII letters only; other letters must match exactly.
+* The unit interface format is version 41: an `enum` entry carries its
+  members' display names.
+* Left open: names for an anonymous enumeration (`set of (a, b)`), which
+  has no type name to call on, and a form with both ordinals and display
+  names.
+
+== References
+
+* Grammar: `EnumForm`, `EnumFormMember` in `docs/grammar.ebnf`.
+* Tests: `cp.test.enumnames` (parse and semantic rules),
+  `cp.test.e2e.enumnames` (programs that run, a unit's enumeration, local
+  enumerations, ordinal gaps, UTF-8 and quoted names).
+* `docs/future-improvements.adoc`, "Enhanced Enumerations", Option B.
+* ADR-0060 (enumeration storage), ADR-0102 (zero-initialisation).
+* _The Blaise Language Guide_, chapter "Basic types", section "Names".

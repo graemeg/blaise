@@ -6,16 +6,13 @@ type
   TDays = set of TDay;
 // end::decl[]
 
-const
-  DayNames: array[TDay] of string = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun');
-
 procedure Show(const AName: string; const ADays: TDays);
 var
   D: TDay;
 begin
   Write(AName, ':');
   for D in ADays do
-    Write(' ', DayNames[D]);
+    Write(' ', TDay.NameOf(D));
   WriteLn();
 end;
 

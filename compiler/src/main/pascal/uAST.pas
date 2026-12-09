@@ -1034,10 +1034,17 @@ type
   TEnumTypeDef = class(TASTTypeDef)
   public
     Members: TStringList;  { owned — ordered member names; Objects[I] = ordinal }
+    { owned — the display name of each member, parallel to Members, '' where
+      a member has none (its own name is then its name).  Given only in the
+      enum ... end form: dOk = ('OK') (ADR-0143). }
+    DisplayNames: TStringList;
     constructor Create;
     destructor Destroy; override;
     procedure AddMember(const AName: string; AValue: Int);
     function OrdinalAt(AIndex: Int): Int;
+    { The display name of the member at AIndex; '' when it has none. }
+    function DisplayNameAt(AIndex: Int): string;
+    procedure SetDisplayName(AIndex: Int; const AName: string);
   end;
 
   TFieldDecl = class(TASTNode)
@@ -2573,6 +2580,7 @@ constructor TEnumTypeDef.Create;
 begin
   inherited Create();
   Members := TStringList.Create();
+  DisplayNames := TStringList.Create();
 end;
 
 destructor TEnumTypeDef.Destroy;
@@ -2589,6 +2597,20 @@ end;
 function TEnumTypeDef.OrdinalAt(AIndex: Int): Int;
 begin
   Result := Int(UInt(Pointer(Members.Objects[AIndex])));
+end;
+
+function TEnumTypeDef.DisplayNameAt(AIndex: Int): string;
+begin
+  Result := '';
+  if AIndex < DisplayNames.Count then
+    Result := DisplayNames.Strings[AIndex];
+end;
+
+procedure TEnumTypeDef.SetDisplayName(AIndex: Int; const AName: string);
+begin
+  while DisplayNames.Count <= AIndex do
+    DisplayNames.Add('');
+  DisplayNames.Strings[AIndex] := AName;
 end;
 
 { TCaseBranch }
@@ -3450,6 +3472,7 @@ begin
       ET.Members.AddObject(
         TEnumTypeDef(ASrc).Members.Strings[I],
         TEnumTypeDef(ASrc).Members.Objects[I]);
+    ET.DisplayNames.AddStrings(TEnumTypeDef(ASrc).DisplayNames);
     Result := ET;
   end
   else if ASrc is TRecordTypeDef then

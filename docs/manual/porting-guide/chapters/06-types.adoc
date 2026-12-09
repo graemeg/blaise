@@ -159,6 +159,28 @@ Note that Blaise's `TDateTime` is one of these records, not a number:
 code that does arithmetic on it, or stores it in a `Double`, needs
 rewriting with the functions of `DateUtils`.
 
+=== Enumeration names
+
+`WriteLn` of an enumeration value writes its number, where Free Pascal
+writes its name, and there is no `TypInfo` unit.  Each enumeration type has its names instead
+(ADR-0143): `TEnum.NameOf(V)`, `TEnum.FromName(S)`, which raises
+`EConvertError` for an unknown name, and `TEnum.TryFromName(S, V)`.
+Lookups ignore ASCII case, as `GetEnumValue` does:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/enum-names.pas[tag=names]
+----
+
+[source]
+----
+include::../examples/06-types/enum-names.out[]
+----
+
+A hand-written table of names, `array[TColour] of string`, can go.  A
+member can also be given a display name, such as `'Not Found'`, with the
+`+enum ... end+` form of the declaration.
+
 === Sets
 
 Sets work as in Delphi: `set of` an enumeration, or of `Byte` or a

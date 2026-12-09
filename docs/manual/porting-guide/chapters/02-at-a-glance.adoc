@@ -81,6 +81,11 @@ explains it.
 | `TDate`, `TTime`, `TDateTime`, `TInstant`, `TDuration` (unit `DateUtils`)
 | xref:types[]
 
+| `GetEnumName`, `GetEnumValue` (unit `TypInfo`)
+| No run-time type information; each enumeration type has its names
+| `TColour.NameOf(C)`, `TColour.FromName(S)`, `TColour.TryFromName(S, C)`
+| xref:types[]
+
 | `Variant`, untyped `var Buffer` parameters
 | Not provided
 | Typed values; `array of const`; a typed pointer and `@Variable`

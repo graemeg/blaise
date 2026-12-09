@@ -320,6 +320,7 @@ begin
     if ASemantic <> nil then
       ASemantic.RegisterEnumMember(MName, EnumDesc, EnumDef.OrdinalAt(K));
   end;
+  EnumDesc.DisplayNames.AddStrings(EnumDef.DisplayNames);
   Sym := TSymbol.Create(AEntry.Name, skType, EnumDesc);
   Sym.OwningUnit := AUnitName;
   DefineImportedType(Sym, ATable, AUnitName);

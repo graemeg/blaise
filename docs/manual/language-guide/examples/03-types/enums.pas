@@ -6,23 +6,23 @@ type
   THttpStatus = (hsOk = 200, hsNotFound = 404, hsServerError = 500);
 // end::decl[]
 
-// tag::names[]
+// tag::colours[]
 const
-  SuitNames: array[TSuit] of string = ('clubs', 'diamonds', 'hearts', 'spades');
-// end::names[]
+  SuitColours: array[TSuit] of string = ('black', 'red', 'red', 'black');
+// end::colours[]
 
 var
   S: TSuit;
 begin
   // tag::body[]
   S := Hearts;
-  WriteLn(SuitNames[S], ' ', Ord(S));
-  WriteLn(SuitNames[Succ(S)], ' ', SuitNames[Pred(S)]);
+  WriteLn(TSuit.NameOf(S), ' ', Ord(S), ' ', SuitColours[S]);
+  WriteLn(TSuit.NameOf(Succ(S)), ' ', TSuit.NameOf(Pred(S)));
   WriteLn(Ord(Low(TSuit)), ' .. ', Ord(High(TSuit)));
   for S := Low(TSuit) to High(TSuit) do
-    Write(SuitNames[S], ' ');
+    Write(SuitColours[S], ' ');
   WriteLn();
   WriteLn(Ord(hsNotFound), ' ', Ord(High(THttpStatus)));
-  WriteLn(SuitNames[TSuit(3)]);
+  WriteLn(TSuit.NameOf(TSuit(3)));
   // end::body[]
 end.
