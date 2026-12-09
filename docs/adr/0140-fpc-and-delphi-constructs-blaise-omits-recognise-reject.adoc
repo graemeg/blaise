@@ -166,3 +166,34 @@ reported where the name is used, as a hint on "Unknown type": a program that
 declares its own `Char` or `Variant` type is unaffected.  The parser's
 messages now cite ADR numbers (`(see ADR-0139)`) instead of section titles
 in `language-rationale.adoc`.
+
+2026-12-09:: Three constructs that the porting guide listed as "not supported
+at present" are omitted on purpose, and are now recognised and explained.
++
+[cols="2,3", options="header"]
+|===
+| Construct | Decision and message
+
+| An interface GUID: `+IFoo = interface ['{...}']+`
+| Omitted.  Blaise identifies an interface by its type, as most languages
+  do: `Supports`, `as` and `is` need no GUID (ADR-0055).  The message says
+  to delete the GUID.  Was "Expected 'end' but got '['".
+
+| `class abstract`
+| Omitted.  Delphi and Free Pascal do not enforce it: an instance of a
+  `class abstract` type can still be created.  A keyword that promises a
+  check it does not make misleads the reader.  `virtual; abstract;` on a
+  method says the same thing, and Blaise does enforce it: a class that
+  still has an abstract method cannot be created.  The message names
+  `virtual; abstract;`.  Was "Expected ':' but got 'procedure'".
+
+| Old-style `object` types (Turbo Pascal, FPC)
+| Omitted, with the other obsolete constructs that newer ones replaced: a
+  record with methods is the value type, and a class the type with
+  inheritance and virtual methods.  The message names both.  Was "Expected
+  ';' but got identifier".
+|===
++
+A field named `abstract` (`class abstract: Int;`) and a type named `object`
+(`TAlias = object;`) still parse.  `class sealed` and class and record
+helpers are not covered by this entry; they remain undecided.

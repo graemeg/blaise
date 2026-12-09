@@ -58,6 +58,53 @@ class is reference-counted, so there is no separate interfaced base class;
 derive from TObject and list the interfaces: class(TObject, IGreeter)+`.  See
 xref:memory[].
 
+=== Interface GUIDs
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/interface-guid.pas[lines=2..-1]
+----
+
+`+An interface GUID is not supported in Blaise: an interface is identified
+by its type, so Supports, as and is need no GUID; delete the bracketed
+GUID+`.  Delete the line; nothing else changes.  `Supports(Obj, IGreeter)`,
+`Obj as IGreeter` and `Obj is IGreeter` name the interface itself, as in
+most languages with interfaces (ADR-0055).
+
+=== `class abstract`
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/class-abstract.pas[lines=2..-1]
+----
+
+`+'class abstract' is not supported in Blaise: Delphi and FPC do not
+enforce it, as an instance can still be created; declare each method a
+descendant must supply 'virtual; abstract;'+`.  Remove the modifier and
+keep the abstract methods.  Blaise checks them where it matters, at the
+point of creation:
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/abstract-method.pas[lines=2..-1]
+----
+
+`+Cannot instantiate abstract class 'TShape'+`.  A descendant that
+overrides every abstract method can be created as usual.
+
+=== Old-style `object` types
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/old-object.pas[lines=2..-1]
+----
+
+`+Old-style 'object' types are not supported in Blaise: use a record with
+methods for a value type, or a class for one with inheritance and virtual
+methods+`.  An `object` without an ancestor or virtual methods becomes a
+`record`, with its methods unchanged; one with either becomes a `class`.
+See xref:types[] and xref:classes[].
+
 === `class function` and `class var`
 
 Members of the type itself are declared `static`; see xref:classes[].
@@ -130,10 +177,6 @@ straightforward replacement:
 |===
 | Delphi | Write instead
 
-| An interface GUID, `+IFoo = interface ['{...}']+`
-| Delete the GUID: `Supports` and `as` identify an interface by its type
-  (ADR-0055).
-
 | `resourcestring`
 | `const`.
 
@@ -153,12 +196,9 @@ straightforward replacement:
 | `TArray<T>`
 | `array of T`.
 
-| `class sealed`, `class abstract`
-| Remove the modifier; `virtual; abstract;` on a method works as before.
+| `class sealed`
+| Remove the modifier.
 
 | Class and record helpers
 | Ordinary routines that take the value as a parameter.
-
-| Old-style `object` types
-| A record with methods, or a class.
 |===

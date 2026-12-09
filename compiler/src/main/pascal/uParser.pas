@@ -1566,6 +1566,16 @@ begin
           'packing). Use ''set of'' for packed boolean flags, or an integer ' +
           'with explicit bit operations, at line %d col %d in %s',
           [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+      { FPC's and Turbo Pascal's old-style object type, replaced by records
+        with methods and by classes.  `TAlias = object;` would name a type
+        called object, so only a body or an ancestor list is rejected. }
+      if Check(tkIdent) and SameText(FCurrent.Value, 'object') and
+         (PeekKind() <> tkSemicolon) then
+        raise EParseError.Create(Format('Old-style ''object'' types are not ' +
+          'supported in Blaise: use a record with methods for a value type, ' +
+          'or a class for one with inheritance and virtual methods, at line ' +
+          '%d col %d in %s (see ADR-0140)',
+          [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
       if Check(tkPacked) then
       begin
         { Only `packed record` is supported.  `packed class` and `packed
@@ -3120,6 +3130,18 @@ begin
     Result.Line := FCurrent.Line;
     Result.Col  := FCurrent.Col;
     Expect(tkClass);
+    { Delphi's `class abstract` enforces nothing there (the class can still
+      be created); Blaise marks the methods instead, and refuses to create a
+      class that still has an abstract one.  A field named abstract
+      (`class abstract: Int;`) is still a field. }
+    if Check(tkIdent) and SameText(FCurrent.Value, 'abstract') and
+       not (PeekKind() in [tkColon, tkComma]) then
+      raise EParseError.Create(Format('''class abstract'' is not supported ' +
+        'in Blaise: Delphi and FPC do not enforce it, as an instance can ' +
+        'still be created; declare each method a descendant must supply ' +
+        '''virtual; abstract;'', and Blaise refuses to create a class that ' +
+        'still has one, at line %d col %d in %s (see ADR-0140)',
+        [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     { Forward class declaration: the keyword `class` immediately followed by
       `;` (no ancestor clause, no body).  `class(TBase);` and `class end;` are
       complete empty classes, not forwards.  The full declaration later in the
@@ -3423,6 +3445,14 @@ begin
       Result.ParentName := ParseTypeName();
       Expect(tkRParen);
     end;
+    { Delphi's interface GUID in square brackets: Blaise identifies an interface by
+      its type, so there is nothing for a GUID to do (ADR-0055). }
+    if Check(tkLBracket) then
+      raise EParseError.Create(Format('An interface GUID is not supported ' +
+        'in Blaise: an interface is identified by its type, so Supports, as ' +
+        'and is need no GUID; delete the bracketed GUID at line %d col %d ' +
+        'in %s (see ADR-0055)', [FCurrent.Line, FCurrent.Col,
+        FLexer.Filename]));
     while Check(tkProcedure) or Check(tkFunction) or
           Check(tkConstructor) or Check(tkDestructor) or
           (Check(tkIdent) and SameText(FCurrent.Value, 'property')) do

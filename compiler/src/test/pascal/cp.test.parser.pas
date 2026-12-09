@@ -93,6 +93,13 @@ type
       or type named operator still parses. }
     procedure TestGlobalOperator_NamesClassOperator;
     procedure TestOperator_AsIdentifier_StillParses;
+    { Constructs Blaise leaves out on purpose (ADR-0140): an interface GUID,
+      class abstract and FPC's old-style object type each name what to
+      write instead; a field or type named abstract or object still parses. }
+    procedure TestInterfaceGuid_NamesTheRule;
+    procedure TestClassAbstract_NamesVirtualAbstract;
+    procedure TestOldStyleObject_NamesRecordOrClass;
+    procedure TestAbstractAndObject_AsIdentifiers_StillParse;
     procedure TestParse_WriteFieldWidth_BecomesWriteFmt;
     procedure TestParse_WriteFieldWidth_InExpressionCallForm;
     procedure TestParse_ColonOutsideWrite_IsAnError;
@@ -1429,6 +1436,78 @@ begin
       'operator := operator + 1; end.'));
   AssertEquals('a type named operator', '',
     ParseErrorMsg('program P; type operator = Int; var X: operator; begin end.'));
+end;
+
+procedure TParserTests.TestInterfaceGuid_NamesTheRule;
+const
+  Shapes: array[0..2] of string = (
+    'program P; type IFoo = interface [''{6C0A8F0E-1B2C-4D3E-8F90-A1B2C3D4E5F6}''] procedure M(); end; begin end.',
+    'program P; type IBar = interface end; IFoo = interface(IBar) [''{6C0A8F0E-1B2C-4D3E-8F90-A1B2C3D4E5F6}''] end; begin end.',
+    'program P; const G = ''x''; type IFoo = interface [G] end; begin end.');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := ParseErrorMsg(Shapes[I]);
+    AssertTrue('shape ' + IntToStr(I) + ' names the rule, got: ' + Msg,
+      Pos('An interface GUID is not supported in Blaise', Msg) >= 0);
+    AssertTrue('shape ' + IntToStr(I) + ' names Supports, got: ' + Msg,
+      Pos('Supports', Msg) >= 0);
+  end;
+end;
+
+procedure TParserTests.TestClassAbstract_NamesVirtualAbstract;
+const
+  Shapes: array[0..2] of string = (
+    'program P; type TC = class abstract procedure M(); virtual; abstract; end; begin end.',
+    'program P; type TB = class end; TC = class abstract(TB) end; begin end.',
+    'program P; type TC = class abstract end; begin end.');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := ParseErrorMsg(Shapes[I]);
+    AssertTrue('shape ' + IntToStr(I) + ' names the rule, got: ' + Msg,
+      Pos('''class abstract'' is not supported in Blaise', Msg) >= 0);
+    AssertTrue('shape ' + IntToStr(I) + ' names virtual; abstract, got: ' + Msg,
+      Pos('virtual; abstract;', Msg) >= 0);
+  end;
+end;
+
+procedure TParserTests.TestOldStyleObject_NamesRecordOrClass;
+const
+  Shapes: array[0..2] of string = (
+    'program P; type TOb = object X: Int; procedure M(); end; begin end.',
+    'program P; type TB = object end; TOb = object(TB) end; begin end.',
+    'program P; type TOb = object private X: Int; end; begin end.');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := ParseErrorMsg(Shapes[I]);
+    AssertTrue('shape ' + IntToStr(I) + ' names the rule, got: ' + Msg,
+      Pos('''object'' types are not supported in Blaise', Msg) >= 0);
+    AssertTrue('shape ' + IntToStr(I) + ' names record and class, got: ' + Msg,
+      (Pos('record', Msg) >= 0) and (Pos('class', Msg) >= 0));
+  end;
+end;
+
+procedure TParserTests.TestAbstractAndObject_AsIdentifiers_StillParse;
+begin
+  AssertEquals('a field named abstract', '',
+    ParseErrorMsg('program P; type TC = class abstract: Int; end; begin end.'));
+  AssertEquals('fields named abstract', '',
+    ParseErrorMsg('program P; type TC = class abstract, other: Int; end; begin end.'));
+  AssertEquals('a type named object', '',
+    ParseErrorMsg('program P; type object = Int; TOb = object; var X: TOb; begin end.'));
+  AssertEquals('a method pointer of object', '',
+    ParseErrorMsg('program P; type TM = procedure() of object; begin end.'));
 end;
 
 procedure TParserTests.TestClassOperator_StillParses;

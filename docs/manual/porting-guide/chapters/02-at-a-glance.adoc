@@ -136,7 +136,22 @@ explains it.
 | `FillByte`
 | xref:omitted[]
 
-| Interface GUIDs, `resourcestring`, `absolute`, helpers, `inherited;`
+| Interface GUIDs
+| Interfaces are identified by type
+| Delete the GUID
+| xref:omitted[]
+
+| `class abstract`
+| Not enforced in Delphi, so omitted
+| `virtual; abstract;` methods
+| xref:omitted[]
+
+| Old-style `object` types
+| Replaced by records and classes
+| A record with methods, or a class
+| xref:omitted[]
+
+| `resourcestring`, `absolute`, helpers, `inherited;`
 | Not supported at present
 | See the table in xref:not-supported[]
 | xref:omitted[]

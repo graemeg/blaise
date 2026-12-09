@@ -98,5 +98,6 @@ Inheritance, virtual and abstract methods, `override`, `reintroduce`,
 properties (indexed, default, and with getters and setters), interfaces,
 `is` and `as`, nested types, generics with constraints, and record methods
 all work as in Delphi.  `Supports()` tests whether an object implements an
-interface (ADR-0055).  The exceptions, helpers and `sealed` among them,
-are listed in xref:not-supported[].
+interface (ADR-0055), with no GUID.  Interface GUIDs, `class abstract` and
+old-style `object` types are left out on purpose (xref:omitted[]); helpers
+and `sealed` are listed in xref:not-supported[].
