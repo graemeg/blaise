@@ -133,6 +133,11 @@ such as user input, and needs nothing from `SysUtils`.
 * Case is ignored for ASCII letters only; other letters must match exactly.
 * The unit interface format is version 41: an `enum` entry carries its
   members' display names.
+* The generated routines carry no line information, so a debugger steps
+  over a call such as `TStatus.NameOf(S)` rather than into lines of the
+  generated text, and the OPDF enumeration record is unchanged: a debugger
+  shows a value by its identifier, the name a watch expression is written
+  with.
 * Left open: names for an anonymous enumeration (`set of (a, b)`), which
   has no type name to call on, and a form with both ordinals and display
   names.

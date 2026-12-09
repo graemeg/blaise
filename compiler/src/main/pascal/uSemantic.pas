@@ -17757,6 +17757,34 @@ begin
     Result := '''''';
 end;
 
+{ Clear the line of AStmt and every statement inside it: a routine parsed
+  from generated text has the text's lines, which a debugger would show as
+  lines of the user's file.  A statement without a line has no line fact,
+  so a debugger steps over the routine. }
+procedure ClearStmtLines(AStmt: TASTStmt);
+var
+  I: Int;
+begin
+  if AStmt = nil then
+    Exit;
+  AStmt.Line := 0;
+  AStmt.Col := 0;
+  if AStmt is TCompoundStmt then
+    for I := 0 to TCompoundStmt(AStmt).Stmts.Count - 1 do
+      ClearStmtLines(TASTStmt(TCompoundStmt(AStmt).Stmts.Items[I]))
+  else if AStmt is TIfStmt then
+  begin
+    ClearStmtLines(TIfStmt(AStmt).ThenStmt);
+    ClearStmtLines(TIfStmt(AStmt).ElseStmt);
+  end
+  else if AStmt is TCaseStmt then
+  begin
+    for I := 0 to TCaseStmt(AStmt).Branches.Count - 1 do
+      ClearStmtLines(TCaseBranch(TCaseStmt(AStmt).Branches.Items[I]).Stmt);
+    ClearStmtLines(TCaseStmt(AStmt).ElseStmt);
+  end;
+end;
+
 { Each member of an enum ... end type needs a name of its own, as FromName
   looks members up by name: no display name may repeat another member's
   name (its display name, or else its own), ignoring ASCII case. }
@@ -17871,6 +17899,8 @@ begin
     Px.Free();
     Lx.Free();
   end;
+  for I := 0 to MD.Body.Stmts.Count - 1 do
+    ClearStmtLines(TASTStmt(MD.Body.Stmts.Items[I]));
   for I := 0 to MD.Params.Count - 1 do
   begin
     Par := TMethodParam(MD.Params.Items[I]);

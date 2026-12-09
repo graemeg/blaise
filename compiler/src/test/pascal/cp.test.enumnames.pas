@@ -17,7 +17,7 @@ interface
 
 uses
   Classes, SysUtils, blaise.testing,
-  uLexer, uParser, uAST, uSymbolTable, uSemantic, uStrCompat, cp.test.harness;
+  uLexer, uParser, uAST, uSymbolTable, uSemantic, uStrCompat, StrUtils, cp.test.harness;
 
 type
   TEnumNamesTests = class(TTestCase)
@@ -36,6 +36,7 @@ type
     procedure TestSemantic_DuplicateDisplayName_Rejected;
     procedure TestSemantic_EmptyDisplayName_Rejected;
     procedure TestSemantic_MemberNamedNameOf_StillAMember;
+    procedure TestDebug_GeneratedRoutine_HasNoLines;
   end;
 
 implementation
@@ -296,6 +297,46 @@ begin
           S := TK.NameOf(K)
         end.
         '''));
+end;
+
+procedure TEnumNamesTests.TestDebug_GeneratedRoutine_HasNoLines;
+const
+  Head = 'program P; type TDir = (dNorth, dEast); var S: string; begin ';
+var
+  Target: string;
+  Plain, Named: Int;
+
+  function LineLabels(const AAsm: string): Int;
+  var
+    I: Int;
+  begin
+    Result := 0;
+    { statement labels .Ldbg_N, not a routine's end label .Ldbg_end_N }
+    I := Pos('.Ldbg_', AAsm);
+    while I >= 0 do
+    begin
+      if (I + 6 < Length(AAsm)) and (StrAt(AAsm, I + 6) >= Ord('0')) and
+         (StrAt(AAsm, I + 6) <= Ord('9')) then
+        Result := Result + 1;
+      I := PosEx('.Ldbg_', AAsm, I + 1);
+    end;
+  end;
+
+begin
+  { the routine is generated from text: its statements' lines are the
+    text's, which a debugger would show as lines of the user's file
+    (stepping into TDir.NameOf stopped at line 1) }
+  Target := TargetX86_64;
+  while Target <> '' do
+  begin
+    Plain := LineLabels(GenAsmDebug(Head + 'S := ''dEast''; WriteLn(S) end.', Target));
+    Named := LineLabels(GenAsmDebug(Head + 'S := TDir.NameOf(dEast); WriteLn(S) end.', Target));
+    AssertEquals(Target + ': no line facts beyond the program''s own', Plain, Named);
+    if Target = TargetX86_64 then
+      Target := TargetArm64
+    else
+      Target := '';
+  end;
 end;
 
 initialization
