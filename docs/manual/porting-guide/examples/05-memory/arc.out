@@ -1,0 +1,10 @@
+open log
+using log
+close log
+open shared
+A cleared
+close shared
+B cleared
+open early
+close early
+True

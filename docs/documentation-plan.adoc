@@ -1096,8 +1096,13 @@ will not be rewritten.
 | Everything after depends on it.  The ADRs come first so that the books
   cite ADR numbers from their first chapter.
 
-| 2 (now)
-| _Coming to Blaise from Delphi and Free Pascal_.
+| 2 (first edition done)
+| _Coming to Blaise from Delphi and Free Pascal_.  Writing it, with every
+  claim compiled, found constructs the compiler ignored or reported with
+  an unrelated message; they were fixed with it (ADR-0115 and ADR-0140,
+  amendments of 2026-12-09).  It grows as porting reports arrive, and the
+  migration analyser gains a rule for each construct in its chapter
+  _Constructs Blaise omits_.
 | The differences are settled, the book is short, and it answers the
   misunderstandings already appearing in public discussion.
 

@@ -1,0 +1,164 @@
+[#omitted]
+== Constructs Blaise omits
+
+Blaise leaves out some constructs of Delphi and Free Pascal on purpose.
+It does not accept them silently, and it does not reject them with a bare
+syntax error: each is recognised, and the message says that it is not part
+of Blaise and what to write instead (ADR-0140).  Each section below shows
+a program the compiler rejects, and the start of its message.
+
+=== `goto` and `label`
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/goto.pas[lines=2..-1]
+----
+
+`+'label' declarations are not supported in Blaise, because there is no
+goto: use Exit (or Exit(Value)) to leave a routine, Break or Continue in a
+loop+`.  A jump to clean-up code becomes `+try ... finally+`; see
+xref:syntax[] for an example, and ADR-0139.
+
+=== `with`
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/with.pas[lines=2..-1]
+----
+
+`+'with' is not supported in Blaise: name the record or object in each
+access (R.Field), assigning a long expression to a local variable first+`.
+Inside `with`, a bare name might be a field of the record or a variable
+outside it, and adding a field later silently changes which.  Naming the
+record keeps every access unambiguous, for the reader and for tools such
+as a debugger.
+
+=== `specialize` and `generic`
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/specialize.pas[lines=2..-1]
+----
+
+`+'specialize' is not needed in Blaise: generics use the Delphi syntax+`.
+Likewise `generic TBox<T> = class` is written `TBox<T> = class`, and is
+rejected with `+'generic' is not needed in Blaise+`.  For source shared with
+Free Pascal's `objfpc` mode, put the keyword in a conditional:
+`{$IFDEF FPC}specialize{$ENDIF} TList<Int32>`.
+
+=== `TInterfacedObject`
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/interfaced-object.pas[lines=2..-1]
+----
+
+`+Unknown parent class 'TInterfacedObject' for 'TGreeter': every Blaise
+class is reference-counted, so there is no separate interfaced base class;
+derive from TObject and list the interfaces: class(TObject, IGreeter)+`.  See
+xref:memory[].
+
+=== `class function` and `class var`
+
+Members of the type itself are declared `static`; see xref:classes[].
+
+=== Global operators
+
+Operators are declared inside the type, as `class operator`; see
+xref:classes[].
+
+=== Calling conventions
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/stdcall.pas[lines=2..-1]
+----
+
+`+'stdcall' is not supported in Blaise: 'cdecl' is the only
+calling-convention directive+`.  `cdecl` is for routines in a C library,
+and for routines that C code calls back.  `stdcall` and `safecall` become
+`cdecl`; `register` and `pascal` are deleted, since a routine without a
+directive uses the Blaise convention (ADR-0018).
+
+=== Untyped parameters
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/untyped-param.pas[lines=2..-1]
+----
+
+`+An untyped parameter ('Buffer' has no type) is not supported in Blaise:
+give it a type; for raw memory take a typed pointer (Data: PByte, or
+^TRecord) and pass @Variable+`.  An untyped parameter takes the address of
+its argument without the call showing it; the `@` at the call keeps it
+visible (ADR-0106).
+
+=== `Variant`
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/variant.pas[lines=2..-1]
+----
+
+`+'Variant' is not a Blaise type: use overloads or generics, a record with
+a variant part, or array of const for a parameter that takes values of
+several types+`.  See xref:types[].
+
+=== `FillChar`
+
+[source,blaise,indent=0]
+----
+include::../examples/11-omitted/fillchar.pas[lines=2..-1]
+----
+
+`+'FillChar' is not available in Blaise, which has no Char type: use
+FillByte(Dest, Count, Value)+` (ADR-0141).
+
+=== Conditional expressions and include files
+
+`{$IF}`, `{$IFOPT}`, `{$ELSEIF}` and `{$I file}` are rejected where they
+would take effect; see xref:units[].
+
+[#not-supported]
+=== Not supported at present
+
+These Delphi constructs are not supported, and the compiler reports them
+with a plain syntax error rather than an explanation.  Each has a
+straightforward replacement:
+
+[cols="2,3",options="header"]
+|===
+| Delphi | Write instead
+
+| An interface GUID, `+IFoo = interface ['{...}']+`
+| Delete the GUID: `Supports` and `as` identify an interface by its type
+  (ADR-0055).
+
+| `resourcestring`
+| `const`.
+
+| `var X := 5;` inside a block, with the type inferred
+| `var X: Int := 5;`, with the type written.  A `var` inside a block is
+  allowed in a routine's body, not in the main program's.
+
+| `+for var I := ...+`
+| Declare `I` in the routine's `var` section.
+
+| `inherited;` with no method name
+| Name the method and pass its arguments: `inherited M(A)` (ADR-0092).
+
+| `absolute`
+| A typecast, or a record with a variant part.
+
+| `TArray<T>`
+| `array of T`.
+
+| `class sealed`, `class abstract`
+| Remove the modifier; `virtual; abstract;` on a method works as before.
+
+| Class and record helpers
+| Ordinary routines that take the value as a parameter.
+
+| Old-style `object` types
+| A record with methods, or a class.
+|===

@@ -1,0 +1,155 @@
+[#types]
+== Types
+
+=== Integer names say their width
+
+Blaise's integer types are named for their width: `Int8`, `Int16`,
+`Int32`, `Int64` and the unsigned `UInt8` to `UInt64`, with `Byte` the
+same type as `UInt8`.  `Int` and `UInt` are the size of a pointer, 64 bits
+on every current target, and `Int` is the type for counts, indices and
+everyday arithmetic (ADR-0010).  The floating-point types are `Float32`
+and `Float64`:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/integers.pas[tag=names]
+----
+
+The classic names, `Integer`, `Cardinal`, `LongInt`, `Word`, `Double`,
+`Extended` and the rest, are not built in.  A program that names one is
+told what to write:
+
+----
+Semantic error: Unknown type 'Integer' ('Integer' is not a builtin type:
+use Int32 (or Int for counts and indices), or add uses ClassicPascalTypes)
+----
+
+The unit `ClassicPascalTypes` declares them all, with their pointer types
+(`PInteger` and so on), as other names for the Blaise types.  Each keeps
+the width it has in Free Pascal, so `Integer` is `Int32`, and values pass
+between the two spellings without conversion.  It is the quickest way to
+compile ported code, and the names can be replaced later:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/classic.pas[tag=classic]
+----
+
+Two of them change meaning.  `Extended` is `Float64`: the 80-bit type
+exists only on x86, and code that relied on its extra precision computes
+in 64 bits here.  `Comp` is `Int64`.
+
+=== Integer arithmetic does not overflow early
+
+Arithmetic on integers narrower than 64 bits is done in 64 bits, so
+`High(Int32) + 1` is 2147483648 and a `Byte` of 255 plus one is 256
+(ADR-0068):
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/integers.pas[tag=promotion]
+----
+
+[source]
+----
+include::../examples/06-types/integers.out[lines=3..4]
+----
+
+Storing the result into a narrower variable keeps its low bits, as before,
+and is silent.  The compiler option `--warn-narrowing` reports every such
+store, which finds the places a ported program stores a `Length` or a
+`Count` into an `Int32`.
+
+=== `/` and `div`
+
+As in Delphi and Free Pascal, `/` always divides as real numbers, even two
+integers, and `div` divides integers (ADR-0069).  A `Float64` passed to
+`div` is an error rather than a silent truncation:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/integers.pas[tag=division]
+----
+
+=== `TDecimal` and `TMoney`, not `Currency`
+
+There is no `Currency` type.  `Currency` is a fixed-point number with four
+decimal places, which is too few for some currencies and rates, and which
+leaves rounding to whatever the arithmetic does.  Blaise has two library
+types instead (ADR-0113, ADR-0114):
+
+* `TDecimal` (unit `Numerics.Decimal`) is an exact decimal number of any
+  size and scale.
+* `TMoney` (unit `Numerics.Money`) is a `TDecimal` amount in a named
+  currency.  It is kept to that currency's number of decimal places, two
+  for euros and none for yen, rounds as you choose, and refuses arithmetic
+  between different currencies.
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/decimals.pas[tag=float]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/decimals.pas[tag=decimal]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/decimals.pas[tag=money]
+----
+
+[source]
+----
+include::../examples/06-types/decimals.out[]
+----
+
+Create a decimal from text, with `DecFromStr('19.99')`, rather than from a
+floating-point number, so that no binary rounding enters it.
+
+=== Dates and times
+
+Delphi's `TDateTime` is a `Double`: whole days since 1899, and a fraction
+for the time.  It cannot say whether it holds a date, a time, a local time
+or a time in UTC, and adding hours means adding fractions of a day.  The
+unit `DateUtils` replaces it with five record types (ADR-0066):
+
+[cols="1,3",options="header"]
+|===
+| Type | Holds
+
+| `TDate` | a calendar date
+| `TTime` | a time of day, to the nanosecond
+| `TDateTime` | a date and a time, with no time zone
+| `TInstant` | a point in time, in UTC
+| `TDuration` | a length of time
+|===
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/dates.pas[tag=dates]
+----
+
+Note that Blaise's `TDateTime` is one of these records, not a number:
+code that does arithmetic on it, or stores it in a `Double`, needs
+rewriting with the functions of `DateUtils`.
+
+=== Sets
+
+Sets work as in Delphi: `set of` an enumeration, or of `Byte` or a
+subrange of it.  A set of characters becomes a set of byte values, since
+there is no `Char`:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/sets.pas[tag=sets]
+----
+
+=== `Variant`
+
+There is no `Variant` or `OleVariant` (ADR-0106).  Its job is done by
+typed alternatives: overloads or generics where a routine takes several
+types, a record with a variant part where a value is one of several kinds,
+and `array of const` where a routine takes a list of values of mixed types,
+as `Format` does.

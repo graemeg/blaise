@@ -1,0 +1,56 @@
+[#checklist]
+== A porting checklist
+
+Work through a project in this order.  The early steps get the code
+compiling; the later ones are where behaviour can differ without a
+compiler message.
+
+=== Getting it to compile
+
+. *Describe the project to PasBuild.*  Write a `project.xml` naming the
+  main program and the source directories (xref:units[]).
+. *Run the migration analyser*, `cp-migrate src/`, for a first list of
+  constructs to change (xref:who[]).
+. *Rename unit files to lower case*, and turn include files into units
+  (xref:units[]).
+. *Add `uses ClassicPascalTypes`* to units that use `Integer`, `Word`,
+  `Double` and the other classic names, or replace the names
+  (xref:types[]).
+. *Compile, and work through the messages.*  Most are mechanical: `()` on
+  calls, `static` for `class` members, `cdecl` for `stdcall`, `Byte` or
+  `string` for `Char`, no `with`.  Each message says what to write.
+
+=== Checking what changed meaning
+
+These compile, but may behave differently.  Review each one:
+
+. *String positions.*  `S[1]`, `for I := 1 to Length(S)`, `+Pos(...) > 0+`,
+  `+Pos(...) = 0+`, and the positions given to `Copy`, `Delete` and
+  `Insert` (xref:strings[]).
+. *Characters beyond ASCII.*  Code that treats `S[I]` as a character, or
+  `Length(S)` as a count of characters, is now working in UTF-8 bytes
+  (xref:strings[]).
+. *`#N` literals above 127*, which are now Unicode code points, not single
+  bytes (xref:strings[]).
+. *Reference cycles.*  Objects that refer to each other, parent and child,
+  observer and subject, need a `[Weak]` on the reference back
+  (xref:memory[]).
+. *Objects in `TStringList.Objects[]`*, which do not keep them alive
+  (xref:memory[]).
+. *Integer overflow.*  Arithmetic that relied on wrapping at 32 bits now
+  computes in 64; compile with `--warn-narrowing` to find narrowing
+  stores (xref:types[]).
+. *`Extended`*, which is now 64 bits (xref:types[]).
+. *`StrToInt` on padded text* (xref:library[]).
+
+=== Making it Blaise
+
+Once the program works, these make it read as Blaise:
+
+* Replace the classic type names with `Int`, `Int32`, `Float64` and the
+  others, and drop `ClassicPascalTypes`.
+* Remove `+try ... finally Free+` blocks whose only job was freeing.
+* Use text blocks for multi-line strings, and `case` on strings where a
+  chain of `if` compared one string.
+* Use `TDecimal` or `TMoney` for money, and the `DateUtils` types for
+  dates and times.

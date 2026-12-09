@@ -1,0 +1,80 @@
+[#who]
+== Who this is for
+
+Blaise is an Object Pascal.  If you have written Delphi or Free Pascal,
+most of what you know carries over unchanged: units with an `interface`
+and an `implementation`, classes with virtual methods and properties,
+records, enumerations and sets, `+try ... except+` and `+try ... finally+`,
+generics in the Delphi style, interfaces, anonymous methods, and
+`+begin ... end+` around it all.  A program like this one compiles with all
+three compilers:
+
+[source,blaise,indent=0]
+----
+program Hello;
+
+begin
+  WriteLn('Hello, world');
+end.
+----
+
+What changed, changed for a reason: to make programs safer, or easier to
+read, or to drop something that two decades of Object Pascal showed to
+cause more trouble than it saves.  The biggest differences are these:
+
+* *Strings are UTF-8, and indexed from 0.*  There is one `string` type and
+  no `Char` (xref:strings[]).
+* *Every object is reference-counted.*  `Free` is optional, and a class
+  needs no `TInterfacedObject` to be managed (xref:memory[]).
+* *Every call has parentheses*, even with no arguments: `List.Clear()`
+  (xref:syntax[]).
+* *Integer types say their width:* `Int32`, `UInt8`, and `Int` for counts
+  and indices (xref:types[]).
+* *Constructs that Blaise leaves out are reported*, with a message that
+  says what to write instead: `goto`, `with`, `class function`, untyped
+  parameters and more (xref:omitted[]).
+
+=== How to read this book
+
+xref:at-a-glance[] is a single table of every difference, with a pointer
+to the chapter that explains it.  Read it first; then read the chapters
+for the parts of the language your code uses.  xref:checklist[] is a list
+to work through when porting a real project.
+
+=== The compiler explains itself
+
+You will meet most differences as compiler messages before you meet them
+in a book, so Blaise's messages say what to do.  A construct from Delphi
+or Free Pascal that Blaise leaves out is not reported as a mere syntax
+error:
+
+----
+Parse error: 'with' is not supported in Blaise: name the record or object
+in each access (R.Field), assigning a long expression to a local variable
+first at line 12 col 3 in with.pas (see ADR-0140)
+----
+
+The `(see ADR-0140)` names the decision record that explains the choice.
+
+=== The migration analyser
+
+For a whole code base, the migration analyser `cp-migrate` reports the
+constructs Blaise rejects, file by file, without changing anything:
+
+[source,shell]
+----
+cp-migrate src/
+----
+
+It is built with the compiler (`tools/migration-analyser` in the Blaise
+repository).  It reads every `.pas`, `.pp`, `.inc`, `.lpr` and `.dpr`
+file, including code in every branch of a conditional, since a
+Windows-only branch is where a `stdcall` binding usually lives.  At
+present it reports calling-convention directives; further rules are being
+added from the list in xref:omitted[].  It prints one line per finding,
+and a count:
+
+----
+src/win/api.pas:5:45: [MIG-CALLCONV] 'stdcall' is not a Blaise calling-convention directive: replace it with 'cdecl', the only Blaise calling-convention directive
+1 finding(s) in 1 of 1 file(s)
+----

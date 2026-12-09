@@ -1,0 +1,102 @@
+[#classes]
+== Classes
+
+=== Constructors
+
+A constructor is a method declared `constructor`, whatever its name, and
+it is called through the class as in Delphi: `TConnection.Open('host')`
+(ADR-0046).  A constructor calls `inherited Create()` (with its
+parentheses) to run its parent's constructor.
+
+`AfterConstruction` is called once, after the outermost constructor has
+returned, so it sees an object that every constructor in its hierarchy has
+finished (ADR-0047):
+
+[source,blaise,indent=0]
+----
+include::../examples/07-classes/constructors.pas[tag=declared]
+----
+
+[source]
+----
+include::../examples/07-classes/constructors.out[]
+----
+
+=== `static`, not `class`
+
+A member that belongs to the type rather than to each object is declared
+`static`: `static function`, `static procedure`, `static var`,
+`static const` and `static property` (ADR-0123).  A static method has no
+`Self`, as a Delphi `+class function ... static+` has none:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-classes/statics.pas[tag=static]
+----
+
+`private static var` begins a block of static fields, as `class var` does
+in Delphi.  The Delphi spelling is rejected:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-classes/classmethod.pas[lines=2..-1]
+----
+
+with `+'class function' is not supported in Blaise: a member of the type
+itself is declared 'static'+`.  `class operator` is the one use of `class`
+in a member, and keeps its Delphi meaning.
+
+A Delphi `class function` that is not `static` receives the class as an
+implicit `Self`, and can call other class methods virtually.  Blaise has
+no such method: where the behaviour must vary by class, use a virtual
+instance method, or a metaclass value (`TClass`, `class of TBase`), which
+Blaise supports, including virtual constructors called through it
+(ADR-0043, ADR-0045).
+
+=== Visibility
+
+Visibility works as in Delphi.  A `private` member is visible in the unit
+that declares the class, and `strict private` narrows it to the class
+itself; `protected` adds descendants, and `strict protected` likewise
+(ADR-0124).  Code in another unit that reaches into a private field is
+rejected:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-classes/visibility.pas[lines=2..-1]
+----
+
+The message is `+'FBalance' is not accessible from here+`.  Delphi's class
+helpers, which can reach a class's private members from another unit, are
+not part of Blaise, so code that used one for that needs a public method
+instead.
+
+=== Operator overloading
+
+Operators are overloaded with Delphi's `class operator` syntax, on records
+and classes (ADR-0128):
+
+[source,blaise,indent=0]
+----
+include::../examples/07-classes/operators.pas[tag=operator]
+----
+
+Free Pascal's global operators are not supported.  Move each one into the
+type it works on, as a `class operator`:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-classes/global-operator.pas[lines=2..-1]
+----
+
+is rejected with `+A global operator is not supported in Blaise: declare it
+inside the record or class it works on, as a class operator+`.
+
+=== Everything else
+
+Inheritance, virtual and abstract methods, `override`, `reintroduce`,
+properties (indexed, default, and with getters and setters), interfaces,
+`is` and `as`, nested types, generics with constraints, and record methods
+all work as in Delphi.  `Supports()` tests whether an object implements an
+interface (ADR-0055).  The exceptions, helpers and `sealed` among them,
+are listed in xref:not-supported[].

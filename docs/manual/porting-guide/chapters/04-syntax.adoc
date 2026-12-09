@@ -1,0 +1,112 @@
+[#syntax]
+== Syntax
+
+=== Every call has parentheses
+
+A call is always written with parentheses, even when there are no
+arguments: `List.Clear()`, `Obj.Free()`, `TFoo.Create()`, and
+`inherited Destroy()` (ADR-0092):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-syntax/calls.pas[tag=parens]
+----
+
+This makes a call look like a call wherever it appears.  In Delphi,
+`X := Count;` might read a variable, a constant, a property or a function;
+in Blaise, `Count` without `()` is never a call.  A bare reference to a
+routine where a value is expected is reported:
+
+[source,blaise,indent=0]
+----
+include::../examples/04-syntax/bare-call.pas[lines=2..-1]
+----
+
+The message is `+Bare reference to 'Answer' requires () for a call+`.  The
+one exception is `@`, which takes a routine's or method's address without
+calling it: `@Obj.Method`.
+
+Porting is mechanical: add `()` to each call the compiler reports.
+Properties are not calls, and keep their plain form: `List.Count`.
+
+[#syntax-text-blocks]
+=== Text blocks
+
+A multi-line string is written between `'''` lines (ADR-0052).  The
+opening `'''` ends its line; the closing `'''` stands on its own line, and
+its column sets how much indentation is removed from every line.  Single
+quotes inside need no doubling:
+
+[source,blaise,indent=0]
+----
+include::../examples/04-syntax/textblock.pas[tag=textblock]
+----
+
+[source]
+----
+include::../examples/04-syntax/textblock.out[]
+----
+
+=== Comments end at the first `}`
+
+A `+{ ... }+` comment ends at the first `}`, wherever it is, including inside
+something that looks like a string.  Free Pascal allows nested braces in
+some modes; Blaise does not.  Where a comment needs a brace, use `//` or
+`+(* ... *)+` for it.
+
+=== `case` on strings
+
+A `case` statement may test a string, comparing it with each label in
+turn (ADR-0051):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-syntax/casestr.pas[tag=casestr]
+----
+
+=== Anonymous methods and `->` lambdas
+
+Anonymous methods use the Delphi syntax, with the type written as
+`reference to function` or `reference to procedure`.  A short one can be
+written as a lambda with `->`, whose parameter and result types come from
+where it is used (ADR-0030):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-syntax/lambdas.pas[tag=lambdas]
+----
+
+A closure captures the variables it uses by reference, and keeps them
+alive for as long as it exists.
+
+=== No `goto`
+
+There is no `goto` and no `label`.  The structured forms cover each use:
+`Exit(Value)` to return early, `Break` and `Continue` in a loop, and
+`+try ... finally+` for clean-up on every path:
+
+[source,blaise,indent=0]
+----
+include::../examples/04-syntax/exits.pas[tag=nogoto]
+----
+
+See xref:omitted[] for the message, and ADR-0139 for the reasons.
+
+=== Unit initialization
+
+A unit's start-up code goes in an `initialization` section.  The older
+form, a bare `+begin ... end.+` at the end of a unit, is not accepted
+(ADR-0053):
+
+[source,blaise,indent=0]
+----
+include::../examples/04-syntax/greeter.pas[tag=init]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/04-syntax/unit-begin.pas[lines=2..-1]
+----
+
+is rejected with `+A unit body cannot use a bare 'begin' block; use an
+'initialization' section instead+`.

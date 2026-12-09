@@ -1,0 +1,60 @@
+[#concurrency]
+== Concurrency
+
+=== Threads
+
+`TThread` works as in Delphi and Free Pascal: derive a class, override
+`Execute`, and create it.  `Create(False)` starts the thread after the
+outermost constructor has returned, so a constructor may call
+`inherited Create(False)` first and set its fields afterwards, and
+`Execute` still sees them set (ADR-0047):
+
+[source,blaise,indent=0]
+----
+include::../examples/10-concurrency/threads.pas[tag=thread]
+----
+
+`TCriticalSection` and `TEvent` are in `Classes`, and `threadvar` declares
+a variable with a copy per thread (ADR-0090).
+
+A thread object is reference-counted like any other, and a running thread
+does not keep itself alive.  When the last reference to it goes, the
+thread is asked to stop (`Terminated` becomes `True`) and waited for, as
+`Free` does in Delphi (ADR-0091).  So keep a reference for as long as the
+thread should run.  A thread that nothing waits for sets
+`FreeOnTerminate` before it starts.
+
+=== Fibers
+
+For work that spends its time waiting, on sockets, timers or other
+tasks, Blaise has fibers (units `async.fibers` and `async.sync`).  A fiber
+is a lightweight task with its own stack.  When it waits, on a channel, a
+mutex, a sleep or a socket, its worker thread runs another fiber, so
+thousands of fibers can share a few threads.
+
+[source,blaise,indent=0]
+----
+include::../examples/10-concurrency/fibers.pas[tag=fibers]
+----
+
+[source]
+----
+include::../examples/10-concurrency/fibers.out[]
+----
+
+`RunScheduler` runs the fibers on the calling thread;
+`RunSchedulerMC` runs them on one worker thread per processor core, moving
+fibers between workers to keep each busy.
+
+Because each fiber has a stack of its own, a routine that waits is an
+ordinary routine.  There is no `async` or `await`, and no difference
+between a routine that may wait and one that may not: a fiber can call any
+code, and that code can wait, without being rewritten.  Compared with
+threads, fibers cost far less to create and switch between; compared with
+`async` and `await` in other languages, they need no change to the code
+that does the waiting.
+
+`TChannel<T>` passes values between fibers, `TFiberMutex`,
+`TFiberEvent` and `TFiberWaitGroup` coordinate them, and `TTaskGroup`
+starts a group of fibers and waits for all of them, cancelling the others
+when one fails or an optional deadline passes.

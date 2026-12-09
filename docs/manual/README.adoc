@@ -18,7 +18,7 @@ Blaise.  The decisions behind the language are in `docs/adr/`.
 
 | `porting-guide/`
 | _Coming to Blaise from Delphi and Free Pascal_
-| Planned
+| First edition
 
 | `language-guide/`
 | _The Blaise Language Guide_

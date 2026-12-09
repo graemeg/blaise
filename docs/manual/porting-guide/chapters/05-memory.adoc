@@ -1,0 +1,131 @@
+[#memory]
+== Memory
+
+=== Every object is reference-counted
+
+In Delphi and Free Pascal, an object lives until something calls `Free`,
+unless its class descends from `TInterfacedObject` and is used through an
+interface.  In Blaise every object is reference-counted, whatever its
+class and however it is referred to (ADR-0014).  An object is destroyed
+when its last reference goes: a variable goes out of scope, is set to
+`nil` or to another object, or the object holding it is destroyed:
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/arc.pas[tag=scope]
+----
+
+Two references keep one object alive until both are gone:
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/arc.pas[tag=shared]
+----
+
+[source]
+----
+include::../examples/05-memory/arc.out[lines=4..7]
+----
+
+The destructor still runs, as before, at the moment the object is
+destroyed, so a destructor that closes a file or a socket keeps working.
+There is no garbage collector and no pause: the release happens at a known
+point in the program.
+
+=== `Free` is optional
+
+`Free` still works.  It releases the reference at once and sets the
+variable to `nil`:
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/arc.pas[tag=free]
+----
+
+So ported code that frees its objects needs no change.  New code can leave
+`Free` out, and the familiar shape:
+
+[source,blaise,indent=0]
+----
+List := TStringList.Create();
+try
+  ...
+finally
+  List.Free();
+end;
+----
+
+becomes simply `List := TStringList.Create();` followed by the code that
+uses it.  `Free` is still the clearest way to release a large object early,
+before its variable goes out of scope.
+
+=== No `TInterfacedObject`
+
+Because every class is reference-counted, a class implementing an
+interface descends from `TObject` like any other:
+`TGreeter = class(TObject, IGreeter)`.  Naming `TInterfacedObject` is
+reported, with that advice (see xref:omitted[]).  Objects can be used
+through class references and interface references at the same time,
+without the double-free that mixing the two causes in Delphi.
+
+=== Collections hold references
+
+A `TList<T>`, `TDictionary<K, V>` or other generic collection of objects
+holds a reference to each element, so an object added to a list stays
+alive while it is in the list, even when the variable that created it has
+gone (ADR-0100):
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/collections.pas[tag=list]
+----
+
+Removing an element, clearing the list, or destroying it releases the
+elements.  `TObjectList` holds references only when created with
+`Create(True)`.  `TStringList.Objects[]` does not hold references: its
+slots are raw pointers, so an object stored there needs a reference
+elsewhere.
+
+=== Reference cycles and `[Weak]`
+
+Reference counting cannot free a cycle: a parent that holds its child and
+a child that holds its parent keep each other alive after the program has
+dropped both.  Mark the reference that points back, usually from child to
+parent, `[Weak]`.  A weak reference does not keep its object alive, and is
+set to `nil` when the object is destroyed:
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/weak.pas[tag=cycle]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/weak.pas[tag=release]
+----
+
+[source]
+----
+include::../examples/05-memory/weak.out[]
+----
+
+`[Unretained]` is the faster, unsafe form: no counting, and no setting to
+`nil`.  Use it only where the object referred to certainly outlives the
+reference, such as a back-pointer to an owner that destroys its children.
+
+Finding the cycles is the main work in porting a large program whose
+objects point at each other.  The usual places are parent and owner
+pointers, observers and event handlers that refer back to their source,
+and caches.
+
+=== Pointers
+
+Pointers work as in Free Pascal: typed pointers, `^`, `New` and `Dispose`,
+and arithmetic that counts in elements on a typed pointer and in bytes on
+`Pointer`, as with Delphi's `{$POINTERMATH ON}` (ADR-0027, ADR-0028).  `@`
+takes the address of storage only, so `@F()` or `@(X + 1)` is an error
+rather than a pointer to a temporary (ADR-0026).  `Move` and
+`FillByte` copy and fill raw memory, but only memory that holds no
+reference-counted data: the compiler rejects `Move` on a string, an object,
+or a record containing one, since copying it byte by byte would break its
+count (ADR-0141).  Use assignment for those.

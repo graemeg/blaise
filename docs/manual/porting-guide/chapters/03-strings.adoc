@@ -1,0 +1,137 @@
+[#strings]
+== Strings
+
+Strings are where ported code needs the most attention, because the
+changes are small to write and easy to miss.
+
+=== One string type, UTF-8
+
+Blaise has one string type, `string`: reference-counted, copy-on-write,
+and holding UTF-8.  There is no `AnsiString`, `UnicodeString`,
+`WideString`, `ShortString` or `RawByteString`, and no code pages.  A
+declaration that names one of them is rejected:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/ansistring.pas[lines=2..-1]
+----
+
+with the message `+'AnsiString' is not a Blaise type: Blaise has one string
+type, string, holding UTF-8+` (ADR-0001).
+
+Text from outside the program, a file or a socket, is UTF-8 already on
+Linux, macOS and FreeBSD.  On Windows the runtime library converts to and
+from UTF-16 where it calls the system, so a program that uses the library
+never handles UTF-16 itself (ADR-0024).
+
+=== Indexing from 0, and `S[N]` is a byte
+
+Strings are indexed from 0, and `S[N]` is the byte at position `N`, as a
+`Byte`.  `Pos`, `Copy`, `Delete` and `PosEx` count from 0 too, and `Pos`
+returns -1, not 0, when the text is not found (ADR-0002, ADR-0004):
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/indexing.pas[tag=subscript]
+----
+
+[source]
+----
+include::../examples/03-strings/indexing.out[lines=1..5]
+----
+
+`Low(S)` is always 0 and `High(S)` is `Length(S) - 1`, so the loop that
+visits every byte is the same as for an array, and runs no times for an
+empty string (ADR-0005):
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/indexing.pas[tag=loop]
+----
+
+When porting, search for three things:
+
+* `S[1]`, and loops `for I := 1 to Length(S)`: subtract one, or use
+  `Low(S)` and `High(S)`.
+* `+Pos(...) > 0+` and `+Pos(...) = 0+`: these become `>= 0` and `< 0`.
+* The position arguments of `Copy`, `Delete` and `Insert`.
+
+=== No `Char`
+
+There is no `Char` type (ADR-0003).  A string's byte is a `Byte`, and a
+character, which in UTF-8 may take up to four bytes, is a string.  A
+declaration of a `Char` is rejected with `+'Char' is not a Blaise type: a
+string's byte S[N] is a Byte, and a character is a string+`.
+
+A single-quoted literal of one ASCII character compares with a byte as its
+code, so tests on ASCII characters read as before (ADR-0007):
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/indexing.pas[tag=compare]
+----
+
+A literal whose UTF-8 encoding is longer than one byte cannot stand for a
+byte, and the compiler says so:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/multibyte-literal.pas[lines=2..-1]
+----
+
+is rejected with `+String literal 'é' is 2 bytes and cannot coerce to
+Byte+`.  To work with characters beyond ASCII, compare strings, or iterate
+by code point as below.
+
+=== Bytes and code points
+
+`Length(S)` counts bytes.  A `+for ... in+` loop over a string visits bytes
+or code points, chosen by the type of the loop variable: `Byte` for bytes,
+`Int32` for Unicode code points (ADR-0006):
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/indexing.pas[tag=iterate]
+----
+
+[source]
+----
+include::../examples/03-strings/indexing.out[lines=7..9]
+----
+
+A string loop variable, the common Delphi form, is rejected, because the
+loop would otherwise have to decide what a character is:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/for-in-string.pas[lines=2..-1]
+----
+
+The message is `+for-in over string: loop variable 'Letter' must be Byte or
+Int32+`.
+
+=== Character literals
+
+`#N` and `#$N` denote a Unicode code point, stored as its UTF-8 encoding,
+and are always strings: `#233` is the two bytes of `é`, not a byte of
+value 233 (ADR-0008).  Adjacent literals join into one constant:
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/indexing.pas[tag=literals]
+----
+
+Code that used `#N` to build binary data byte by byte, for values from 128
+to 255, needs an array of `Byte` instead.
+
+=== Text blocks
+
+A multi-line string is written as a text block rather than joined lines;
+see xref:syntax-text-blocks[].
+
+=== `PChar`
+
+`PChar` exists for calling C, and only for that: `PChar(S)` gives a C
+library a pointer to a string's bytes, which always end in a zero byte, and
+`string(P)` copies a C string into a Blaise string (ADR-0009).  It is not a
+string type, and there is no pointer arithmetic over characters.

@@ -1,0 +1,144 @@
+[#at-a-glance]
+== At a glance
+
+Each row is a construct from Delphi or Free Pascal, what Blaise does with
+it, and what to write instead.  The chapter named in the last column
+explains it.
+
+// tag::summary[]
+[cols="3,4,4,2",options="header"]
+|===
+| Delphi or Free Pascal | Blaise | Write instead | See
+
+| `S[1]` is the first character
+| Strings are indexed from 0, and `S[N]` is a `Byte`
+| `S[0]`; `Low(S)` to `High(S)` in a loop
+| xref:strings[]
+
+| `Char`, `AnsiChar`, `WideChar`
+| No character type
+| `Byte` for a string's byte, `string` for a character
+| xref:strings[]
+
+| `AnsiString`, `UnicodeString`, `WideString`, `ShortString`
+| One string type, UTF-8
+| `string`
+| xref:strings[]
+
+| `Pos` returns 0 when not found
+| `Pos` returns -1; positions count from 0
+| `if Pos(Sub, S) >= 0 then`
+| xref:strings[]
+
+| `Obj.Free;`, `List.Clear;`, `Create`
+| Every call has parentheses
+| `Obj.Free()`, `List.Clear()`, `Create()`
+| xref:syntax[]
+
+| A unit's bare `+begin ... end.+` block
+| Not accepted
+| `initialization`
+| xref:syntax[]
+
+| A multi-line string built from lines joined with `LineEnding`, quotes
+  doubled
+| Text blocks
+| `'''` on its own line, then the text, then `'''`
+| xref:syntax[]
+
+| `Free` in a `finally` for every object
+| Every object is reference-counted
+| Nothing: the last reference releases it; `Free` is optional
+| xref:memory[]
+
+| `TInterfacedObject`
+| Not needed: every class is reference-counted
+| `class(TObject, IFoo)`
+| xref:memory[]
+
+| Reference cycles between objects
+| Not collected
+| `[Weak]` on the back-reference
+| xref:memory[]
+
+| `Integer`, `Cardinal`, `Word`, `Double`, ...
+| Not built in
+| `Int32`, `UInt32`, `UInt16`, `Float64`; or `uses ClassicPascalTypes`
+| xref:types[]
+
+| `Currency`
+| No fixed-point type
+| `TDecimal`, or `TMoney` for an amount in a currency
+| xref:types[]
+
+| `TDateTime` as a `Double`
+| Five date and time types
+| `TDate`, `TTime`, `TDateTime`, `TInstant`, `TDuration` (unit `DateUtils`)
+| xref:types[]
+
+| `Variant`, untyped `var Buffer` parameters
+| Not provided
+| Typed values; `array of const`; a typed pointer and `@Variable`
+| xref:types[], xref:omitted[]
+
+| `class function`, `class var`, `class property`
+| Not accepted
+| `static function`, `static var`, `static property`
+| xref:classes[]
+
+| `+{$IF ...}+`, `+{$IFOPT ...}+`
+| Only symbol presence is tested
+| `{$IFDEF symbol}`; `BLAISE` is always defined
+| xref:units[]
+
+| `{$I file.inc}`
+| No include files
+| A unit, named in the `uses` clause
+| xref:units[]
+
+| `{$R file.res}`
+| No resource files
+| `{$EMBED 'file'}` or `{$EMBEDSTR 'file'}` in a constant
+| xref:units[]
+
+| `FindFirst`, `FindNext`, `FindClose`
+| Not provided
+| `FindFiles` and `ListDirectory` (unit `IO.Files`)
+| xref:library[]
+
+| `StrToInt(' 42')`
+| Whitespace makes the string invalid
+| `StrToInt(Trim(S))`
+| xref:library[]
+
+| `goto` and `label`
+| Not provided
+| `Exit(Value)`, `Break`, `Continue`, `+try ... finally+`
+| xref:omitted[]
+
+| `with R do`
+| Not provided
+| `R.Field`, or a short local variable
+| xref:omitted[]
+
+| `specialize TList<Integer>`, `generic TBox<T>`
+| Generics use the Delphi syntax
+| `TList<Int32>`, `TBox<T>`
+| xref:omitted[]
+
+| `stdcall`, `safecall`, `register`, `pascal`
+| `cdecl` is the only calling convention directive
+| `cdecl` for C; nothing otherwise
+| xref:omitted[]
+
+| `FillChar`
+| No character type
+| `FillByte`
+| xref:omitted[]
+
+| Interface GUIDs, `resourcestring`, `absolute`, helpers, `inherited;`
+| Not supported at present
+| See the table in xref:not-supported[]
+| xref:omitted[]
+|===
+// end::summary[]

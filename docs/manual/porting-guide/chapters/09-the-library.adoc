@@ -1,0 +1,103 @@
+[#library]
+== The library
+
+Blaise's standard library keeps the familiar unit names where the contents
+are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
+`Generics.Collections`, and uses new names where the design is new.
+
+=== Where things are
+
+[cols="2,3",options="header"]
+|===
+| In Delphi or Free Pascal | In Blaise
+
+| `SysUtils`: `IntToStr`, `Format`, `Trim`, exceptions, file names
+| `SysUtils`, much as before
+
+| `Classes`: `TStringList`, `TThread`, `TComponent`
+| `Classes`
+
+| `TStream`, `TFileStream`, `TMemoryStream`
+| `Streams`: `TFileInputStream` and `TFileOutputStream`,
+  `TMemoryInputStream` and `TMemoryOutputStream`, with `TStreamReader`
+  for reading lines (ADR-0058)
+
+| `TextFile`, `AssignFile`, `Reset`, `ReadLn(F, S)`
+| `TStreamReader` over a `TFileInputStream`; or
+  `TStringList.LoadFromFile` and `SaveToFile` for a whole file
+
+| `FindFirst`, `FindNext`, `FindClose`, `TSearchRec`
+| `IO.Files`: `FindFiles`, `ListDirectory`, `MatchGlob` (ADR-0032)
+
+| `TProcess`
+| `Process`: a `TProcess` with the common methods of Free Pascal's, and one
+  pipe for its output; `IO.Process`: `TSubprocess`, with separate pipes
+  for input, output and errors, and `RunProcess`
+
+| `Generics.Collections`, `Contnrs`
+| `Generics.Collections` and `Contnrs`
+
+| `DateUtils`, `TDateTime`
+| `DateUtils`, with five record types (xref:types[])
+
+| `Currency`, `FMTBcd`
+| `Numerics.Decimal` and `Numerics.Money` (xref:types[])
+
+| `RegExpr`, `System.RegularExpressions`
+| `Text.Regex`
+
+| `fpjson`, `System.JSON`
+| `JSON.Reader`, `JSON.Parser`, `JSON.Writer`
+
+| `fphttpclient`, Indy, Synapse
+| `Net.HTTP.Client`, `Net.Sockets`, `Net.TLS` and the other `Net.*` units
+
+| FPCUnit, DUnit, DUnitX
+| `Blaise.Testing`, with `TTestCase` and published test methods
+|===
+
+=== Finding files
+
+There is no `FindFirst` loop.  `FindFiles` returns the matching files
+under a directory, its subdirectories included, as a list, and
+`ListDirectory` returns one directory's entries with their kind, size and
+time (ADR-0032):
+
+[source,blaise,indent=0]
+----
+include::../examples/09-library/findfiles.pas[tag=findfiles]
+----
+
+=== `StrToInt` does not skip spaces
+
+`StrToInt` accepts an optional sign and digits, or `$` and hexadecimal
+digits, and nothing else: a space before or after the number makes the
+string invalid, and raises `EConvertError` (ADR-0038).  Free Pascal skips
+leading spaces; trim the text where the input may be padded:
+
+[source,blaise,indent=0]
+----
+include::../examples/09-library/strtoint.pas[tag=strtoint]
+----
+
+[source]
+----
+include::../examples/09-library/strtoint.out[]
+----
+
+=== Writing values
+
+`WriteLn` writes a `Boolean` as `True` or `False`, as Delphi does (Free
+Pascal writes `TRUE`), and field widths, `X:8` and `X:0:2`, work as before
+(ADR-0087, ADR-0089).  `Format` takes the usual `%d`, `%s`, `%f` and
+friends with an `array of const`:
+
+[source,blaise,indent=0]
+----
+include::../examples/09-library/booleans.pas[tag=booleans]
+----
+
+[source]
+----
+include::../examples/09-library/booleans.out[]
+----

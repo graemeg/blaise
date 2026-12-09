@@ -1,0 +1,101 @@
+[#units]
+== Units and building
+
+=== PasBuild drives the compiler
+
+The compiler knows nothing of project files.  It compiles one program,
+finding its units in the directories it is given with `--unit-path`
+(ADR-0020).  A project is described to PasBuild, in a `project.xml`, and
+PasBuild works out the unit paths, the dependencies and the order:
+
+[source,shell]
+----
+pasbuild compile
+pasbuild test
+----
+
+There is no `.lpi`, `.dproj` or `fpc.cfg` to port.  A new `project.xml`
+names the program's main source and its source directories, and
+`pasbuild` takes it from there.
+
+=== Unit file names
+
+A unit's file name is its name in lower case: `uses Classes` finds
+`classes.pas` (ADR-0021).  On a case-sensitive file system, rename files
+such as `MyUnit.pas` to `myunit.pas`; the compiler also tries the name
+exactly as written, so the rename can wait.  A dotted unit name maps to a
+dotted file name: `uses IO.Files` finds `io.files.pas`.
+
+=== Conditional compilation
+
+`{$DEFINE}`, `{$UNDEF}`, `{$IFDEF}`, `{$IFNDEF}`, `{$ELSE}` and `{$ENDIF}`
+work as in Free Pascal, and `BLAISE` is always defined, so one source file
+can serve several compilers (ADR-0115):
+
+[source,blaise,indent=0]
+----
+include::../examples/08-units/conditional.pas[tag=ifdef]
+----
+
+The target's operating system and processor are defined as in Free
+Pascal: `LINUX`, `DARWIN`, `FREEBSD` or `WINDOWS`, `UNIX` on all but
+Windows, and `CPUX86_64` (also `CPUAMD64`) or `CPUAARCH64` (also
+`CPUARM64`).  Symbols are defined on the
+command line with `-d NAME`.
+
+Blaise tests only whether a symbol is defined.  `{$IF expression}`,
+`{$IFOPT}` and `{$ELSEIF}` are errors where they would take effect,
+because ignoring them would compile the wrong branch:
+
+[source,blaise,indent=0]
+----
+include::../examples/08-units/if-expression.pas[lines=2..-1]
+----
+
+is rejected with `+'{$IF}' is not supported in Blaise: conditional
+compilation tests only whether a symbol is defined+`.  Inside a branch that
+Blaise skips, they are allowed and nest correctly, so code kept for
+another compiler can use them:
+
+[source,blaise,indent=0]
+----
+{$IFDEF FPC}
+  {$IF FPC_FULLVERSION >= 30200}
+  ...
+  {$ENDIF}
+{$ENDIF}
+----
+
+Other directives, `{$MODE}`, `{$H+}` and the switches such as `{$R+}`, are
+accepted and ignored.
+
+=== No include files
+
+Blaise has no include files.  `{$I file}` and `{$INCLUDE file}` are errors,
+since ignoring them would leave the included code out of the program
+silently:
+
+[source,blaise,indent=0]
+----
+include::../examples/08-units/include.pas[lines=2..-1]
+----
+
+is rejected with `+Blaise has no include files: move the code into a unit
+and name the unit in the uses clause+`.  `{$I+}` and `{$I-}`, Free Pascal's
+I/O-checking switch, are not includes, and are ignored.
+
+=== Embedded files, not resources
+
+`{$R file.res}` has no effect in Blaise: there are no resource files or
+resource sections.  A file the program needs at run time, an icon, a
+template, a page of help, is embedded into a constant at compile time
+instead (ADR-0130):
+
+[source,blaise,indent=0]
+----
+include::../examples/08-units/embed.pas[tag=embed]
+----
+
+`{$EMBEDSTR 'file'}` gives a `string`, and `{$EMBED 'file'}` an
+`array of Byte`.  The path is relative to the source file, and a missing
+file is a compile error.
