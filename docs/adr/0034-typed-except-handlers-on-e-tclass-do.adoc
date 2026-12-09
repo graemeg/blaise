@@ -45,7 +45,7 @@ OnClause      = "on" [ IDENT ":" ] TypeRef DO Stmt ;
 * Bare `raise` inside a typed handler retrieves the live exception from
   `g_current_exception` (via `_CurrentException()`) and re-raises it.
   Using `g_current_exception` (set by `_Raise` at raise time) rather than
-  `g_exc_top->exception` (which reads the _current_ frame's field) is critical
+  `+g_exc_top->exception+` (which reads the _current_ frame's field) is critical
   for correctness: by the time the handler body runs, `_PopExcFrame` has already
   unlinked the handler's own frame, so `g_exc_top` either points to an enclosing
   frame (with `exception = NULL`) or is NULL at the outermost level.

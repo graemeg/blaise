@@ -46,7 +46,7 @@ decide.  The rules:
   different types are an error naming both, even when a common ancestor
   exists: `Max(Circle, Square)` does not become `Max<TShape>`.
 * *Unbound is an error.*  A type parameter that no argument binds -- `nil`,
-  a deferred `->` lambda, or a type parameter used only in the result
+  a deferred `+->+` lambda, or a type parameter used only in the result
   (`Make<T>(): T`) -- is reported with "give its type arguments explicitly".
 * *Constraints still apply.*  The inferred arguments are checked against the
   declared constraints exactly as explicit ones are.

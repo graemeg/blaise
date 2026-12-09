@@ -39,6 +39,30 @@ Two of them change meaning.  `Extended` is `Float64`: the 80-bit type
 exists only on x86, and code that relied on its extra precision computes
 in 64 bits here.  `Comp` is `Int64`.
 
+=== Every variable starts at zero
+
+In Delphi and Free Pascal a local variable of a simple type, and a
+function's `Result`, hold whatever was in memory until they are assigned;
+only managed types (strings, interfaces, dynamic arrays) and globals start
+empty.  Blaise zeroes every variable (ADR-0102): locals and globals,
+fields, array elements, every field of a record, and `Result`.  A number
+starts at 0, a `Boolean` at `False`, a string empty, a reference `nil`.
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/zero-init.pas[tag=zero]
+----
+
+[source]
+----
+include::../examples/06-types/zero-init.out[]
+----
+
+Lines such as `Count := 0;` and `Result := 0;` that ported code carries
+for safety are harmless and may stay.  A `FillChar(R, SizeOf(R), 0)` that
+clears a new record can simply go; where a fill is still wanted, Blaise
+names it `FillByte` (xref:omitted[]).
+
 === Integer arithmetic does not overflow early
 
 Arithmetic on integers narrower than 64 bits is done in 64 bits, so

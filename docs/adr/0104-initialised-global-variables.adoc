@@ -81,3 +81,13 @@ code is generated; the loader provides the value.
   initialisers were deferred on the same grounds until 2026-10-22: the set
   folder defined a constant symbol that would clash with the variable.  The
   folding is now separate from defining the symbol.)
+
+== Amendments
+
+2026-12-04:: Record initialisers are supported, together with record
+constants (ADR-0062), which supplied the record-constant infrastructure
+this ADR was waiting for: `var Cfg: TConfig = (Port: 8080);`.  Fields are
+named and come in declaration order; any may be left out and is then
+zero.  The statement above that record initialisers are rejected, and the
+deferral under _Alternatives considered_, no longer hold.  Initialisers
+are still accepted only on global variables.

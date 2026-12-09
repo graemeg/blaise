@@ -61,6 +61,11 @@ explains it.
 | `[Weak]` on the back-reference
 | xref:memory[]
 
+| A local variable or `Result` holds garbage until assigned
+| Every variable starts at zero, `False`, empty or `nil`
+| Nothing; a `X := 0;` kept for safety is harmless
+| xref:types[]
+
 | `Integer`, `Cardinal`, `Word`, `Double`, ...
 | Not built in
 | `Int32`, `UInt32`, `UInt16`, `Float64`; or `uses ClassicPascalTypes`

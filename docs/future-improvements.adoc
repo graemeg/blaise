@@ -2097,7 +2097,7 @@ to distinguish this from simple enums so existing code is unaffected.
 
 . *Done* — Explicit ordinal values (`(A=0, B=10, C=100)`) with
   auto-continuation for unlabelled members.
-. *Near-term* — Enum intrinsics: `Ord(E)`, `Succ(E)`, `Pred(E)`,
+. *Done* — Enum intrinsics: `Ord(E)`, `Succ(E)`, `Pred(E)`,
   `Low(TEnum)`, `High(TEnum)`.
 . *Medium-term* — Option B (built-in string names) — small compiler
   change, large quality-of-life gain.  Compatible with existing `case`/`set`.

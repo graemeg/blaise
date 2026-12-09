@@ -64,11 +64,11 @@ turn (ADR-0051):
 include::../examples/04-syntax/casestr.pas[tag=casestr]
 ----
 
-=== Anonymous methods and `->` lambdas
+=== Anonymous methods and `+->+` lambdas
 
 Anonymous methods use the Delphi syntax, with the type written as
 `reference to function` or `reference to procedure`.  A short one can be
-written as a lambda with `->`, whose parameter and result types come from
+written as a lambda with `+->+`, whose parameter and result types come from
 where it is used (ADR-0030):
 
 [source,blaise,indent=0]

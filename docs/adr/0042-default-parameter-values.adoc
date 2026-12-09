@@ -136,7 +136,7 @@ and every call went to the base method.
 
 The arity filter in `ResolveStandaloneOverload` and
 `ResolveMethodOverload` accepts a candidate when
-`MinArity(Cand) <= ArgCount <= ParamCount(Cand)`, where `MinArity` is
+`+MinArity(Cand) <= ArgCount <= ParamCount(Cand)+`, where `MinArity` is
 the count of leading parameters before the first one carrying a
 default.  Where two candidates score equally on type compatibility,
 the one needing fewer defaulted slots wins:

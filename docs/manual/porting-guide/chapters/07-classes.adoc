@@ -92,6 +92,42 @@ include::../examples/07-classes/global-operator.pas[lines=2..-1]
 is rejected with `+A global operator is not supported in Blaise: declare it
 inside the record or class it works on, as a class operator+`.
 
+=== Type arguments may be inferred
+
+Generic types and routines use the Delphi syntax, and writing every type
+argument out works exactly as it does in Delphi.  Blaise can also infer
+them, so they may be left out:
+
+* In an assignment, `TDictionary<>.Create()` takes its type arguments
+  from the declared type of the variable, or of `Result` (ADR-0077).
+* In a call to a generic function or method, the type arguments come
+  from the arguments: `Larger(3, 7)` is `Larger<Int>(3, 7)` (ADR-0078).
+
+[source,blaise,indent=0]
+----
+include::../examples/07-classes/inference.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/07-classes/inference.out[]
+----
+
+Which form to use is a matter of taste: the explicit one reads like
+Delphi and keeps ported code unchanged, the inferred one says less where
+the type is plain from its declaration.  Where inference cannot decide,
+such as a constructor passed straight to a routine, the type arguments
+must be written:
+
+[source,blaise,indent=0]
+----
+include::../examples/07-classes/diamond-argument.pas[lines=2..-1]
+----
+
+is rejected with `+'TList<>' takes its type arguments from the variable or
+Result it is assigned to, and here it is not assigned to one of type
+TList<...>: write them out, as TList<...>.Create()+`.
+
 === Everything else
 
 Inheritance, virtual and abstract methods, `override`, `reintroduce`,

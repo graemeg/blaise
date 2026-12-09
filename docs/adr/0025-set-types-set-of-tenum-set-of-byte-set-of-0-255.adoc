@@ -75,7 +75,7 @@ a 256-bit jumbo set.  Both bounds may be integer literals, named constants,
 or constant expressions, resolved through the same `ResolveArrayBound` path
 used for static-array bounds.
 
-The lower bound must be `>= 0`, the upper bound `<= 255`, and the range must
+The lower bound must be `>= 0`, the upper bound `+<= 255+`, and the range must
 be ascending (`H >= L`).  A descending subrange (`set of 5..3`) is a
 semantic error rather than a silently-empty set, and an upper bound above
 255 is rejected for the same 256-element ceiling that applies to every set.

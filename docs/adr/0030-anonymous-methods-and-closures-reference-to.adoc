@@ -397,14 +397,14 @@ loop-spawn idiom with a block-scoped `var` spawns distinct snapshots; the
 routine-level shared-variable form remains the documented trap (every child
 observes the final value).
 
-== Terse `->` lambdas (Phase 9a)
+== Terse `+->+` lambdas (Phase 9a)
 
-`(A, B) -> A + B`, `x -> WriteLn(x)`, `() -> 'value'` and the block-bodied
-`(A, B) -> begin ... end` all parse as sugar over the anonymous-method
+`+(A, B) -> A + B+`, `+x -> WriteLn(x)+`, `+() -> 'value'+` and the block-bodied
+`+(A, B) -> begin ... end+` all parse as sugar over the anonymous-method
 literal — the parser produces the same `TAnonMethodExpr`, so capture, ARC
-and codegen are untouched.  `->` was chosen over `=>` because Blaise uses a
-single `=` for equality, so `=>` would sit one glyph from `=` and visually
-mirror `>=`/`<=`; `->` is entirely free (pointer dereference is `^`).
+and codegen are untouched.  `+->+` was chosen over `+=>+` because Blaise uses a
+single `=` for equality, so `+=>+` would sit one glyph from `=` and visually
+mirror `>=`/`+<=+`; `+->+` is entirely free (pointer dereference is `^`).
 
 Target-typed inference in this phase is deliberately *cheap*: an arrow's
 untyped parameters and its return type are filled from the target
@@ -414,11 +414,11 @@ assignment to a typed variable or field, `Result :=`, and block-scoped
 for function targets and to a call statement for procedure targets.
 
 Phase 9b extends inference to ARGUMENT position with a two-phase deferred
-analysis: a `->` lambda argument is skipped by the bottom-up argument pass
+analysis: a `+->+` lambda argument is skipped by the bottom-up argument pass
 (it cannot be typed without the target), scored during overload resolution
 purely by SHAPE (it matches a `reference to` formal with the same
 parameter count), and analysed only after the winning candidate's parameter
-types are pushed in as its target.  `Obj.Method(x, N -> N > Limit)` and
+types are pushed in as its target.  `+Obj.Method(x, N -> N > Limit)+` and
 overload sets mixing lambda-taking and plain formals both resolve; two
 same-shape lambda-taking overloads remain ambiguous and are rejected.  An
 arrow in a position with no inferable target (e.g. immediately invoked)
