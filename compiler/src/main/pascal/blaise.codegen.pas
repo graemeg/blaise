@@ -933,6 +933,9 @@ begin
   if AExpr is TNegExpr then
     Exit((TNegExpr(AExpr).LoweredCall <> nil) or
          ExprMayCall(TNegExpr(AExpr).Expr));
+  { an index check is inline code around its index (ADR-0144) }
+  if IsIndexCheck(AExpr) then
+    Exit(ExprMayCall(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])));
   Result := True;
 end;
 
@@ -968,6 +971,8 @@ begin
   if AExpr is TNegExpr then
     Exit((TNegExpr(AExpr).LoweredCall <> nil) or
          AccessPathHasCall(TNegExpr(AExpr).Expr));
+  if IsIndexCheck(AExpr) then
+    Exit(AccessPathHasCall(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])));
   Result := True;
 end;
 

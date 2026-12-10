@@ -38,9 +38,10 @@ type
       header and calls the RTL on failure: a read, a write, the address of
       an element, a dyn-array field element and an element of an element. }
     procedure TestDynIndex_ChecksAgainstLength;
-    { The check is for dynamic arrays only: static arrays, strings and open
-      arrays emit none. }
-    procedure TestDynIndex_NoCheckOnOtherArrays;
+    { A string index emits no check; a variable index into a static array
+      and any index into an open array emit one (ADR-0144), and a constant
+      static-array index, checked when compiled (ADR-0133), emits none. }
+    procedure TestIndex_StringUnchecked_StaticAndOpenChecked;
   end;
 
 implementation
@@ -151,20 +152,47 @@ const
     end.
     ''';
 
-  SrcOtherArrays = '''
+  SrcStringIndex = '''
+    program P;
+    var
+      T: string;
+      I, X: Int;
+    begin
+      X := Ord(T[I])
+    end.
+    ''';
+
+  SrcStaticConstIndex = '''
     program P;
     var
       S: array[0..3] of Int;
-      T: string;
-      I, X: Int;
+      X: Int;
+    begin
+      S[3] := 1;
+      X := S[0]
+    end.
+    ''';
+
+  SrcStaticIndex = '''
+    program P;
+    var
+      S: array[0..3] of Int;
+      I: Int;
+    begin
+      S[I] := 1
+    end.
+    ''';
+
+  SrcOpenIndex = '''
+    program P;
+    var
+      X: Int;
     procedure Open(const O: array of Int);
     begin
-      X := O[I]
+      X := O[0]
     end;
     begin
-      S[I] := 1;
-      X := S[I] + Ord(T[I]);
-      Open(S)
+      Open([1])
     end.
     ''';
 
@@ -248,12 +276,24 @@ begin
     CountOf('bl __Raise_RangeError', GenAsm(SrcDynNested, TargetArm64)));
 end;
 
-procedure TRtErrorHooksTests.TestDynIndex_NoCheckOnOtherArrays;
+procedure TRtErrorHooksTests.TestIndex_StringUnchecked_StaticAndOpenChecked;
 begin
-  AssertTrue('x86-64: static array, string and open array are unchecked',
-    Pos('_Raise_RangeError', GenAsm(SrcOtherArrays, TargetX86_64)) < 0);
-  AssertTrue('arm64: static array, string and open array are unchecked',
-    Pos('_Raise_RangeError', GenAsm(SrcOtherArrays, TargetArm64)) < 0);
+  AssertTrue('x86-64: a string index is unchecked',
+    Pos('_Raise_RangeError', GenAsm(SrcStringIndex, TargetX86_64)) < 0);
+  AssertTrue('arm64: a string index is unchecked',
+    Pos('_Raise_RangeError', GenAsm(SrcStringIndex, TargetArm64)) < 0);
+  AssertTrue('x86-64: a constant static-array index is unchecked',
+    Pos('_Raise_RangeError', GenAsm(SrcStaticConstIndex, TargetX86_64)) < 0);
+  AssertTrue('arm64: a constant static-array index is unchecked',
+    Pos('_Raise_RangeError', GenAsm(SrcStaticConstIndex, TargetArm64)) < 0);
+  AssertTrue('x86-64: a variable static-array index is checked',
+    Pos('_Raise_RangeError', GenAsm(SrcStaticIndex, TargetX86_64)) >= 0);
+  AssertTrue('arm64: a variable static-array index is checked',
+    Pos('_Raise_RangeError', GenAsm(SrcStaticIndex, TargetArm64)) >= 0);
+  AssertTrue('x86-64: an open-array index is checked',
+    Pos('_Raise_RangeError', GenAsm(SrcOpenIndex, TargetX86_64)) >= 0);
+  AssertTrue('arm64: an open-array index is checked',
+    Pos('_Raise_RangeError', GenAsm(SrcOpenIndex, TargetArm64)) >= 0);
 end;
 
 

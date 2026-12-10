@@ -1763,6 +1763,17 @@ function IsBuiltinWrite(ACall: TProcCall): Boolean;
 function IsBuiltinCall(ACall: TFuncCallExpr; const AName: string): Boolean; overload;
 function IsBuiltinCall(ACall: TProcCall; const AName: string): Boolean; overload;
 
+const
+  { The checked index the semantic pass puts in place of a static or open
+    array's index (ADR-0144): __IndexCheck(I, Lo, Hi) for a static array,
+    whose bounds are constants, and __IndexCheck(I, High(A)) for an open
+    array.  Its value is I; a backend emits it inline, raising a range
+    error when I is outside the bounds.  No source can name it. }
+  INDEX_CHECK_NAME = '__IndexCheck';
+
+{ AExpr is an index check the semantic pass made (INDEX_CHECK_NAME). }
+function IsIndexCheck(AExpr: TASTExpr): Boolean;
+
 implementation
 
 function BinaryOpName(AOp: TBinaryOp): string;
@@ -3697,6 +3708,14 @@ function IsBuiltinCall(ACall: TFuncCallExpr; const AName: string): Boolean;
 begin
   Result := not ACall.ResolvesToUserRoutine and not ACall.IsImplicitSelfMethod and
     not ACall.IsIndirectCall and SameText(ACall.Name, AName);
+end;
+
+function IsIndexCheck(AExpr: TASTExpr): Boolean;
+begin
+  Result := (AExpr is TFuncCallExpr) and
+    (TFuncCallExpr(AExpr).ResolvedDecl = nil) and
+    (TFuncCallExpr(AExpr).ResolvedType <> nil) and
+    IsBuiltinCall(TFuncCallExpr(AExpr), INDEX_CHECK_NAME);
 end;
 
 function IsBuiltinCall(ACall: TProcCall; const AName: string): Boolean;

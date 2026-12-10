@@ -45,6 +45,17 @@ TObject_ToString:
 TObject_AfterConstruction:
         ret
 
+# _Raise_RangeError: an index outside an array's bounds (ADR-0134,
+# ADR-0144).  The real runtime raises ERangeError or reports runtime error
+# 201; this one ends the process with exit code 201.
+        .globl _Raise_RangeError
+_Raise_RangeError:
+        andq $-16, %rsp
+        subq $32, %rsp
+        movl $201, %ecx
+        call ExitProcess
+        hlt
+
 # memset(dest, byte, count), System V: the frame zeroing of large locals.
         .globl memset
 memset:

@@ -474,6 +474,13 @@ type
       shape every element read parks it in); clobbers %rcx, which those
       readers pop the base into next. }
     procedure EmitDynIndexCheckTOS;
+    { The failing branch of a range check: releases a parked owned value
+      (FRngFailLoad), then calls _Raise_RangeError, which never returns. }
+    procedure EmitRangeFail;
+    { %rax := the index of an index check (IsIndexCheck), raising a range
+      error when it is outside the array's bounds (ADR-0144).  %r10 and
+      %r11 are clobbered. }
+    procedure EmitIndexCheck(ACall: TFuncCallExpr);
     { Register a global integer slot of the given type (idempotent; the first
       registration's type wins).  The width and signedness drive both the
       .data directive and every load/store of the slot. }
@@ -2201,6 +2208,14 @@ begin
   Self.Emit(Format(#9'cmpq -8(%s), %%rax', [ABaseReg]));
   Self.Emit(#9'jb ' + OkL);
   Self.Emit(FailL + ':');
+  Self.EmitRangeFail();
+  Self.Emit(OkL + ':');
+  if FRngFailSlot = '' then
+    DisarmRngFailRelease();
+end;
+
+procedure TX86_64Backend.EmitRangeFail;
+begin
   { an owned value parked for the store this check guards is released
     first: the raise skips the store that would have taken it over }
   if FRngFailLoad <> '' then
@@ -2212,9 +2227,42 @@ begin
       Self.Emit(#9'callq ' + FRngFailSym);
   end;
   Self.Emit(#9'callq _Raise_RangeError');
+end;
+
+procedure TX86_64Backend.EmitIndexCheck(ACall: TFuncCallExpr);
+var
+  OkL: string;
+  Lo, Hi: Int64;
+begin
+  { %rax := the index, checked (ADR-0144).  One unsigned compare of
+    index - Lo against Hi - Lo rejects an index below Lo too: it wraps to a
+    huge unsigned value.  An open array's count, High + 1, is 0 when it is
+    empty, so every index fails.  The check leaves an armed release (a
+    value parked for a later dynamic-array check) armed. }
+  OkL := Self.NewLabel('rngok');
+  Self.EmitExprToEax(TASTExpr(ACall.Args.Items[0]));
+  if ACall.Args.Count = 3 then
+  begin
+    Lo := TIntLiteral(ACall.Args.Items[1]).Value;
+    Hi := TIntLiteral(ACall.Args.Items[2]).Value;
+    Self.Emit(#9'movq %rax, %r11');
+    Self.Emit(Format(#9'movabsq $%d, %%r10', [Lo]));
+    Self.Emit(#9'subq %r10, %r11');
+    Self.Emit(Format(#9'movabsq $%d, %%r10', [Hi - Lo]));
+    Self.Emit(#9'cmpq %r10, %r11');
+    Self.Emit(#9'jbe ' + OkL);
+  end
+  else
+  begin
+    Self.Emit(#9'pushq %rax');
+    Self.EmitExprToEax(TASTExpr(ACall.Args.Items[1]));
+    Self.Emit(#9'leaq 1(%rax), %r11');
+    Self.Emit(#9'popq %rax');
+    Self.Emit(#9'cmpq %r11, %rax');
+    Self.Emit(#9'jb ' + OkL);
+  end;
+  Self.EmitRangeFail();
   Self.Emit(OkL + ':');
-  if FRngFailSlot = '' then
-    DisarmRngFailRelease();
 end;
 
 procedure TX86_64Backend.ArmRngFailReleaseSticky(AElem: TTypeDesc;
@@ -9710,6 +9758,11 @@ begin
   if AExpr is TNilLiteral then
   begin
     Self.Emit(#9'xorq %rax, %rax');
+    Exit;
+  end;
+  if IsIndexCheck(AExpr) then
+  begin
+    Self.EmitIndexCheck(TFuncCallExpr(AExpr));
     Exit;
   end;
 

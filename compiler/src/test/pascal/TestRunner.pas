@@ -231,6 +231,7 @@ uses
   cp.test.e2e.varparams,
   cp.test.e2e.dynarray,
   cp.test.e2e.dynbounds,
+  cp.test.e2e.staticbounds,
   cp.test.e2e.runtimeerrors,
   cp.test.e2e.external,
   cp.test.e2e.atomics,

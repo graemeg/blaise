@@ -5,6 +5,7 @@ uses
 
 var
   Items: array of Int;
+  Slots: array[1..3] of Int;
   I: Int;
 
 begin
@@ -15,7 +16,14 @@ begin
     Items[I] := 4;
   except
     on E: ERangeError do
-      WriteLn('index ', I, ': ', E.Message);
+      WriteLn('Items[', I, ']: ', E.Message);
+  end;
+  I := 0;
+  try
+    Slots[I] := 4;
+  except
+    on E: ERangeError do
+      WriteLn('Slots[', I, ']: ', E.Message);
   end;
   // end::body[]
 end.

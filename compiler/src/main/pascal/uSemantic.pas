@@ -580,14 +580,22 @@ type
       when the base is not a simple named entity. }
     function  IndexBaseDescr(AExpr: TASTExpr): string;
     { Reject a compile-time-constant static-array index that falls outside the
-      declared bounds (BUG-20260921-const-array-index-out-of-bounds).  A
-      non-constant index is left alone: there is no runtime range check, so
-      the bounds are only knowable here when the index folds.  ADescr names
-      the array in the diagnostic (may be empty). }
+      declared bounds (BUG-20260921-const-array-index-out-of-bounds,
+      ADR-0133).  A non-constant index is checked at run time instead
+      (CheckedIndex, ADR-0144).  ADescr names the array in the diagnostic
+      (may be empty). }
     procedure CheckConstArrayIndexInRange(AIndexExpr: TASTExpr;
                                           AArrType: TTypeDesc;
                                           const ADescr: string;
                                           ALine, ACol: Int);
+    { The index to use for AIndex into an array of type AArrType (ADR-0144):
+      AIndex itself when no check is needed, else an index check
+      (INDEX_CHECK_NAME) around it.  A static array's index is checked
+      against its declared bounds unless it is a constant (which
+      CheckConstArrayIndexInRange has checked); an open array's always,
+      against High(AOpenName).  A dynamic array checks its own (ADR-0134). }
+    function  CheckedIndex(AIndex: TASTExpr; AArrType: TTypeDesc;
+                           const AOpenName: string): TASTExpr;
     { Reject a compile-time-constant value stored into a SUBRANGE or ENUM
       destination when it falls outside that type's range
       (BUG-20260921-no-compile-time-range-check).  Covers stores, value
@@ -9882,8 +9890,8 @@ begin
   if (AIndexExpr = nil) or (AArrType = nil) or
      (AArrType.Kind <> tyStaticArray) then
     Exit;
-  { Only a folding index is checkable — a variable index has no
-    compile-time value, and Blaise has no runtime range check. }
+  { Only a folding index is checkable here -- a variable index has no
+    compile-time value, and is checked at run time (CheckedIndex). }
   if not Self.TryEvalConstIntExpr(AIndexExpr, Idx) then
     Exit;
   Arr := TStaticArrayTypeDesc(AArrType);
@@ -9897,6 +9905,61 @@ begin
     Format('Array index %d is out of bounds%s (valid range is %d..%d)',
       [Idx, Who, Arr.LowBound, Arr.HighBound]),
     ALine, ACol);
+end;
+
+function TSemanticAnalyser.CheckedIndex(AIndex: TASTExpr; AArrType: TTypeDesc;
+                                        const AOpenName: string): TASTExpr;
+var
+  Idx: Int64;
+  Call, HighCall: TFuncCallExpr;
+  Lit: TIntLiteral;
+  Base: TIdentExpr;
+begin
+  Result := AIndex;
+  if (AIndex = nil) or (AArrType = nil) or IsIndexCheck(AIndex) then
+    Exit;
+  if not (AArrType.Kind in [tyStaticArray, tyOpenArray]) then
+    Exit;
+  if (AArrType.Kind = tyOpenArray) and (AOpenName = '') then
+    Exit;
+  Call := TFuncCallExpr.Create();
+  Call.Name := INDEX_CHECK_NAME;
+  Call.Line := AIndex.Line;
+  Call.Col := AIndex.Col;
+  if AArrType.Kind = tyStaticArray then
+  begin
+    if Self.TryEvalConstIntExpr(AIndex, Idx) then
+    begin
+      Call.Free();
+      Exit;
+    end;
+    Call.Args.Add(AIndex);
+    Lit := TIntLiteral.Create();
+    Lit.Value := TStaticArrayTypeDesc(AArrType).LowBound;
+    Lit.ResolvedType := FTable.TypeInt64;
+    Call.Args.Add(Lit);
+    Lit := TIntLiteral.Create();
+    Lit.Value := TStaticArrayTypeDesc(AArrType).HighBound;
+    Lit.ResolvedType := FTable.TypeInt64;
+    Call.Args.Add(Lit);
+  end
+  else
+  begin
+    Call.Args.Add(AIndex);
+    HighCall := TFuncCallExpr.Create();
+    HighCall.Name := 'High';
+    HighCall.Line := AIndex.Line;
+    HighCall.Col := AIndex.Col;
+    Base := TIdentExpr.Create();
+    Base.Name := AOpenName;
+    Base.Line := AIndex.Line;
+    Base.Col := AIndex.Col;
+    HighCall.Args.Add(Base);
+    Self.AnalyseExpr(HighCall);
+    Call.Args.Add(HighCall);
+  end;
+  Call.ResolvedType := AIndex.ResolvedType;
+  Result := Call;
 end;
 
 procedure TSemanticAnalyser.EnumIndexBounds(AIdxType: TTypeDesc;
@@ -19129,6 +19192,7 @@ begin
     SemanticError('Array index must be an ordinal type', AAssign.Line, AAssign.Col);
   Self.CheckConstArrayIndexInRange(AAssign.PropIndexExpr, AFieldType,
     AAssign.FieldName, AAssign.Line, AAssign.Col);
+  AAssign.PropIndexExpr := Self.CheckedIndex(AAssign.PropIndexExpr, AFieldType, '');
   { Hint a bracket set literal against the element set type — a plain-variable
     array element write already does this (AnalyseExprHinted), but the
     field-array element destination (R.Arr[0] := [3, 200]) went through the
@@ -22242,6 +22306,9 @@ var
   PT:      TProceduralTypeDesc;
   FldInfo: TFieldInfo;
 begin
+  { an index check this pass made (ADR-0144) is analysed already }
+  if IsIndexCheck(AExpr) then
+    Exit(AExpr.ResolvedType);
   if SameText(AExpr.Name, '__WriteFmt') then
     Exit(Self.AnalyseWriteFmt(AExpr));
   { A nested routine is reached before any built-in of the same name: a
@@ -25178,8 +25245,12 @@ begin
           if (AAccess.PropIndexExpr <> nil) and
              (Sym.TypeDesc <> nil) and
              (Sym.TypeDesc.Kind = tyStaticArray) then
+          begin
             Self.CheckConstArrayIndexInRange(AAccess.PropIndexExpr,
               Sym.TypeDesc, AAccess.FieldName, AAccess.Line, AAccess.Col);
+            AAccess.PropIndexExpr := Self.CheckedIndex(AAccess.PropIndexExpr,
+              Sym.TypeDesc, '');
+          end;
         end;
         AAccess.ResolvedType := Sym.TypeDesc;
         Exit(Sym.TypeDesc);
@@ -25421,6 +25492,8 @@ begin
               to return the element type without ever checking the index). }
             Self.CheckConstArrayIndexInRange(AAccess.PropIndexExpr,
               Sym.TypeDesc, AAccess.FieldName, AAccess.Line, AAccess.Col);
+            AAccess.PropIndexExpr := Self.CheckedIndex(AAccess.PropIndexExpr,
+              Sym.TypeDesc, '');
             AAccess.ResolvedType := TStaticArrayTypeDesc(Sym.TypeDesc).ElementType;
             Exit(AAccess.ResolvedType);
           end;
@@ -25678,6 +25751,8 @@ begin
             the same omission. }
           Self.CheckConstArrayIndexInRange(AAccess.PropIndexExpr,
             Sym.TypeDesc, AAccess.FieldName, AAccess.Line, AAccess.Col);
+          AAccess.PropIndexExpr := Self.CheckedIndex(AAccess.PropIndexExpr,
+            Sym.TypeDesc, '');
           AAccess.ResolvedType := TStaticArrayTypeDesc(Sym.TypeDesc).ElementType;
           Exit(AAccess.ResolvedType);
         end;
@@ -25808,6 +25883,7 @@ begin
     AnalyseElementIndex('Static array', True);
     Self.CheckConstArrayIndexInRange(AAccess.PropIndexExpr,
       AFldType, AAccess.FieldName, AAccess.Line, AAccess.Col);
+    AAccess.PropIndexExpr := Self.CheckedIndex(AAccess.PropIndexExpr, AFldType, '');
     AAccess.IsArrayAccess := True;
     Result := TStaticArrayTypeDesc(AFldType).ElementType;
   end
@@ -28706,6 +28782,7 @@ begin
         AExpr.Line, AExpr.Col);
     Self.CheckConstArrayIndexInRange(AExpr.IndexExpr, StrType,
       IndexBaseDescr(AExpr.StrExpr), AExpr.Line, AExpr.Col);
+    AExpr.IndexExpr := Self.CheckedIndex(AExpr.IndexExpr, StrType, '');
     Result := TStaticArrayTypeDesc(StrType).ElementType;
     AExpr.ResolvedType := Result;
     Exit;
@@ -28718,6 +28795,9 @@ begin
       SemanticError(
         Format('Open-array index must be an integer, got ''%s''', [IdxType.Name]),
         AExpr.Line, AExpr.Col);
+    if AExpr.StrExpr is TIdentExpr then
+      AExpr.IndexExpr := Self.CheckedIndex(AExpr.IndexExpr, StrType,
+        TIdentExpr(AExpr.StrExpr).Name);
     Result := TOpenArrayTypeDesc(StrType).ElementType;
     AExpr.ResolvedType := Result;
     Exit;
@@ -29012,6 +29092,8 @@ begin
       SemanticError('Array index must be an ordinal type', AStmt.Line, AStmt.Col);
     Self.CheckConstArrayIndexInRange(AStmt.IndexExpr, AStmt.ResolvedArrayType,
       AStmt.ArrayName, AStmt.Line, AStmt.Col);
+    AStmt.IndexExpr := Self.CheckedIndex(AStmt.IndexExpr,
+      AStmt.ResolvedArrayType, '');
     ValType := AnalyseExprHinted(AStmt.ValueExpr, ElemT);
     Self.CheckConstValueInRange(ElemT, AStmt.ValueExpr,
       AStmt.Line, AStmt.Col);
@@ -29063,6 +29145,8 @@ begin
           SemanticError('Array index must be an ordinal type', AStmt.Line, AStmt.Col);
         Self.CheckConstArrayIndexInRange(AStmt.IndexExpr, BaseInfo.TypeDesc,
           AStmt.ArrayName, AStmt.Line, AStmt.Col);
+        AStmt.IndexExpr := Self.CheckedIndex(AStmt.IndexExpr,
+          BaseInfo.TypeDesc, '');
         ValType := AnalyseExprHinted(AStmt.ValueExpr, ElemT);
         Self.CheckConstValueInRange(ElemT, AStmt.ValueExpr,
           AStmt.Line, AStmt.Col);
@@ -29291,6 +29375,8 @@ begin
     IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
     if not IdxType.IsNumeric() or IdxType.IsFloat() then
       SemanticError('Open array index must be an integer', AStmt.Line, AStmt.Col);
+    AStmt.IndexExpr := Self.CheckedIndex(AStmt.IndexExpr, Sym.TypeDesc,
+      AStmt.ArrayName);
     ValType := AnalyseExprHinted(AStmt.ValueExpr,
       TOpenArrayTypeDesc(Sym.TypeDesc).ElementType);
     Self.CheckConstValueInRange(TOpenArrayTypeDesc(Sym.TypeDesc).ElementType, AStmt.ValueExpr,
@@ -29312,6 +29398,7 @@ begin
     SemanticError('Array index must be an ordinal type', AStmt.Line, AStmt.Col);
   Self.CheckConstArrayIndexInRange(AStmt.IndexExpr, ArrType,
     AStmt.ArrayName, AStmt.Line, AStmt.Col);
+  AStmt.IndexExpr := Self.CheckedIndex(AStmt.IndexExpr, ArrType, '');
   ValType := AnalyseExprHinted(AStmt.ValueExpr, ArrType.ElementType);
   Self.CheckConstValueInRange(ArrType.ElementType, AStmt.ValueExpr,
     AStmt.Line, AStmt.Col);

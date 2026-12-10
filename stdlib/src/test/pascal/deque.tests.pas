@@ -159,9 +159,6 @@ type
     Done: Int;        { set to 1 by the owner when it has pushed+popped all }
   end;
 
-  PIntArray = ^TIntArray;
-  TIntArray = array[0..0] of Int32;
-
 var
   GCC: TClaimState;
 
@@ -170,13 +167,13 @@ var
 procedure ClaimTask(AState: PClaimState; APtr: Pointer);
 var
   Id: Int;
-  Arr: PIntArray;
   Slot: Pointer;
 begin
   if APtr = nil then Exit;
   Id := Int32(APtr) - 1;      { we stored Id+1 }
-  Arr := PIntArray(AState^.Claims);
-  Slot := @Arr^[Id];
+  { the claims array has Id + 1 or more elements: its address plus Id
+    Int32s (a declared array[0..0] indexed past its end is a range error) }
+  Slot := AState^.Claims + Id * SizeOf(Int32);
   _AtomicAddInt32(Slot, 1);
 end;
 

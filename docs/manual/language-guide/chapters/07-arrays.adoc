@@ -205,10 +205,12 @@ include::../examples/07-arrays/const-index.pas[lines=2..-1]
 
 `+Array index 5 is out of bounds of 'Slots' (valid range is 0..4)+`.
 
-Every index into a dynamic array is checked while the program runs, in
-every build (ADR-0134).  An index outside `0..High(A)` raises `ERangeError`
-when the program uses `SysUtils`; without it, the program stops with
-`Runtime error 201: range check error`:
+Every other index is checked while the program runs, in every build: an
+index into a static array against its declared bounds, and an index into a
+dynamic or open array against `0..High(A)` (ADR-0134, ADR-0144).  An index
+outside them raises `ERangeError` when the program uses `SysUtils`;
+without it, the program stops with `Runtime error 201: range check
+error`:
 
 [source,blaise,indent=0]
 ----
@@ -222,11 +224,6 @@ include::../examples/07-arrays/range-check.out[]
 
 A `for ... in` loop over an array cannot go out of range, so it is the
 simplest way to visit every element.
-
-An index into a static array or an open array that is not a constant is
-not checked while the program runs.  An index outside the bounds there
-reads or writes memory outside the array, so keep such indexes within
-`Low` and `High`.
 
 === Arrays and lists
 

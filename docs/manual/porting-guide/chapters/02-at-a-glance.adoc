@@ -66,6 +66,11 @@ explains it.
 | Nothing; a `X := 0;` kept for safety is harmless
 | xref:types[]
 
+| `{$R+}` turns on range checking
+| Every array index is checked, in every build; `{$R}` has no effect
+| Nothing; catch `ERangeError` where an index may be out of range
+| xref:types[]
+
 | `Integer`, `Cardinal`, `Word`, `Double`, ...
 | Not built in
 | `Int32`, `UInt32`, `UInt16`, `Float64`; or `uses ClassicPascalTypes`

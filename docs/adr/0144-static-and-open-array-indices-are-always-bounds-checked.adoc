@@ -1,0 +1,139 @@
+[#adr-0144]
+= ADR-0144: Static and Open Array Indices Are Always Bounds-Checked
+:status: Accepted
+:date: 2026-12-09
+:area: Arrays
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-09.
+
+== Context
+
+xref:0134-dynamic-array-indices-are-always-bounds-checked.adoc#adr-0134[ADR-0134]
+checks every dynamic-array index at run time, and left static arrays and
+strings open as separate decisions.  A constant index into a static array
+is already checked when the program is compiled
+(xref:0133-constant-array-indices-are-range-checked-at-compile-time.adoc#adr-0133[ADR-0133]),
+but a variable one was not checked at all, and neither was an index into an
+open-array parameter.  An index outside the bounds read or wrote the memory
+beside the array: writing `A[I]` with `I = 5` into a global
+`array[0..2] of Int` ended the program with a segmentation fault, and a
+read returned whatever lay there.
+
+== Decision
+
+Every index into a static array or an open-array parameter that is not a
+compile-time constant is checked at run time, in every build, as a
+dynamic-array index is:
+
+* a static array's index against its declared bounds, `Low(A)..High(A)`,
+  whatever they are (`array[1..3]`, `array[-2..2]`, `array[TSuit]`);
+* an open array's index against `0..High(A)`, so every index into an empty
+  open array fails.
+
+An index outside the bounds raises `ERangeError` with the message
+`Range check error` when SysUtils is linked into the program, and is
+otherwise the fatal runtime error 201, `Runtime error 201: range check
+error`, exactly as ADR-0134 describes.
+
+[source,pascal]
+----
+var
+  A: array[1..3] of Int;
+  I: Int;
+begin
+  I := 3;
+  A[I] := 1;     // fine
+  I := 4;
+  A[I] := 1;     // ERangeError: Range check error
+  A[4] := 1;     // rejected when compiled (ADR-0133)
+end.
+----
+
+The check covers every form an element is reached through: a read, a write,
+the address of an element (`@A[I]`, a `var` argument, `Inc(A[I])`), a field
+of a record element, an array field of a record or an object, a member
+constant array, each level of a multi-dimensional array (`M[I, J]`,
+`M[I][J]`), a static array inside a dynamic one, a `var` or value parameter
+of a static-array type, and an array captured by a nested routine.  The
+index is checked by value whatever its type: a negative `Int8`, a `UInt64`
+above `High(Int64)`, an `Int64` that would truncate to an in-range 32-bit
+value, and an enumeration value made by a cast outside its members all
+fail.
+
+A constant index into a static array needs no check at run time, since
+ADR-0133 has checked it.  A constant index into an open array is checked,
+since the open array's length is not known until the call.  A `for ... in`
+loop performs no check: the loop keeps its index within the bounds.
+
+Strings and `PChar` are not covered by this decision.
+
+== Implementation
+
+The semantic pass puts an index check in place of each index it covers: an
+internal built-in, `__IndexCheck(I, Lo, Hi)` for a static array, whose
+bounds are constants, and `__IndexCheck(I, High(A))` for an open array.  Its
+value is `I`.  Each native backend emits it inline where it evaluates the
+index: the index, one subtraction and one unsigned compare (an index below
+the low bound wraps to a very large value), and a branch over the call to
+`_Raise_RangeError` that the dynamic-array check also makes.  Because the
+check travels with the index, every access path that evaluates an index
+gets it, with one implementation per backend rather than one per path, and
+the evaluation order of ADR-0134 is unchanged: the check happens when the
+index is evaluated, before the value of an assignment.
+
+No source can name the built-in.  Code that inspects an index for calls
+(`ExprMayCall`) looks through it to the index inside, so wrapping an index
+does not change the order in which a statement evaluates its parts.
+
+== Rationale
+
+The argument of ADR-0134 applies unchanged: an unchecked index turns an
+off-by-one error into silent memory corruption, discovered, if at all, far
+from its cause, and Rust and Swift check every index.  A static array is
+often a fixed-size buffer filled from input, where such an error is likely.
+Leaving it unchecked would also make the guarantee hard to state: "indexes
+are checked" with an exception for one kind of array is a rule the reader
+has to remember, and the Language Guide had to warn about it.
+
+The check is cheaper than the dynamic-array one: the bounds of a static
+array are constants, so there is no header to load, and an open array's
+bound is already in a slot beside its data pointer.  Measured on the
+compiler itself, a cold self-compile took the same time with and without
+the checks (5.6 to 6.3 s on macOS arm64, the difference within the noise
+between runs), and the binary grew by 1.5 per cent.
+
+== Alternatives rejected
+
+*Checking only when the index type could exceed the bounds.* An index whose
+declared type is the array's own enumeration or a subrange inside its bounds
+could skip the check.  A value of such a type can still be out of range,
+through a cast, so skipping the check would
+reopen the hole for exactly the code that looks safe.  The elision can be
+added later as an optimisation where the compiler can prove the range.
+
+*Checking in each backend's element-access paths, as ADR-0134 does.* Static
+and open arrays are reached through several dozen paths in each backend.
+Wrapping the index once in the semantic pass covers all of them, including
+paths added later.
+
+*Including strings in the same change.* A string index is checked against
+the string's length header, which needs its own lowering and measurement.
+It remains a separate decision.
+
+== Consequences
+
+* An out-of-range static or open array index raises instead of corrupting
+  memory.  A program that relied on reading past the end of a static array
+  (for example, treating two adjacent arrays as one) now fails, as it
+  should.
+* The Language Guide's chapter on arrays states one rule for all arrays.
+
+== References
+
+* xref:0133-constant-array-indices-are-range-checked-at-compile-time.adoc#adr-0133[ADR-0133: Constant Array Indices Are Range-Checked at Compile Time]
+* xref:0134-dynamic-array-indices-are-always-bounds-checked.adoc#adr-0134[ADR-0134: Dynamic Array Indices Are Always Bounds-Checked]
+* `compiler/src/test/pascal/cp.test.e2e.staticbounds.pas`

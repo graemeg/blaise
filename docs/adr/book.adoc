@@ -172,6 +172,8 @@ include::0134-dynamic-array-indices-are-always-bounds-checked.adoc[leveloffset=+
 
 include::0136-an-explicitly-numbered-enum-indexes-an-array-over-its.adoc[leveloffset=+2]
 
+include::0144-static-and-open-array-indices-are-always-bounds-checked.adoc[leveloffset=+2]
+
 == Records
 
 include::0011-packed-records.adoc[leveloffset=+2]
