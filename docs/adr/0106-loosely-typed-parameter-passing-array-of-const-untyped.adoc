@@ -86,6 +86,10 @@ exclusively to call C variadic functions.  Blaise has no need for it today, and
 it is the least safe option of the four — omitted unless direct C-variadic
 interop becomes a requirement.
 
+NOTE: It became one: ADR-0127 adopts `varargs` on `external` declarations
+only, to call C variadic functions such as `printf`.  A Blaise routine still
+cannot be declared `varargs`.
+
 == `Variant` — omitted
 
 `Variant` is a storeable, self-describing value type with runtime conversion
@@ -93,10 +97,13 @@ rules, late binding, and (historically) COM/OLE Automation dispatch.  It is the
 weakest fit for Blaise: its coercions can fail at runtime, and its primary
 historical motivation (COM) is irrelevant to Blaise's targets.  Blaise prefers
 the statically-checkable alternatives — method overloads for the fixed-arity
-cases, generics for parametric code, and explicit discriminated unions
-(`case`-based records) for genuinely dynamic data.  A clean tagged union
-expresses "one of a known set of types" with compile-time checking; `Variant`
-trades that checking for runtime flexibility Blaise does not want to encourage.
+cases, generics for parametric code, and explicit tagged records for
+genuinely dynamic data: a record with a kind field and a field for each
+kind, or a class for each kind.  Blaise has no variant parts (`case` inside
+a record; see Implementation below), so the kinds' fields do not overlap.
+A tagged record expresses "one of a known set of types" with compile-time
+checking; `Variant` trades that checking for runtime flexibility Blaise does
+not want to encourage.
 
 == `array of const` — adopted
 
@@ -132,7 +139,10 @@ available with no `uses` clause — matching Delphi, where `array of const` live
 in the auto-available System unit.  Its layout is a 16-byte record: a `VType`
 byte at offset 0 and a pointer-sized `VValue` at offset 8.
 
-Because Blaise has no record variant parts (a deliberate omission), `TVarRec`
+Because Blaise has no record variant parts (a deliberate omission: the
+overlapping fields of a variant part cannot hold reference-counted values
+safely, and a record written with one is rejected with a message that names
+the replacement), `TVarRec`
 does not expose Delphi's overlapping union fields (`VInteger`, `VAnsiString`,
 …).  Instead the callee reads each element by reinterpret-casting the single
 `VValue` slot, switching on `VType`:
@@ -183,7 +193,7 @@ homogeneous literal (`[1, 2, 3]`) and the empty literal (`[]`) bind too.
 * *Adopt untyped parameters for RTL ergonomics.*  Rejected — typed pointers do
   the same job explicitly and keep type information; see above.
 * *Adopt `Variant` for dynamic values.*  Rejected in favour of overloads,
-  generics, and explicit tagged unions, which keep checking at compile time.
+  generics, and explicit tagged records, which keep checking at compile time.
 * *Reject `array of const` too, and require callers to build an explicit
   array/record.*  Rejected — it would make `Format`-style APIs verbose and
   un-idiomatic, and the construct is compiler-bounded and tagged, so it does

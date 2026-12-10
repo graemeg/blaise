@@ -2098,9 +2098,11 @@ begin
     Result := 'use TDecimal (unit Numerics.Decimal), or TMoney (unit ' +
       'Numerics.Money) for an amount in a currency'
   else if SameText(AName, 'Variant') or SameText(AName, 'OleVariant') then
-    Result := 'use overloads or generics, a record ' +
-      'with a variant part, or array of const for a parameter that takes ' +
-      'values of several types'
+    { Blaise has no variant parts (ADR-0106): a value of one of several
+      kinds is a record with a kind field and a field for each kind }
+    Result := 'use overloads or generics, array of const for a ' +
+      'parameter that takes values of several types, or a record with a ' +
+      'kind field and a field for each kind'
   else if SameText(AName, 'Char') or SameText(AName, 'AnsiChar') or
           SameText(AName, 'WideChar') then
     Result := 'a string''s byte S[N] is a Byte, ' +

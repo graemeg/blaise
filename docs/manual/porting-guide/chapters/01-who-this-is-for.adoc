@@ -1,7 +1,7 @@
 [#who]
 == Who this is for
 
-Blaise is an Object Pascal.  If you have written Delphi or Free Pascal,
+Blaise is a dialect of Object Pascal.  If you have written Delphi or Free Pascal,
 most of what you know carries over unchanged: units with an `interface`
 and an `implementation`, classes with virtual methods and properties,
 records, enumerations and sets, `+try ... except+` and `+try ... finally+`,
@@ -33,6 +33,20 @@ cause more trouble than it saves.  The biggest differences are these:
 * *Constructs that Blaise leaves out are reported*, with a message that
   says what to write instead: `goto`, `with`, `class function`, untyped
   parameters and more (xref:omitted[]).
+
+=== What this book covers
+
+This book is for moving a program to Blaise: you have chosen Blaise, and
+want to bring your Delphi or Free Pascal code across.  It shows what to
+write in Blaise in place of each construct that differs, and it does not
+try to keep one source file compiling with two compilers.  Conditional
+compilation can do that for small differences, but a program written for
+both is limited to what they share, and misses much of what Blaise adds.
+
+Code that Blaise rejects, such as Delphi or Free Pascal code shown for
+comparison, has a red bar down its left edge and the caption _Rejected by
+Blaise_.  Every other example compiles, and is checked against the
+compiler each time the book is built.
 
 === How to read this book
 

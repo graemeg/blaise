@@ -17,7 +17,7 @@ This makes a call look like a call wherever it appears.  In Delphi,
 in Blaise, `Count` without `()` is never a call.  A bare reference to a
 routine where a value is expected is reported:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/04-syntax/bare-call.pas[lines=2..-1]
 ----
@@ -69,11 +69,12 @@ include::../examples/04-syntax/casestr.pas[tag=casestr]
 Anonymous methods use the Delphi syntax, with the type written as
 `reference to function` or `reference to procedure`.  A short one can be
 written as a lambda with `+->+`, whose parameter and result types come from
-where it is used (ADR-0030):
+where it is used (ADR-0030).  Each pair of calls below passes the same
+function to `Apply`, first as an anonymous method and then as a lambda:
 
 [source,blaise,indent=0]
 ----
-include::../examples/04-syntax/lambdas.pas[tag=lambdas]
+include::../examples/04-syntax/lambdas.pas[]
 ----
 
 A closure captures the variables it uses by reference, and keeps them
@@ -103,7 +104,7 @@ form, a bare `+begin ... end.+` at the end of a unit, is not accepted
 include::../examples/04-syntax/greeter.pas[tag=init]
 ----
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/04-syntax/unit-begin.pas[lines=2..-1]
 ----

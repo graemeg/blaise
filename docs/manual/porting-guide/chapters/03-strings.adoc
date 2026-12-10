@@ -11,7 +11,7 @@ and holding UTF-8.  There is no `AnsiString`, `UnicodeString`,
 `WideString`, `ShortString` or `RawByteString`, and no code pages.  A
 declaration that names one of them is rejected:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/03-strings/ansistring.pas[lines=2..-1]
 ----
@@ -74,7 +74,7 @@ include::../examples/03-strings/indexing.pas[tag=compare]
 A literal whose UTF-8 encoding is longer than one byte cannot stand for a
 byte, and the compiler says so:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/03-strings/multibyte-literal.pas[lines=2..-1]
 ----
@@ -102,7 +102,7 @@ include::../examples/03-strings/indexing.out[lines=7..9]
 A string loop variable, the common Delphi form, is rejected, because the
 loop would otherwise have to decide what a character is:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/03-strings/for-in-string.pas[lines=2..-1]
 ----

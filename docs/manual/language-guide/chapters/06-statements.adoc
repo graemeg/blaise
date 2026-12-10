@@ -69,7 +69,7 @@ After `Break`, `Exit` or an exception, the counter keeps the value it had
 in the iteration that left.  Only the loop changes the counter; the body
 cannot assign to it:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/06-statements/counter-assign.pas[lines=2..-1]
 ----
@@ -129,7 +129,7 @@ include::../examples/06-statements/forin.out[]
 
 A loop over a bracketed list of values is not supported at present:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/06-statements/forin-list.pas[lines=2..-1]
 ----

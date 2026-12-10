@@ -330,6 +330,9 @@ begin
       Pos(Fix[I], Msg) >= 0);
     AssertTrue(Cases[I] + ' does not suggest ClassicPascalTypes: ' + Msg,
       Pos('ClassicPascalTypes', Msg) < 0);
+    { Blaise has no variant parts (ADR-0106): the advice must not name one }
+    AssertTrue(Cases[I] + ' does not suggest a variant part: ' + Msg,
+      Pos('variant part', Msg) < 0);
   end;
 end;
 

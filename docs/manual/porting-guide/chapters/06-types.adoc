@@ -224,6 +224,19 @@ include::../examples/06-types/sets.pas[tag=sets]
 
 There is no `Variant` or `OleVariant` (ADR-0106).  Its job is done by
 typed alternatives: overloads or generics where a routine takes several
-types, a record with a variant part where a value is one of several kinds,
-and `array of const` where a routine takes a list of values of mixed types,
-as `Format` does.
+types, `array of const` where a routine takes a list of values of mixed
+types, as `Format` does, and a record with a kind field where a value is
+one of several kinds.
+
+Blaise has no variant parts (`case` inside a record), so such a record has
+a field for each kind, and the kind field says which ones hold the value:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/kinds.pas[tag=kinds]
+----
+
+When the kinds differ in behaviour as well as data, a class for each kind,
+with a virtual method in place of the `case`, is often clearer.  For a C
+union in a library binding, read the bytes through a typed pointer.  See
+xref:omitted[] for the message a variant part gets.

@@ -29,8 +29,8 @@ dotted file name: `uses IO.Files` finds `io.files.pas`.
 === Conditional compilation
 
 `{$DEFINE}`, `{$UNDEF}`, `{$IFDEF}`, `{$IFNDEF}`, `{$ELSE}` and `{$ENDIF}`
-work as in Free Pascal, and `BLAISE` is always defined, so one source file
-can serve several compilers (ADR-0115):
+work as in Free Pascal, and `BLAISE` is always defined (ADR-0115), which
+helps while a code base is part of the way through the move:
 
 [source,blaise,indent=0]
 ----
@@ -47,7 +47,7 @@ Blaise tests only whether a symbol is defined.  `{$IF expression}`,
 `{$IFOPT}` and `{$ELSEIF}` are errors where they would take effect,
 because ignoring them would compile the wrong branch:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/08-units/if-expression.pas[lines=2..-1]
 ----
@@ -75,7 +75,7 @@ Blaise has no include files.  `{$I file}` and `{$INCLUDE file}` are errors,
 since ignoring them would leave the included code out of the program
 silently:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/08-units/include.pas[lines=2..-1]
 ----

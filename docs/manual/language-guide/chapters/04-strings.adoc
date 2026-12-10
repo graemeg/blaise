@@ -86,7 +86,7 @@ include::../examples/04-strings/bytes.out[]
 Assigning to `S[N]` writes a byte, changing only this string even when
 another variable shares it.  There is no `Char` type:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/04-strings/char-type.pas[lines=2..-1]
 ----

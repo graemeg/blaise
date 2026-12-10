@@ -67,7 +67,7 @@ uses while it cleans up (ADR-0054).
 A unit cannot use a bare `begin ... end.` block in place of
 `initialization`, as Turbo Pascal allowed (ADR-0053):
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/02-structure/unit-begin.pas[lines=2..-1]
 ----
@@ -81,7 +81,7 @@ Only what the `interface` section declares is visible outside the unit.
 `Square`, declared in the implementation of `Shapes`, is private to it
 (ADR-0121):
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/02-structure/private-helper.pas[lines=2..-1]
 ----
@@ -105,7 +105,7 @@ include::../examples/02-structure/geometry.pas[]
 
 A program that uses only `Geometry` cannot name `TPoint`:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/02-structure/uses-visibility.pas[lines=2..-1]
 ----

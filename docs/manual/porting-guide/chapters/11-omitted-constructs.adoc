@@ -9,7 +9,7 @@ a program the compiler rejects, and the start of its message.
 
 === `goto` and `label`
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/goto.pas[lines=2..-1]
 ----
@@ -21,7 +21,7 @@ xref:syntax[] for an example, and ADR-0139.
 
 === `with`
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/with.pas[lines=2..-1]
 ----
@@ -35,20 +35,18 @@ as a debugger.
 
 === `specialize` and `generic`
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/specialize.pas[lines=2..-1]
 ----
 
 `+'specialize' is not needed in Blaise: generics use the Delphi syntax+`.
 Likewise `generic TBox<T> = class` is written `TBox<T> = class`, and is
-rejected with `+'generic' is not needed in Blaise+`.  For source shared with
-Free Pascal's `objfpc` mode, put the keyword in a conditional:
-`{$IFDEF FPC}specialize{$ENDIF} TList<Int32>`.
+rejected with `+'generic' is not needed in Blaise+`.
 
 === `TInterfacedObject`
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/interfaced-object.pas[lines=2..-1]
 ----
@@ -60,7 +58,7 @@ xref:memory[].
 
 === Interface GUIDs
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/interface-guid.pas[lines=2..-1]
 ----
@@ -73,7 +71,7 @@ most languages with interfaces (ADR-0055).
 
 === `class abstract`
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/class-abstract.pas[lines=2..-1]
 ----
@@ -84,7 +82,7 @@ descendant must supply 'virtual; abstract;'+`.  Remove the modifier and
 keep the abstract methods.  Blaise checks them where it matters, at the
 point of creation:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/abstract-method.pas[lines=2..-1]
 ----
@@ -94,7 +92,7 @@ overrides every abstract method can be created as usual.
 
 === Old-style `object` types
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/old-object.pas[lines=2..-1]
 ----
@@ -116,7 +114,7 @@ xref:classes[].
 
 === Calling conventions
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/stdcall.pas[lines=2..-1]
 ----
@@ -129,7 +127,7 @@ directive uses the Blaise convention (ADR-0018).
 
 === Untyped parameters
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/untyped-param.pas[lines=2..-1]
 ----
@@ -142,18 +140,33 @@ visible (ADR-0106).
 
 === `Variant`
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/variant.pas[lines=2..-1]
 ----
 
-`+'Variant' is not a Blaise type: use overloads or generics, a record with
-a variant part, or array of const for a parameter that takes values of
-several types+`.  See xref:types[].
+`+'Variant' is not a Blaise type: use overloads or generics, array of
+const for a parameter that takes values of several types, or a record with
+a kind field and a field for each kind+`.  See xref:types[].
+
+=== Variant parts
+
+[source,blaise,indent=0,role=rejected]
+----
+include::../examples/11-omitted/variant-part.pas[lines=2..-1]
+----
+
+`+A variant part ('case' in a record) is not supported in Blaise: give the
+record a kind field and a field for each kind, or use a class for each
+kind; for a C union, read the bytes through a typed pointer+`.  The fields
+of a variant part share their memory, and a field that holds a string,
+object or dynamic array is reference-counted: writing one kind over another
+would corrupt the count.  xref:types[] shows the record with a kind field
+(ADR-0106).
 
 === `FillChar`
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/11-omitted/fillchar.pas[lines=2..-1]
 ----
@@ -191,7 +204,7 @@ straightforward replacement:
 | Name the method and pass its arguments: `inherited M(A)` (ADR-0092).
 
 | `absolute`
-| A typecast, or a record with a variant part.
+| A typecast, or a typed pointer to the variable.
 
 | `TArray<T>`
 | `array of T`.

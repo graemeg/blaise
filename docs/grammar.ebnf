@@ -363,7 +363,11 @@ RecordDef
  * array) keep their natural 8-byte alignment even inside a packed record
  * because the runtime helpers (`_StringRelease`, `_ClassRelease`, etc.)
  * perform 64-bit loads through the field pointer.  `packed class` and
- * `packed array` are rejected as parse errors. *)
+ * `packed array` are rejected as parse errors.
+ *
+ * There are no variant parts: `case` inside a record is rejected with a
+ * message naming the replacement, a kind field and a field for each kind
+ * (ADR-0106, ADR-0140). *)
 
 ClassDef
     = CLASS [ LPAREN GenericName { COMMA GenericName } RPAREN ]

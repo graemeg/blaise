@@ -107,7 +107,7 @@ All four return `Int64` (ADR-0075).  `Frac(X)` in `Math` gives the
 fractional part, with the sign of `X` (ADR-0071).  A cast is not a
 conversion:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/03-types/float-to-int.pas[lines=2..-1]
 ----
@@ -231,7 +231,7 @@ An integer subrange is stored in the smallest integer type that holds its
 bounds: one byte for `0..9` and for `0..100`.  A constant outside the
 range is a compile-time error (ADR-0135):
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/03-types/subrange-constant.pas[lines=2..-1]
 ----

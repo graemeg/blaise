@@ -35,8 +35,9 @@ Notable mechanics:
 * Unions are emitted as records containing a single `raw` array of the
   union's *exact* C byte size (computed by the layout calculator), so
   by-value use — `var ev: XEvent` — reserves the right amount of
-  stack.  Member access is by pointer cast until variant emission
-  lands.
+  stack.  Each nameable member is read through a typed accessor, a
+  pointer cast (`XEvent_xkey(Ev)^.keycode`): Blaise has no variant
+  parts (ADR-0106).
 * `#define` constants never appear in the AST, so a second pass
   re-preprocesses the header with `-dD`, collects the object-like
   macros, and lets clang substitute and type-check each body inside a

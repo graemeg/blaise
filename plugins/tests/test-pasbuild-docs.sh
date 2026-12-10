@@ -162,6 +162,41 @@ printf '// doc-example: rejected "anything"\nprogram Fine;\nbegin\nend.\n' \
   > "$P/docs/manual/demo/examples/fine.pas"
 if run_plugin "$CHECK" "$P"; then fail "a rejected example that compiles fails" "$OUT"; else pass "a rejected example that compiles fails"; fi
 
+# A chapter including the rejected example nochar.pas, in a block whose
+# attribute line is $2.
+rejected_chapter() {
+  printf '// doc-example: rejected "Unknown type '"'"'Char'"'"'"\nprogram NoChar;\nvar C: Char;\nbegin\nend.\n' \
+    > "$1/docs/manual/demo/examples/nochar.pas"
+  printf '\n== Rejected\n\n%s\n----\ninclude::examples/nochar.pas[lines=2..-1]\n----\n' "$2" \
+    >> "$1/docs/manual/demo/book.adoc"
+}
+
+# -- a rejected example shown with role=rejected passes
+P=$(make_project rejectedmarked)
+hello_example "$P"
+rejected_chapter "$P" '[source,blaise,indent=0,role=rejected]'
+if run_plugin "$CHECK" "$P"; then pass "a rejected example marked rejected passes"; else fail "a rejected example marked rejected passes" "$OUT"; fi
+
+# -- a rejected example shown without role=rejected fails, and names it
+P=$(make_project rejectedunmarked)
+hello_example "$P"
+rejected_chapter "$P" '[source,blaise,indent=0]'
+if run_plugin "$CHECK" "$P"; then
+  fail "a rejected example not marked rejected fails" "$OUT"
+else
+  case "$OUT" in
+    *nochar.pas*role=rejected*) pass "a rejected example not marked rejected fails" ;;
+    *) fail "a rejected example not marked rejected names it" "$OUT" ;;
+  esac
+fi
+
+# -- an example that compiles, shown with role=rejected, fails
+P=$(make_project wronglymarked)
+hello_example "$P"
+printf '\n== Fine\n\n[source,blaise,role=rejected]\n----\ninclude::examples/hello.pas[tag=body]\n----\n' \
+  >> "$P/docs/manual/demo/book.adoc"
+if run_plugin "$CHECK" "$P"; then fail "a compiling example marked rejected fails" "$OUT"; else pass "a compiling example marked rejected fails"; fi
+
 # -- examples in subdirectories are found
 P=$(make_project nested)
 hello_example "$P"
@@ -219,6 +254,7 @@ echo "pasbuild-docs"
 
 P=$(make_project build)
 hello_example "$P"
+rejected_chapter "$P" '[source,blaise,indent=0,role=rejected]'
 mkdir -p "$P/docs/manual/other"
 printf '= Other\n\nRead link:{book-demo}[the demo book].\n' > "$P/docs/manual/other/book.adoc"
 if run_plugin "$DOCS" "$P"; then
@@ -232,6 +268,12 @@ if run_plugin "$DOCS" "$P"; then
     pass "Blaise code is highlighted"
   else
     fail "Blaise code is highlighted" "$(grep -A3 'highlight' "$H" | head -8)"
+  fi
+  if grep -q 'listingblock rejected' "$H" && grep -q 'Rejected by Blaise' "$H" \
+      && grep -q '\.listingblock\.rejected' "$H"; then
+    pass "a rejected example is captioned and styled in HTML"
+  else
+    fail "a rejected example is captioned and styled in HTML" "$(grep -B2 -A6 'rejected' "$H" | head -20)"
   fi
   if grep -q '<span class="n">WriteLn</span>' "$H" && ! grep -q 'tag::body' "$H" && ! grep -q 'program Hello' "$H"; then
     pass "the tagged region is included"

@@ -158,7 +158,9 @@ with an unrelated message, or not at all.
 | `TDecimal` or `TMoney` (see ADR-0113 and ADR-0114).
 
 | `Variant`, `OleVariant`
-| overloads, generics, a variant record, or `array of const` (see ADR-0106).
+| overloads, generics, `array of const`, or a record with a kind field (see
+ADR-0106).  Blaise has no variant parts either: `case` inside a record is
+reported by the parser with the same kind of message.
 |===
 +
 Like the classic integer and float names (ADR-0010), the type names are

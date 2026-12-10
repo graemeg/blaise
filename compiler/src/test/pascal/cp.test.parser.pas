@@ -78,6 +78,9 @@ type
     { with R do ... was "Bare reference to 'with' requires () for a call"
       (discussion #230); with stays an ordinary identifier }
     procedure TestWith_NamesTheRule;
+    { a variant part ('case' in a record) is recognised and rejected with
+      what to write instead (ADR-0106, ADR-0140) }
+    procedure TestVariantPart_NamesTheRule;
     procedure TestWith_AsIdentifier_StillParses;
     { class function / procedure / var / property / constructor were
       "Expected 'end' in class definition": Blaise spells a member of the
@@ -1327,6 +1330,28 @@ begin
     'begin end.');
   AssertTrue('generic before a routine names the rule, got: ' + Msg,
     Pos('''generic'' is not needed in Blaise', Msg) >= 0);
+end;
+
+procedure TParserTests.TestVariantPart_NamesTheRule;
+const
+  Shapes: array[0..2] of string = (
+    'program P; type TK = (kA, kB); TR = record case Kind: TK of kA: (I: Int); kB: (B: Byte); end; begin end.',
+    'program P; type TR = record N: Int; case Int of 0: (I: Int); 1: (B: Byte); end; begin end.',
+    'program P; type TR = packed record case Boolean of True: (A: Int); False: (B: Int); end; begin end.');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Shapes) do
+  begin
+    Msg := ParseErrorMsg(Shapes[I]);
+    AssertTrue('shape ' + IntToStr(I) + ' names the rule, got: ' + Msg,
+      Pos('A variant part (''case'' in a record) is not supported in Blaise', Msg) >= 0);
+    AssertTrue('and the replacement, got: ' + Msg,
+      Pos('a field for each kind', Msg) >= 0);
+    AssertTrue('and the decision record, got: ' + Msg,
+      Pos('(see ADR-0106)', Msg) >= 0);
+  end;
 end;
 
 procedure TParserTests.TestWith_NamesTheRule;

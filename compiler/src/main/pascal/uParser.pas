@@ -2970,6 +2970,16 @@ begin
     Result.Col  := FCurrent.Col;
     Expect(tkRecord);
     repeat
+      { A variant part is recognised and rejected with what to write instead
+        (ADR-0106, ADR-0140): its overlapping fields cannot hold the
+        reference-counted values every Blaise record may contain. }
+      if Check(tkCase) then
+        raise EParseError.Create(Format('A variant part (''case'' in a ' +
+          'record) is not supported in Blaise: give the record a kind field ' +
+          'and a field for each kind, or use a class for each kind; for a C ' +
+          'union, read the bytes through a typed pointer at line %d col %d ' +
+          'in %s (see ADR-0106)',
+          [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
       { Bare `static var` / `static const` SECTION keyword.  `static` is a soft
         keyword: a section qualifier only when followed by `var`/`const`; a
         field literally named `Static` (`Static: Integer;`) falls through. }

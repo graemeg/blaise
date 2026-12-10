@@ -37,7 +37,7 @@ include::../examples/07-classes/statics.pas[tag=static]
 `private static var` begins a block of static fields, as `class var` does
 in Delphi.  The Delphi spelling is rejected:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/07-classes/classmethod.pas[lines=2..-1]
 ----
@@ -61,7 +61,7 @@ itself; `protected` adds descendants, and `strict protected` likewise
 (ADR-0124).  Code in another unit that reaches into a private field is
 rejected:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/07-classes/visibility.pas[lines=2..-1]
 ----
@@ -84,7 +84,7 @@ include::../examples/07-classes/operators.pas[tag=operator]
 Free Pascal's global operators are not supported.  Move each one into the
 type it works on, as a `class operator`:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/07-classes/global-operator.pas[lines=2..-1]
 ----
@@ -119,7 +119,7 @@ the type is plain from its declaration.  Where inference cannot decide,
 such as a constructor passed straight to a routine, the type arguments
 must be written:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/07-classes/diamond-argument.pas[lines=2..-1]
 ----

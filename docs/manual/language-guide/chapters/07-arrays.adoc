@@ -198,7 +198,7 @@ include::../examples/07-arrays/open-array.pas[tag=resize]
 An index that is a constant is checked when the program is compiled.  This
 example is rejected:
 
-[source,blaise,indent=0]
+[source,blaise,indent=0,role=rejected]
 ----
 include::../examples/07-arrays/const-index.pas[lines=2..-1]
 ----

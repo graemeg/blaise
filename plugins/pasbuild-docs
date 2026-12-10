@@ -169,7 +169,7 @@ convert() {
   BOOK="$2"
   OUTFILE="$3"
   shift 3
-  "$TOOL" -r "$DATA/rouge/blaise.rb" \
+  "$TOOL" -r "$DATA/rouge/blaise.rb" -r "$DATA/rejected.rb" \
     -a source-highlighter=rouge -a rouge-style=github \
     -a revnumber="$VERSION" -a sectanchors -a attribute-missing=warn \
     -a pdf-theme="$DATA/themes/blaise-theme.yml" \
@@ -307,6 +307,39 @@ for SRC in $(find "$MANUAL"/*/examples -name '*.pas' -not -path '*/target/*' 2>/
       failed "$NAME_REL: output differs from $(basename "$OUTFILE")" "$DIFF"
     fi
   fi
+done
+
+# A rejected example is shown in a block with role=rejected, which the book
+# captions "Rejected by Blaise" (pasbuild-docs.d/rejected.rb), and nothing
+# else is: a reader can always tell code that works from code that does
+# not.  The block's attribute line is the last one before the include.
+for ADOC in $(find "$MANUAL" -name '*.adoc' -not -path '*/examples/*' -not -path '*/target/*' 2>/dev/null | sort); do
+  DIR=$(dirname "$ADOC")
+  ATTRS=""
+  LINE=0
+  while IFS= read -r L || [ -n "$L" ]; do
+    LINE=$((LINE + 1))
+    case "$L" in
+      '['*']') ATTRS="$L" ;;
+      include::*.pas\[*)
+        INC=${L#include::}
+        INC=${INC%%\[*}
+        case "$INC" in /*) F="$INC" ;; *) F="$DIR/$INC" ;; esac
+        [ -f "$F" ] || continue
+        MARKED=no
+        case "$ATTRS" in *role=rejected*|*.rejected*) MARKED=yes ;; esac
+        if head -1 "$F" | grep -q '^// doc-example: rejected '; then
+          if [ "$MARKED" = no ]; then
+            CHECKED=$((CHECKED + 1))
+            failed "$(rel "$ADOC"):$LINE shows the rejected example $INC without role=rejected"
+          fi
+        elif [ "$MARKED" = yes ]; then
+          CHECKED=$((CHECKED + 1))
+          failed "$(rel "$ADOC"):$LINE marks $INC role=rejected, but it is not a rejected example"
+        fi
+        ;;
+    esac
+  done < "$ADOC"
 done
 
 if [ "$FAILED" -eq 0 ]; then
