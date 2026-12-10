@@ -789,6 +789,15 @@ type
     function  ResolveStandaloneOverload(const AName: string;
       AArity: Int; AArgs: TObjectList;
       ALine, ACol: Int; const AQualUnit: string = ''): TMethodDecl;
+    { Whether the code being analysed sees some standalone routine named
+      AName: a candidate ResolveStandaloneOverload would consider.  The
+      global index holds every unit's routines, the private ones too. }
+    function  HasVisibleStandalone(const AName, AQualUnit: string): Boolean;
+    { Whether ACand, one of the global overload group of its name, is a
+      candidate for a call in the code being analysed; AWinUnit as for
+      ResolveOverloadInGroup }
+    function  IsVisibleOverloadCand(ACand: TMethodDecl;
+      const AWinUnit: string): Boolean;
     { ResolveStandaloneOverload's scoring over the candidates AGrp (a list
       of TMethodDecl); AWinUnit, when set, admits only that unit's }
     function  ResolveOverloadInGroup(AGrp: TObjectList; const AName: string;
@@ -21041,6 +21050,56 @@ begin
     AArity, AArgs, ALine, ACol, WinUnit);
 end;
 
+function TSemanticAnalyser.IsVisibleOverloadCand(ACand: TMethodDecl;
+  const AWinUnit: string): Boolean;
+begin
+  { Impl-only (implementation-section) routines are PRIVATE to their unit.
+    When several units each declare a same-named private helper (e.g.
+    DiagAbort in both blaise_arc and blaise_exc), only the one owned by the
+    unit currently being analysed is a valid candidate -- the others are not
+    visible here and must not count toward ambiguity.  Routines exported
+    from an interface (IsImplOnly=False) remain globally visible as before. }
+  if ACand.IsImplOnly and (ACand.OwningUnit <> '') and
+     (FCurrentUnitName <> '') and
+     not SameText(ACand.OwningUnit, FCurrentUnitName) then
+    Exit(False);
+  if (AWinUnit <> '') and not SameText(ACand.OwningUnit, AWinUnit) then
+    Exit(False);
+  { An exported routine of a unit the current code does not use is not
+    visible here either: a unit compiled earlier in the same build must not
+    make another unit's call ambiguous. }
+  if (ACand.OwningUnit <> '') and (FCurrentUnitName <> '') and
+     not SameText(ACand.OwningUnit, FCurrentUnitName) and
+     not Self.IsUnitVisible(ACand.OwningUnit) then
+    Exit(False);
+  { A generic function instance belongs to the module that instantiated it:
+    each module emits its own weak copy, so another module's same-named
+    instance is not a second candidate. }
+  if (StrPos('<', ACand.Name) >= 0) and
+     not SameText(ACand.OwningUnit, FCurrentUnitName) then
+    Exit(False);
+  Result := True;
+end;
+
+function TSemanticAnalyser.HasVisibleStandalone(const AName,
+  AQualUnit: string): Boolean;
+var
+  Grp: TObjectList;
+  WinUnit: string;
+  I: Int;
+begin
+  Result := False;
+  Grp := GroupOf(FProcGroups, AName);
+  if Grp = nil then Exit;
+  if AQualUnit <> '' then
+    WinUnit := AQualUnit
+  else
+    WinUnit := ShadowWinnerUnit(AName);
+  for I := 0 to Grp.Count - 1 do
+    if Self.IsVisibleOverloadCand(TMethodDecl(Grp.Items[I]), WinUnit) then
+      Exit(True);
+end;
+
 function TSemanticAnalyser.ResolveNestedOverload(ASym: TSymbol;
   AArgs: TObjectList; const AName: string; ALine, ACol: Int): TMethodDecl;
 var
@@ -21098,31 +21157,7 @@ begin
       for I := 0 to Grp.Count - 1 do
       begin
         Cand := TMethodDecl(Grp.Items[I]);
-        { Impl-only (implementation-section) routines are PRIVATE to their
-          unit.  When several units each declare a same-named private helper
-          (e.g. DiagAbort in both blaise_arc and blaise_exc), only the one
-          owned by the unit currently being analysed is a valid candidate —
-          the others are not visible here and must not count toward
-          ambiguity.  Routines exported from an interface (IsImplOnly=False)
-          remain globally visible as before. }
-        if Cand.IsImplOnly and (Cand.OwningUnit <> '') and
-           (FCurrentUnitName <> '') and
-           not SameText(Cand.OwningUnit, FCurrentUnitName) then
-          Continue;
-        if (WinUnit <> '') and not SameText(Cand.OwningUnit, WinUnit) then
-          Continue;
-        { An exported routine of a unit the current code does not use is not
-          visible here either: a unit compiled earlier in the same build must
-          not make another unit's call ambiguous. }
-        if (Cand.OwningUnit <> '') and (FCurrentUnitName <> '') and
-           not SameText(Cand.OwningUnit, FCurrentUnitName) and
-           not Self.IsUnitVisible(Cand.OwningUnit) then
-          Continue;
-        { A generic function instance belongs to the module that
-          instantiated it: each module emits its own weak copy, so another
-          module's same-named instance is not a second candidate. }
-        if (StrPos('<', Cand.Name) >= 0) and
-           not SameText(Cand.OwningUnit, FCurrentUnitName) then
+        if not Self.IsVisibleOverloadCand(Cand, WinUnit) then
           Continue;
         Inc(TotalCnt);
         { A varargs external accepts any argument count >= its fixed
@@ -21516,7 +21551,6 @@ var
   MDecl:   TMethodDecl;
   Par:     TMethodParam;
   ArgType: TTypeDesc;
-  Idx:     Int;
   I:       Int;
   PT:      TProceduralTypeDesc;
   FldInfo: TFieldInfo;
@@ -21743,9 +21777,10 @@ begin
   { For user-defined procs/funcs, validate arg count and types.
     Phase B: analyse all args FIRST so overload resolution can score
     them by type, then re-validate the chosen overload's parameter
-    modes (var/out arguments). }
-  Idx := FProcIndex.IndexOf(ACall.Name);
-  if Idx >= 0 then
+    modes (var/out arguments).  Only a routine visible here counts: another
+    unit's private routine of a System routine's name is in the global
+    index too, and must leave the call to the System routine. }
+  if Self.HasVisibleStandalone(ACall.Name, ACall.QualifierUnit) then
   begin
     { Steer a bare shared enum member to the enum this proc expects before
       bottom-up analysis pins it by last-wins. }

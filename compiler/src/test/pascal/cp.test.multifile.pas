@@ -87,6 +87,11 @@ type
       any program that binds a libc symbol async.io also binds privately (e.g.
       getsockopt) failed to compile. }
     procedure TestSemanticAnalyser_ProgramExternalShadowsUnitPrivateExternal;
+    { A routine private to one unit's implementation, named like a System
+      routine (RemoveDir), hides nothing from another unit or the program:
+      there the call is the System routine's
+      (BUG-20261128-impl-routine-leaks-into-other-units). }
+    procedure TestSemanticAnalyser_ImplPrivateRoutineHidesNoBuiltinElsewhere;
     { ------------------------------------------------------------------ }
     { Uses-clause visibility (GH #248)                                     }
     { ------------------------------------------------------------------ }
@@ -783,6 +788,47 @@ begin
     UB.Free();
     UA.Free();
   end;
+end;
+
+procedure TMultifileTests.TestSemanticAnalyser_ImplPrivateRoutineHidesNoBuiltinElsewhere;
+const
+  UnitASrc = '''
+    unit PrivBltA;
+    interface
+    procedure A();
+    implementation
+    procedure RemoveDir(const ADir: string);
+    begin
+    end;
+    procedure A();
+    begin
+      RemoveDir('/x')
+    end;
+    end.
+    ''';
+  UnitBSrc = '''
+    unit PrivBltB;
+    interface
+    procedure B();
+    implementation
+    procedure B();
+    begin
+      RemoveDir('/x')
+    end;
+    end.
+    ''';
+  ProgSrc = '''
+    program TestP;
+    uses PrivBltA, PrivBltB;
+    begin
+      A();
+      B();
+      RemoveDir('/x')
+    end.
+    ''';
+begin
+  AssertEquals('another unit and the program see the System routines', '',
+    AnalyseUnitsAndProg([UnitASrc, UnitBSrc], ProgSrc));
 end;
 
 procedure TMultifileTests.TestSemanticAnalyser_ProgramExternalShadowsUnitPrivateExternal;

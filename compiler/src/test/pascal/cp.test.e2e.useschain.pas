@@ -98,6 +98,10 @@ type
       exported by a unit it does not use, even when that unit was compiled
       first in the same build ("Ambiguous overload of 'JoinPath'"). }
     procedure TestRun_PrivateRoutine_IgnoresUnusedUnitsExport;
+    { A unit's private routine named like a System routine is that unit's
+      alone: another unit, and the program, still call the System routine
+      (BUG-20261128-impl-routine-leaks-into-other-units). }
+    procedure TestRun_PrivateRoutine_NamedLikeBuiltin_StaysPrivate;
     { An inherited property's accessors are named after the class that
       declares them, even when the derived class's unit is not used by the
       code that reaches it through another unit's property (it linked
@@ -1198,6 +1202,54 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertTrue('compile+run: ' + Output, CompileAndRunWithUnits(UJX, UJY, Prog, Output, RCode));
   AssertEquals('each unit''s own JoinPath', 'x|y' + LE + 'a/b' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_PrivateRoutine_NamedLikeBuiltin_StaysPrivate;
+const
+  UA = '''
+    unit upba;
+    interface
+    procedure A();
+    implementation
+    procedure RemoveDir(const ADir: string);
+    begin
+      WriteLn('private RemoveDir')
+    end;
+    procedure A();
+    begin
+      RemoveDir('/x')
+    end;
+    end.
+    ''';
+  UB = '''
+    unit upbb;
+    interface
+    procedure B();
+    implementation
+    procedure B();
+    begin
+      RemoveDir('/blaise-none-xyz');
+      WriteLn('B: System RemoveDir')
+    end;
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses upba, upbb;
+    begin
+      A();
+      B();
+      RemoveDir('/blaise-none-xyz');
+      WriteLn('P: System RemoveDir')
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output, CompileAndRunWithUnits(UA, UB, Prog, Output, RCode));
+  AssertEquals('upba''s own RemoveDir, System''s elsewhere',
+    'private RemoveDir' + LE + 'B: System RemoveDir' + LE +
+    'P: System RemoveDir' + LE, Output);
 end;
 
 procedure TE2EUsesChainTests.TestRun_CrossUnitVar_LastWins;
