@@ -63,7 +63,9 @@ include::../examples/04-strings/cow.out[]
 `S[N]` is the byte at position `N`, a `Byte` (ADR-0004).  `Low(S)` is 0
 and `High(S)` is `Length(S) - 1`, so a loop over a string is written like
 a loop over an array, and runs no times when the string is empty
-(ADR-0005).  A one-character literal compared with a byte stands for that
+(ADR-0005).  As with an array, `N` is checked while the program runs: an
+index outside `0..High(S)` raises `ERangeError` (ADR-0145; see
+xref:arrays[]).  A one-character literal compared with a byte stands for that
 byte, so `S[1] = 'l'` reads naturally (ADR-0007):
 
 [source,blaise,indent=0]
@@ -81,7 +83,8 @@ include::../examples/04-strings/bytes.pas[tag=loop]
 include::../examples/04-strings/bytes.out[]
 ----
 
-Assigning to `S[N]` writes a byte.  There is no `Char` type:
+Assigning to `S[N]` writes a byte, changing only this string even when
+another variable shares it.  There is no `Char` type:
 
 [source,blaise,indent=0]
 ----

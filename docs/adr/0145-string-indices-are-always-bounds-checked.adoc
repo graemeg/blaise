@@ -1,0 +1,124 @@
+[#adr-0145]
+= ADR-0145: String Indices Are Always Bounds-Checked
+:status: Accepted
+:date: 2026-12-10
+:area: Strings
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-10.
+
+== Context
+
+xref:0134-dynamic-array-indices-are-always-bounds-checked.adoc#adr-0134[ADR-0134]
+and
+xref:0144-static-and-open-array-indices-are-always-bounds-checked.adoc#adr-0144[ADR-0144]
+check every array index at run time.  A string's byte index, `S[N]`
+(xref:0004-string-subscript-s-n.adoc#adr-0004[ADR-0004]), was the one
+index left unchecked, and the two native backends disagreed about what an
+out-of-range one did:
+
+* on arm64 a read returned whatever byte lay beyond the string, and a write
+  stored a byte there, corrupting the heap (the allocator later reported
+  `_StringRelease corrupted header`);
+* on x86-64 a read went through the RTL routine `_OrdAt`, which returns 0
+  for an index outside the string, and a write corrupted the heap as on
+  arm64.
+
+The same program therefore printed different results on the two
+architectures, and neither result was an error.
+
+== Decision
+
+Every string byte index is checked at run time, in every build, against
+`0..Length(S) - 1`: a read `S[N]`, a write `S[N] := B`, `Inc(S[N])` and the
+address of a byte `@S[N]`, for a string in a variable, a parameter, a
+field, an array element, a captured variable or a call result.  An index
+outside the string, and any index into an empty string, raises
+`ERangeError` with the message `Range check error` when SysUtils is linked
+into the program, and is otherwise the fatal runtime error 201, exactly as
+for an array.
+
+[source,pascal]
+----
+var
+  S: string;
+  I: Int;
+begin
+  S := 'abc';
+  I := 2;
+  S[I] := Ord('C');   // fine
+  I := 3;
+  S[I] := Ord('D');   // ERangeError: Range check error
+end.
+----
+
+A string's terminating zero byte, at `S[Length(S)]`, is not part of the
+string and cannot be read through `S[N]`.  A `PChar` is a pointer and is
+not checked: `P[N]` reads whatever lies at `P + N`, as in C.  `Ord` of a
+one-character string, and `for B in S` loops, are unaffected.
+
+== Implementation
+
+A string has the same header shape as a dynamic array: the data pointer is
+`nil` for an empty string and the length is the `Int64` at `data - 8`.  Each
+native backend therefore applies the dynamic-array check of ADR-0134 (a
+`nil` test, one load and one unsigned compare, then the call to
+`_Raise_RangeError`) at each place it reads or writes a string byte, with
+the string's data pointer and the index in registers.  A write checks after
+the copy-on-write `_StringUnique`, against the string it is about to change.
+
+On x86-64 a string byte read no longer calls `_OrdAt`: the check and the
+load are emitted inline, as on arm64.  `_OrdAt` keeps its lenient behaviour
+for `Ord` of a one-character string, where an empty string yields 0.
+
+== Rationale
+
+The reasons of ADR-0134 apply: an unchecked index turns an off-by-one error
+into memory corruption or a silently wrong answer, and string indexing,
+in lexers, parsers and formatters, is where off-by-one errors are most
+common.  Checking strings also removes the disagreement between the
+backends, and completes a rule that is now simple to state: every index is
+checked.
+
+Measured on the compiler itself, whose lexer indexes strings throughout, a
+cold self-compile took the same time with and without the checks (5.5 to
+6.1 s on macOS arm64, within the noise between runs), and the binary grew
+by 0.25 per cent.
+
+== Alternatives rejected
+
+*Allowing `S[Length(S)]` to read the terminating zero.* Some Pascal and C
+code uses the terminator as a sentinel when scanning.  Allowing it would make
+a string's valid indexes differ between reading and writing, and would
+differ from `High(S)`.  Code that wants the sentinel can use a `PChar`, or
+test `I < Length(S)`.
+
+*Keeping x86-64's `_OrdAt` behaviour, returning 0, on both backends.* It
+hides the error instead of reporting it, and a 0 byte read from past the end
+is indistinguishable from a real one.
+
+*Checking through the semantic pass's index wrapper of ADR-0144.* The
+wrapper checks an index against bounds known without evaluating the array
+again.  A string's bound is its current length, which can only be read from
+the string value being indexed, and evaluating the string expression a
+second time could repeat a call.  The backends already hold the data
+pointer at each access, so the check belongs there, as it does for dynamic
+arrays.
+
+== Consequences
+
+* An out-of-range string index raises on every target instead of reading or
+  corrupting memory, and both backends agree.
+* Code that relied on reading past the end of a string, for example the
+  terminating zero as a sentinel, now raises and must test the length or
+  use a `PChar`.
+
+== References
+
+* xref:0004-string-subscript-s-n.adoc#adr-0004[ADR-0004: String Subscript `S[N]`]
+* xref:0134-dynamic-array-indices-are-always-bounds-checked.adoc#adr-0134[ADR-0134: Dynamic Array Indices Are Always Bounds-Checked]
+* xref:0144-static-and-open-array-indices-are-always-bounds-checked.adoc#adr-0144[ADR-0144: Static and Open Array Indices Are Always Bounds-Checked]
+* `compiler/src/test/pascal/cp.test.e2e.strbounds.pas`

@@ -195,5 +195,6 @@ part of a decision is a new record that supersedes the old one.
 | xref:0142-the-counted-for-loop-s-counter.adoc[ADR-0142] | The Counted `for` Loop's Counter | Expressions and statements | Accepted
 | xref:0143-enumeration-names.adoc[ADR-0143] | Enumeration Names | Types | Accepted
 | xref:0144-static-and-open-array-indices-are-always-bounds-checked.adoc[ADR-0144] | Static and Open Array Indices Are Always Bounds-Checked | Arrays | Accepted
+| xref:0145-string-indices-are-always-bounds-checked.adoc[ADR-0145] | String Indices Are Always Bounds-Checked | Strings | Accepted
 |===
 // END GENERATED

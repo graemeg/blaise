@@ -3814,6 +3814,7 @@ begin
   Self.Emit(#9'str x0, [x19]');
   Self.Emit(#9'ldr x19, [sp], #16');
   EmitPopTo('x1');
+  EmitDynIndexCheck('x0', 'x1');                 { ADR-0145 }
   Self.Emit(#9'add x0, x0, x1');
 end;
 
@@ -5703,6 +5704,7 @@ begin
     Self.Emit(#9'ldr x19, [sp], #16');
     EmitPopTo('x0');                               { byte }
     EmitPopTo('x1');                               { index }
+    EmitDynIndexCheck('x9', 'x1');                 { ADR-0145 }
     Self.Emit(#9'add x9, x9, x1');
     Self.Emit(#9'strb w0, [x9]');
     Exit;
@@ -8274,6 +8276,7 @@ begin
     EmitRecFieldAddrToX0(TFieldAccessExpr(AExpr));
     Self.Emit(#9'ldr x0, [x0]');
     EmitPopTo('x1');
+    EmitDynIndexCheck('x0', 'x1');               { ADR-0145 }
     Self.Emit(#9'add x0, x0, x1');
     Self.Emit(#9'ldrb w0, [x0]');
     Exit;
@@ -8346,6 +8349,10 @@ begin
       Self.Emit(#9'mov x1, x0');
       EmitPopTo('x0');
     end;
+    { a string's index is checked against its length (ADR-0145); a PChar
+      is a pointer, unchecked }
+    if TStringSubscriptExpr(AExpr).StrExpr.ResolvedType.IsString() then
+      EmitDynIndexCheck('x0', 'x1');
     Self.Emit(#9'add x0, x0, x1');
     Self.Emit(#9'ldrb w0, [x0]');
     Exit;
@@ -12574,6 +12581,7 @@ begin
       EmitPopTo('x0');                             { byte value }
       EmitPopTo('x1');                             { index }
       Self.Emit(#9'add sp, sp, #16');              { drop the slot }
+      EmitDynIndexCheck('x9', 'x1');               { ADR-0145 }
       Self.Emit(#9'add x9, x9, x1');
       Self.Emit(#9'strb w0, [x9]');
       Exit;
@@ -12614,6 +12622,7 @@ begin
     Self.Emit(#9'ldr x19, [sp], #16');             { restore x19 }
     EmitPopTo('x0');                               { byte value }
     EmitPopTo('x1');                               { index }
+    EmitDynIndexCheck('x9', 'x1');                 { ADR-0145 }
     Self.Emit(#9'add x9, x9, x1');
     Self.Emit(#9'strb w0, [x9]');
     Exit;

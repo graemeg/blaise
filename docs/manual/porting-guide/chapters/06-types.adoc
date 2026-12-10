@@ -63,14 +63,14 @@ for safety are harmless and may stay.  A `FillChar(R, SizeOf(R), 0)` that
 clears a new record can simply go; where a fill is still wanted, Blaise
 names it `FillByte` (xref:omitted[]).
 
-=== Array indexes are always checked
+=== Array and string indexes are always checked
 
 Delphi and Free Pascal check array indexes only under `{$R+}`, which is
 usually off in a release build, so an index one past the end reads or
 writes the memory beside the array.  Blaise checks every index into an
-array at run time, in every build (ADR-0134, ADR-0144): a static array's
-against its declared bounds, a dynamic or open array's against
-`0..High(A)`.  An index outside them raises `ERangeError`, or ends the
+array or a string at run time, in every build (ADR-0134, ADR-0144,
+ADR-0145): a static array's against its declared bounds, a dynamic or open
+array's, or a string's, against `0..High(A)`.  An index outside them raises `ERangeError`, or ends the
 program with runtime error 201 if it does not use `SysUtils`.  A constant
 index out of range is rejected when the program is compiled.  `{$R+}` and
 `{$R-}` have no effect, so even this example raises:
@@ -85,9 +85,11 @@ include::../examples/06-types/index-check.pas[tag=body]
 include::../examples/06-types/index-check.out[]
 ----
 
-Ported code that reads past the end of an array on purpose, for example
-treating two adjacent arrays as one, needs rewriting.  String indexes are
-not checked.
+Ported code that reads past the end on purpose needs rewriting: treating
+two adjacent arrays as one, or reading a string's terminating zero as a
+sentinel (in FPC, `S[Length(S) + 1]` is the `#0` after the last
+character; in Blaise that position, `S[Length(S)]`, is out of range).  Test the length
+instead, or use a `PChar`, whose indexes are not checked.
 
 === Integer arithmetic does not overflow early
 

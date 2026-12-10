@@ -14,7 +14,9 @@ Moved from `docs/language-rationale.adoc`, section "String Subscript S[N]" (unde
 
 `S[N]` returns the Nth byte of the string (0-based), as `Byte` (stored
 as `Int32` in the current implementation). Indexing is into raw UTF-8
-bytes, not into Unicode codepoints.
+bytes, not into Unicode codepoints.  `N` is checked against
+`0..Length(S) - 1` at run time; see
+xref:0145-string-indices-are-always-bounds-checked.adoc#adr-0145[ADR-0145: String Indices Are Always Bounds-Checked].
 
 == Rationale
 

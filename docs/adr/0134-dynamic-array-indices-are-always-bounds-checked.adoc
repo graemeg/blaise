@@ -41,9 +41,9 @@ it fails the check. Indices of every integer kind and of an enumeration are
 checked by value: a negative `Int8`, a `UInt64` above `High(Int64)` and an
 `Int64` that would truncate to an in-range 32-bit value all fail.
 
-The check does not apply to strings or `PChar` (static arrays and
-open-array parameters are checked by ADR-0144), and `for ... in` over a
-dynamic array performs none: the loop itself keeps its index within
+The check does not apply to `PChar` (static arrays and open-array
+parameters are checked by ADR-0144, strings by ADR-0145), and `for ... in`
+over a dynamic array performs none: the loop itself keeps its index within
 `0..High`.
 
 Taking an element's address is an access too, so `@A[0]` on an empty array
@@ -242,5 +242,5 @@ and remain open. They are separate decisions: a static array's variable index
 is checked against its declared bounds rather than a header, a string needs
 its own lowering and measurement, and keeping this change to dynamic arrays
 keeps it reviewable.  Static arrays and open-array parameters were
-decided in xref:0144-static-and-open-array-indices-are-always-bounds-checked.adoc#adr-0144[ADR-0144: Static and Open Array Indices Are Always Bounds-Checked];
-strings remain open.
+decided in xref:0144-static-and-open-array-indices-are-always-bounds-checked.adoc#adr-0144[ADR-0144: Static and Open Array Indices Are Always Bounds-Checked],
+and strings in xref:0145-string-indices-are-always-bounds-checked.adoc#adr-0145[ADR-0145: String Indices Are Always Bounds-Checked].

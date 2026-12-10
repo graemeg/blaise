@@ -207,7 +207,8 @@ include::../examples/07-arrays/const-index.pas[lines=2..-1]
 
 Every other index is checked while the program runs, in every build: an
 index into a static array against its declared bounds, and an index into a
-dynamic or open array against `0..High(A)` (ADR-0134, ADR-0144).  An index
+dynamic or open array, or a string, against `0..High(A)` (ADR-0134,
+ADR-0144, ADR-0145).  An index
 outside them raises `ERangeError` when the program uses `SysUtils`;
 without it, the program stops with `Runtime error 201: range check
 error`:

@@ -69,7 +69,9 @@ ADR-0133 has checked it.  A constant index into an open array is checked,
 since the open array's length is not known until the call.  A `for ... in`
 loop performs no check: the loop keeps its index within the bounds.
 
-Strings and `PChar` are not covered by this decision.
+Strings and `PChar` are not covered by this decision.  Strings are
+checked by xref:0145-string-indices-are-always-bounds-checked.adoc#adr-0145[ADR-0145];
+a `PChar` is a pointer and stays unchecked.
 
 == Implementation
 
@@ -122,7 +124,7 @@ paths added later.
 
 *Including strings in the same change.* A string index is checked against
 the string's length header, which needs its own lowering and measurement.
-It remains a separate decision.
+It was decided separately, in ADR-0145.
 
 == Consequences
 

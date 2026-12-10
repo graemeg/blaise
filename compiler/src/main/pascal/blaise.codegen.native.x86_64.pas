@@ -11810,8 +11810,13 @@ begin
       Self.Emit(#9'movq %rax, %rsi');
       Self.Emit(#9'popq %rdi');
     end;
-    Self.Emit(#9'callq _OrdAt');
-    Self.Emit(#9'movslq %eax, %rax');
+    { the index is checked against the length (ADR-0145), then the byte
+      read inline }
+    Self.Emit(#9'movq %rsi, %rax');
+    Self.Emit(#9'movq %rdi, %rcx');
+    Self.EmitDynIndexCheck('%rcx');
+    Self.Emit(#9'addq %rcx, %rax');
+    Self.Emit(#9'movzbl (%rax), %eax');
     Exit;
   end;
 
@@ -12103,6 +12108,7 @@ begin
     Self.Emit(#9'pushq %rcx');
     Self.EmitExprToEax(FAE.PropIndexExpr);
     Self.Emit(#9'popq %rcx');
+    Self.EmitDynIndexCheck('%rcx');         { ADR-0145 }
     Self.Emit(#9'addq %rcx, %rax');
     Self.Emit(#9'movzbq (%rax), %rax');
     Exit;
@@ -12449,7 +12455,9 @@ begin
       Self.Emit(#9'callq _StringUnique');
       Self.Emit(#9'movq %rax, (%rbx)');
       Self.Emit(#9'popq %rbx');
-      Self.Emit(#9'popq %rcx');                  { index }
+      Self.Emit(#9'movq %rax, %rcx');            { the unique string }
+      Self.Emit(#9'popq %rax');                  { index }
+      Self.EmitDynIndexCheck('%rcx');            { ADR-0145 }
       Self.Emit(#9'addq %rcx, %rax');
       Exit;
     end;
@@ -20474,6 +20482,7 @@ begin
       Self.Emit(#9'popq %rbx');
       Self.Emit(#9'popq %rdx');                   { byte value }
       Self.Emit(#9'popq %rax');                   { index }
+      Self.EmitDynIndexCheck('%rcx');           { ADR-0145 }
       Self.Emit(#9'addq %rax, %rcx');
       Self.Emit(#9'movb %dl, (%rcx)');
       Exit;
@@ -21689,6 +21698,7 @@ begin
         Self.Emit(#9'popq %rdx');                 { byte value }
         Self.Emit(#9'popq %rax');                 { index }
         Self.Emit(#9'addq $8, %rsp');             { drop the slot }
+        Self.EmitDynIndexCheck('%rcx');           { ADR-0145 }
         Self.Emit(#9'addq %rax, %rcx');
         Self.Emit(#9'movb %dl, (%rcx)');
         Exit;
@@ -21726,6 +21736,7 @@ begin
       Self.Emit(#9'popq %rbx');                   { restore %rbx }
       Self.Emit(#9'popq %rdx');                   { byte value }
       Self.Emit(#9'popq %rax');                   { index }
+      Self.EmitDynIndexCheck('%rcx');           { ADR-0145 }
       Self.Emit(#9'addq %rax, %rcx');
       Self.Emit(#9'movb %dl, (%rcx)');
       Exit;

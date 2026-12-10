@@ -88,6 +88,8 @@ include::0009-pchar.adoc[leveloffset=+2]
 
 include::0052-triple-single-quote-text-blocks.adoc[leveloffset=+2]
 
+include::0145-string-indices-are-always-bounds-checked.adoc[leveloffset=+2]
+
 == Numbers
 
 include::0010-integer-types.adoc[leveloffset=+2]

@@ -67,7 +67,7 @@ explains it.
 | xref:types[]
 
 | `{$R+}` turns on range checking
-| Every array index is checked, in every build; `{$R}` has no effect
+| Every array and string index is checked, in every build; `{$R}` has no effect
 | Nothing; catch `ERangeError` where an index may be out of range
 | xref:types[]
 
