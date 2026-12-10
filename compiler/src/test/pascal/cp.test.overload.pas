@@ -56,6 +56,15 @@ type
     { a unit's interface overloads still pair with implementation bodies that
       omit the directive, and an alias spelling in the body matches }
     procedure TestSem_UnitOverloads_PairWithBodies;
+    { a procedure and a function may share an overload set, declared in
+      either order: a call in an expression is the function its arguments
+      fit, and an expression whose arguments fit only the procedure is
+      rejected -- standalone, nested and method sets alike
+      (BUG-20261128-mixed-overload-proc-func) }
+    procedure TestSem_MixedProcFuncOverloads_Standalone_EitherOrder;
+    procedure TestSem_MixedProcFuncOverloads_Nested_EitherOrder;
+    procedure TestSem_MixedProcFuncOverloads_Method_EitherOrder;
+    procedure TestSem_MixedProcFuncOverloads_ProcInExpression_Rejected;
     { array and metaclass parameter types spell their shape in the mangled
       signature, so overloads on distinct ones get distinct, label-safe
       labels on both ISAs (they all mangled to '?' and collided); two
@@ -633,6 +642,204 @@ begin
   AssertTrue('AnalyseUnit: ' + Msg, Pos(AliasDupMsg, Msg) >= 0);
   Msg := UnitSemanticError(Src, True);
   AssertTrue('AnalyseUnitForExport: ' + Msg, Pos(AliasDupMsg, Msg) >= 0);
+end;
+
+procedure TOverloadTests.TestSem_MixedProcFuncOverloads_Standalone_EitherOrder;
+const
+  FuncFirst = '''
+    program p;
+    function ReadLine(out S: string): Boolean; overload;
+    begin
+      S := 'x';
+      Result := False
+    end;
+    procedure ReadLine(); overload;
+    begin
+    end;
+    var L: string;
+    begin
+      while ReadLine(L) do
+        ReadLine()
+    end.
+    ''';
+  ProcFirst = '''
+    program p;
+    procedure ReadLine(); overload;
+    begin
+    end;
+    function ReadLine(out S: string): Boolean; overload;
+    begin
+      S := 'x';
+      Result := False
+    end;
+    var L: string;
+    begin
+      while ReadLine(L) do
+        ReadLine()
+    end.
+    ''';
+begin
+  AssertEquals('function declared first', '', SemanticError(FuncFirst));
+  AssertEquals('procedure declared first', '', SemanticError(ProcFirst));
+end;
+
+procedure TOverloadTests.TestSem_MixedProcFuncOverloads_Nested_EitherOrder;
+const
+  FuncFirst = '''
+    program p;
+    procedure Outer();
+    var L: string;
+      function ReadLine(out S: string): Boolean; overload;
+      begin
+        S := 'x';
+        Result := False
+      end;
+      procedure ReadLine(); overload;
+      begin
+      end;
+    begin
+      while ReadLine(L) do
+        ReadLine()
+    end;
+    begin
+      Outer()
+    end.
+    ''';
+  ProcFirst = '''
+    program p;
+    procedure Outer();
+    var L: string;
+      procedure ReadLine(); overload;
+      begin
+      end;
+      function ReadLine(out S: string): Boolean; overload;
+      begin
+        S := 'x';
+        Result := False
+      end;
+    begin
+      while ReadLine(L) do
+        ReadLine()
+    end;
+    begin
+      Outer()
+    end.
+    ''';
+begin
+  AssertEquals('function declared first', '', SemanticError(FuncFirst));
+  AssertEquals('procedure declared first', '', SemanticError(ProcFirst));
+end;
+
+procedure TOverloadTests.TestSem_MixedProcFuncOverloads_Method_EitherOrder;
+const
+  ProcFirst = '''
+    program p;
+    type
+      TR = class
+        procedure ReadLine(); overload;
+        function ReadLine(out S: string): Boolean; overload;
+        procedure Run();
+      end;
+    procedure TR.ReadLine();
+    begin
+    end;
+    function TR.ReadLine(out S: string): Boolean;
+    begin
+      S := 'x';
+      Result := False
+    end;
+    procedure TR.Run();
+    var L: string;
+    begin
+      while ReadLine(L) do
+        ReadLine()
+    end;
+    var R: TR; L: string;
+    begin
+      R := TR.Create();
+      while R.ReadLine(L) do
+        R.ReadLine()
+    end.
+    ''';
+  FuncFirst = '''
+    program p;
+    type
+      TR = class
+        function ReadLine(out S: string): Boolean; overload;
+        procedure ReadLine(); overload;
+        procedure Run();
+      end;
+    function TR.ReadLine(out S: string): Boolean;
+    begin
+      S := 'x';
+      Result := False
+    end;
+    procedure TR.ReadLine();
+    begin
+    end;
+    procedure TR.Run();
+    var L: string;
+    begin
+      while ReadLine(L) do
+        ReadLine()
+    end;
+    var R: TR; L: string;
+    begin
+      R := TR.Create();
+      while R.ReadLine(L) do
+        R.ReadLine()
+    end.
+    ''';
+begin
+  AssertEquals('procedure declared first', '', SemanticError(ProcFirst));
+  AssertEquals('function declared first', '', SemanticError(FuncFirst));
+end;
+
+procedure TOverloadTests.TestSem_MixedProcFuncOverloads_ProcInExpression_Rejected;
+const
+  Standalone = '''
+    program p;
+    function ReadLine(out S: string): Boolean; overload;
+    begin
+      S := 'x';
+      Result := False
+    end;
+    procedure ReadLine(); overload;
+    begin
+    end;
+    var B: Boolean;
+    begin
+      B := ReadLine()
+    end.
+    ''';
+  Nested = '''
+    program p;
+    procedure Outer();
+    var B: Boolean;
+      function ReadLine(out S: string): Boolean; overload;
+      begin
+        S := 'x';
+        Result := False
+      end;
+      procedure ReadLine(); overload;
+      begin
+      end;
+    begin
+      B := ReadLine()
+    end;
+    begin
+      Outer()
+    end.
+    ''';
+var
+  Msg: string;
+begin
+  Msg := SemanticError(Standalone);
+  AssertTrue('standalone: ' + Msg,
+    Pos('''ReadLine'' is not a function', Msg) >= 0);
+  Msg := SemanticError(Nested);
+  AssertTrue('nested: ' + Msg,
+    Pos('''ReadLine'' is not a function', Msg) >= 0);
 end;
 
 procedure TOverloadTests.TestSem_UnitOverloads_PairWithBodies;

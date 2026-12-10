@@ -102,6 +102,10 @@ type
       alone: another unit, and the program, still call the System routine
       (BUG-20261128-impl-routine-leaks-into-other-units). }
     procedure TestRun_PrivateRoutine_NamedLikeBuiltin_StaysPrivate;
+    { Units exporting a procedure and a function in one overload set, one
+      in each order: the program calls each by its arguments
+      (BUG-20261128-mixed-overload-proc-func). }
+    procedure TestRun_UnitMixedProcFuncOverloads_EitherOrder;
     { An inherited property's accessors are named after the class that
       declares them, even when the derived class's unit is not used by the
       code that reaches it through another unit's property (it linked
@@ -1250,6 +1254,68 @@ begin
   AssertEquals('upba''s own RemoveDir, System''s elsewhere',
     'private RemoveDir' + LE + 'B: System RemoveDir' + LE +
     'P: System RemoveDir' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_UnitMixedProcFuncOverloads_EitherOrder;
+const
+  UF = '''
+    unit umixf;
+    interface
+    function ReadLineF(out S: string): Boolean; overload;
+    procedure ReadLineF(); overload;
+    implementation
+    var N: Int;
+    function ReadLineF(out S: string): Boolean;
+    begin
+      Inc(N);
+      S := 'f' + IntToStr(N);
+      Result := N <= 2
+    end;
+    procedure ReadLineF();
+    begin
+      WriteLn('f proc')
+    end;
+    end.
+    ''';
+  UP = '''
+    unit umixp;
+    interface
+    procedure ReadLineP(); overload;
+    function ReadLineP(out S: string): Boolean; overload;
+    implementation
+    var N: Int;
+    procedure ReadLineP();
+    begin
+      WriteLn('p proc')
+    end;
+    function ReadLineP(out S: string): Boolean;
+    begin
+      Inc(N);
+      S := 'p' + IntToStr(N);
+      Result := N <= 2
+    end;
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses umixf, umixp;
+    var L: string;
+    begin
+      while ReadLineF(L) do
+        WriteLn(L);
+      ReadLineF();
+      while ReadLineP(L) do
+        WriteLn(L);
+      ReadLineP()
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output, CompileAndRunWithUnits(UF, UP, Prog, Output, RCode));
+  AssertEquals('each call by its arguments',
+    'f1' + LE + 'f2' + LE + 'f proc' + LE +
+    'p1' + LE + 'p2' + LE + 'p proc' + LE, Output);
 end;
 
 procedure TE2EUsesChainTests.TestRun_CrossUnitVar_LastWins;

@@ -28,6 +28,10 @@ type
     procedure TestRun_VTable_OverrideInheritStaticAbstract;
     procedure TestRun_Inheritance_FieldsInheritedInheritsFromNil;
     procedure TestRun_Overloads_PickTheRightBody;
+    { a procedure and a function in one overload set, declared procedure
+      first, standalone, nested and as methods: each call runs the routine
+      its arguments fit (BUG-20261128-mixed-overload-proc-func) }
+    procedure TestRun_MixedProcFuncOverloads_ProcFirst;
     procedure TestRun_TypeTests_IsAsClassType;
     procedure TestRun_ThreeLevelVirtualOverride;
     procedure TestRun_InheritedInOverride;
@@ -386,6 +390,80 @@ procedure TE2EInheritTests.TestRun_OverloadMergeAcrossInheritance;
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(SrcOverloadMerge, 'str:a' + LE + 'int:5' + LE, 0);
+end;
+
+procedure TE2EInheritTests.TestRun_MixedProcFuncOverloads_ProcFirst;
+const
+  Src = '''
+    program p;
+    type
+      TR = class
+        N: Int;
+        procedure Next(); overload;
+        function Next(out S: string): Boolean; overload;
+      end;
+    var
+      N: Int;
+    procedure TR.Next();
+    begin
+      WriteLn('m proc')
+    end;
+    function TR.Next(out S: string): Boolean;
+    begin
+      Inc(Self.N);
+      S := 'm' + IntToStr(Self.N);
+      Result := Self.N <= 2
+    end;
+    procedure ProcFirst(); overload;
+    begin
+      WriteLn('p proc')
+    end;
+    function ProcFirst(out S: string): Boolean; overload;
+    begin
+      Inc(N);
+      S := 'p' + IntToStr(N);
+      Result := N <= 2
+    end;
+    procedure Outer();
+    var
+      K: Int;
+      L: string;
+      procedure Inner(); overload;
+      begin
+        WriteLn('n proc')
+      end;
+      function Inner(out S: string): Boolean; overload;
+      begin
+        Inc(K);
+        S := 'n' + IntToStr(K);
+        Result := K <= 2
+      end;
+    begin
+      K := 0;
+      while Inner(L) do
+        WriteLn(L);
+      Inner()
+    end;
+    var
+      R: TR;
+      L: string;
+    begin
+      while ProcFirst(L) do
+        WriteLn(L);
+      ProcFirst();
+      Outer();
+      R := TR.Create();
+      while R.Next(L) do
+        WriteLn(L);
+      R.Next()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'p1' + LE + 'p2' + LE + 'p proc' + LE +
+    'n1' + LE + 'n2' + LE + 'n proc' + LE +
+    'm1' + LE + 'm2' + LE + 'm proc' + LE, 0);
 end;
 
 procedure TE2EInheritTests.TestRun_TypeTests_IsAsClassType;

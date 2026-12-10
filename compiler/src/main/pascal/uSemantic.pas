@@ -791,8 +791,17 @@ type
       ALine, ACol: Int; const AQualUnit: string = ''): TMethodDecl;
     { Whether the code being analysed sees some standalone routine named
       AName: a candidate ResolveStandaloneOverload would consider.  The
-      global index holds every unit's routines, the private ones too. }
-    function  HasVisibleStandalone(const AName, AQualUnit: string): Boolean;
+      global index holds every unit's routines, the private ones too.
+      AFunctionsOnly: only a function counts. }
+    function  HasVisibleStandalone(const AName, AQualUnit: string;
+      AFunctionsOnly: Boolean = False): Boolean;
+    { Whether a call in an expression may name the routine symbol ASym: a
+      function, or an overload set holding one.  A set may mix procedures
+      and functions, and the symbol a lookup returns is only one of them, so
+      the set's other members are asked too: the NextOverload chain of a
+      scope's set, and the visible standalone routines of the name. }
+    function  NamesFunction(ASym: TSymbol; const AName,
+      AQualUnit: string): Boolean;
     { Whether ACand, one of the global overload group of its name, is a
       candidate for a call in the code being analysed; AWinUnit as for
       ResolveOverloadInGroup }
@@ -1046,6 +1055,9 @@ type
       method leaves FCurrentClass unset -- it has no Self) }
     function  BareMemberOwner: TRecordTypeDesc;
     function  NestedRoutineSym(const AName, AQualifierUnit: string): TSymbol;
+    { AExpr, a call in an expression, chose MDecl from an overload set that
+      may mix procedures and functions: it must be a function }
+    procedure CheckCallYieldsValue(MDecl: TMethodDecl; AExpr: TFuncCallExpr);
     function  AnalyseDirectFuncCall(AExpr: TFuncCallExpr;
       ASym: TSymbol): TTypeDesc;
     function  BareStaticCallExpr(AOwner: TRecordTypeDesc; AMDecl: TMethodDecl;
@@ -21082,7 +21094,7 @@ begin
 end;
 
 function TSemanticAnalyser.HasVisibleStandalone(const AName,
-  AQualUnit: string): Boolean;
+  AQualUnit: string; AFunctionsOnly: Boolean): Boolean;
 var
   Grp: TObjectList;
   WinUnit: string;
@@ -21096,8 +21108,28 @@ begin
   else
     WinUnit := ShadowWinnerUnit(AName);
   for I := 0 to Grp.Count - 1 do
-    if Self.IsVisibleOverloadCand(TMethodDecl(Grp.Items[I]), WinUnit) then
+    if Self.IsVisibleOverloadCand(TMethodDecl(Grp.Items[I]), WinUnit) and
+       (not AFunctionsOnly or
+        (TMethodDecl(Grp.Items[I]).ResolvedReturnType <> nil)) then
       Exit(True);
+end;
+
+function TSemanticAnalyser.NamesFunction(ASym: TSymbol; const AName,
+  AQualUnit: string): Boolean;
+var
+  S: TSymbol;
+begin
+  S := ASym;
+  while S <> nil do
+  begin
+    if S.Kind = skFunction then
+      Exit(True);
+    S := S.NextOverload;
+  end;
+  { a user routine -- not a System procedure, which has no declaration }
+  Result := (ASym.Kind = skProcedure) and (ASym.Decl is TMethodDecl) and
+    (TMethodDecl(ASym.Decl).EnclosingDecl = nil) and
+    Self.HasVisibleStandalone(AName, AQualUnit, True);
 end;
 
 function TSemanticAnalyser.ResolveNestedOverload(ASym: TSymbol;
@@ -22244,6 +22276,16 @@ begin
   AExpr.ResolvedType := Result;
 end;
 
+procedure TSemanticAnalyser.CheckCallYieldsValue(MDecl: TMethodDecl;
+  AExpr: TFuncCallExpr);
+begin
+  if MDecl.ResolvedReturnType = nil then
+    SemanticError(
+      Format('''%s'' is not a function: the overload its arguments fit ' +
+        'is a procedure', [AExpr.Name]),
+      AExpr.Line, AExpr.Col);
+end;
+
 { AExpr calls the single routine MDecl, which is not in the global overload
   index -- a nested routine, or a scoped one: check and bind the arguments
   against MDecl alone. }
@@ -22275,6 +22317,7 @@ begin
       Format('No matching overload for ''%s'' with %d argument(s)',
         [AExpr.Name, AExpr.Args.Count]),
       AExpr.Line, AExpr.Col);
+  Self.CheckCallYieldsValue(MDecl, AExpr);
   ResolveDeferredArrowArgs(AExpr.Args, MDecl);
   if (AExpr.Args.Count < MinArity(MDecl)) or
      (AExpr.Args.Count > MDecl.Params.Count) then
@@ -22353,7 +22396,7 @@ begin
     the built-in arms below and the backends recognise built-ins by name, so
     the call is marked to keep them all off it. }
   Sym := Self.NestedRoutineSym(AExpr.Name, AExpr.QualifierUnit);
-  if (Sym <> nil) and (Sym.Kind = skFunction) then
+  if (Sym <> nil) and Self.NamesFunction(Sym, AExpr.Name, '') then
   begin
     NoteNameXref(AExpr.Line, AExpr.Col, AExpr.Name, Sym, True);
     AExpr.ResolvesToUserRoutine := True;
@@ -22834,7 +22877,7 @@ begin
     Exit;
   end;
 
-  if Sym.Kind <> skFunction then
+  if not Self.NamesFunction(Sym, AExpr.Name, AExpr.QualifierUnit) then
     SemanticError(
       Format('''%s'' is not a function', [AExpr.Name]),
       AExpr.Line, AExpr.Col);
@@ -23540,6 +23583,7 @@ begin
       Format('No matching overload for ''%s'' with %d argument(s)',
         [AExpr.Name, AExpr.Args.Count]),
       AExpr.Line, AExpr.Col);
+  Self.CheckCallYieldsValue(MDecl, AExpr);
   ResolveDeferredArrowArgs(AExpr.Args, MDecl);
 
   { Var-param actuals must be L-values with exactly matching types — mirrors

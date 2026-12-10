@@ -92,6 +92,10 @@ type
       there the call is the System routine's
       (BUG-20261128-impl-routine-leaks-into-other-units). }
     procedure TestSemanticAnalyser_ImplPrivateRoutineHidesNoBuiltinElsewhere;
+    { A unit exporting a procedure and a function in one overload set, in
+      either order: the program's call in an expression is the function,
+      bare and unit-qualified (BUG-20261128-mixed-overload-proc-func). }
+    procedure TestSemanticAnalyser_UnitMixedProcFuncOverloads_EitherOrder;
     { ------------------------------------------------------------------ }
     { Uses-clause visibility (GH #248)                                     }
     { ------------------------------------------------------------------ }
@@ -829,6 +833,69 @@ const
 begin
   AssertEquals('another unit and the program see the System routines', '',
     AnalyseUnitsAndProg([UnitASrc, UnitBSrc], ProgSrc));
+end;
+
+procedure TMultifileTests.TestSemanticAnalyser_UnitMixedProcFuncOverloads_EitherOrder;
+const
+  FuncFirst = '''
+    unit MixF;
+    interface
+    function ReadLine(out S: string): Boolean; overload;
+    procedure ReadLine(); overload;
+    implementation
+    function ReadLine(out S: string): Boolean;
+    begin
+      S := 'x';
+      Result := False
+    end;
+    procedure ReadLine();
+    begin
+    end;
+    end.
+    ''';
+  ProcFirst = '''
+    unit MixP;
+    interface
+    procedure ReadLine(); overload;
+    function ReadLine(out S: string): Boolean; overload;
+    implementation
+    procedure ReadLine();
+    begin
+    end;
+    function ReadLine(out S: string): Boolean;
+    begin
+      S := 'x';
+      Result := False
+    end;
+    end.
+    ''';
+  ProgF = '''
+    program TestP;
+    uses MixF;
+    var L: string;
+    begin
+      while ReadLine(L) do
+        ReadLine();
+      while MixF.ReadLine(L) do
+        MixF.ReadLine()
+    end.
+    ''';
+  ProgP = '''
+    program TestP;
+    uses MixP;
+    var L: string;
+    begin
+      while ReadLine(L) do
+        ReadLine();
+      while MixP.ReadLine(L) do
+        MixP.ReadLine()
+    end.
+    ''';
+begin
+  AssertEquals('function declared first', '',
+    AnalyseUnitsAndProg([FuncFirst], ProgF));
+  AssertEquals('procedure declared first', '',
+    AnalyseUnitsAndProg([ProcFirst], ProgP));
 end;
 
 procedure TMultifileTests.TestSemanticAnalyser_ProgramExternalShadowsUnitPrivateExternal;
