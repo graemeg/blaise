@@ -773,6 +773,9 @@ type
       through ShadowedBuiltin.  FShadowedBuiltinsKeep owns the symbols. }
     FShadowedBuiltins: TStringList;
     FShadowedBuiltinsKeep: TObjectList;
+    { the names of System's routines (RegisterBuiltins), which a unit's or
+      program's own routine may shadow (ADR-0147) }
+    FBuiltinRoutines: TStringList;
 
     FInCodegen: Boolean;             { True while a backend is emitting code.
                                        Disables the Layer-6 impl-private
@@ -842,6 +845,8 @@ type
     function DisplaceBuiltin(const AName: string): Boolean;
     { The System symbol a declaration displaced under AName, or nil. }
     function ShadowedBuiltin(const AName: string): TSymbol;
+    { AName names a System routine, displaced or not. }
+    function IsSystemRoutine(const AName: string): Boolean;
     function LookupCore(const AName: string): TSymbol;
     function Lookup(const AName: string): TSymbol;
 
@@ -2125,18 +2130,27 @@ begin
   FShadowedBuiltins.Sorted := True;
   FShadowedBuiltins.CaseSensitive := False;
   FShadowedBuiltinsKeep := TObjectList.Create(True);
+  FBuiltinRoutines := TStringList.Create();
+  FBuiltinRoutines.Sorted := True;
+  FBuiltinRoutines.CaseSensitive := False;
+  FBuiltinRoutines.Duplicates := dupIgnore;
   { Global scope — parent = nil }
   FScopeStack.Add(TScope.Create(nil));
   RegisterBuiltins();
   { Everything defined so far is the implicit System unit. }
   for I := 0 to GlobalScope().SymbolCount() - 1 do
+  begin
     GlobalScope().SymbolAt(I).IsBuiltin := True;
+    if GlobalScope().SymbolAt(I).Kind in [skProcedure, skFunction] then
+      FBuiltinRoutines.Add(GlobalScope().SymbolAt(I).Name);
+  end;
 end;
 
 destructor TSymbolTable.Destroy;
 begin
   FShadowedBuiltins.Free();
   FShadowedBuiltinsKeep.Free();
+  FBuiltinRoutines.Free();
   FLeakedDeps.Free();
   FImportedDecls.Free();
   FGenericRoutines.Free();
@@ -2957,6 +2971,11 @@ begin
     Result := TSymbol(FShadowedBuiltins.Objects[Idx])
   else
     Result := nil;
+end;
+
+function TSymbolTable.IsSystemRoutine(const AName: string): Boolean;
+begin
+  Result := FBuiltinRoutines.IndexOf(AName) >= 0;
 end;
 
 function IsPlainIdentName(const AName: string): Boolean; forward;

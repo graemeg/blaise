@@ -10,6 +10,10 @@ Accepted, 2026-11-13.
 
 Moved from `docs/language-rationale.adoc`, section "Declarations May Shadow `System` Constants", on 2026-12-09.
 
+Superseded in part by ADR-0147: a unit or program may now declare a routine
+named like a built-in routine.  The rule for `System` constants, and the
+reservation of `True` and `False`, still stand.
+
 == Decision
 
 A unit or program may declare a routine, variable, type or constant with the

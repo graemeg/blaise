@@ -27,6 +27,12 @@ type
     { WriteLn(B:6) lowers to calls of the built-ins Copy and Ord; a nested
       Copy or Ord in the same routine must not capture them }
     procedure TestRun_FormattedBoolean_IgnoresNestedCopyAndOrd;
+    { ADR-0147: a program-level routine named like a built-in routine is
+      the one called; System.Name still names the built-in }
+    procedure TestRun_ProgramRoutinesNamedLikeBuiltins_Run;
+    { the calls the compiler generates (New, Dispose, WriteLn(X:W),
+      CreateFmt, an open-array index check) still reach the built-ins }
+    procedure TestRun_GeneratedCalls_IgnoreProgramRoutines;
   end;
 
 implementation
@@ -134,6 +140,119 @@ begin
   AssertEquals('exit 0', 0, RCode);
   AssertEquals('the formatting built-ins are System''s',
     '[  True|  7]' + LineEnding, Output);
+end;
+
+procedure TE2ENestedShadowTests.TestRun_ProgramRoutinesNamedLikeBuiltins_Run;
+const
+  Src = '''
+    program p;
+    uses SysUtils;
+    function FileExists(const AName: string): Boolean;
+    begin
+      Result := True;
+    end;
+    function Length(const S: string): Int32;
+    begin
+      Result := 99;
+    end;
+    function Succ(X: Int32): Int32;
+    begin
+      Result := X + 10;
+    end;
+    procedure SetLength(var S: string; N: Int32);
+    begin
+      S := 'mysetlen';
+    end;
+    var
+      S: string;
+    begin
+      WriteLn(FileExists('/blaise-none-xyz'));
+      WriteLn(System.FileExists('/blaise-none-xyz'));
+      WriteLn(Length('abc'), ' ', System.Length('abc'));
+      WriteLn(Succ(1));
+      SetLength(S, 3);
+      WriteLn(S);
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output, CompileAndRun(Src, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('the program''s routines; System.Name the built-ins',
+    'True' + LineEnding + 'False' + LineEnding + '99 3' + LineEnding +
+    '11' + LineEnding + 'mysetlen' + LineEnding, Output);
+end;
+
+procedure TE2ENestedShadowTests.TestRun_GeneratedCalls_IgnoreProgramRoutines;
+const
+  Src = '''
+    program gencalls;
+    uses SysUtils;
+    type
+      TRec = record
+        A: Int32;
+      end;
+      PRec = ^TRec;
+    function GetMem(N: Int): Pointer;
+    begin
+      Result := nil;
+    end;
+    procedure FreeMem(P: Pointer);
+    begin
+      WriteLn('my FreeMem');
+    end;
+    procedure ZeroMem(P: Pointer; N: Int);
+    begin
+      WriteLn('my ZeroMem');
+    end;
+    function Format(const F: string; const Args: array of const): string;
+    begin
+      Result := 'my Format';
+    end;
+    function Copy(const S: string; I, N: Int): string;
+    begin
+      Result := 'my Copy';
+    end;
+    function High(const A: array of Int32): Int;
+    begin
+      Result := 100;
+    end;
+    function Fourth(const A: array of Int32): Int32;
+    begin
+      Result := A[3];
+    end;
+    var
+      P: PRec;
+      E: Exception;
+    begin
+      New(P);
+      P^.A := 7;
+      WriteLn(P^.A);
+      Dispose(P);
+      WriteLn(True:6, '|', 42:4, '|');
+      E := Exception.CreateFmt('%d items', [3]);
+      WriteLn(E.Message);
+      try
+        WriteLn(Fourth([1, 2, 3]));
+      except
+        on ERangeError do
+          WriteLn('range error');
+      end;
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output, CompileAndRun(Src, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('every generated call reaches the built-in',
+    '7' + LineEnding + '  True|  42|' + LineEnding + '3 items' + LineEnding +
+    'range error' + LineEnding, Output);
 end;
 
 initialization

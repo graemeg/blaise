@@ -40,7 +40,9 @@ type
     procedure TestNestedRoutine_ShadowsSystemConstant;
     { ... but not a built-in routine (its calls are dispatched as
       intrinsics), not True/False, and not the program's own name. }
-    procedure TestProgramRoutine_CannotShadowBuiltinRoutine;
+    procedure TestProgramRoutine_ShadowsBuiltinRoutine;
+    procedure TestProgramProcedure_NamedLikeBuiltinFunction_NotAValue;
+    procedure TestProgramRoutine_SystemQualifiedCall_IsBuiltin;
     procedure TestProgramRoutine_CannotShadowTrue;
     procedure TestProgramRoutine_AfterOwnConst_IsDuplicate;
   end;
@@ -160,16 +162,57 @@ begin
     'end.'#10));
 end;
 
-procedure TTargetNamesTests.TestProgramRoutine_CannotShadowBuiltinRoutine;
+procedure TTargetNamesTests.TestProgramRoutine_ShadowsBuiltinRoutine;
 begin
-  AssertTrue('a built-in routine stays reserved',
-    Pos('Duplicate identifier ''WriteLn''', SemanticError(
+  AssertEquals('a program routine takes a built-in routine''s name', '',
+    SemanticError(
       'program p;'#10 +
-      'procedure WriteLn;'#10 +
+      'function FileExists(const S: string): Boolean;'#10 +
+      'begin'#10 +
+      '  Result := True;'#10 +
+      'end;'#10 +
+      'function Length(const S: string; AExtra: Int32): Int32;'#10 +
+      'begin'#10 +
+      '  Result := AExtra;'#10 +
+      'end;'#10 +
+      'procedure SetLength(var S: string);'#10 +
+      'begin'#10 +
+      'end;'#10 +
+      'var S: string; N: Int32;'#10 +
+      'begin'#10 +
+      '  if FileExists(''x'') then'#10 +
+      '    N := Length(''abc'', 7);'#10 +
+      '  SetLength(S);'#10 +
+      'end.'#10));
+end;
+
+procedure TTargetNamesTests.TestProgramProcedure_NamedLikeBuiltinFunction_NotAValue;
+begin
+  AssertTrue('the program''s procedure, not System''s function',
+    Pos('''FileExists'' is not a function', SemanticError(
+      'program p;'#10 +
+      'procedure FileExists(const S: string);'#10 +
       'begin'#10 +
       'end;'#10 +
       'begin'#10 +
+      '  if FileExists(''x'') then'#10 +
+      '    WriteLn(''y'');'#10 +
       'end.'#10)) >= 0);
+end;
+
+procedure TTargetNamesTests.TestProgramRoutine_SystemQualifiedCall_IsBuiltin;
+begin
+  AssertEquals('System.Length still names the built-in', '',
+    SemanticError(
+      'program p;'#10 +
+      'function Length(const S: string; AExtra: Int32): Int32;'#10 +
+      'begin'#10 +
+      '  Result := AExtra;'#10 +
+      'end;'#10 +
+      'var N: Int;'#10 +
+      'begin'#10 +
+      '  N := System.Length(''abc'');'#10 +
+      'end.'#10));
 end;
 
 procedure TTargetNamesTests.TestProgramRoutine_CannotShadowTrue;

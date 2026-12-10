@@ -1,0 +1,135 @@
+[#adr-0147]
+= ADR-0147: Unit and Program Routines May Shadow Built-in Routines
+:status: Accepted
+:date: 2026-12-10
+:area: Names and scope
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-10.  Supersedes the part of ADR-0084 that kept built-in
+routines reserved at unit and program level.
+
+== Context
+
+ADR-0084 let a unit or program declare a routine, variable, type or
+constant with the name of a `System` constant, and kept the names of
+built-in routines reserved: `Duplicate identifier` at unit and program
+level.  ADR-0085 let a routine nested inside another routine reuse a
+built-in routine's name.  ADR-0084 deferred the unit and program case
+because calls to built-in routines were recognised by name, before a call
+was resolved to a unit- or program-level routine.
+
+The reservation was not applied consistently.  A program that declared
+`function FileExists` was rejected, but the same function in a unit's
+implementation section was accepted, and every call to it in that unit ran
+`System.FileExists` instead, with no diagnostic.  A routine named like an
+intrinsic that has no `System` symbol (`High`, `SizeOf`, `Succ`) was
+accepted everywhere and never called.
+
+Free Pascal and Delphi treat `System` as a unit implicitly first in every
+`uses` clause, so a later declaration of any name shadows `System`'s:
+code ported from either may declare its own `FileExists`, `Trim` or
+`Format`, and expects it to be called.
+
+== Decision
+
+A unit or program may declare a routine with the name of a built-in
+routine: a `System` routine (`FileExists`, `Length`, `Copy`, `Format`,
+`WriteLn`, ...) or an intrinsic (`High`, `Low`, `SizeOf`, `Succ`, `Pred`,
+`Concat`, the attribute-RTTI functions).  A call to the name reaches the
+declared routine wherever the declaration is visible: in the declaring
+unit or program, and, for a routine in a unit's interface, in a unit or
+program that uses that unit.  Everywhere else the name means the built-in.
+
+[source,pascal]
+----
+program Report;
+
+function FileExists(const AName: string): Boolean;
+begin
+  Result := AName <> '';        { the program's own test }
+end;
+
+begin
+  WriteLn(FileExists('/none'));          { True: the program's routine }
+  WriteLn(System.FileExists('/none'));   { False: the built-in }
+end.
+----
+
+The rules that settle which declaration a bare call reaches are otherwise
+unchanged:
+
+* A local variable or parameter of the name comes first, then an
+  implicit-`Self` method, then a nested routine (ADR-0085), then the unit's
+  or program's routine, then the built-in.
+* The declared routine replaces the built-in: its overloads are its own,
+  and a call that fits only the built-in's parameters is an error, as for
+  any routine.  `System.Name` always calls the built-in.
+* A procedure named like a built-in function is a procedure: a call to it
+  in an expression is rejected (`'FileExists' is not a function`).
+
+The calls the compiler generates on the program's behalf (the `Copy`,
+`Ord`, `IntToStr` and `Format` behind `WriteLn(X:W)`, the `GetMem`,
+`ZeroMem` and `FreeMem` behind `New` and `Dispose`, the `Format` behind
+`CreateFmt`, and the `High` of an open-array index check) are `System`
+calls, and never reach a declared routine of the same name.
+
+`True` and `False` stay reserved (ADR-0084).
+
+== Rationale
+
+The reservation protected the compiler's recognition of built-in calls by
+name, not the program.  With the call marked when it resolves to a declared
+routine, the backends lower it as a call, as ADR-0085 already does for a
+nested routine, and the reservation has no remaining purpose.
+
+Ported code is the main beneficiary.  A unit that supplies its own
+`DirectoryExists`, `Trim` or `Format`, often because the Free Pascal or
+Delphi one did not suit it, now compiles and behaves as it did there,
+instead of being rejected or, worse, silently calling the built-in.
+
+The rule is also the one ADR-0084 applies to constants, and the one
+ADR-0085 applies to nested routines, so one rule now covers every
+declaration kind and every level: a declaration shadows a `System` name
+where it is visible.
+
+== Alternatives rejected
+
+* *Keep the reservation and report it in a unit too.*  This makes the two
+  levels consistent, but every built-in added to `System` would be a
+  breaking change for any code that declares the name, which ADR-0084
+  rejected for constants for the same reason; and ported code would have
+  to rename its routines.
+* *Merge the declared routine's overloads with the built-in's.*  Free
+  Pascal merges overloads across units only for routines marked
+  `overload`, and built-in routines have no declarations to merge with:
+  many are lowered inline with rules no signature expresses (`Length` of
+  any array, `Copy` of a string or an array).  Replacing is simple to state
+  and to check, and `System.Name` remains for the built-in.
+
+== Consequences
+
+* A call to a declared routine is marked when it is resolved, on both the
+  expression and the statement path, so neither backend lowers it as the
+  built-in of the same name.
+* A routine of a unit's implementation section shadows the built-in only
+  inside that unit; another unit's private routine never makes a call
+  ambiguous or hides the built-in.
+* The compiler's own sources declare no routine named like a built-in; the
+  lexer's `OrdAt` helper, kept from the Free Pascal bootstrap and never
+  called by the self-hosted compiler, is removed, since it would now be
+  called.
+
+== References
+
+* ADR-0084: Declarations May Shadow `System` Constants.
+* ADR-0085: Nested Routines May Reuse Built-in Routine Names.
+* Tests: `cp.test.targetnames` (`TestProgramRoutine_ShadowsBuiltinRoutine`,
+  `TestProgramProcedure_NamedLikeBuiltinFunction_NotAValue`,
+  `TestProgramRoutine_SystemQualifiedCall_IsBuiltin`);
+  `cp.test.e2e.nestedshadow` (`TestRun_ProgramRoutinesNamedLikeBuiltins_Run`,
+  `TestRun_GeneratedCalls_IgnoreProgramRoutines`);
+  `cp.test.e2e.useschain`
+  (`TestRun_UnitFunction_NamedLikeBuiltin_ShadowsForItsUsers`).

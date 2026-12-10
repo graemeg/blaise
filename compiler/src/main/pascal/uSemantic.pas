@@ -1060,6 +1060,9 @@ type
     procedure CheckCallYieldsValue(MDecl: TMethodDecl; AExpr: TFuncCallExpr);
     function  AnalyseDirectFuncCall(AExpr: TFuncCallExpr;
       ASym: TSymbol): TTypeDesc;
+    function  AnalyseStandaloneFuncCall(AExpr: TFuncCallExpr;
+      AArgsAnalysed: Boolean): TTypeDesc;
+    function  ShadowingUserRoutine(const AName, AQualUnit: string): TSymbol;
     function  BareStaticCallExpr(AOwner: TRecordTypeDesc; AMDecl: TMethodDecl;
       AExpr: TFuncCallExpr): TMethodCallExpr;
     function  BareStaticCallStmt(AOwner: TRecordTypeDesc; AMDecl: TMethodDecl;
@@ -1850,6 +1853,23 @@ end;
 { The suffix for an "Undeclared function/procedure" error when the name
   is a routine of the Math unit, so a program that calls Sin without
   'uses Math' is told where it lives. }
+{ The intrinsics the analyser recognises by name only, with no System
+  symbol: a unit's or program's routine of the name is called instead
+  (ADR-0147), as for a System routine. }
+function IsNamedIntrinsic(const AName: string): Boolean;
+const
+  Names: array[0..11] of string = ('High', 'Low', 'SizeOf', 'Succ', 'Pred',
+    'Concat', 'HasClassAttribute', 'GetClassAttribute', 'HasMethodAttribute',
+    'GetMethodAttribute', 'MethodAttributeCount', 'GetMethodAttributeAt');
+var
+  I: Int;
+begin
+  for I := 0 to High(Names) do
+    if SameText(Names[I], AName) then
+      Exit(True);
+  Result := False;
+end;
+
 function MathUnitHint(const AName: string): string;
 const
   Names: array[0..27] of string = (
@@ -9971,6 +9991,7 @@ begin
     Call.Args.Add(AIndex);
     HighCall := TFuncCallExpr.Create();
     HighCall.Name := 'High';
+    HighCall.QualifierUnit := 'System';
     HighCall.Line := AIndex.Line;
     HighCall.Col := AIndex.Col;
     Base := TIdentExpr.Create();
@@ -10954,6 +10975,12 @@ var
 begin
   { a System constant of the same name is shadowed, as a constant does }
   FTable.DisplaceBuiltin(ASym.Name);
+  { and so is a System routine (ADR-0147): the displaced symbol is kept for
+    the code that cannot see this declaration, and for System.Name }
+  Prev := FTable.CurrentScope.LookupLocal(ASym.Name);
+  if (Prev <> nil) and Prev.IsBuiltin and
+     (Prev.Kind in [skProcedure, skFunction]) then
+    FTable.ExtractLocal(ASym.Name);
   if FTable.Define(ASym) then
     Exit(True);
   Prev := FTable.CurrentScope.LookupLocal(ASym.Name);
@@ -16003,6 +16030,7 @@ begin
       Alloc.Line := ACall.Line;
       Alloc.Col := ACall.Col;
       Alloc.Name := 'GetMem';
+      Alloc.QualifierUnit := 'System';
       Alloc.Args.Add(Size);
       Addr := TAddrOfExpr.Create();
       Addr.Line := ACall.Line;
@@ -16022,6 +16050,7 @@ begin
       Call.Line := ACall.Line;
       Call.Col := ACall.Col;
       Call.Name := 'ZeroMem';
+      Call.QualifierUnit := 'System';
       Call.Args.Add(CloneExpr(Arg));
       Call.Args.Add(Size);
       Block.Stmts.Add(Call);
@@ -16047,6 +16076,7 @@ begin
       Call.Line := ACall.Line;
       Call.Col := ACall.Col;
       Call.Name := 'FreeMem';
+      Call.QualifierUnit := 'System';
       Call.Args.Add(CloneExpr(Arg));
       Block.Stmts.Add(Call);
     end;
@@ -21863,6 +21893,8 @@ begin
       ValidateVarArgsExtras(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
     AppendDefaultArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
     ACall.ResolvedDecl := MDecl;
+    { the user's routine, never a built-in of the same name (ADR-0147) }
+    ACall.ResolvesToUserRoutine := True;
   end
   else
   begin
@@ -22237,6 +22269,7 @@ begin
   Arr.Col := AExpr.Col;
   Arr.Elements.Add(Value);
   AExpr.Name := 'Format';
+  AExpr.QualifierUnit := 'System';
   AExpr.Args.Add(Spec);
   AExpr.Args.Add(Arr);
   Result := Self.AnalyseFuncCallExpr(AExpr);
@@ -22371,6 +22404,110 @@ begin
     Result := nil;
 end;
 
+{ AExpr calls a unit- or program-level routine: resolve it among the
+  visible overloads of its name, by its arguments.  AArgsAnalysed: the
+  arguments are analysed already. }
+function TSemanticAnalyser.AnalyseStandaloneFuncCall(AExpr: TFuncCallExpr;
+  AArgsAnalysed: Boolean): TTypeDesc;
+var
+  MDecl: TMethodDecl;
+  Par: TMethodParam;
+  ArgType: TTypeDesc;
+  I: Int;
+begin
+  if FProcIndex.IndexOf(AExpr.Name) < 0 then
+    SemanticError(
+      Format('Cannot find declaration for function ''%s''', [AExpr.Name]),
+      AExpr.Line, AExpr.Col);
+
+  { Phase B: analyse args first, then score overloads by argument type.
+    A bare shared enum member is first steered to the enum the target expects
+    at its position, so the right ordinal is pinned before bottom-up analysis. }
+  if not AArgsAnalysed then
+  begin
+    HintBareEnumArgs(AExpr.Name, AExpr.Args);
+    for I := 0 to AExpr.Args.Count - 1 do
+      Self.AnalyseArgSlot(AExpr.Args, I);
+  end;
+
+  MDecl := ResolveStandaloneOverload(AExpr.Name, AExpr.Args.Count,
+    AExpr.Args, AExpr.Line, AExpr.Col, AExpr.QualifierUnit);
+  if MDecl = nil then
+    SemanticError(
+      Format('No matching overload for ''%s'' with %d argument(s)',
+        [AExpr.Name, AExpr.Args.Count]),
+      AExpr.Line, AExpr.Col);
+  Self.CheckCallYieldsValue(MDecl, AExpr);
+  ResolveDeferredArrowArgs(AExpr.Args, MDecl);
+
+  { Var-param actuals must be L-values with exactly matching types — mirrors
+    the statement form (AnalyseProcCall); the expression form skipped this,
+    so a non-lvalue slipped through to codegen (BUG-011). }
+  for I := 0 to AExpr.Args.Count - 1 do
+  begin
+    if I >= MDecl.Params.Count then Break;   { varargs extras }
+    Par := TMethodParam(MDecl.Params.Items[I]);
+    if Par.IsVarParam then
+    begin
+      if not IsVarArgLValue(TASTExpr(AExpr.Args.Items[I])) then
+        SemanticError(
+          Format('var argument %d of ''%s'' must be a variable',
+            [I + 1, AExpr.Name]),
+          AExpr.Line, AExpr.Col);
+      CheckVarArgWidth(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]),
+        I, AExpr.Name, AExpr.Line, AExpr.Col);
+      WarnIfVarArgIsForInLoopVar(TASTExpr(AExpr.Args.Items[I]));
+      ArgType := TASTExpr(AExpr.Args.Items[I]).ResolvedType;
+      CheckValueMatches(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]), ArgType,
+        Format('var argument %d of ''%s''', [I + 1, AExpr.Name]),
+        AExpr.Line, AExpr.Col);
+    end;
+  end;
+
+  RetypeSetLiteralArgs(AExpr.Args, MDecl);
+  CheckConstArgsInRange(AExpr.Args, MDecl, AExpr.Line, AExpr.Col);
+  if MDecl.IsVarArgs then
+    ValidateVarArgsExtras(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
+  AppendDefaultArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
+  AExpr.ResolvedDecl := MDecl;
+  { the user's routine, never a built-in of the same name (ADR-0147) }
+  AExpr.ResolvesToUserRoutine := True;
+  Result := MDecl.ResolvedReturnType;
+end;
+
+{ The user routine a bare call to AName reaches instead of the compiler's
+  routine of that name (ADR-0147): a unit- or program-level routine visible
+  here, when AName also names a System routine or an intrinsic the analyser
+  recognises by name.  nil when the call is the compiler's, as for every
+  other name: System.Name, a local or a member of the same name, or no such
+  routine in sight. }
+function TSemanticAnalyser.ShadowingUserRoutine(const AName,
+  AQualUnit: string): TSymbol;
+var
+  Sym: TSymbol;
+  BareOwner: TRecordTypeDesc;
+begin
+  Result := nil;
+  if SameText(AQualUnit, 'System') or (StrPos('<', AName) >= 0) then
+    Exit;
+  if not FTable.IsSystemRoutine(AName) and not IsNamedIntrinsic(AName) then
+    Exit;
+  Sym := FTable.Lookup(AName);
+  if (Sym = nil) or Sym.IsBuiltin or
+     not (Sym.Kind in [skProcedure, skFunction]) or
+     not (Sym.Decl is TMethodDecl) or
+     (TMethodDecl(Sym.Decl).EnclosingDecl <> nil) then
+    Exit;
+  { an implicit-Self method of the name still comes first }
+  BareOwner := BareMemberOwner();
+  if (BareOwner <> nil) and (AQualUnit = '') and
+     (FindMethodDecl(BareOwner.Name, AName) <> nil) then
+    Exit;
+  if not Self.HasVisibleStandalone(AName, AQualUnit) then
+    Exit;
+  Result := Sym;
+end;
+
 function TSemanticAnalyser.AnalyseFuncCallExpr(AExpr: TFuncCallExpr): TTypeDesc;
 var
   BareOwner: TRecordTypeDesc;
@@ -22401,6 +22538,19 @@ begin
     NoteNameXref(AExpr.Line, AExpr.Col, AExpr.Name, Sym, True);
     AExpr.ResolvesToUserRoutine := True;
     Exit(Self.AnalyseDirectFuncCall(AExpr, Sym));
+  end;
+  { So is a unit's or program's own routine named like a System routine or
+    an intrinsic (ADR-0147) }
+  Sym := Self.ShadowingUserRoutine(AExpr.Name, AExpr.QualifierUnit);
+  if Sym <> nil then
+  begin
+    NoteNameXref(AExpr.Line, AExpr.Col, AExpr.Name, Sym, True);
+    AExpr.Name := Sym.Name;
+    if not Self.NamesFunction(Sym, AExpr.Name, AExpr.QualifierUnit) then
+      SemanticError(
+        Format('''%s'' is not a function', [AExpr.Name]),
+        AExpr.Line, AExpr.Col);
+    Exit(Self.AnalyseStandaloneFuncCall(AExpr, False));
   end;
   { HasClassAttribute(AClass, AAttrClass): Boolean — runtime query of the custom
     attribute RTTI stored in slot 7 of the class's typeinfo.  Both arguments
@@ -23560,63 +23710,7 @@ begin
      (Sym.Decl <> nil) and (Sym.Decl is TMethodDecl) then
     Exit(Self.AnalyseDirectFuncCall(AExpr, Sym));
 
-  Idx := FProcIndex.IndexOf(AExpr.Name);
-  if Idx < 0 then
-    SemanticError(
-      Format('Cannot find declaration for function ''%s''', [AExpr.Name]),
-      AExpr.Line, AExpr.Col);
-
-  { Phase B: analyse args first, then score overloads by argument type.
-    A bare shared enum member is first steered to the enum the target expects
-    at its position, so the right ordinal is pinned before bottom-up analysis. }
-  if not ArgsAnalysed then
-  begin
-    HintBareEnumArgs(AExpr.Name, AExpr.Args);
-    for I := 0 to AExpr.Args.Count - 1 do
-      Self.AnalyseArgSlot(AExpr.Args, I);
-  end;
-
-  MDecl := ResolveStandaloneOverload(AExpr.Name, AExpr.Args.Count,
-    AExpr.Args, AExpr.Line, AExpr.Col, AExpr.QualifierUnit);
-  if MDecl = nil then
-    SemanticError(
-      Format('No matching overload for ''%s'' with %d argument(s)',
-        [AExpr.Name, AExpr.Args.Count]),
-      AExpr.Line, AExpr.Col);
-  Self.CheckCallYieldsValue(MDecl, AExpr);
-  ResolveDeferredArrowArgs(AExpr.Args, MDecl);
-
-  { Var-param actuals must be L-values with exactly matching types — mirrors
-    the statement form (AnalyseProcCall); the expression form skipped this,
-    so a non-lvalue slipped through to codegen (BUG-011). }
-  for I := 0 to AExpr.Args.Count - 1 do
-  begin
-    if I >= MDecl.Params.Count then Break;   { varargs extras }
-    Par := TMethodParam(MDecl.Params.Items[I]);
-    if Par.IsVarParam then
-    begin
-      if not IsVarArgLValue(TASTExpr(AExpr.Args.Items[I])) then
-        SemanticError(
-          Format('var argument %d of ''%s'' must be a variable',
-            [I + 1, AExpr.Name]),
-          AExpr.Line, AExpr.Col);
-      CheckVarArgWidth(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]),
-        I, AExpr.Name, AExpr.Line, AExpr.Col);
-      WarnIfVarArgIsForInLoopVar(TASTExpr(AExpr.Args.Items[I]));
-      ArgType := TASTExpr(AExpr.Args.Items[I]).ResolvedType;
-      CheckValueMatches(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]), ArgType,
-        Format('var argument %d of ''%s''', [I + 1, AExpr.Name]),
-        AExpr.Line, AExpr.Col);
-    end;
-  end;
-
-  RetypeSetLiteralArgs(AExpr.Args, MDecl);
-  CheckConstArgsInRange(AExpr.Args, MDecl, AExpr.Line, AExpr.Col);
-  if MDecl.IsVarArgs then
-    ValidateVarArgsExtras(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
-  AppendDefaultArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
-  AExpr.ResolvedDecl := MDecl;
-  Result := MDecl.ResolvedReturnType;
+  Result := Self.AnalyseStandaloneFuncCall(AExpr, ArgsAnalysed);
 end;
 
 function TSemanticAnalyser.AnalyseMethodCallExpr(AExpr: TMethodCallExpr): TTypeDesc;
@@ -24088,6 +24182,7 @@ begin
     begin
       FmtCall := TFuncCallExpr.Create();
       FmtCall.Name := 'Format';
+      FmtCall.QualifierUnit := 'System';
       FmtCall.Line := AExpr.Line;
       FmtCall.Col  := AExpr.Col;
       FmtCall.Args.Add(AExpr.Args.Extract(AExpr.Args.Items[0]));

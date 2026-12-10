@@ -197,5 +197,6 @@ part of a decision is a new record that supersedes the old one.
 | xref:0144-static-and-open-array-indices-are-always-bounds-checked.adoc[ADR-0144] | Static and Open Array Indices Are Always Bounds-Checked | Arrays | Accepted
 | xref:0145-string-indices-are-always-bounds-checked.adoc[ADR-0145] | String Indices Are Always Bounds-Checked | Strings | Accepted
 | xref:0146-the-migration-analyser-rewrites-only-what-keeps-its-meaning.adoc[ADR-0146] | The Migration Analyser Rewrites Only What Keeps Its Meaning | Toolchain | Accepted
+| xref:0147-unit-and-program-routines-may-shadow-built-in-routines.adoc[ADR-0147] | Unit and Program Routines May Shadow Built-in Routines | Names and scope | Accepted
 |===
 // END GENERATED

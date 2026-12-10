@@ -68,6 +68,8 @@ include::0121-implementation-section-declarations-are-unit-private.adoc[leveloff
 
 include::0122-uses-clause-visibility.adoc[leveloffset=+2]
 
+include::0147-unit-and-program-routines-may-shadow-built-in-routines.adoc[leveloffset=+2]
+
 == Strings
 
 include::0001-string.adoc[leveloffset=+2]

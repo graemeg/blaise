@@ -214,15 +214,6 @@ function TokenKindName(AKind: TTokenKind): string;
 
 implementation
 
-{ Local helper matching the Blaise builtin — lets UnescapeString share one
-  body under FPC and the self-hosted compiler. The migration tool strips
-  this declaration; self-hosted builds resolve OrdAt to the builtin.
-  I is 0-based; under FPC we convert to FPC's 1-based string indexing. }
-function OrdAt(const S: string; I: Int): Int32;
-begin
-  Result := Int32(Ord(S[I + 1]));
-end;
-
 constructor TLexer.Create(const ASource: string; const AFilename: string = '');
 begin
   inherited Create();
