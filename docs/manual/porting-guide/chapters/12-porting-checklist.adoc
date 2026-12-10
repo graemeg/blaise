@@ -9,16 +9,19 @@ compiler message.
 
 . *Describe the project to PasBuild.*  Write a `project.xml` naming the
   main program and the source directories (xref:units[]).
-. *Run the migration analyser*, `cp-migrate src/`, for a first list of
-  constructs to change (xref:who[]).
+. *Run the migration analyser*: `blaise-migrate --fix --report migration.md
+  src/` makes the rewrites that keep the meaning and lists the rest
+  (xref:who[]).
 . *Rename unit files to lower case*, and turn include files into units
   (xref:units[]).
 . *Add `uses ClassicPascalTypes`* to units that use `Integer`, `Word`,
   `Double` and the other classic names, or replace the names
   (xref:types[]).
-. *Compile, and work through the messages.*  Most are mechanical: `()` on
-  calls, `static` for `class` members, `cdecl` for `stdcall`, `Byte` or
-  `string` for `Char`, no `with`.  Each message says what to write.
+. *Compile, and work through the messages.*  `blaise-migrate compile-fix`
+  makes the mechanical ones the analyser cannot see alone, such as `()`
+  on a call to another unit's routine.  The rest, such as `Byte` or
+  `string` for `Char`, or no `with`, need a person; each message says
+  what to write.
 
 === Checking what changed meaning
 

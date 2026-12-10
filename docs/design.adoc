@@ -636,16 +636,19 @@ self-hosted compiler is a Phase 8 secondary milestone, not a blocker.
 
 *Goal:* Unlock adoption from existing FPC/Delphi codebases.
 
-*Scope: analysis and reporting only — no automatic translation.* This tool is a
-static analyser, not a transpiler. Automatic translation adds months of scope and
-is not the unlock; the report is.
+*Scope: report every construct, and rewrite only what keeps its meaning*
+(ADR-0146, which replaces the original "analysis and reporting only" scope).
+The tool is a static analyser, not a transpiler; the design and rule catalogue
+are in `docs/migration-analyser-design.adoc`.
 
-* Parse FPC/Delphi source (using the new compiler's lexer/parser in a permissive mode)
+* Read FPC/Delphi source as tokens (`uPasTokeniser`), so every conditional
+  branch is checked
 * Flag incompatible constructs: multiple string types, `with` statements, COM GUIDs,
   old-style `object`, archaic I/O, `{$IFDEF}` patterns
-* Produce a structured migration report: incompatibility count, location, and
-  recommended modern equivalent for each
-* Does *not* attempt automatic rewriting
+* Produce a migration report: location, kind (`fix`, `review`, `redesign`) and
+  the Blaise replacement for each, with the porting guide section
+* `--fix` applies the rewrites whose meaning is unchanged and which are
+  idempotent; `compile-fix` applies the fixes the compiler's diagnostics name
 
 *Milestone:* Analyse a real fpGUI unit (`uFCL.pas` or similar). Report identifies
 all incompatibilities. Human reviewer confirms no false negatives.

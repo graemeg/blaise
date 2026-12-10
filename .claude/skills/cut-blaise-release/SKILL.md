@@ -206,7 +206,7 @@ in), and give each program its own `--unit-cache`.
      (`script -q /dev/null tools/kanban/target/kanban ...`);
    - bindgen: generate bindings for a real header (zlib), compile a small
      program against them and run it;
-   - `tools/migration-analyser/target/cp-migrate` on a file using a removed
+   - `tools/migration-analyser/target/blaise-migrate` on a file using a removed
      calling convention (`procedure Foo; register;`) reports MIG-CALLCONV
      and exits 1; on clean code it reports 0 findings and exits 0.
 

@@ -6,7 +6,7 @@
   <build>
     <packaging>application</packaging>
     <mainSource>MigrationAnalyser.pas</mainSource>
-    <executableName>cp-migrate</executableName>
+    <executableName>blaise-migrate</executableName>
 
     <manualUnitPaths>true</manualUnitPaths>
     <unitPaths>

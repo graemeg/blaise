@@ -72,23 +72,50 @@ The `(see ADR-0140)` names the decision record that explains the choice.
 
 === The migration analyser
 
-For a whole code base, the migration analyser `cp-migrate` reports the
-constructs Blaise rejects, file by file, without changing anything:
+For a whole code base, the migration analyser `blaise-migrate` lists the
+constructs that change, file by file:
 
 [source,shell]
 ----
-cp-migrate src/
+blaise-migrate src/
 ----
 
 It is built with the compiler (`tools/migration-analyser` in the Blaise
 repository).  It reads every `.pas`, `.pp`, `.inc`, `.lpr` and `.dpr`
 file, including code in every branch of a conditional, since a
-Windows-only branch is where a `stdcall` binding usually lives.  At
-present it reports calling-convention directives; further rules are being
-added from the list in xref:omitted[].  It prints one line per finding,
-and a count:
+Windows-only branch is where a `stdcall` binding usually lives.  Each
+finding names its rule and one of three kinds:
+
+* *fix*: the rewrite keeps the meaning, such as `Integer` to `Int32` or
+  `stdcall` to `cdecl`;
+* *review*: the message gives the rewrite to consider, and the code
+  decides, such as a `Pos(...) = 0` test or a `Char`;
+* *redesign*: the Blaise library has a different model, and the message
+  names it, such as `TStream` or a `with` statement.
 
 ----
-src/win/api.pas:5:45: [MIG-CALLCONV] 'stdcall' is not a Blaise calling-convention directive: replace it with 'cdecl', the only Blaise calling-convention directive
-1 finding(s) in 1 of 1 file(s)
+src/things.pas:46:6: [MIG-TYPENAME] fix: 'Integer' is 'Int32' in Blaise, the name of the same width (or add uses ClassicPascalTypes)
+src/things.pas:51:6: [MIG-POS] review: 'Pos' returns -1 when the substring is absent and 0 for the first byte: 'Pos(Sep, Result) = 0' is 'Pos(Sep, Result) < 0'
+25 finding(s) in 1 of 1 file(s): 21 fix, 4 review, 0 redesign
 ----
+
+`blaise-migrate --fix src/` makes the *fix* rewrites in place, and lists what
+is left.  Keep the code under version control and read the diff: every
+rewrite keeps the meaning, and running it again changes nothing.
+`--report migration.md` writes the remaining findings as a Markdown
+table, grouped by file, with the porting-guide section for each rule; no
+comments are added to the source.  `blaise-migrate --rules` lists the rules.
+
+Some rewrites need the compiler: a call to a routine declared in another
+unit, which needs `()` in Blaise, or an overload that lacks its
+`overload` directive.  `blaise-migrate compile-fix` compiles a program,
+applies the mechanical fix for the first error, and compiles again,
+until the program compiles or an error needs a person:
+
+[source,shell]
+----
+blaise-migrate compile-fix --unit-path src src/main.pas
+----
+
+It prints each change as `file:line: what`, and stops at the first error
+it has no mechanical fix for.

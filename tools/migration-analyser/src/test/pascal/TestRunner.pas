@@ -14,6 +14,8 @@ program TestRunner;
 uses
   blaise.testing,
   blaise.testing.runner.text,
+  Migration.Engine.Tests,
+  Migration.CompileFix.Tests,
   Migration.Rules.Tests;
 
 begin

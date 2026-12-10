@@ -6,20 +6,36 @@
   See LICENSE file in the project root for full license terms.
 }
 
-{ cp-migrate: report FPC / Delphi constructs that Blaise rejects, with the
-  Blaise replacement.  Analysis and reporting only; it never edits a file.
+{ blaise-migrate: report the FPC and Delphi constructs Blaise rejects or treats
+  differently, with the Blaise replacement, and rewrite those whose meaning
+  is unchanged (ADR-0146, docs/migration-analyser-design.adoc).
 
-    cp-migrate <file-or-directory>...
+    blaise-migrate [--fix] [--report FILE] [--quiet] <file-or-directory>...
+    blaise-migrate --rules
+    blaise-migrate compile-fix [--compiler PATH] [--unit-path DIR]... [--max N]
+               <program.pas>
 
   A directory is scanned recursively for *.pas, *.pp, *.inc, *.lpr and
-  *.dpr files.  Prints one line per finding (file:line:col: [RULE] message)
-  and a summary.  Exit code: 0 no findings, 1 findings, 2 usage or I/O
-  error. }
+  *.dpr files.  Prints one line per finding
+  (file:line:col: [RULE] kind: message) and a summary.  --fix applies the
+  'fix' findings in place and prints what remains.  Exit code: 0 nothing
+  left to change, 1 findings remain, 2 usage or I/O error. }
 
 program MigrationAnalyser;
 
 uses
-  SysUtils, Classes, Generics.Collections, IO.Files, Migration.Rules;
+  SysUtils, StrUtils, Classes, Generics.Collections, IO.Files, Migration.Findings,
+  Migration.Rules, Migration.Fixes, Migration.Output, Migration.CompileFix;
+
+procedure Usage;
+begin
+  WriteLn(StdErr, 'usage: blaise-migrate [--fix] [--report FILE] [--quiet] ' +
+    '<file-or-directory>...');
+  WriteLn(StdErr, '       blaise-migrate --rules');
+  WriteLn(StdErr, '       blaise-migrate compile-fix [--compiler PATH] ' +
+    '[--unit-path DIR]... [--max N] <program.pas>');
+  Halt(2);
+end;
 
 function IsPascalSource(const APath: string): Boolean;
 var
@@ -38,68 +54,139 @@ begin
   if DirectoryExists(APath) then
   begin
     Found := FindFiles(APath, '*');
-    try
-      for I := 0 to Found.Count - 1 do
-        if IsPascalSource(Found[I]) then
-          AOut.Add(Found[I]);
-    finally
-      Found.Free();
-    end;
+    for I := 0 to Found.Count - 1 do
+      if IsPascalSource(Found[I]) then
+        AOut.Add(Found[I]);
   end
   else
     AOut.Add(APath);
 end;
 
-function ReadSource(const APath: string): string;
+{ The number of 'fix' findings in AReport that carry edits. }
+function EditableFixes(AReport: TMigrationReport): Int;
 var
-  L: TStringList;
+  I: Int;
 begin
-  L := TStringList.Create();
-  try
-    L.LoadFromFile(APath);
-    Result := L.Text;
-  finally
-    L.Free();
+  Result := 0;
+  for I := 0 to AReport.Count() - 1 do
+    if (AReport[I].Kind = fkFix) and (AReport[I].Edits.Count > 0) then
+      Inc(Result);
+end;
+
+{ Analyse one file into AReport; with AFix, rewrite it until no fix with an
+  edit is left (overlapping edits take a second pass), then analyse what
+  remains.  Returns the number of fixes applied. }
+function AnalyseFile(const APath: string; AFix: Boolean;
+  AReport: TMigrationReport): Int;
+var
+  Source, NewSource: string;
+  Local: TMigrationReport;
+  Pass, Applied, I: Int;
+  F: TMigrationFinding;
+begin
+  Result := 0;
+  Source := ReadFile(APath);
+  Local := TMigrationReport.Create();
+  AnalyseSource(Source, APath, Local);
+  if AFix then
+  begin
+    Pass := 0;
+    while (EditableFixes(Local) > 0) and (Pass < 5) do
+    begin
+      NewSource := FixSource(Source, APath, Local, Applied);
+      if NewSource = Source then
+        Break;
+      Result := Result + Applied;
+      Source := NewSource;
+      Local := TMigrationReport.Create();
+      AnalyseSource(Source, APath, Local);
+      Inc(Pass);
+    end;
+    if Result > 0 then
+      WriteFile(APath, Source);
+  end;
+  for I := 0 to Local.Count() - 1 do
+  begin
+    F := Local[I];
+    AReport.Add(F.FileName, F.Line, F.Col, F.RuleId, F.Kind,
+      F.Message).Edits := F.Edits;
   end;
 end;
 
+procedure RunAnalysis;
 var
   Files: TStringList;
+  FileList: TList<string>;
   Report: TMigrationReport;
-  I, Before, WithFindings: Int;
+  I, Before, WithFindings, Fixed: Int;
+  DoFix, Quiet: Boolean;
+  ReportPath, Arg: string;
 begin
-  if ParamCount() < 1 then
-  begin
-    WriteLn(StdErr, 'usage: cp-migrate <file-or-directory>...');
-    Halt(2);
-  end;
+  DoFix := False;
+  Quiet := False;
+  ReportPath := '';
   Files := TStringList.Create();
-  Report := TMigrationReport.Create();
-  try
-    for I := 1 to ParamCount() do
-      CollectSources(ParamStr(I), Files);
-    Files.Sort();
-    WithFindings := 0;
-    for I := 0 to Files.Count - 1 do
+  I := 1;
+  while I <= ParamCount() do
+  begin
+    Arg := ParamStr(I);
+    if Arg = '--fix' then
+      DoFix := True
+    else if Arg = '--quiet' then
+      Quiet := True
+    else if Arg = '--report' then
     begin
-      if not FileExists(Files.Strings[I]) then
-      begin
-        WriteLn(StdErr, 'cp-migrate: cannot read ', Files.Strings[I]);
-        Halt(2);
-      end;
-      Before := Report.Count();
-      AnalyseSource(ReadSource(Files.Strings[I]), Files.Strings[I], Report);
-      if Report.Count() > Before then
-        Inc(WithFindings);
+      Inc(I);
+      if I > ParamCount() then
+        Usage();
+      ReportPath := ParamStr(I);
+    end
+    else if StartsStr('--', Arg) then
+      Usage()
+    else
+      CollectSources(Arg, Files);
+    Inc(I);
+  end;
+  if Files.Count = 0 then
+    Usage();
+  Files.Sort();
+  Report := TMigrationReport.Create();
+  FileList := TList<string>.Create();
+  WithFindings := 0;
+  Fixed := 0;
+  for I := 0 to Files.Count - 1 do
+  begin
+    if not FileExists(Files.Strings[I]) then
+    begin
+      WriteLn(StdErr, 'blaise-migrate: cannot read ', Files.Strings[I]);
+      Halt(2);
     end;
+    FileList.Add(Files.Strings[I]);
+    Before := Report.Count();
+    Fixed := Fixed + AnalyseFile(Files.Strings[I], DoFix, Report);
+    if Report.Count() > Before then
+      Inc(WithFindings);
+  end;
+  Report.SortByPosition();
+  if not Quiet then
     for I := 0 to Report.Count() - 1 do
       WriteLn(Report[I].AsText());
-    WriteLn(Format('%d finding(s) in %d of %d file(s)',
-      [Report.Count(), WithFindings, Files.Count]));
-    if Report.Count() > 0 then
-      Halt(1);
-  finally
-    Report.Free();
-    Files.Free();
-  end;
+  if DoFix then
+    WriteLn(Format('%d fix(es) applied', [Fixed]));
+  WriteLn(SummaryLine(Report, WithFindings, Files.Count));
+  if ReportPath <> '' then
+    WriteFile(ReportPath, MarkdownReport(Report, FileList, Fixed));
+  if Report.Count() > 0 then
+    Halt(1);
+end;
+
+begin
+  if ParamCount() < 1 then
+    Usage();
+  if ParamStr(1) = '--rules' then
+    Write(RulesText())
+  else if ParamStr(1) = 'compile-fix' then
+    Halt(RunCompileFix())
+  else
+    RunAnalysis();
 end.

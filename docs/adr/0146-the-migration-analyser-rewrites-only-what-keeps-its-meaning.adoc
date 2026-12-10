@@ -1,0 +1,113 @@
+[#adr-0146]
+= ADR-0146: The Migration Analyser Rewrites Only What Keeps Its Meaning
+:status: Accepted
+:date: 2026-12-10
+:area: Toolchain
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-10.  Replaces the scope "analysis and reporting only — no
+automatic translation" given for the migration analyser in
+`docs/design.adoc` (Phase 8).
+
+== Context
+
+The design set the migration analyser, `blaise-migrate`, to report and never
+rewrite: automatic translation was judged months of work, and the report
+the thing that unlocks adoption.
+
+Two ports have since been done: PasBuild (about 33 000 lines) and the pdr
+debugger (33 units).  Both used a Python script, `fpc2blaise.py`, to make
+the mechanical changes, and both logged every change as a numbered rule
+with a rating: automatic, review, or flag.  The logs show that most edits
+were mechanical and many: 85 mode directives, about 1 800 classic type
+names, `static` for `class` members, `()` on calls, unit renames.  Doing
+them by hand from a report is slow and error-prone; leaving them to a
+script outside the Blaise repository meant the script and the language
+drifted apart.
+
+The logs also show where rewriting is dangerous:
+
+* the 0-based string rules (`Pos(...) = 0` means "not found" in Free
+  Pascal and "starts with" in Blaise) could not be applied twice, so the
+  script ran them behind a `--once` switch;
+* the script mapped `Integer` to the 64-bit `Int`, which broke every kernel
+  record and C parameter in pdr (opdebugger's porting log, rule M-105).
+
+Delphi and Free Pascal offer no comparable tool.  Swift's migrator and
+`go fix` rewrite only changes whose meaning is fixed, and report the rest.
+
+== Decision
+
+. `blaise-migrate` reports every finding as one of three kinds: `fix`, `review`
+  or `redesign`.
+. A finding is `fix` only when the rewrite keeps the program's meaning and
+  applying it again changes nothing.  `blaise-migrate --fix` applies the `fix`
+  findings in place; nothing else is rewritten.
+. A rewrite that changes what a value means (0-based positions, `Pos`
+  results, `S[N]` as a byte) is `review`: the message gives the rewrite,
+  and a person applies it.
+. Type names keep their width: `Integer` becomes `Int32`, as
+  `ClassicPascalTypes` declares it.
+. A library with a different model in Blaise is `redesign`: the message
+  names the Blaise unit and the porting guide section, and suggests the
+  idiomatic replacement rather than a compatibility shim.
+. The analyser writes no comments into the source.  Findings go to the
+  console and, with `--report`, to a Markdown file.
+. `blaise-migrate compile-fix` compiles a program and applies the fixes the
+  compiler's diagnostics name: `()` on a bare call, `overload`, and a unit
+  missing from `uses`.
+. Workarounds for compiler defects are not rules: the defects are fixed.
+
+== Rationale
+
+The ports measured the work.  Most of it is mechanical, and a tool that
+only reports leaves a person to make thousands of edits the tool could
+make with certainty.  The rule that a `fix` must be idempotent is what
+makes `--fix` safe to run at any point: on fresh source, on half-ported
+source, or twice by accident.  The rules that fail it are exactly the ones
+where a person must read the code.
+
+A report rather than comments keeps the first commit of a port small and
+reviewable, and the analyser's next run shows what remains, which a
+comment cannot.
+
+== Alternatives rejected
+
+Report only (the original scope)::
+  Leaves the mechanical bulk of a port to hand edits; the ports showed
+  this was where most of the time went.
+
+Full translation, `review` rules included::
+  The one-time rewrites invert meaning when re-run, and the right rewrite
+  for a 1-based loop depends on what the loop does.
+
+Keep `fpc2blaise.py`::
+  It lives outside the Blaise repository, is not tested against the
+  compiler, and encodes the `Integer` mapping that M-105 found wrong.
+
+`TODO` comments in the source::
+  Noise in the diff, stale once the code changes, and nothing checks them.
+
+== Consequences
+
+* Users run `blaise-migrate --fix src/`, then work through the `review` and
+  `redesign` findings with the porting guide, then `blaise-migrate compile-fix`
+  for the changes that need the compiler.
+* Each rule names the porting guide section that explains the change, so
+  the guide and the rule catalogue change together.
+* `fpc2blaise.py` stays in PasBuild as a record and is not developed
+  further.
+* A structured fix note from the compiler, usable by editors, is left
+  open.
+
+== References
+
+* `docs/migration-analyser-design.adoc`: the rule catalogue and design.
+* `docs/design.adoc`, Phase 8.
+* PasBuild `docs/blaise-port.adoc`, rules M-001 to M-034;
+  opdebugger `docs/blaise-port.adoc`, rules M-101 to M-113.
+* xref:0018-calling-convention-directives-cdecl-only.adoc#adr-0018[ADR-0018],
+  xref:0140-fpc-and-delphi-constructs-blaise-omits-recognise-reject.adoc#adr-0140[ADR-0140].

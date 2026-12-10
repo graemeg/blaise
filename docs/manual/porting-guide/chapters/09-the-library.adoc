@@ -37,6 +37,18 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
 | `Generics.Collections`, `Contnrs`
 | `Generics.Collections` and `Contnrs`
 
+| `TStringList` as a map (`Values`, `Names`, `IndexOfName`) or a delimited
+  list (`Delimiter`, `DelimitedText`)
+| `TDictionary<string, string>`; `SplitChar` and `JoinList` in `StrUtils`
+  (see below)
+
+| `SyncObjs`: `TCriticalSection`, `TEvent`
+| `Classes`
+
+| `THandleStream`
+| `Streams`: `TFileInputStream.FromHandle` and
+  `TFileOutputStream.FromHandle`
+
 | `DateUtils`, `TDateTime`
 | `DateUtils`, with five record types (xref:types[])
 
@@ -47,7 +59,24 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
 | `Text.Regex`
 
 | `fpjson`, `System.JSON`
-| `JSON.Reader`, `JSON.Parser`, `JSON.Writer`
+| `JSON.Reader` (`GetJSON`), `JSON.Types`, `JSON.Writer`
+
+| `DOM`, `XMLRead`, `XMLWrite`, `Xml.XMLDoc`
+| `Xml.Reader` (`GetXML`), `Xml.Types`, `Xml.Writer`
+
+| `base64`, `System.NetEncoding`
+| `Encoding.Base64`: `Base64Encode` and `Base64Decode`
+
+| `zipper`, `paszlib`, `System.Zip`, `System.ZLib`
+| `Compression.Zip`, `Compression.GZip`, `Compression.Deflate`;
+  `Compression.Checksums` for CRC-32 and Adler-32
+
+| `md5`, `sha1`, `System.Hash`
+| `Security.Crypto`: `Md5`, `Sha1`, `Sha256`, `Sha512`, `HmacSha256`, each
+  with a `...Hex` form
+
+| `CreateGUID`, `TGUID`
+| `UUID`: `TUuid.RandomUuid`, `TUuid.Parse`
 
 | `fphttpclient`, Indy, Synapse
 | `Net.HTTP.Client`, `Net.Sockets`, `Net.TLS` and the other `Net.*` units
@@ -67,6 +96,27 @@ time (ADR-0032):
 ----
 include::../examples/09-library/findfiles.pas[tag=findfiles]
 ----
+
+=== `TStringList` as a map or a delimited list
+
+A `TStringList` with `Values`, `Names` and `IndexOfName` is a map from
+names to values; with `Delimiter` and `DelimitedText`, a way to split and
+join.  Blaise's `TStringList` is a list of strings only.  A
+`TDictionary<string, string>` is the map, and `SplitChar` and `JoinList`
+split and join:
+
+[source,blaise,indent=0]
+----
+include::../examples/09-library/stringmaps.pas[tag=stringmaps]
+----
+
+[source]
+----
+include::../examples/09-library/stringmaps.out[]
+----
+
+`SplitChar` keeps empty pieces, and does not treat quotes or spaces
+specially, as `DelimitedText` does.
 
 === `StrToInt` does not skip spaces
 

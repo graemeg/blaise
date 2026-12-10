@@ -1,0 +1,608 @@
+= Migration Analyser (`blaise-migrate`) Design
+:toc:
+:toclevels: 2
+
+== Purpose
+
+`blaise-migrate` helps move a Free Pascal or Delphi code base to Blaise.  It
+reads the source, reports each construct Blaise rejects or treats
+differently, says what to write instead, and points to the section of
+_Coming to Blaise from Delphi and Free Pascal_ (the porting guide) that
+explains the change.  Where a rewrite provably keeps the program's
+meaning, `--fix` applies it.
+
+The tool replaces two earlier pieces of work:
+
+* the single-rule analyser in `tools/migration-analyser`, which reported
+  calling-convention directives only;
+* `fpc2blaise.py` in PasBuild (`extras/blaise-port/`), a set of regular
+  expressions and a compiler-driven loop used to port PasBuild and the pdr
+  debugger.
+
+== Sources
+
+The rule catalogue is drawn from four places:
+
+[cols="1,3",options="header"]
+|===
+| Source | Contribution
+
+| PasBuild `docs/blaise-port.adoc`
+| Porting log rules M-001 to M-034, with site counts from 33 000 lines;
+  the library mapping table; the decisions on XML, processes, embedded
+  version strings and the `TStringList` gaps
+
+| opdebugger `docs/blaise-port.adoc`
+| Porting log rules M-101 to M-113; the library mapping for streams,
+  POSIX calls, `TEvent`, `FindFirst` and text files; the integer-width
+  risk (M-105)
+
+| `fpc2blaise.py`
+| The rewrites the ports applied automatically, and the compiler-driven
+  loop that added `()`, `overload` and missing units
+
+| The compiler
+| The constructs the parser and semantic pass reject, with their messages
+  (ADR-0140), and the `ClassicPascalTypes` width table
+|===
+
+Each rule in the catalogue records the porting-log numbers it came from, so
+a finding can be traced back to the port that met it.
+
+== Principles
+
+Tokens, not a parse tree::
+  Rules read the token stream of `uPasTokeniser`.  The tokeniser evaluates
+  no conditional directive, so code in every `{$IFDEF}` branch is checked:
+  a Windows-only branch is where a `stdcall` binding usually lives.  A
+  parser would need the source to be Blaise already, and FPC or Delphi
+  source is, by definition, not.
+
+Three kinds of finding::
+  Every finding is one of:
++
+--
+`fix`:: a rewrite whose meaning is provably unchanged.  `--fix` applies it.
+`review`:: a construct whose replacement depends on what the code means:
+  0-based string positions, untyped parameters, `with`.  The message gives
+  the rewrite to consider; a person decides.
+`redesign`:: a library whose Blaise counterpart has a different model
+  (DOM, `TStream`, `TextFile`).  The message names the Blaise unit and the
+  guide section; the code is rewritten by hand.
+--
+
+A rewrite is `fix` only if running it twice changes nothing::
+  `Pos(S, T) = 0` means "not found" in Free Pascal and "starts with" in
+  Blaise.  A tool that rewrote it to `< 0` would, run again over its own
+  output, rewrite the new `= 0` comparisons too.  `fpc2blaise.py` guarded
+  such rules behind a `--once` switch; `blaise-migrate` makes them `review`.
+  Every `fix` rule leaves code that the same rule no longer matches.
+
+The idiomatic rewrite, not a shim::
+  Both ports chose to rewrite into the Blaise library rather than add
+  compatibility units.  The analyser follows: a `TStringList` used as a
+  name-value map is reported with `TDictionary` as the replacement, not
+  with a helper that restores `Values[]`.
+
+A report, not comments in the source::
+  Findings are listed on the console and, with `--report`, in a Markdown
+  file grouped by unit.  The analyser does not insert `TODO` comments: they
+  would make the first commit of a port a large diff, outlive the code
+  they describe, and nothing would check that they had been resolved.  A
+  second run of the analyser is the check.
+
+Widths are kept::
+  Classic type names are renamed to the name of the same width
+  (`Integer` to `Int32`, as `ClassicPascalTypes` declares it), never to
+  `Int`.  `fpc2blaise.py` mapped `Integer` to the 64-bit `Int`, which the
+  pdr port found wrong for every kernel record and C parameter (M-105).
+  Choosing `Int` for counts and indices is a later, deliberate step.
+
+Bug workarounds are not rules::
+  The ports worked around compiler defects (M-026, M-031).  Those are
+  fixed in the compiler, not taught to the analyser.
+
+== Command line
+
+----
+blaise-migrate [options] <file-or-directory>...
+blaise-migrate compile-fix [options] <program.pas>
+----
+
+A directory is scanned recursively for `.pas`, `.pp`, `.inc`, `.lpr` and
+`.dpr` files.
+
+[cols="1,3",options="header"]
+|===
+| Option | Effect
+
+| `--fix`
+| Apply the `fix` findings to the files, in place.  Files are written only
+  when they change; a file's bytes outside the rewritten spans are kept,
+  line endings included.
+
+| `--report FILE`
+| Also write a Markdown report to `FILE`.
+
+| `--rules`
+| List the rules: identifier, kinds, title and guide section.
+
+| `--quiet`
+| Print the summary only.
+|===
+
+Exit code: 0 when nothing is left to change, 1 when findings remain (after
+`--fix`, the `review` and `redesign` findings), 2 on a usage or I/O error.
+
+=== `compile-fix`
+
+Some changes need the compiler's knowledge: which bare identifier is a
+call to a routine without parameters, which routines form an overload set,
+and which unit declares a name.  `compile-fix` compiles the program,
+reads the first error, applies its fix and compiles again, until the
+program compiles or an error has no mechanical fix:
+
+[cols="2,2",options="header"]
+|===
+| Compiler message | Fix
+
+| `Bare reference to 'X' requires () for a call`
+| insert `()` after `X`
+
+| `Unknown class method 'X' on type 'T'`, `Unknown static member 'X' on type 'T'`
+| insert `()` after `X`
+
+| `Duplicate method 'T.M' (missing 'overload' directive?)`
+| add `overload;` to every declaration of `M` in `T`
+
+| `... ('X' is declared in unit 'U', which is not in the uses clause)`
+| add `U` to the file's first `uses` clause
+
+| `Undeclared ... 'X'` or `Unknown type 'X'`, where `X` is a stdlib name
+  whose unit is not loaded (`StartsStr`, `FindFiles`, `TDictionary`)
+| add the unit that declares `X` (`StrUtils`, `IO.Files`,
+  `Generics.Collections`): the compiler names a unit only once it is loaded
+|===
+
+Options: `--compiler PATH` (default: `blaise` on the `PATH`),
+`--unit-path DIR` (repeatable), `--max N` (default 500 rounds).  Each
+change is printed as `file:line: what`.
+
+The compiler's diagnostic is the fix suggestion: the message names the
+identifier and its position, and the token stream locates it exactly.  A
+structured fix note emitted by the compiler itself (an edit with a start
+and end position) would let editors such as Hexagram offer the same fixes;
+it is listed under <<open-items>>.
+
+== Output
+
+Console::
+  One line per finding, then a summary:
++
+----
+src/net.pas:12:3: [MIG-TYPENAME] fix: 'Integer' is 'Int32' in Blaise
+src/net.pas:40:9: [MIG-POS] review: Pos returns -1 when absent: write 'Pos(':', S) < 0'
+17 finding(s) in 3 of 9 file(s): 12 fix, 4 review, 1 redesign
+----
+
+Markdown report::
+  A summary table of rules with counts and guide sections, then one
+  section per file listing line, column, rule, kind and message.  With
+  `--fix`, the `fix` findings applied are counted, not listed.
+
+== Architecture
+
+[cols="1,3",options="header"]
+|===
+| Unit | Role
+
+| `Migration.Findings`
+| `TMigrationFinding` (position, rule, kind, message, edits),
+  `TMigrationEdit` (offset, length, replacement) and `TMigrationReport`
+
+| `Migration.Tokens`
+| `TSourceTokens`: the significant tokens of a source (identifiers,
+  keywords, numbers, strings, symbols and directives), with their line,
+  column and byte offset, and helpers for the rules (the uses clauses, the
+  names a file declares, matching brackets)
+
+| `Migration.Catalogue`
+| The rule table: identifier, title, kinds, porting-log origin and guide
+  section
+
+| `Migration.Rules`
+| The rules, and `AnalyseSource`
+
+| `Migration.Fixes`
+| Applying a file's edits: sorted by offset, overlapping edits dropped,
+  identical edits merged
+
+| `Migration.Output`
+| The console lines and the Markdown report
+
+| `Migration.CompileFix`
+| The `compile-fix` loop
+
+| `MigrationAnalyser`
+| The command line
+|===
+
+A rule is a procedure over `TSourceTokens` that adds findings.  Rules that
+are a list of names (renamed routines, absent types, library units) share
+one table-driven detector; rules with structure (directive lists, `uses`
+clauses, `Pos` comparisons, destructors) have their own.
+
+A name rule does not fire on a name the file itself declares (as a
+variable, parameter, field, routine, constant or type): a variable called
+`Word` is not the type `Word`.  It does not fire after a `.`, except for
+the member rules, which match only after one.
+
+Edits that need a unit (`DupeString` needs `StrUtils`) carry a second edit
+adding the unit to the file's first `uses` clause; identical edits from
+several findings are applied once.
+
+== Rule catalogue
+
+Guide sections are those of the porting guide.
+
+=== `fix` rules
+
+[cols="2,4,4,1,1",options="header"]
+|===
+| Rule | Free Pascal or Delphi | Blaise | Origin | Guide
+
+| `MIG-DIRECTIVE`
+| `{$mode ...}`, `{$modeswitch ...}`, `{$H+}`, `{$longstrings on}`,
+  `{$interfaces corba}`, `{$interfaces com}`
+| deleted: Blaise has one mode, one string type, and reference-counted
+  interfaces
+| M-001, M-101
+| units
+
+| `MIG-CALLCONV`
+| `stdcall`, `safecall`; `register`, `pascal`
+| `cdecl`; deleted
+| ADR-0018
+| omitted
+
+| `MIG-GENERICKW`
+| `specialize`, `generic`
+| deleted
+| M-003
+| omitted
+
+| `MIG-STATIC`
+| `class function`, `class procedure`, `class var`, `class property`
+| `static function`, ... (`class operator` is kept);
+  `class constructor` and `class destructor` are `review`: the code moves to
+  the unit's `initialization` and `finalization`
+| M-012
+| classes
+
+| `MIG-TYPENAME`
+| `Integer`, `LongInt`, `Cardinal`, `LongWord`, `DWord`, `Word`,
+  `SmallInt`, `ShortInt`, `QWord`, `NativeInt`, `NativeUInt`, `PtrInt`,
+  `PtrUInt`, `Single`, `Double`, `Real`, `Extended`, `Comp`
+| the name of the same width: `Int32`, `UInt32`, `UInt16`, `Int16`,
+  `Int8`, `UInt64`, `Int`, `UInt`, `Float32`, `Float64`, `Int64`;
+  `Currency` is `review`, naming `TDecimal` and `TMoney`
+| M-017, M-105
+| types
+
+| `MIG-STRINGTYPE`
+| `AnsiString`, `UTF8String`, `RawByteString`, `PAnsiChar`;
+  `UnicodeString`, `WideString`, `PWideChar`, `ShortString`, `string[N]`,
+  `{$H-}`
+| `string`, `PChar`; the UTF-16 and short forms are `review`
+| --
+| strings
+
+| `MIG-UNIT`
+| `fgl`, `fpcunit`, `testregistry`, `consoletestrunner`, `TestFramework`,
+  `TextTestRunner`, `cthreads`, `cmem`, `cwstring`, Delphi scoped names
+  (`System.SysUtils`, ...)
+| `Generics.Collections`, `blaise.testing`, (dropped),
+  `blaise.testing.runner.text`, the unscoped name; units with a different
+  model are `redesign` (below)
+| M-002
+| library
+
+| `MIG-OWNS`
+| `List.FreeObjects := ...;`
+| deleted: a list keeps its objects alive under ARC
+| M-004
+| memory
+
+| `MIG-RENAME`
+| `AnsiLowerCase`, `AnsiUpperCase`, `AnsiCompareText`, `AnsiCompareStr`,
+  `AnsiSameText`, `AnsiStartsStr`, `AnsiEndsStr`, `AnsiStartsText`,
+  `AnsiEndsText`, `AnsiContainsStr`, `AnsiContainsText`; `StringOfChar`;
+  `ReplaceStr`; `StringReplace(..., [rfReplaceAll])`, `StringReplace(...,
+  [])`; `ChDir`; `PathDelim`; `sLineBreak`; `TStrings`; `FileIsReadOnly(X)`;
+  `TFPGList<`, `TFPGObjectList<`
+| the unprefixed names; `DupeString`; `ReplaceAll`; `ReplaceAll`,
+  `Replace`; `SetCurrentDir`; `DirectorySeparator`; `LineEnding`;
+  `TStringList`; `not IsWritable(X)`; `TList<`
+| M-014, M-015, M-019, M-022, M-023, M-024, M-027
+| library
+
+| `MIG-FREEANDNIL`
+| `FreeAndNil(X);`
+| `X := nil;`
+| M-109
+| memory
+
+| `MIG-GUID`
+| an interface GUID, `['{...}']`
+| deleted
+| ADR-0055
+| omitted
+
+| `MIG-INTFBASE`
+| `class(TInterfacedObject, ...)`
+| `class(TObject, ...)`; `TPersistent` and `TInterfacedPersistent` are
+  `review`
+| --
+| omitted
+
+| `MIG-CLASSMOD`
+| `class abstract`, `class sealed`
+| `class`: neither is enforced at creation in Delphi or Free Pascal
+| --
+| omitted
+
+| `MIG-PARENS`
+| `inherited Create;`, `X.Free;`, `TFoo.Create`, `X.Destroy` without `()`
+| `()` added; the remaining bare calls are found by `compile-fix`
+| M-010
+| syntax
+
+| `MIG-RESSTRING`
+| `resourcestring`
+| `const`
+| --
+| omitted
+|===
+
+=== `review` rules
+
+[cols="2,4,4,1,1",options="header"]
+|===
+| Rule | Construct | What to consider | Origin | Guide
+
+| `MIG-POS`
+| `Pos(...)` compared with `0` or `1`
+| `Pos` returns -1 when absent and 0 for the first byte: `= 0` becomes
+  `< 0`, `> 0` and `<> 0` become `>= 0`, `= 1` becomes `= 0`
+| M-008, M-011
+| strings
+
+| `MIG-STRINDEX`
+| `Copy`, `Delete` or `Insert` at position 1; `S[N]` compared with a
+  character literal; `for I := 1 to Length(S)`; `S[Length(S)]`
+| 0-based positions, and `S[N]` is a `Byte`
+| M-013, M-020
+| strings
+
+| `MIG-CHAR`
+| `Char`, `AnsiChar`, `WideChar`, `array of Char`
+| `Byte` for a byte, `string` for a character
+| M-108
+| strings
+
+| `MIG-WITH`
+| `with`
+| name the receiver; a long expression goes into a local first
+| --
+| omitted
+
+| `MIG-UNTYPED`
+| an untyped `var`, `const`, `out` or `constref` parameter
+| a typed pointer (`PByte`, `^TRecord`), callers passing `@X`
+| M-103, M-106
+| omitted
+
+| `MIG-CONDITION`
+| `{$IF ...}`, `{$ELSEIF ...}`, `{$IFEND}`
+| nested `{$IFDEF}` and `{$ELSE}`, or a symbol `{$DEFINE}`d for the
+  condition
+| M-102
+| units
+
+| `MIG-INCLUDE`
+| `{$I file}`, `{$INCLUDE file}`; `{$I %FPCTARGETOS%}` and the other
+  `%...%` forms
+| a unit, or `{$EMBEDSTR}` for text; `Platform.Info` or `{$IFDEF}` for the
+  target
+| M-030, M-113
+| units
+
+| `MIG-RESOURCE`
+| `{$R file}`
+| embedded files
+| --
+| units
+
+| `MIG-GOTO`
+| `label`, `goto`
+| `Exit`, `Break`, `Continue`
+| --
+| omitted
+
+| `MIG-OBJECT`
+| `= object`, `= packed object`
+| a record with methods, or a class
+| --
+| omitted
+
+| `MIG-VARIANT`
+| `Variant`, `OleVariant`; a variant part (`case` in a record)
+| overloads, generics, `array of const`, or a record with a kind field
+| --
+| omitted
+
+| `MIG-ABSOLUTE`
+| `absolute`
+| a typecast, or a typed pointer to the variable
+| --
+| omitted
+
+| `MIG-FILLCHAR`
+| `FillChar`
+| `FillByte`; nothing after `New`, which zero-fills
+| M-109
+| omitted
+
+| `MIG-LIST`
+| untyped `TList`, `TFPList`; `TFPGMap<`
+| `TList<T>`; `TDictionary<K, V>`
+| M-007
+| memory
+
+| `MIG-DESTRUCTOR`
+| a destructor whose body only frees fields and calls `inherited`
+| delete it: ARC releases fields
+| M-005
+| memory
+
+| `MIG-ROUTINE`
+| routines with no one-for-one replacement: `SameStr`, `AnsiSameStr`,
+  `QuotedStr`, `FormatFloat`, `UTF8Encode`, `UTF8Decode`, `AnsiToUtf8`,
+  `Utf8ToAnsi`, `StrPas`, `GetTickCount`, `GetTickCount64`, `WordCount`,
+  `ExtractWord`, `ReplaceText`, `StringReplace` with `rfIgnoreCase`;
+  `GetCurrentDir`, which in Blaise ends with a separator
+| named in each message
+| M-025
+| library
+|===
+
+=== `redesign` rules
+
+[cols="2,4,4,1,1",options="header"]
+|===
+| Rule | Construct | Blaise | Origin | Guide
+
+| `MIG-UNIT`
+| `DOM`, `XMLRead`, `XMLWrite`; `fpjson`, `jsonparser`, `System.JSON`;
+  `Zipper`, `System.Zip`; `fphttpclient`, `opensslsockets`, `sslsockets`,
+  `ssockets`, `openssl`; `RegExpr`, `System.RegularExpressions`; `base64`,
+  `System.NetEncoding`; `BaseUnix`, `Unix`, `Linux`; `Windows`,
+  `Winapi.Windows`; `SyncObjs`, `System.SyncObjs`; `Variants`; `LazUTF8`,
+  `LazFileUtils`, `FileUtil`; LCL and VCL units
+| `Xml.*`; `Json.*`; `Compression.Zip`; `Net.Http.Client` and
+  `Net.Http.Client.Tls`; `Text.Regex`; `Encoding.Base64`; `IO.Files`,
+  `Platform.Info` or a unit of `external 'c'` declarations; `external`
+  declarations; `Classes` (`TCriticalSection`, `TEvent`); none;
+  `StrUtils` code-point routines and `IO.Files`; none
+| M-016, M-033, M-034, M-112, library tables
+| library
+
+| `MIG-STREAM`
+| `TStream`, `TFileStream`, `TMemoryStream`, `TStringStream`,
+  `THandleStream`, `TResourceStream`, `TBytesStream`; `.Position :=`
+| `Streams`: one-way input and output streams, `Seek`
+| M-029, M-104
+| library
+
+| `MIG-TEXTFILE`
+| `TextFile`, `Text` as a type, `AssignFile`, `CloseFile`
+| `TStreamReader`, `ReadFile` and `SplitLines`, `TStringList.LoadFromFile`
+| M-032
+| library
+
+| `MIG-FINDFIRST`
+| `FindFirst`, `FindNext`, `FindClose`, `TSearchRec`
+| `FindFiles`, `ListDirectory`
+| --
+| library
+
+| `MIG-STRINGLIST`
+| `.Values[`, `.Names[`, `.ValueFromIndex[`, `.IndexOfName(`,
+  `.NameValueSeparator`, `.Delimiter`, `.StrictDelimiter`, `.DelimitedText`
+| `TDictionary<string, string>` for name-value pairs; `SplitChar` and
+  `JoinStr` for delimited text
+| PasBuild decision
+| library
+
+| `MIG-DATETIME`
+| `Now`, `FormatDateTime`, `DateTimeToStr`, `DateToStr`, `TimeToStr`,
+  `StrToDate`, `StrToDateTime`, `EncodeDate`, `EncodeTime`, `DecodeDate`,
+  `DecodeTime`, `IncDay`
+| the `DateUtils` record types: `TDate`, `TTime`, `TDateTime`, `TInstant`,
+  `TDuration`
+| M-021, M-028
+| types
+|===
+
+=== Porting-log rules that are not analyser rules
+
+[cols="1,4",options="header"]
+|===
+| Rule | Reason
+
+| M-006
+| `try ... finally X.Free` is correct Blaise; removing it is clean-up, in
+  the guide's "Making it Blaise"
+
+| M-009
+| a nested routine adding to the enclosing function's `Result`: found by
+  the compiler
+
+| M-018
+| missing `overload`: `compile-fix`
+
+| M-026, M-031
+| workarounds for compiler defects, since fixed in the compiler
+
+| M-107
+| `P[I]` on a typed pointer: needs types; the compiler reports it
+
+| M-110
+| a method named `Continue`: too rare for a rule
+
+| M-111
+| record constants with omitted fields: Blaise supports them
+
+| `TObjectList` to `TList<TObject>` (formerly in `future-improvements.adoc`)
+| `TObjectList` is in the Blaise `Contnrs` unit with the same meaning, so
+  the rewrite is style, not migration; `MIG-OWNS` covers the ownership flag
+|===
+
+== Testing
+
+Each rule has unit tests in `tools/migration-analyser/src/test/pascal`,
+written before the rule:
+
+* a positive case for each construct it matches, with the message;
+* the negative cases: the same word as an identifier, in a comment or a
+  string, after a `.`, and declared by the file;
+* for a `fix` rule, the text after `--fix`, and a second analysis of that
+  text that finds nothing for the rule (idempotence).
+
+The fix engine is tested on edit ordering, overlap, merged identical edits
+and byte-exact output (CR LF line endings kept).  `compile-fix` is tested
+on recorded compiler messages, and end to end on a two-unit program
+compiled by the Blaise compiler.
+
+== `fpc2blaise.py`
+
+The Python script remains in PasBuild as a record of how PasBuild and pdr
+were ported.  It is not developed further: `blaise-migrate --fix` and
+`blaise-migrate compile-fix` cover its rewrites, without the one-time rules
+(which are `review`) and with the corrected `Integer` mapping.  The two
+porting documents point to `blaise-migrate`.
+
+[[open-items]]
+== Open items
+
+* A structured fix note from the compiler (an edit with a start and end
+  position, beside the message) for `compile-fix` and for editor quick
+  fixes in Hexagram.
+* The compiler reports one error per run, so `compile-fix` compiles once
+  per fix.  Reporting several independent errors per run would shorten
+  the loop.
+* For a `for I := 1 to Length(S)` loop whose body uses `I` only as
+  `S[I]`, suggest `for B in S` instead of the index rewrite
+  (`MIG-STRINDEX`).
+* A rule for reference cycles (parent and child fields typed with each
+  other's class), proposing `[Weak]`.
