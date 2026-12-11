@@ -1,0 +1,341 @@
+= Contributing to Blaise
+:toc:
+:toclevels: 2
+
+Thank you for your interest in Blaise.  This document describes how changes
+reach the project, what each change must carry, and why the process is
+deliberately careful.
+
+== Current status
+
+The core architecture is still being finalised, and the project is not yet
+accepting general code contributions.  Two kinds of contribution are welcome
+now:
+
+* *Feedback and design discussion* on the language, syntax, standard library
+  and future direction, in the
+  https://github.com/graemeg/blaise/discussions[Discussions] tab.
+* *Small, self-contained bug fixes*, after the bug has been reported and the
+  maintainer has agreed that a pull request is welcome.
+
+Larger work (a new language feature, a runtime or ABI change, a new stdlib
+subsystem) starts as a discussion, not as code.  See
+<<discuss-first>>.
+
+== Why the process is careful
+
+Blaise is self-hosting.  It compiles itself on Linux, macOS, FreeBSD and
+Windows, for x86-64 and arm64, with its own assembler and linker.  The CI
+pipeline rolls the bootstrap compiler forward from `master`: every build of
+`master` produces the compiler that later builds depend on.
+
+A change that breaks any platform on `master` therefore breaks the bootstrap
+chain itself, and it cannot simply be reverted.  The project has grown by
+small, verified steps for this reason, and every change is expected to keep
+`master` building and passing on every target.
+
+[[discuss-first]]
+== Discuss first
+
+Open a discussion before writing code when a change:
+
+* adds, removes or changes a language feature or a semantic rule;
+* changes the meaning of existing code (for example, the behaviour of
+  `threadvar`, visibility rules, or overload resolution);
+* changes the runtime ABI, a type layout, the unit interface (`.bif`) format
+  or the OPDF debug format;
+* adds a new stdlib subsystem or a new public API surface;
+* touches more than one area at once (compiler, RTL, stdlib, debugger).
+
+Language decisions are recorded as Architecture Decision Records in
+`docs/adr/`.  A proposal that reaches agreement becomes a new ADR (or
+supersedes an existing one); it does not amend an accepted ADR in place.
+Where Free Pascal and Delphi differ, the discussion states which behaviour
+Blaise should follow and why.  A comparison with how other languages (for
+example Rust, Swift, Go and Java) handle the same question is very helpful.
+
+Code may follow once the design is agreed.  It lands in the order the design
+sets out, one reviewable piece at a time.
+
+== Size and shape of a change
+
+* *One concern per pull request.*  A bug fix, a refactoring and a feature are
+  three pull requests.
+* *Small enough to review with care.*  As a guide, a pull request should stay
+  under about 1,500 changed lines, tests included.  Larger work is split into
+  a series ordered by dependency, each part building and passing on its own.
+* *No unrelated changes.*  Editor and tool configuration, personal scripts,
+  `.gitignore` entries for local tools and formatting changes to untouched
+  code stay out of the pull request.
+* *Library code outside the core.*  Libraries that build on Blaise (protocol
+  stacks, database drivers, specialised collections) are best developed and
+  published as separate repositories.  They may be considered for the stdlib
+  once their design and need are established.
++
+The https://github.com/graemeg/pasbuild-registry[PasBuild package registry]
+is a good place to publish releases of such a library, so that other projects
+can declare it as a dependency.  The `publish` command in the
+https://github.com/graemeg/PasBuild/blob/master/docs/quick-start-guide.adoc#publish[PasBuild
+Quick Start Guide] explains how to submit a release.
+
+== Requirements for every change
+
+=== Tests first
+
+Blaise follows test-driven development.  A change begins with a test that
+fails, then the implementation makes it pass.
+
+* *A bug fix* includes a test that reproduces the bug and fails without the
+  fix.
+* *A language feature or compiler change* needs both:
+** a unit test in `compiler/src/test/pascal/cp.test.*.pas`: a semantic
+   assertion, or an assembly assertion on *both* x86-64 and arm64;
+** an end-to-end test in `cp.test.e2e.*.pas` that compiles a program, runs
+   it, and checks its output or exit code.
+* *A stdlib change* includes direct runtime tests in `stdlib/src/test/pascal/`,
+  and each new test unit is added to the `uses` clause of
+  `test.registry.pas`; otherwise it never runs.
+* *Ordinal and type-kind changes* are tested through every construct that
+  consumes the type, at boundary values, on both ISAs.
+
+`docs/testing-strategy.adoc` describes the test layers in more detail.
+
+Tests use ephemeral ports for sockets, bound every wait with a timeout, and do
+not depend on timing.  Long-running stress or soak tests are opt-in and do not
+run in the default suite.
+
+=== Self-hosting verification
+
+Every change to the compiler or the RTL must keep the compiler self-hosting.
+Before opening a pull request, run from the project root on Linux or FreeBSD:
+
+[source,bash]
+----
+pasbuild compile -m blaise-compiler --compiler "$BLAISE_RELEASE"
+./scripts/fixpoint-native.sh
+./scripts/fixpoint-native-internal.sh
+./scripts/fixpoint-warmcache.sh
+./scripts/fixpoint-binary.sh
+./scripts/fixpoint-initorder.sh
+pasbuild test-compile -m blaise-compiler --compiler /tmp/fpn_blaise2
+compiler/target/TestRunner
+----
+
+`BLAISE_RELEASE` is the most recent release binary.  Each fixpoint script
+must print its `*_OK` line, and `TestRunner` must print `OK`.  On macOS, use
+`scripts/macos-dev.sh fixpoint` and `scripts/macos-dev.sh test-compile`.
+
+The stdlib suite must also pass when the change touches the RTL or the
+stdlib.
+
+=== Every platform
+
+A change must not alter behaviour on one target only.  Where a feature cannot
+yet be implemented on every target, the design states this explicitly, the
+compiler reports an error on the unsupported targets rather than silently
+behaving differently, and the gap is recorded.
+
+=== Continuous integration
+
+The CI workflow in `.github/workflows/bootstrap.yml` runs on Linux, macOS,
+FreeBSD and Windows when a branch named `ci/**` or `feature/**` is pushed.
+Push your branch under one of those names in your fork and link the green
+run in the pull request.  A pull request without a green run on every
+platform will not be merged.
+
+=== Documentation
+
+Documentation travels with the code, in the same commit:
+
+* a language decision adds or supersedes an ADR (copy
+  `docs/adr/template.adoc`, then run `scripts/adr-index.sh`);
+* a parse rule change updates `docs/grammar.ebnf`;
+* a feature already covered by a chapter of the manual (`docs/manual/`)
+  updates that chapter;
+* a new type kind, declaration form or type layout is checked against the
+  OPDF writer (`uDebugOPDF.pas`).
+
+=== Coding rules
+
+Blaise has its own dialect.  In particular:
+
+* everything is 0-based (strings, `PChar`, lists), and `Pos` returns -1 when
+  the text is absent;
+* calls with no arguments still take `()`;
+* no inline `var` declarations;
+* no column-aligned assignments or declarations;
+* no brace characters inside `{ }` comments; use `(* ... *)` when the text
+  needs them;
+* multi-line text, such as the Pascal source embedded in a compiler test, is
+  written as a text block delimited by `+'''+` (ADR-0052) rather than as
+  string literals joined with `+ LineEnding +` or `+ #13#10 +` at the end of
+  every line;
+* collections come from `Generics.Collections` rather than hand-written list
+  logic;
+* bugs are fixed at their root, never worked around in the caller.
+
+A text block opens with `+'''+` at the end of a line and closes with `+'''+` on
+a line of its own.  The column of the closing delimiter sets the margin that
+is stripped from every line, and single quotes inside need no escaping:
+
+[source,pascal]
+----
+  Src := '''
+    program Hello;
+    begin
+      WriteLn('world');
+    end.
+    ''';
+----
+
+=== Source file header and licence
+
+Blaise is licensed under the Apache License 2.0 with the Runtime Library
+Exception.  Contributions are accepted under the same licence, as set out in
+section 5 of the Apache License, and each commit is signed off under the
+Developer Certificate of Origin (see <<dco>>).  Every new source file a
+contributor adds begins with the project's licence header:
+
+[source,pascal]
+----
+{
+  Blaise - An Object Pascal Compiler
+  Copyright (c) 2026 Graeme Geldenhuys and contributors
+  SPDX-License-Identifier: Apache-2.0 WITH Swift-exception
+  Licensed under the Apache License v2.0 with Runtime Library Exception.
+  See LICENSE file in the project root for full license terms.
+}
+----
+
+Contributors keep the copyright in their own work, which they license to the
+project under the terms above; the signed-off commit history records who
+wrote what.  The header of an existing file is left as it is.
+
+== Commits and pull requests
+
+=== History
+
+* Rebase onto the current `master` before opening the pull request, and again
+  if `master` moves in a way that conflicts.
+* Keep history linear: no merge commits.
+* Each commit builds and passes the tests on its own.
+
+[[dco]]
+=== Developer Certificate of Origin
+
+Every commit in a pull request carries a `Signed-off-by` line with the
+contributor's real name and email address, matching the commit's author:
+
+----
+Signed-off-by: Jane Smith <jane.smith@example.org>
+----
+
+The sign-off certifies the Developer Certificate of Origin, version 1.1, whose
+full text is in the link:DCO[DCO] file in the project root (it is also
+published at https://developercertificate.org/).  In short, by signing off
+you state that:
+
+* you wrote the change, or it is based on earlier work that you know is
+  available under a compatible open-source licence, or it was given to you by
+  someone who made the same statement and you have not changed it; and
+* you have the right to submit it under the project's licence; and
+* you understand that the contribution and your sign-off are public and are
+  kept permanently.
+
+Each commit is a separate contribution and is kept in the history on its
+own, so each one is signed off: a pull request of ten commits has ten
+sign-offs.  `git commit -s` adds the line.  To sign off commits already made
+on a branch, run `git rebase --signoff master`.
+
+Only a person can certify the DCO.  A coding assistant never adds a
+`Signed-off-by` line (see `docs/coding-assistants.adoc`).  A pull request with
+an unsigned commit is not merged until the commit is signed off.
+
+=== Commit messages
+
+A commit message is a self-contained account of the change, so that a reader
+of `git log` understands it without opening the diff.  It has three parts:
+
+. *A subject line* that summarises the change: about 50 characters, at most
+  72, with no full stop at the end.  Tools that show one line per commit
+  (`git log --oneline`, `git shortlog`, `git rebase -i`, `git revert`,
+  `git format-patch`, and the GitHub web interface) display only this line.
+. *A blank line.*  Git treats everything before the first blank line as the
+  subject.
+. *A body* in plain prose, wrapped at about 72 columns, that states in this
+  order:
+.. what now works, or what was wrong, from the user's point of view;
+.. the cause;
+.. what changed, and where;
+.. which tests guard the change.
+
+Reference the bug identifier (`BUG-YYYYMMDD-slug`), the GitHub issue, or the
+ADR concerned in the body, which keeps the subject short.  Conventional-commit
+prefixes such as `feat:` and `fix(x):` are not used.  For example:
+
+----
+Fix open-array store leak when the index check raises (x86-64)
+
+An owned value stored into an open-array element is no longer leaked when
+the index check raises on x86-64
+(BUG-20261210-x86-openarray-store-leak-on-range-error): 'V[J] := VS()'
+with J out of range evaluated VS() before the index check, whose raise
+abandoned the value.
+
+The checked index is now evaluated first and parked in a scratch slot, as
+arm64 already does, so a store that raises computes no value.
+
+Guarded by a codegen test on both ISAs that the check precedes the value
+for string, record-call and interface elements.
+
+Signed-off-by: Jane Smith <jane.smith@example.org>
+----
+
+=== Format versions
+
+Do not change `IFACE_VERSION` (the `.bif` unit interface format) or the OPDF
+format version in a pull request.  State in the description that a version
+change is needed and why; the maintainer assigns the number when the change
+lands, because `master` advances these versions independently.
+
+=== The pull request description
+
+Describe the problem, the approach, anything that was not built, tested or
+reproduced, and the platforms on which the change was verified.  Link the
+discussion or issue it belongs to and the green CI run.
+
+== AI-assisted contributions
+
+Contributors may use AI coding assistants, under the rules in
+link:docs/coding-assistants.adoc[Coding Assistants in Blaise Contributions].
+In summary:
+
+* *You are the author and are accountable for every line.*  Review, understand
+  and be able to explain each change you submit: why it is written the way it
+  is, and how it is tested.  If you cannot, or if the change is too large to
+  review with care, the maintainer may return it or close it.
+* *Credit an assistant that produced a substantial part of a commit* with one
+  trailer naming the agent and model:
++
+----
+Assisted-by: AGENT_NAME:MODEL_VERSION
+----
+* *Do not add* `Co-Authored-By` or `Signed-off-by` lines for an assistant,
+  links to assistant sessions, or tool-generated author identities.
+* *Language decisions stay with people*, and a bug found with an assistant is
+  reproduced, tested and fixed at its root before it is submitted.
+
+== Reporting bugs
+
+Report bugs as GitHub issues with the smallest program that reproduces the
+problem, the command line used, the target and host platform, and the
+expected and actual output.  A reproducer that can become the failing test is
+the most useful report of all.
+
+== Review
+
+Every pull request is reviewed by the maintainer, who may ask for changes,
+for the work to be split, or for a design discussion first.  An accepted
+change is pushed through CI on a `ci/**` branch before it reaches `master`.
+Please be patient: careful review is how Blaise stays stable on every
+platform.

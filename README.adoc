@@ -148,9 +148,15 @@ full source-level debugging of incrementally-compiled multi-unit programs.
 == 📢 Community
 
 The core architecture is still being finalised, so the project is not yet
-accepting code contributions. Feedback on language design, syntax choices, and
-the future direction of Blaise is very welcome — please use the
+accepting general code contributions. Feedback on language design, syntax
+choices, and the future direction of Blaise is very welcome — please use the
 https://github.com/graemeg/blaise/discussions[Discussions] tab on GitHub.
+
+Small, self-contained bug fixes are welcome once the bug has been reported and
+a pull request agreed. Before contributing, please read
+link:CONTRIBUTING.adoc[CONTRIBUTING.adoc], which explains how changes are
+tested, verified on every platform and signed off, and how coding assistants
+may be used.
 
 
 == Repository Layout
