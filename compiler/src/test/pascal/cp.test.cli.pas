@@ -75,6 +75,9 @@ type
     { --version prints the version banner and exits 0, without asking for
       --source (discussion #277). }
     procedure TestVersionFlag;
+    { The banner's copyright line covers the whole compiler, which holds
+      contributors' work, so it names them as well as the project's author. }
+    procedure TestVersionFlag_CopyrightNamesContributors;
     { windows-x86_64 from the command line: an output name without an
       extension gets .exe, the image is a console PE32+ executable that
       imports kernel32, and the options a PE image cannot honour are
@@ -670,6 +673,22 @@ begin
     Pos('Error:', Out_) < 0);
   AssertTrue('no usage text',
     Pos('Usage:', Out_) < 0);
+end;
+
+procedure TCLIContractTests.TestVersionFlag_CopyrightNamesContributors;
+var
+  Out_: string;
+  EC: Int;
+begin
+  if not CompilerAvailable() then
+  begin
+    Ignore('<toolchain-missing>');
+    Exit;
+  end;
+  EC := RunCompiler(['--version'], Out_);
+  AssertEquals('--version exits 0', 0, EC);
+  AssertTrue('copyright names contributors: ' + Out_,
+    Pos('Copyright (c) 2026 Graeme Geldenhuys and contributors', Out_) >= 0);
 end;
 
 procedure TCLIContractTests.TestCheck_CleanSourceSucceedsSilently;

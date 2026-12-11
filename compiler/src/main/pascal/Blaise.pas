@@ -74,7 +74,7 @@ end;
 procedure PrintVersion;
 begin
   WriteLn('Blaise Compiler v', Version);
-  WriteLn('Copyright (c) 2026 Graeme Geldenhuys');
+  WriteLn('Copyright (c) 2026 Graeme Geldenhuys and contributors');
 end;
 
 procedure PrintUsage;
