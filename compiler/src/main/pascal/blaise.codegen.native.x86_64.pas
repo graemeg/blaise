@@ -21829,13 +21829,22 @@ begin
         Self.EmitDynWriteBaseToRcx(SSA, 0);
         Self.EmitDynIndexCheck('%rcx');
         Self.Emit(Format(#9'movq %%rax, %s', [IdxTmp]));
+      end
+      else
+      begin
+        { An open array's index carries its own check against High (ADR-0144):
+          evaluate it first too, so an owned value is never computed for a
+          store that raises (it leaked) }
+        IdxTmp := Self.NewScratchOperand(8);
+        Self.EmitExprToEax(SSA.IndexExpr);
+        Self.Emit(Format(#9'movq %%rax, %s', [IdxTmp]));
       end;
       { Record-returning call into a DYNAMIC array: the call writes its
         result into a scratch buffer first (it may resize the array), then
         the element is derived fresh, its old fields released and the
         result moved in -- its +1 references transfer. }
       if (DAElemType.Kind = tyRecord) and Self.IsNativeRecordCall(SSA.ValueExpr) and
-         (IdxTmp <> '') then
+         (SSA.ResolvedArrayType.Kind = tyDynArray) then
       begin
         RecBuf := Self.NewScratchOperand(DAElemType.RawSize());
         Self.Emit(#9'pushq %rbx');
@@ -21868,7 +21877,8 @@ begin
         16-byte stack temp first (retain-new against a nil old, as the
         array-field arm does), then the element is derived fresh, its old
         obj released and the owned pair moved in. }
-      if (DAElemType.Kind = tyInterface) and (IdxTmp <> '') then
+      if (DAElemType.Kind = tyInterface) and
+         (SSA.ResolvedArrayType.Kind = tyDynArray) then
       begin
         Self.Emit(#9'pushq %rbx');
         Self.Emit(#9'subq $16, %rsp');
@@ -21903,7 +21913,7 @@ begin
       if (DAElemType.Kind = tyRecord) and Self.IsNativeRecordCall(SSA.ValueExpr) then
       begin
         Self.Emit(#9'pushq %rbx');
-        Self.EmitExprToEax(SSA.IndexExpr);
+        Self.Emit(Format(#9'movq %s, %%rax', [IdxTmp]));
         if SSA.BaseExpr <> nil then
           { Base ptr pushed before %rbx: now at 8(%rsp). }
           Self.Emit(#9'movq 8(%rsp), %rcx')
@@ -21952,7 +21962,7 @@ begin
       if DAElemType.Kind = tyInterface then
       begin
         Self.Emit(#9'pushq %r14');
-        Self.EmitExprToEax(SSA.IndexExpr);
+        Self.Emit(Format(#9'movq %s, %%rax', [IdxTmp]));
         if SSA.BaseExpr <> nil then
           Self.Emit(#9'movq 8(%rsp), %r14')     { base ptr pushed before %r14 }
         else if SSA.IsImplicitSelf then

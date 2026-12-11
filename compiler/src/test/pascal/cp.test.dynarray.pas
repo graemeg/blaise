@@ -48,6 +48,11 @@ type
     procedure TestSemantic_PointerOfDynArray;
     { x86-64: the index of A[I] := F() is checked before F is called }
     procedure TestCodegen_BadIndexWrite_CheckPrecedesValue;
+    { an open-array element write checks its index before evaluating the
+      value, on both ISAs, so an owned value is never left unreleased when
+      the check raises; the index is evaluated once
+      (BUG-20261210-x86-openarray-store-leak-on-range-error) }
+    procedure TestCodegen_OpenArrayBadIndexWrite_CheckPrecedesValue;
     { the element address of A[I] := V is taken after V (which may resize
       A) and the index checked again there, on both ISAs and for the
       record-call and interface arms }
@@ -795,6 +800,83 @@ begin
     (Pos('callq _Raise_RangeError', Main) < Pos('callq VS', Main)));
 end;
 
+
+procedure TDynArrayTests.TestCodegen_OpenArrayBadIndexWrite_CheckPrecedesValue;
+const
+  Src = '''
+    program P;
+    type TRec = record N: Int32; S: String; end;
+      IFoo = interface end;
+    var SA: array[0..1] of String; RA: array[0..1] of TRec;
+      XA: array[0..1] of IFoo; F: IFoo;
+    function VS: String; begin Result := 'x' end;
+    function GR: TRec; begin Result.N := 1 end;
+    function GX: IFoo; begin Result := F end;
+    function GI: Int; begin WriteLn('i'); Result := 5 end;
+    procedure StoreS(var V: array of String; J: Int); begin V[J] := VS() end;
+    procedure StoreR(var V: array of TRec; J: Int); begin V[J] := GR() end;
+    procedure StoreX(var V: array of IFoo; J: Int); begin V[J] := GX() end;
+    procedure StoreI(var V: array of String); begin V[GI()] := VS() end;
+    begin
+      StoreS(SA, 2);
+      StoreR(RA, 2);
+      StoreX(XA, 2);
+      StoreI(SA)
+    end.
+    ''';
+
+  function Body(const AAsm, ALabel: string): string;
+  var
+    P, Q: Int;
+  begin
+    P := Pos(#10 + ALabel + ':', AAsm);
+    AssertTrue(ALabel + ' found', P >= 0);
+    Result := Copy(AAsm, P, Length(AAsm) - P);
+    Q := Pos(#9'ret', Result);
+    if Q >= 0 then
+      Result := Copy(Result, 0, Q);
+  end;
+
+  procedure CheckBefore(const ABody, ARaise, ACall, AWhat: string);
+  begin
+    AssertTrue(AWhat + ': the index is checked before the value: ' + ABody,
+      (Pos(ARaise, ABody) >= 0) and (Pos(ACall, ABody) >= 0) and
+      (Pos(ARaise, ABody) < Pos(ACall, ABody)));
+  end;
+
+  function Count(const ABody, AWhat: string): Int;
+  var
+    Rest: string;
+    P: Int;
+  begin
+    Result := 0;
+    Rest := ABody;
+    P := Pos(AWhat, Rest);
+    while P >= 0 do
+    begin
+      Inc(Result);
+      Rest := Copy(Rest, P + Length(AWhat), Length(Rest));
+      P := Pos(AWhat, Rest);
+    end;
+  end;
+
+var
+  X86, A64: string;
+begin
+  X86 := GenAsm(Src, TargetX86_64);
+  A64 := GenAsm(Src, TargetArm64);
+  CheckBefore(Body(X86, 'StoreS'), 'callq _Raise_RangeError', 'callq VS', 'x86-64 string');
+  CheckBefore(Body(X86, 'StoreR'), 'callq _Raise_RangeError', 'callq GR', 'x86-64 record call');
+  CheckBefore(Body(X86, 'StoreX'), 'callq _Raise_RangeError', 'callq GX', 'x86-64 interface');
+  CheckBefore(Body(A64, '_StoreS'), 'bl __Raise_RangeError', 'bl _VS', 'arm64 string');
+  CheckBefore(Body(A64, '_StoreR'), 'bl __Raise_RangeError', 'bl _GR', 'arm64 record call');
+  CheckBefore(Body(A64, '_StoreX'), 'bl __Raise_RangeError', 'bl _GX', 'arm64 interface');
+  { x86-64 inlines GI: its WriteLn marks each evaluation }
+  AssertEquals('x86-64: the index is evaluated once', 1,
+    Count(Body(X86, 'StoreI'), 'callq _SysWriteNewline'));
+  AssertEquals('arm64: the index is evaluated once', 1,
+    Count(Body(A64, '_StoreI'), 'bl _GI'));
+end;
 
 procedure TDynArrayTests.TestCodegen_ValueFirst_ThenAddress;
 const
