@@ -16,7 +16,8 @@ uses
   blaise.testing.runner.text,
   Migration.Engine.Tests,
   Migration.CompileFix.Tests,
-  Migration.Rules.Tests;
+  Migration.Rules.Tests,
+  Migration.Catalogue.Tests;
 
 begin
   Halt(RunAll());

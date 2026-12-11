@@ -5,6 +5,7 @@ Blaise's standard library keeps the familiar unit names where the contents
 are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
 `Generics.Collections`, and uses new names where the design is new.
 
+[#library-where]
 === Where things are
 
 [cols="2,3",options="header"]
@@ -85,6 +86,7 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
 | `Blaise.Testing`, with `TTestCase` and published test methods
 |===
 
+[#library-finding-files]
 === Finding files
 
 There is no `FindFirst` loop.  `FindFiles` returns the matching files
@@ -97,6 +99,7 @@ time (ADR-0032):
 include::../examples/09-library/findfiles.pas[tag=findfiles]
 ----
 
+[#library-stringmaps]
 === `TStringList` as a map or a delimited list
 
 A `TStringList` with `Values`, `Names` and `IndexOfName` is a map from

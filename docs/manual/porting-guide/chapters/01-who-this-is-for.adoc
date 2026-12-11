@@ -103,8 +103,10 @@ src/things.pas:51:6: [MIG-POS] review: 'Pos' returns -1 when the substring is ab
 is left.  Keep the code under version control and read the diff: every
 rewrite keeps the meaning, and running it again changes nothing.
 `--report migration.md` writes the remaining findings as a Markdown
-table, grouped by file, with the porting-guide section for each rule; no
-comments are added to the source.  `blaise-migrate --rules` lists the rules.
+table, grouped by file, with the chapter and section of this guide that
+explains each rule; no comments are added to the source.  Add
+`--guide-url` with the address of this guide's HTML edition and each
+section becomes a link.  `blaise-migrate --rules` lists the rules.
 
 Some rewrites need the compiler: a call to a routine declared in another
 unit, which needs `()` in Blaise, or an overload that lacks its

@@ -124,6 +124,11 @@ A directory is scanned recursively for `.pas`, `.pp`, `.inc`, `.lpr` and
 | `--report FILE`
 | Also write a Markdown report to `FILE`.
 
+| `--guide-url URL`
+| With `--report`: the URL of the porting guide's HTML page
+  (`html/porting-guide.html` from `pasbuild docs`, or the published copy).
+  Each rule's guide reference becomes a link to its section.
+
 | `--rules`
 | List the rules: identifier, kinds, title and guide section.
 
@@ -188,7 +193,10 @@ src/net.pas:40:9: [MIG-POS] review: Pos returns -1 when absent: write 'Pos(':', 
 Markdown report::
   A summary table of rules with counts and guide sections, then one
   section per file listing line, column, rule, kind and message.  With
-  `--fix`, the `fix` findings applied are counted, not listed.
+  `--fix`, the `fix` findings applied are counted, not listed.  A guide
+  section is given as chapter number, chapter title and section heading
+  (`+Ch. 3, Strings: No `Char`+`), which finds it in the HTML, PDF and EPUB
+  editions alike; with `--guide-url` it is also a link to the section.
 
 == Architecture
 
@@ -243,7 +251,12 @@ several findings are applied once.
 
 == Rule catalogue
 
-Guide sections are those of the porting guide.
+Guide sections are those of the porting guide.  Each rule names a chapter
+and the anchor and heading of a section in it; the section carries the
+anchor in the guide's source (`[#strings-no-char]` above
+`+=== No `Char`+`).  `TGuideReferenceTests` reads the guide's chapter files and fails
+when a chapter number, chapter title, anchor or heading no longer matches,
+so a renamed or moved section is caught by the analyser's tests.
 
 === `fix` rules
 

@@ -1,6 +1,7 @@
 [#types]
 == Types
 
+[#types-integer-names]
 === Integer names say their width
 
 Blaise's integer types are named for their width: `Int8`, `Int16`,
@@ -160,6 +161,7 @@ include::../examples/06-types/decimals.out[]
 Create a decimal from text, with `DecFromStr('19.99')`, rather than from a
 floating-point number, so that no binary rounding enters it.
 
+[#types-dates]
 === Dates and times
 
 Delphi's `TDateTime` is a `Double`: whole days since 1899, and a fraction

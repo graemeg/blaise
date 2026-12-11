@@ -41,6 +41,9 @@ type
   TReportTests = class(TTestCase)
   published
     procedure TestMarkdownReport_CountsAppliedAndRemaining;
+    procedure TestMarkdownReport_GuideColumn_NamesChapterAndSection;
+    procedure TestMarkdownReport_GuideUrl_LinksTheSection;
+    procedure TestRulesText_NamesChapterAndSection;
   end;
 
 implementation
@@ -226,11 +229,48 @@ begin
   R.Add('a.pas', 9, 1, 'MIG-WITH', fkRedesign, 'with');
   Files := TList<string>.Create();
   Files.Add('a.pas');
-  Text := MarkdownReport(R, Files, 7);
+  Text := MarkdownReport(R, Files, 7, '');
   AssertTrue('applied', Pos('7 change(s) applied by `--fix`', Text) >= 0);
   AssertTrue('remaining',
     Pos('2 finding(s) to work through: 1 review, 1 redesign.', Text) >= 0);
   AssertTrue('the file', Pos('a.pas', Text) >= 0);
+end;
+
+procedure TReportTests.TestMarkdownReport_GuideColumn_NamesChapterAndSection;
+var
+  R: TMigrationReport;
+  Files: TList<string>;
+  Text: string;
+begin
+  R := TMigrationReport.Create();
+  R.Add('a.pas', 3, 5, 'MIG-CHAR', fkReview, 'Char');
+  Files := TList<string>.Create();
+  Files.Add('a.pas');
+  Text := MarkdownReport(R, Files, 0, '');
+  AssertTrue('chapter and section',
+    Pos('| MIG-CHAR | No Char type | 1 | Ch. 3, Strings: No `Char` |',
+    Text) >= 0);
+end;
+
+procedure TReportTests.TestMarkdownReport_GuideUrl_LinksTheSection;
+var
+  R: TMigrationReport;
+  Files: TList<string>;
+  Text: string;
+begin
+  R := TMigrationReport.Create();
+  R.Add('a.pas', 3, 5, 'MIG-CHAR', fkReview, 'Char');
+  Files := TList<string>.Create();
+  Files.Add('a.pas');
+  Text := MarkdownReport(R, Files, 0, 'guide.html');
+  AssertTrue('a link to the section',
+    Pos('[Ch. 3, Strings: No `Char`](guide.html#strings-no-char)', Text) >= 0);
+end;
+
+procedure TReportTests.TestRulesText_NamesChapterAndSection;
+begin
+  AssertTrue('the rule list gives the section',
+    Pos('(porting guide: Ch. 3, Strings: No `Char`)', RulesText()) >= 0);
 end;
 
 initialization

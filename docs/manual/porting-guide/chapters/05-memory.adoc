@@ -32,6 +32,7 @@ destroyed, so a destructor that closes a file or a socket keeps working.
 There is no garbage collector and no pause: the release happens at a known
 point in the program.
 
+[#memory-free-optional]
 === `Free` is optional
 
 `Free` still works.  It releases the reference at once and sets the
@@ -68,6 +69,7 @@ reported, with that advice (see xref:omitted[]).  Objects can be used
 through class references and interface references at the same time,
 without the double-free that mixing the two causes in Delphi.
 
+[#memory-collections]
 === Collections hold references
 
 A `TList<T>`, `TDictionary<K, V>` or other generic collection of objects

@@ -22,6 +22,7 @@ include::../examples/07-classes/constructors.pas[tag=declared]
 include::../examples/07-classes/constructors.out[]
 ----
 
+[#classes-static]
 === `static`, not `class`
 
 A member that belongs to the type rather than to each object is declared

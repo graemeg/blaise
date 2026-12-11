@@ -1,6 +1,7 @@
 [#syntax]
 == Syntax
 
+[#syntax-parentheses]
 === Every call has parentheses
 
 A call is always written with parentheses, even when there are no

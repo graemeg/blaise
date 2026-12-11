@@ -26,6 +26,7 @@ such as `MyUnit.pas` to `myunit.pas`; the compiler also tries the name
 exactly as written, so the rename can wait.  A dotted unit name maps to a
 dotted file name: `uses IO.Files` finds `io.files.pas`.
 
+[#units-conditionals]
 === Conditional compilation
 
 `{$DEFINE}`, `{$UNDEF}`, `{$IFDEF}`, `{$IFNDEF}`, `{$ELSE}` and `{$ENDIF}`
@@ -69,6 +70,7 @@ another compiler can use them:
 Other directives, `{$MODE}`, `{$H+}` and the switches such as `{$R+}`, are
 accepted and ignored.
 
+[#units-include]
 === No include files
 
 Blaise has no include files.  `{$I file}` and `{$INCLUDE file}` are errors,
@@ -84,6 +86,7 @@ is rejected with `+Blaise has no include files: move the code into a unit
 and name the unit in the uses clause+`.  `{$I+}` and `{$I-}`, Free Pascal's
 I/O-checking switch, are not includes, and are ignored.
 
+[#units-embedded]
 === Embedded files, not resources
 
 `{$R file.res}` has no effect in Blaise: there are no resource files or

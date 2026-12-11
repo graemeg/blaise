@@ -21,13 +21,16 @@ uses
 function SummaryLine(AReport: TMigrationReport; AFilesWithFindings,
   AFiles: Int): string;
 
-{ One line per rule: identifier, kinds, title and guide chapter. }
+{ One line per rule: identifier, kinds, title and the porting guide chapter
+  and section. }
 function RulesText: string;
 
 { The Markdown report.  AFixed is the number of 'fix' findings applied by
-  --fix (0 without it); applied fixes are counted, not listed. }
+  --fix (0 without it); applied fixes are counted, not listed.  With
+  AGuideUrl, the URL of the porting guide's HTML page, each rule's guide
+  reference links to its section. }
 function MarkdownReport(AReport: TMigrationReport; AFiles: TList<string>;
-  AFixed: Int): string;
+  AFixed: Int; const AGuideUrl: string): string;
 
 implementation
 
@@ -50,7 +53,7 @@ begin
   begin
     R := RuleAt(I);
     Result := Result + Format('%-16s %-16s %s (porting guide: %s)',
-      [R.Id, R.Kinds, R.Title, R.GuideTitle()]) + LineEnding;
+      [R.Id, R.Kinds, R.Title, R.GuideRef()]) + LineEnding;
   end;
 end;
 
@@ -61,7 +64,7 @@ begin
 end;
 
 function MarkdownReport(AReport: TMigrationReport; AFiles: TList<string>;
-  AFixed: Int): string;
+  AFixed: Int; const AGuideUrl: string): string;
 var
   I, J, N, Shown: Int;
   R: TRuleInfo;
@@ -91,7 +94,7 @@ begin
     N := AReport.CountRule(R.Id);
     if N > 0 then
       S := S + Format('| %s | %s | %d | %s |', [R.Id, Cell(R.Title), N,
-        R.GuideTitle()]) + LineEnding;
+        Cell(R.GuideLink(AGuideUrl))]) + LineEnding;
   end;
   S := S + LineEnding;
 

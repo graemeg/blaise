@@ -10,7 +10,8 @@
   differently, with the Blaise replacement, and rewrite those whose meaning
   is unchanged (ADR-0146, docs/migration-analyser-design.adoc).
 
-    blaise-migrate [--fix] [--report FILE] [--quiet] <file-or-directory>...
+    blaise-migrate [--fix] [--report FILE [--guide-url URL]] [--quiet]
+               <file-or-directory>...
     blaise-migrate --rules
     blaise-migrate compile-fix [--compiler PATH] [--unit-path DIR]... [--max N]
                <program.pas>
@@ -18,7 +19,10 @@
   A directory is scanned recursively for *.pas, *.pp, *.inc, *.lpr and
   *.dpr files.  Prints one line per finding
   (file:line:col: [RULE] kind: message) and a summary.  --fix applies the
-  'fix' findings in place and prints what remains.  Exit code: 0 nothing
+  'fix' findings in place and prints what remains.  --report writes the
+  remaining findings as Markdown, each rule with its porting guide chapter
+  and section; --guide-url, the URL of the guide's HTML page, makes those
+  links.  Exit code: 0 nothing
   left to change, 1 findings remain, 2 usage or I/O error. }
 
 program MigrationAnalyser;
@@ -29,8 +33,8 @@ uses
 
 procedure Usage;
 begin
-  WriteLn(StdErr, 'usage: blaise-migrate [--fix] [--report FILE] [--quiet] ' +
-    '<file-or-directory>...');
+  WriteLn(StdErr, 'usage: blaise-migrate [--fix] [--report FILE ' +
+    '[--guide-url URL]] [--quiet] <file-or-directory>...');
   WriteLn(StdErr, '       blaise-migrate --rules');
   WriteLn(StdErr, '       blaise-migrate compile-fix [--compiler PATH] ' +
     '[--unit-path DIR]... [--max N] <program.pas>');
@@ -120,11 +124,12 @@ var
   Report: TMigrationReport;
   I, Before, WithFindings, Fixed: Int;
   DoFix, Quiet: Boolean;
-  ReportPath, Arg: string;
+  ReportPath, GuideUrl, Arg: string;
 begin
   DoFix := False;
   Quiet := False;
   ReportPath := '';
+  GuideUrl := '';
   Files := TStringList.Create();
   I := 1;
   while I <= ParamCount() do
@@ -141,13 +146,20 @@ begin
         Usage();
       ReportPath := ParamStr(I);
     end
+    else if Arg = '--guide-url' then
+    begin
+      Inc(I);
+      if I > ParamCount() then
+        Usage();
+      GuideUrl := ParamStr(I);
+    end
     else if StartsStr('--', Arg) then
       Usage()
     else
       CollectSources(Arg, Files);
     Inc(I);
   end;
-  if Files.Count = 0 then
+  if (Files.Count = 0) or ((GuideUrl <> '') and (ReportPath = '')) then
     Usage();
   Files.Sort();
   Report := TMigrationReport.Create();
@@ -175,7 +187,7 @@ begin
     WriteLn(Format('%d fix(es) applied', [Fixed]));
   WriteLn(SummaryLine(Report, WithFindings, Files.Count));
   if ReportPath <> '' then
-    WriteFile(ReportPath, MarkdownReport(Report, FileList, Fixed));
+    WriteFile(ReportPath, MarkdownReport(Report, FileList, Fixed, GuideUrl));
   if Report.Count() > 0 then
     Halt(1);
 end;

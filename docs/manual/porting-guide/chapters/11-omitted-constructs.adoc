@@ -7,6 +7,7 @@ syntax error: each is recognised, and the message says that it is not part
 of Blaise and what to write instead (ADR-0140).  Each section below shows
 a program the compiler rejects, and the start of its message.
 
+[#omitted-goto]
 === `goto` and `label`
 
 [source,blaise,indent=0,role=rejected]
@@ -19,6 +20,7 @@ goto: use Exit (or Exit(Value)) to leave a routine, Break or Continue in a
 loop+`.  A jump to clean-up code becomes `+try ... finally+`; see
 xref:syntax[] for an example, and ADR-0139.
 
+[#omitted-with]
 === `with`
 
 [source,blaise,indent=0,role=rejected]
@@ -33,6 +35,7 @@ outside it, and adding a field later silently changes which.  Naming the
 record keeps every access unambiguous, for the reader and for tools such
 as a debugger.
 
+[#omitted-specialize]
 === `specialize` and `generic`
 
 [source,blaise,indent=0,role=rejected]
@@ -44,6 +47,7 @@ include::../examples/11-omitted/specialize.pas[lines=2..-1]
 Likewise `generic TBox<T> = class` is written `TBox<T> = class`, and is
 rejected with `+'generic' is not needed in Blaise+`.
 
+[#omitted-interfaced-object]
 === `TInterfacedObject`
 
 [source,blaise,indent=0,role=rejected]
@@ -56,6 +60,7 @@ class is reference-counted, so there is no separate interfaced base class;
 derive from TObject and list the interfaces: class(TObject, IGreeter)+`.  See
 xref:memory[].
 
+[#omitted-guids]
 === Interface GUIDs
 
 [source,blaise,indent=0,role=rejected]
@@ -69,6 +74,7 @@ GUID+`.  Delete the line; nothing else changes.  `Supports(Obj, IGreeter)`,
 `Obj as IGreeter` and `Obj is IGreeter` name the interface itself, as in
 most languages with interfaces (ADR-0055).
 
+[#omitted-class-abstract]
 === `class abstract`
 
 [source,blaise,indent=0,role=rejected]
@@ -90,6 +96,7 @@ include::../examples/11-omitted/abstract-method.pas[lines=2..-1]
 `+Cannot instantiate abstract class 'TShape'+`.  A descendant that
 overrides every abstract method can be created as usual.
 
+[#omitted-object]
 === Old-style `object` types
 
 [source,blaise,indent=0,role=rejected]
@@ -112,6 +119,7 @@ Members of the type itself are declared `static`; see xref:classes[].
 Operators are declared inside the type, as `class operator`; see
 xref:classes[].
 
+[#omitted-calling-conventions]
 === Calling conventions
 
 [source,blaise,indent=0,role=rejected]
@@ -125,6 +133,7 @@ and for routines that C code calls back.  `stdcall` and `safecall` become
 `cdecl`; `register` and `pascal` are deleted, since a routine without a
 directive uses the Blaise convention (ADR-0018).
 
+[#omitted-untyped]
 === Untyped parameters
 
 [source,blaise,indent=0,role=rejected]
@@ -138,6 +147,7 @@ give it a type; for raw memory take a typed pointer (Data: PByte, or
 its argument without the call showing it; the `@` at the call keeps it
 visible (ADR-0106).
 
+[#omitted-variant]
 === `Variant`
 
 [source,blaise,indent=0,role=rejected]
@@ -164,6 +174,7 @@ object or dynamic array is reference-counted: writing one kind over another
 would corrupt the count.  xref:types[] shows the record with a kind field
 (ADR-0106).
 
+[#omitted-fillchar]
 === `FillChar`
 
 [source,blaise,indent=0,role=rejected]
