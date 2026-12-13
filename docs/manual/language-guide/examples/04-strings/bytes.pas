@@ -11,6 +11,13 @@ begin
     WriteLn('starts with B');
   if S[1] = 'l' then                  // a one-byte literal compares as its byte
     WriteLn('then l');
+  case S[2] of                        // and is a case label
+    'a', 'e', 'i', 'o', 'u': WriteLn('vowel');
+  else
+    WriteLn('consonant');
+  end;
+  if S[3] in ['a'..'z'] then          // and a set element
+    WriteLn('lower case');
   // end::subscript[]
   // tag::loop[]
   for I := Low(S) to High(S) do

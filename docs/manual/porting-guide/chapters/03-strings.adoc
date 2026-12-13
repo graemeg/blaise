@@ -74,6 +74,20 @@ code, so tests on ASCII characters read as before (ADR-0007):
 include::../examples/03-strings/indexing.pas[tag=compare]
 ----
 
+The same holds for a case label on a byte and for an element of a set of
+bytes, so a lexer's `case S[I] of 'a'..'z':` and `S[I] in ['0'..'9']` port
+once their indexes count from 0 (ADR-0148):
+
+[source,blaise,indent=0]
+----
+include::../examples/03-strings/indexing.pas[tag=case]
+----
+
+[source]
+----
+include::../examples/03-strings/indexing.out[lines=12..13]
+----
+
 A literal whose UTF-8 encoding is longer than one byte cannot stand for a
 byte, and the compiler says so:
 

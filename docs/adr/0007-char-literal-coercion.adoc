@@ -10,6 +10,9 @@ Accepted, 2026-04-27.
 
 Moved from `docs/language-rationale.adoc`, section "Char Literal Coercion" (under "Type System"), on 2026-12-09.
 
+Extended by ADR-0148: a one-byte literal also stands for its code as a
+case label and as a set element, and against every integer type.
+
 == Decision
 
 A single-quoted string literal that contains exactly one byte (i.e. a

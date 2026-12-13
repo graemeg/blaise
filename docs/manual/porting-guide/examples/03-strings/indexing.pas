@@ -45,4 +45,14 @@ begin
     Write(S[I], ' ');
   WriteLn();
   // end::loop[]
+
+  // tag::case[]
+  S := 'C#4';
+  case S[1] of                    // the second byte: index 1, not 2
+    '#': WriteLn('sharp');        // a one-byte literal is a case label
+    'b': WriteLn('flat');
+  end;
+  if S[2] in ['0'..'9'] then      // and a set element
+    WriteLn('octave ', S[2] - Ord('0'));
+  // end::case[]
 end.

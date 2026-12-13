@@ -1,0 +1,118 @@
+[#adr-0148]
+= ADR-0148: Char Literals as Case Labels and Set Elements
+:status: Accepted
+:date: 2026-12-13
+:area: Strings
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-13.  Extends ADR-0007 from comparisons to case labels and
+set elements, and applies it to every integer type.
+
+== Context
+
+Blaise has no `Char` type (ADR-0003): `S[N]` is a byte (ADR-0004).
+ADR-0007 lets a one-byte literal stand for its code in a comparison, so
+`if S[1] = '-' then` ports unchanged from Free Pascal and Delphi.
+
+ADR-0007 covered comparisons only.  The two other places where Free Pascal
+and Delphi code tests a character against a literal were still rejected:
+
+* a case statement on a string's byte, `case S[I] of '#': ...; 'a'..'z':
+  ... end`, failed with `Type mismatch in case value`;
+* a set membership test, `S[I] in ['a'..'z', '_']`, failed with
+  `Set literal element 1 has type 'string'`.
+
+Both forms are common in lexers, parsers and command-line handling.  A
+user porting a program wrote `case Chr(S[I]) of`, which compiles but
+compares strings, and kept the 1-based index, which in Blaise selects the
+next byte.
+
+In Free Pascal and Delphi, these forms work because `S[I]` is a `Char`.
+Neither language accepts a character literal against a `Byte`: Free Pascal
+rejects `case B of '#':` with `Constant and CASE types do not match`.
+Delphi's `S[I] in ['a'..'z']` on a `WideChar` compiles with warning W1050,
+and Delphi recommends `CharInSet`.
+
+ADR-0007's decision names `Byte` and `Int32` values, but the compiler
+applied it only when the value's type was `Int32`, the type `S[N]` has
+during analysis: `B = '#'` with `B: Byte` was rejected.
+
+== Decision
+
+A single-quoted literal of exactly one byte (U+0000..U+007F) stands for its
+code, as an integer constant, in each of these places:
+
+. an operand of a comparison whose other operand has an integer type
+  (ADR-0007, now for every integer type, not only `Int32`);
+. a case label, or a bound of a case range label, when the case selector
+  has an integer type;
+. an element, or a bound of a range element, of a set literal whose element
+  type is `Byte`.  This includes the literal on the right of `in` when the
+  left operand has an integer type, as in `S[I] in ['a'..'z']`, and a
+  literal assigned to a `set of Byte`.
+
+A literal of more than one byte, or an empty literal, in any of these
+places is an error, as in ADR-0007: `String literal 'é' is 2 bytes and
+cannot coerce to Byte`.
+
+A case statement whose selector is an enumeration, a `Boolean` or a string
+is unchanged: a string literal label under an enumeration or `Boolean`
+selector is still a type mismatch, and a string selector compares strings.
+
+== Rationale
+
+`Char` literals appear in three places in Free Pascal and Delphi code:
+comparisons, case labels and set constructors.  ADR-0007 chose to make a
+one-byte literal stand for its code instead of adding a `Char` type, and
+the same reasoning holds for the other two places.  The literal is known at
+compile time, its length is checked at compile time, and a non-ASCII
+literal is still rejected.  Applying the rule to only one of the three
+places makes porting depend on which of them the code happens to use.
+
+Ported code then needs only the change to 0-based indexes, which the
+migration analyser reports (`MIG-STRINDEX`).  The `Chr(S[I])` workaround
+allocates a string for each test and moves the mistake to a place the
+compiler cannot check.
+
+The rule covers every integer type because ADR-0007 already said so, and a
+`Byte` variable holding a byte read from a string is the next most common
+selector after `S[I]` itself.
+
+== Alternatives rejected
+
+* **Require `Ord('#')` labels and set elements.**  Correct and explicit,
+  but every ported lexer needs the change on every label, and the
+  comparison form already accepts the literal.
+* **Add a `Char` type.**  Rejected by ADR-0003: a byte is not a character
+  in UTF-8, and a `Char` type invites code that treats it as one.
+* **Follow Free Pascal and Delphi exactly.**  They accept these forms only
+  for a `Char` selector, which Blaise does not have, so following them
+  exactly would reject every case.
+
+== Consequences
+
+* `case S[I] of 'a'..'z': ...` and `S[I] in ['0'..'9']` compile, provided
+  the indexes are 0-based.  The porting guide's strings chapter lists the
+  forms.
+* `B = '#'`, `case B of '#'` and `Digits := ['0'..'9']` with
+  `Digits: set of Byte` compile.
+* An integer compared with a one-byte literal, for example `I = '5'` with
+  `I: Int64`, means the code of `'5'` (53), not the number 5.  This was
+  already true when `I` was an `Int32`.
+* In the compiler, a case label keeps its string literal node marked as a
+  coerced code, as comparisons do.  A set element becomes an integer
+  literal before ranges are expanded, so both backends fold it into the
+  set's constant mask.
+
+== References
+
+* ADR-0003 (no `Char` type), ADR-0004 (`S[N]` is a byte), ADR-0007 (char
+  literal coercion in comparisons).
+* GitHub discussion #281, the porting report that prompted this decision.
+* Tests: `TCharCastTests` and `TCharCastE2ETests` in
+  `compiler/src/test/pascal/cp.test.charcast.pas`.
+* Migration analyser rule `MIG-STRINDEX`: a case statement or set test on
+  a string's byte.

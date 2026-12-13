@@ -94,6 +94,8 @@ include::0052-triple-single-quote-text-blocks.adoc[leveloffset=+2]
 
 include::0145-string-indices-are-always-bounds-checked.adoc[leveloffset=+2]
 
+include::0148-char-literals-as-case-labels-and-set-elements.adoc[leveloffset=+2]
+
 == Numbers
 
 include::0010-integer-types.adoc[leveloffset=+2]

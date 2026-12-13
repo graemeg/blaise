@@ -1223,6 +1223,9 @@ type
     function  SetLiteralBitCount(AExpr: TArrayLiteralExpr;
                                  ABaseEnum: TEnumTypeDesc): Int;
     procedure CoerceToCharOrd(ALit: TStringLiteral);
+    function  AnalyseCaseLabel(ASelType: TTypeDesc; ALabel: TASTExpr): TTypeDesc;
+    function  CharLiteralAsInt(AExpr: TASTExpr; ABaseType: TTypeDesc): TASTExpr;
+    procedure FoldCharLiteralSetElements(AExpr: TArrayLiteralExpr; ABaseType: TTypeDesc);
     procedure AnalysePointerWriteStmt(AStmt: TPointerWriteStmt);
     procedure AnalyseStaticSubscriptAssign(AStmt: TStaticSubscriptAssign);
 
@@ -26489,13 +26492,14 @@ begin
 
   if IsComparisonOp(ABin.Op) then
   begin
-    { Char literal coercion: S[N] = '-' — subscript yields Integer; coerce the literal }
-    if (LType.Kind = tyInteger) and (ABin.Right is TStringLiteral) then
+    { Char literal coercion (ADR-0007): S[N] = '-', B = '-' -- a one-byte
+      literal compared with an integer stands for its code }
+    if IsIntKindType(LType) and (ABin.Right is TStringLiteral) then
     begin
       CoerceToCharOrd(TStringLiteral(ABin.Right));
       RType := ABin.Right.ResolvedType;
     end
-    else if (RType.Kind = tyInteger) and (ABin.Left is TStringLiteral) then
+    else if IsIntKindType(RType) and (ABin.Left is TStringLiteral) then
     begin
       CoerceToCharOrd(TStringLiteral(ABin.Left));
       LType := ABin.Left.ResolvedType;
@@ -29084,6 +29088,22 @@ begin
   ALit.ResolvedType := FTable.TypeInteger;
 end;
 
+{ A case label, or one bound of a range label.  A bare enum member resolves
+  against the selector's type; a one-byte literal under an integer selector
+  stands for its code (ADR-0148), as in the comparison S[N] = '#'. }
+function TSemanticAnalyser.AnalyseCaseLabel(ASelType: TTypeDesc;
+  ALabel: TASTExpr): TTypeDesc;
+begin
+  if TryResolveBareEnumIdent(ALabel, ASelType) then
+    Exit(ALabel.ResolvedType);
+  if IsIntKindType(ASelType) and (ALabel is TStringLiteral) then
+  begin
+    CoerceToCharOrd(TStringLiteral(ALabel));
+    Exit(ALabel.ResolvedType);
+  end;
+  Result := AnalyseExpr(ALabel);
+end;
+
 procedure TSemanticAnalyser.AnalyseCaseStmt(AStmt: TCaseStmt);
 var
   SelType:  TTypeDesc;
@@ -29109,24 +29129,17 @@ begin
         if AStmt.IsStringCase then
           SemanticError('case range labels are not allowed for a string selector',
             AStmt.Line, AStmt.Col);
-        if not TryResolveBareEnumIdent(TSetRangeExpr(Branch.Values.Items[J]).LowExpr, SelType) then
-          ValType := AnalyseExpr(TSetRangeExpr(Branch.Values.Items[J]).LowExpr)
-        else
-          ValType := TSetRangeExpr(Branch.Values.Items[J]).LowExpr.ResolvedType;
+        ValType := Self.AnalyseCaseLabel(SelType,
+          TSetRangeExpr(Branch.Values.Items[J]).LowExpr);
         CheckValueMatches(SelType, TSetRangeExpr(Branch.Values.Items[J]).LowExpr, ValType, 'case range low', AStmt.Line, AStmt.Col);
-        if not TryResolveBareEnumIdent(TSetRangeExpr(Branch.Values.Items[J]).HighExpr, SelType) then
-          ValType := AnalyseExpr(TSetRangeExpr(Branch.Values.Items[J]).HighExpr)
-        else
-          ValType := TSetRangeExpr(Branch.Values.Items[J]).HighExpr.ResolvedType;
+        ValType := Self.AnalyseCaseLabel(SelType,
+          TSetRangeExpr(Branch.Values.Items[J]).HighExpr);
         CheckValueMatches(SelType, TSetRangeExpr(Branch.Values.Items[J]).HighExpr, ValType, 'case range high', AStmt.Line, AStmt.Col);
       end
       else
       begin
-        { A bare enum member label resolves against the selector's type. }
-        if TryResolveBareEnumIdent(TASTExpr(Branch.Values.Items[J]), SelType) then
-          ValType := TASTExpr(Branch.Values.Items[J]).ResolvedType
-        else
-          ValType := AnalyseExpr(TASTExpr(Branch.Values.Items[J]));
+        ValType := Self.AnalyseCaseLabel(SelType,
+          TASTExpr(Branch.Values.Items[J]));
         CheckValueMatches(SelType, TASTExpr(Branch.Values.Items[J]), ValType, 'case value', AStmt.Line, AStmt.Col);
       end;
     end;
@@ -29862,6 +29875,76 @@ begin
   end;
 end;
 
+{ AExpr itself, or, for a one-byte string literal, a new integer literal of
+  ABaseType holding its code; the caller frees the string literal. }
+function TSemanticAnalyser.CharLiteralAsInt(AExpr: TASTExpr;
+  ABaseType: TTypeDesc): TASTExpr;
+var
+  Lit: TIntLiteral;
+begin
+  if not (AExpr is TStringLiteral) then
+    Exit(AExpr);
+  CoerceToCharOrd(TStringLiteral(AExpr));
+  Lit := TIntLiteral.Create();
+  Lit.Line := AExpr.Line;
+  Lit.Col := AExpr.Col;
+  Lit.Value := TStringLiteral(AExpr).CharOrdValue;
+  Lit.ResolvedType := ABaseType;
+  Result := Lit;
+end;
+
+{ A one-byte string literal in a set of Byte, as an element or as a range
+  bound, stands for its code (ADR-0148): ['a'..'z', '_'].  Each becomes an
+  integer literal, so the range expansion and both backends' constant-mask
+  folding see an ordinary constant member. }
+procedure TSemanticAnalyser.FoldCharLiteralSetElements(AExpr: TArrayLiteralExpr;
+  ABaseType: TTypeDesc);
+var
+  I:      Int;
+  Elem:   TASTExpr;
+  NewE:   TASTExpr;
+  Range:  TSetRangeExpr;
+  Elems:  TObjectList;
+begin
+  Elems := TObjectList.Create(False);
+  try
+    for I := 0 to AExpr.Elements.Count - 1 do
+      Elems.Add(AExpr.Elements.Items[I]);
+    for I := Elems.Count - 1 downto 0 do
+      AExpr.Elements.Extract(Elems.Items[I]);
+    for I := 0 to Elems.Count - 1 do
+    begin
+      Elem := TASTExpr(Elems.Items[I]);
+      if Elem is TSetRangeExpr then
+      begin
+        Range := TSetRangeExpr(Elem);
+        NewE := CharLiteralAsInt(Range.LowExpr, ABaseType);
+        if NewE <> Range.LowExpr then
+        begin
+          Range.LowExpr.Free();
+          Range.LowExpr := NewE;
+        end;
+        NewE := CharLiteralAsInt(Range.HighExpr, ABaseType);
+        if NewE <> Range.HighExpr then
+        begin
+          Range.HighExpr.Free();
+          Range.HighExpr := NewE;
+        end;
+        AExpr.Elements.Add(Range);
+      end
+      else
+      begin
+        NewE := CharLiteralAsInt(Elem, ABaseType);
+        if NewE <> Elem then
+          Elem.Free();
+        AExpr.Elements.Add(NewE);
+      end;
+    end;
+  finally
+    Elems.Free();
+  end;
+end;
+
 procedure TSemanticAnalyser.ExpandOrdinalSetRanges(AExpr: TArrayLiteralExpr;
   ASetType: TSetTypeDesc);
 var
@@ -29934,6 +30017,8 @@ var
   IsOrdBase: Boolean;
 begin
   IsOrdBase := ASetType.BaseType.Kind in [tyByte, tyBoolean];
+  if ASetType.BaseType.Kind = tyByte then
+    FoldCharLiteralSetElements(AExpr, ASetType.BaseType);
   if ASetType.BaseType is TEnumTypeDesc then
     ExpandSetRanges(AExpr, TEnumTypeDesc(ASetType.BaseType))
   else if IsOrdBase then

@@ -1186,7 +1186,8 @@ WeakCaptureList
    the semantic pass expands the range into its individual members and
    rejects a reversed range (low ordinal > high ordinal).  The range form is
    meaningful only in set context — in array-literal context DOTDOT is a
-   syntax error. *)
+   syntax error.  In a set of Byte, an element or bound that is a one-byte
+   string literal stands for its code: ['a'..'z', '_'] (ADR-0148). *)
 SetLiteral
     = LBRACKET [ SetElement { COMMA SetElement } ] RBRACKET
     ;

@@ -66,7 +66,9 @@ a loop over an array, and runs no times when the string is empty
 (ADR-0005).  As with an array, `N` is checked while the program runs: an
 index outside `0..High(S)` raises `ERangeError` (ADR-0145; see
 xref:arrays[]).  A one-character literal compared with a byte stands for that
-byte, so `S[1] = 'l'` reads naturally (ADR-0007):
+byte, so `S[1] = 'l'` reads naturally (ADR-0007).  It does the same as a
+case label on a byte and as an element of a set of bytes, as in
+`case S[I] of 'a'..'z':` and `S[I] in ['0'..'9']` (ADR-0148):
 
 [source,blaise,indent=0]
 ----
