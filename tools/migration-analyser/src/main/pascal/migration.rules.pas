@@ -1425,6 +1425,41 @@ begin
     ((Length(T.Text) = 3) or (T.Text = ''''''''''));
 end;
 
+{ The subscript AName[...] whose '[' is at AOpen and ']' at AClose, as
+  Blaise wants it: a constant position one lower, or the text as written
+  when the position is computed.  AShifted says which. }
+function ZeroBasedSubscript(C: TRuleContext; AName, AOpen, AClose: Int;
+  out AShifted: Boolean): string;
+begin
+  AShifted := (AClose = AOpen + 2) and (C.T[AOpen + 1].Kind = fptkNumber);
+  if AShifted then
+    Result := Format('%s[%d]', [C.T[AName].Text,
+      StrToInt(C.T[AOpen + 1].Text) - 1])
+  else
+    Result := Copy(C.T.Source, C.T[AName].Offset,
+      C.T[AClose].EndOffset() - C.T[AName].Offset);
+end;
+
+{ A case on a string's byte with character labels, or a set test on one
+  with character elements: the literals carry over (ADR-0148), the position
+  does not. }
+procedure AddCharacterTest(C: TRuleContext; AAt, AName, AOpen, AClose: Int;
+  const AForm, AWhat: string);
+var
+  Sub: string;
+  Shifted: Boolean;
+begin
+  Sub := ZeroBasedSubscript(C, AName, AOpen, AClose, Shifted);
+  if Shifted then
+    C.Add(AAt, 'MIG-STRINDEX', fkReview, Format('''%s[N]'' is a Byte at a ' +
+      '0-based index in Blaise: write ''' + AForm + '''; one-byte literal ' +
+      '%s stand for their codes as before', [C.T[AName].Text, Sub, AWhat]))
+  else
+    C.Add(AAt, 'MIG-STRINDEX', fkReview, Format('string positions count ' +
+      'from 0 in Blaise: check that the index of ''%s'' is 0-based; one-byte ' +
+      'literal %s stand for their codes as before', [Sub, AWhat]));
+end;
+
 procedure CheckStringIndex(C: TRuleContext);
 var
   I, Close, ArgPos: Int;
@@ -1470,9 +1505,17 @@ begin
             (C.T[I + 4].IsSym('=') or C.T[I + 4].IsSym('<>')) and
             IsOneCharLiteral(C.T[I + 5]) and not C.T[I - 1].IsSym('.') then
       C.Add(I, 'MIG-STRINDEX', fkReview, Format('''%s[N]'' is a Byte at a ' +
-        '0-based index in Blaise: write ''%s[%d] %s Ord(%s)''',
+        '0-based index in Blaise: write ''%s[%d] %s %s''',
         [T.Text, T.Text, StrToInt(C.T[I + 2].Text) - 1, C.T[I + 4].Text,
          C.T[I + 5].Text]))
+    { case S[2] of '#': ... }
+    else if (U = 'CASE') and C.T[I + 1].IsWord() and C.T[I + 2].IsSym('[') then
+    begin
+      Close := C.T.MatchClose(I + 2);
+      if (Close >= 0) and (C.T[Close + 1].Upper = 'OF') and
+         IsOneCharLiteral(C.T[Close + 2]) then
+        AddCharacterTest(C, I, I + 1, I + 2, Close, 'case %s of', 'labels');
+    end
     { for I := 1 to Length(S) }
     else if (U = 'FOR') and C.T[I + 1].IsWord() and C.T[I + 2].IsSym(':=') and
             (C.T[I + 3].Text = '1') and (C.T[I + 4].Upper = 'TO') and
@@ -1492,7 +1535,16 @@ begin
             (C.T[I + 4].Upper = U) and C.T[I + 5].IsSym(')') and
             C.T[I + 6].IsSym(']') then
       C.Add(I, 'MIG-STRINDEX', fkReview, Format('the last byte of a string ' +
-        'is ''%s[Length(%s) - 1]'' in Blaise', [T.Text, T.Text]));
+        'is ''%s[Length(%s) - 1]'' in Blaise', [T.Text, T.Text]))
+    { S[2] in ['0'..'9'] }
+    else if T.IsWord() and C.T[I + 1].IsSym('[') and
+            not C.T[I - 1].IsSym('.') and (C.T[I - 1].Upper <> 'CASE') then
+    begin
+      Close := C.T.MatchClose(I + 1);
+      if (Close >= 0) and (C.T[Close + 1].Upper = 'IN') and
+         C.T[Close + 2].IsSym('[') and IsOneCharLiteral(C.T[Close + 3]) then
+        AddCharacterTest(C, I, I, I + 1, Close, '%s in', 'elements');
+    end;
   end;
 end;
 

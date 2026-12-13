@@ -118,6 +118,11 @@ type
     procedure TestCopyFromOne;
     procedure TestIndexComparedWithCharacter;
     procedure TestLoopsAndLastIndex;
+    procedure TestCaseOnIndexWithCharacterLabels;
+    procedure TestCaseOnComputedIndex;
+    procedure TestCaseWithoutCharacterLabels_Silent;
+    procedure TestSetTestOnIndexWithCharacters;
+    procedure TestSetTestWithoutCharacters_Silent;
   end;
 
   TReviewRuleTests = class(TTestCase)
@@ -880,9 +885,61 @@ end;
 procedure TStringIndexRuleTests.TestIndexComparedWithCharacter;
 begin
   AssertTrue('S[1] = ''/''', Has(MessageOf('if S[1] = ''/'' then',
-    'MIG-STRINDEX'), 'S[0] = Ord(''/'')'));
+    'MIG-STRINDEX'), '''S[0] = ''/'''''));
   AssertTrue('<>', Has(MessageOf('if Path[3] <> ''x'' then',
-    'MIG-STRINDEX'), 'Path[2] <> Ord(''x'')'));
+    'MIG-STRINDEX'), '''Path[2] <> ''x'''''));
+end;
+
+procedure TStringIndexRuleTests.TestCaseOnIndexWithCharacterLabels;
+var
+  Src, Msg: string;
+begin
+  Src := 'case NoteName[2] of ''#'': cp := cSharps; ''b'': cp := cFlats; end;';
+  Msg := MessageOf(Src, 'MIG-STRINDEX');
+  AssertEquals('one finding', 1, CountRule(Src, 'MIG-STRINDEX'));
+  AssertTrue('index shifted, got: ' + Msg, Has(Msg, '''case NoteName[1] of'''));
+  AssertTrue('labels kept, got: ' + Msg, Has(Msg, 'one-byte literal labels'));
+end;
+
+procedure TStringIndexRuleTests.TestCaseOnComputedIndex;
+var
+  Msg: string;
+begin
+  Msg := MessageOf('case S[I + 1] of ''a''..''z'': Inc(N); end;',
+    'MIG-STRINDEX');
+  AssertTrue('names the subscript, got: ' + Msg, Has(Msg, '''S[I + 1]'''));
+  AssertTrue('asks for a 0-based index, got: ' + Msg, Has(Msg, '0-based'));
+end;
+
+procedure TStringIndexRuleTests.TestCaseWithoutCharacterLabels_Silent;
+begin
+  AssertEquals('integer labels', 0, CountRule(
+    'case Counts[I] of 0: X := 1; 1..9: X := 2; end;', 'MIG-STRINDEX'));
+  AssertEquals('plain selector', 0, CountRule(
+    'case C of ''a'': X := 1; end;', 'MIG-STRINDEX'));
+end;
+
+procedure TStringIndexRuleTests.TestSetTestOnIndexWithCharacters;
+var
+  Src, Msg: string;
+begin
+  Src := 'if S[2] in [''0''..''9''] then X := 1;';
+  Msg := MessageOf(Src, 'MIG-STRINDEX');
+  AssertEquals('one finding', 1, CountRule(Src, 'MIG-STRINDEX'));
+  AssertTrue('index shifted, got: ' + Msg, Has(Msg, '''S[1] in'''));
+  AssertTrue('elements kept, got: ' + Msg, Has(Msg, 'one-byte literal elements'));
+  AssertTrue('computed index, got: ' + MessageOf(
+    'while Line[P] in [''a''..''z'', ''_''] do Inc(P);', 'MIG-STRINDEX'),
+    Has(MessageOf('while Line[P] in [''a''..''z'', ''_''] do Inc(P);',
+      'MIG-STRINDEX'), '''Line[P]'''));
+end;
+
+procedure TStringIndexRuleTests.TestSetTestWithoutCharacters_Silent;
+begin
+  AssertEquals('integer elements', 0, CountRule(
+    'if Codes[I] in [1, 2, 3] then X := 1;', 'MIG-STRINDEX'));
+  AssertEquals('enum set', 0, CountRule(
+    'if Kinds[I] in [tkA, tkB] then X := 1;', 'MIG-STRINDEX'));
 end;
 
 procedure TStringIndexRuleTests.TestLoopsAndLastIndex;

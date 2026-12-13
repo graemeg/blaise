@@ -392,7 +392,9 @@ so a renamed or moved section is caught by the analyser's tests.
 
 | `MIG-STRINDEX`
 | `Copy`, `Delete` or `Insert` at position 1; `S[N]` compared with a
-  character literal; `for I := 1 to Length(S)`; `S[Length(S)]`
+  character literal; `case S[N] of` with character labels and
+  `S[N] in [...]` with character elements, whose literals carry over
+  (ADR-0148); `for I := 1 to Length(S)`; `S[Length(S)]`
 | 0-based positions, and `S[N]` is a `Byte`
 | M-013, M-020
 | strings
