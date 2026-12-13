@@ -207,9 +207,32 @@ include::../examples/06-types/enum-names.pas[tag=names]
 include::../examples/06-types/enum-names.out[]
 ----
 
-A hand-written table of names, `array[TColour] of string`, can go.  A
-member can also be given a display name, such as `'Not Found'`, with the
-`+enum ... end+` form of the declaration.
+A hand-written table of names, `array[TColour] of string`, can go.
+
+A member's name is its identifier unless it has a display name.  In Pascal
+style an identifier carries a prefix and cannot contain a space, so it is
+rarely the text to show a user.  The `+enum ... end+` form of the
+declaration lets a member carry that text, written in parentheses after
+its identifier:
+
+[source,blaise,indent=0]
+----
+include::../examples/06-types/enum-display-names.pas[tag=names]
+----
+
+[source]
+----
+include::../examples/06-types/enum-display-names.out[]
+----
+
+A member without a display name, such as `sTeapot`, is named by its
+identifier.  The type is still an ordinary enumeration, numbered from 0, so
+`case`, sets and arrays work as usual.  `TStatus.FromName` and
+`TStatus.TryFromName` look a member up by its display name, ignoring ASCII
+case, as in the last lines of the example.  Two members of a type cannot
+share a name, whether it is a display name or an identifier.  The
+`+enum ... end+` form takes no explicit ordinals; a member with an ordinal,
+as in `(A = 10, B = 20)`, is named by its identifier.
 
 === Sets
 
