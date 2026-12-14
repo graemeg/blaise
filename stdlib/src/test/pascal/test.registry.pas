@@ -35,6 +35,7 @@ uses
   PlatformInfo.Tests,
   Crypto.Tests,
   Kdf.Tests,
+  Crypto.OpenSSL.Tests,
   Compression.Tests,
   Gzip.Tests,
   Zip.Tests,
