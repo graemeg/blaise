@@ -87,7 +87,8 @@ type
     procedure CloseInput();
     { Wait up to ATimeoutMs (-1: no limit) for output on either pipe and
       return what one read of each ready pipe gives.  False once both pipes
-      have reached end-of-file. }
+      have reached end-of-file.  True with no output only when the timeout
+      ran out: one pipe closing while the other is open is not a result. }
     function Read(ATimeoutMs: Int32; out AOutput, AError: string): Boolean;
     { Read both pipes to end-of-file. }
     procedure ReadToEnd(out AOutput, AError: string);
@@ -139,6 +140,26 @@ function _ProcPid(AChild: Int64): Int32; external name '_ProcPid';
 procedure _ProcRelease(AChild: Int64); external name '_ProcRelease';
 function _ProcPollRead(AFds: Pointer; ACount, ATimeoutMs: Int32;
   AReady: Pointer): Int32; external name '_ProcPollRead';
+function _ClockMonotonicId: Int32; external name '_ClockMonotonicId';
+function _ProcClockGetTime(AClockId: Int32; ATs: Pointer): Int32;
+  external name 'clock_gettime';
+
+type
+  TProcTimeSpec = record
+    Sec: Int64;
+    NSec: Int64;
+  end;
+
+{ Milliseconds on the monotonic clock, for Read's deadline. }
+function ProcNowMs(): Int64;
+var
+  Ts: TProcTimeSpec;
+begin
+  Ts.Sec := 0;
+  Ts.NSec := 0;
+  _ProcClockGetTime(_ClockMonotonicId(), @Ts);
+  Result := Ts.Sec * Int64(1000) + Ts.NSec div 1000000;
+end;
 function _FdRead(AFd: Int32; ABuf: Pointer; ACount: Int): Int;
   external name '_FdRead';
 function _FdWrite(AFd: Int32; ABuf: Pointer; ACount: Int): Int;
@@ -314,57 +335,76 @@ var
   Fds: array[0..1] of Int32;
   Ready: array[0..1] of Int32;
   Map: array[0..1] of Int32;   { 0 = stdout, 1 = stderr }
-  Count, I, R: Int32;
+  Count, I, R, Wait: Int32;
   Buf: Pointer;
-  N: Int64;
+  N, Deadline, Left: Int64;
 begin
   AOutput := '';
   AError := '';
-  Count := 0;
-  if FOut >= 0 then
-  begin
-    Fds[Count] := FOut;
-    Map[Count] := 0;
-    Count := Count + 1;
-  end;
-  if FErr >= 0 then
-  begin
-    Fds[Count] := FErr;
-    Map[Count] := 1;
-    Count := Count + 1;
-  end;
-  if Count = 0 then
-    Exit(False);
-  Result := True;
-  R := _ProcPollRead(@Fds[0], Count, ATimeoutMs, @Ready[0]);
-  if R <= 0 then
-    Exit;   { timeout, or EINTR: the caller polls again }
-  Buf := GetMem(ReadChunk);
-  for I := 0 to Count - 1 do
-    if Ready[I] <> 0 then
+  Wait := ATimeoutMs;
+  Deadline := 0;
+  if ATimeoutMs >= 0 then
+    Deadline := ProcNowMs() + ATimeoutMs;
+  { A wakeup that brings no output (one pipe's end-of-file while the other
+    is still open, or a signal) is not a result: wait again for the rest of
+    the time, so an empty True result always means the timeout ran out. }
+  repeat
+    Count := 0;
+    if FOut >= 0 then
     begin
-      repeat
-        N := _FdRead(Fds[I], Buf, ReadChunk);
-      until not Interrupted(N);
-      if N > 0 then
-      begin
-        if Map[I] = 0 then
-          AOutput := BufToString(Buf, N)
-        else
-          AError := BufToString(Buf, N);
-      end
-      else
-      begin
-        { End-of-file (or an error): this pipe is done. }
-        _FsClose(Fds[I]);
-        if Map[I] = 0 then
-          FOut := -1
-        else
-          FErr := -1;
-      end;
+      Fds[Count] := FOut;
+      Map[Count] := 0;
+      Count := Count + 1;
     end;
-  FreeMem(Buf);
-  Result := (FOut >= 0) or (FErr >= 0) or (AOutput <> '') or (AError <> '');
+    if FErr >= 0 then
+    begin
+      Fds[Count] := FErr;
+      Map[Count] := 1;
+      Count := Count + 1;
+    end;
+    if Count = 0 then
+      Exit(False);
+    R := _ProcPollRead(@Fds[0], Count, Wait, @Ready[0]);
+    if R = 0 then
+      Exit(True);   { the timeout ran out }
+    if R > 0 then
+    begin
+      Buf := GetMem(ReadChunk);
+      for I := 0 to Count - 1 do
+        if Ready[I] <> 0 then
+        begin
+          repeat
+            N := _FdRead(Fds[I], Buf, ReadChunk);
+          until not Interrupted(N);
+          if N > 0 then
+          begin
+            if Map[I] = 0 then
+              AOutput := BufToString(Buf, N)
+            else
+              AError := BufToString(Buf, N);
+          end
+          else
+          begin
+            { End-of-file (or an error): this pipe is done. }
+            _FsClose(Fds[I]);
+            if Map[I] = 0 then
+              FOut := -1
+            else
+              FErr := -1;
+          end;
+        end;
+      FreeMem(Buf);
+      if (AOutput <> '') or (AError <> '') then
+        Exit(True);
+    end;
+    if ATimeoutMs >= 0 then
+    begin
+      Left := Deadline - ProcNowMs();
+      if Left <= 0 then
+        Exit((FOut >= 0) or (FErr >= 0));
+      Wait := Int32(Left);
+    end;
+  until False;
 end;
 
 procedure TSubprocess.ReadToEnd(out AOutput, AError: string);
