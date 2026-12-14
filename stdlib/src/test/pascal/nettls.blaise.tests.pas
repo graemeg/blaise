@@ -37,7 +37,7 @@ uses
   SysUtils, StrUtils, Generics.Collections, blaise.testing, IO.Process, IO.Files,
   async.fibers, async.io, Net.Sockets, Net.Tcp, Net.Tls.Provider, Net.Tls, Net.Tls.Blaise,
   Net.Http.Client, Net.Http.Client.Tls, Security.X509, Security.X509.Trust,
-  Security.Tls13.Record, Security.Tls13.Client, X509.Fixtures,
+  Security.Tls13.Record, Security.Tls13.Engine, Security.Tls13.Client, X509.Fixtures,
   Tls13.Client.Interop.Tests;
 
 type

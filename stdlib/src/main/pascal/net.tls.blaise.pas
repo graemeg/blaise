@@ -51,7 +51,7 @@ interface
 
 uses
   SysUtils, Classes, Generics.Collections, Net.Tls.Provider, Security.X509, Security.X509.Trust,
-  Security.Tls13.Client;
+  Security.Tls13.Engine, Security.Tls13.Client;
 
 type
   { Raised for a TLS feature this provider does not have (the server side). }

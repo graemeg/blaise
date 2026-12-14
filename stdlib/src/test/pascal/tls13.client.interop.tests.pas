@@ -29,7 +29,7 @@ interface
 
 uses
   blaise.testing, SysUtils, StrUtils, Generics.Collections, IO.Process, Net.Sockets,
-  Security.X509, Security.X509.Trust, Security.Tls13.Record, Security.Tls13.Client;
+  Security.X509, Security.X509.Trust, Security.Tls13.Record, Security.Tls13.Engine, Security.Tls13.Client;
 
 type
   TTls13ClientInteropTests = class(TTestCase)

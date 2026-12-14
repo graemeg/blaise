@@ -7,7 +7,10 @@
 }
 
 { Security.Tls13.Client - the TLS 1.3 client handshake engine (RFC 8446),
-  a state machine with no socket and no fiber awareness.
+  a state machine with no socket and no fiber awareness.  The memory BIOs,
+  the record pump, alerts and KeyUpdate are TTls13Engine's
+  (Security.Tls13.Engine), shared with the server engine; this unit holds
+  the client's handshake states.
 
   Memory BIOs.  The caller moves bytes: FeedCiphertext hands the engine
   what it read from the peer, TakeCiphertext returns what the engine wants
@@ -73,18 +76,10 @@ interface
 
 uses
   SysUtils, Generics.Collections, Security.Crypto, Security.X509, Security.X509.Verify,
-  Security.X509.Trust, Security.X25519, Security.Tls13.Record, Security.Tls13.Handshake;
+  Security.X509.Trust, Security.X25519, Security.Tls13.Record, Security.Tls13.Handshake,
+  Security.Tls13.Engine;
 
 type
-  TTlsWant = (twNone, twRead, twWrite);
-
-  { An alert the peer sent. }
-  ETlsAlertReceived = class(ETlsAlert);
-
-  { The engine was used out of order (Write before the handshake, after
-    Shutdown). }
-  ETlsStateError = class(Exception);
-
   TTls13HandshakeState = (hsStart, hsWaitServerHello, hsWaitEncryptedExtensions,
     hsWaitCertificateOrRequest, hsWaitCertificate, hsWaitCertificateVerify,
     hsWaitFinished, hsConnected);
@@ -127,66 +122,24 @@ type
     property MinRsaBits: Int read FMinRsaBits write SetMinRsaBits;
   end;
 
-  TTls13ClientEngine = class
+  TTls13ClientEngine = class(TTls13Engine)
   private
     FOptions: TTls13ClientOptions;
     FState: TTls13HandshakeState;
-    FRecvBuf: string;
-    FRecvPos: Int;
-    FSendBuf: string;
-    FAppIn: string;
-    FAppPos: Int;
-    FHsBuf: string;
     FOffer: TTls13Offer;
     FKeyPair: TX25519KeyPair;
     FClientHello1: string;
-    FSuite: TTls13CipherSuite;
-    FHash: THashDigestClass;
-    FHashLen: Int;
-    FTranscript: THashDigest;
     FHrrSeen: Boolean;
     FHrrSuiteCode: Int;
-    FCcsReceived: Boolean;
-    FCcsSent: Boolean;
-    FCompat: Boolean;
-    FReadProt: TTls13RecordProtection;
-    FWriteProt: TTls13RecordProtection;
     FClientHsSecret: string;
     FServerHsSecret: string;
     FMasterSecret: string;
     FCertRequested: Boolean;
     FCertRequestContext: string;
     FServerCerts: TList<TCertificate>;
-    FAlpn: string;
-    FMaxSendFragment: Int;
-    FReadKeyChanged: Boolean;
-    FPeerClosed: Boolean;
-    FCloseSent: Boolean;
-    FDead: Boolean;
-    FDeadAlert: Int;
-    FDeadMessage: string;
-    FSentAlert: Int;
-    FReceivedAlert: Int;
-    FLastWant: TTlsWant;
     FVerifyResult: TVerifyResult;
-    FKeyUpdatesReceived: Int;
-
-    procedure Pump;
-    procedure Fatal(AAlert: Int; const AMessage: string);
-    procedure WipeSecrets;
-    procedure CheckAlive;
-    procedure QueueRecord(const ARecord: string);
-    procedure QueueProtected(AType: Byte; const AData: string);
-    procedure QueueChangeCipherSpec;
-    function TranscriptHash: string;
-    procedure StartTranscript;
 
     procedure SendClientHello;
-    procedure ProcessRecords;
-    procedure HandleRecordContent(AType: Byte; const AContent: string; AProtected: Boolean);
-    procedure HandleHandshakeBytes(const AContent: string);
-    procedure HandleAlert(const AContent: string);
-    procedure HandleHandshakeMessage(const AMessage: string);
     procedure HandleServerHello(const AMessage, ABody: string);
     procedure HandleHelloRetryRequest(const AMessage: string; ASh: TTls13ServerHello);
     procedure HandleEncryptedExtensions(const AMessage, ABody: string);
@@ -194,62 +147,27 @@ type
     procedure HandleCertificate(const AMessage, ABody: string);
     procedure HandleCertificateVerify(const AMessage, ABody: string);
     procedure HandleServerFinished(const AMessage, ABody: string);
-    procedure HandlePostHandshake(const AMessage, ABody: string);
     procedure ValidateChain;
-    procedure SendKeyUpdate(ARequest: Int);
     procedure CheckServerHelloCommon(ASh: TTls13ServerHello; out AVersion: Int);
     { The 4.2 rules for a server's extensions: one recognised but not
       allowed in this message (AKind as ExtensionAllowedIn) is
       illegal_parameter, one we did not send unsupported_extension. }
     procedure CheckExtensionsAllowed(AExts: TList<TTlsExtension>; const AKind, AWhat: string);
+  protected
+    procedure WipeSecrets; override;
+    procedure BeforeRecords; override;
+    procedure HandleHandshakeMessage(const AMessage: string); override;
+    procedure HandlePostHandshakeMessage(const AMessage, ABody: string); override;
+    function CcsAllowed: Boolean; override;
   public
     { An engine for one connection with AOptions (kept; not to be changed
-      while the engine lives). }
+      while the engine lives).  The memory-BIO API (FeedCiphertext,
+      TakeCiphertext, Handshake, Read, Write, Shutdown ...) is
+      TTls13Engine's. }
     constructor Create(AOptions: TTls13ClientOptions);
-    { Wipes every secret. }
-    destructor Destroy; override;
-    { Ciphertext read from the peer. }
-    procedure FeedCiphertext(const AData: string);
-    { Ciphertext to send to the peer, '' when there is none; the buffer is
-      emptied. }
-    function TakeCiphertext: string;
-    { Whether ciphertext is waiting in the send buffer. }
-    function HasPendingCiphertext: Boolean;
-    { Advances the handshake: twWrite when ciphertext is waiting to be
-      sent, twRead when more is needed from the peer, twNone once the
-      handshake is complete.  Raises ETlsAlert on failure. }
-    function Handshake: TTlsWant;
-    { Up to ACount bytes of application data into ABuf; 0 when none is
-      ready (LastWant = twRead) or the peer has closed (PeerClosed).  Drives
-      the handshake first when it is not complete. }
-    function Read(ABuf: Pointer; ACount: Int): Int;
-    { All the application data ready now ('' as Read's 0). }
-    function ReadString: string;
-    { Seals AData as application data into the send buffer; returns its
-      length.  Raises ETlsStateError before the handshake completes or
-      after Shutdown. }
-    function Write(const AData: string): Int;
-    { Queues close_notify; nothing more can be written. }
-    procedure Shutdown;
-    function LastWant: TTlsWant;
-    function Connected: Boolean;
-    { The protocol the server chose by ALPN, '' when none. }
-    function NegotiatedAlpn: string;
-    { The suite the server chose; only meaningful once the ServerHello has
-      been processed. }
-    function NegotiatedCipherSuite: TTls13CipherSuite;
     property State: TTls13HandshakeState read FState;
-    { The peer sent close_notify: the clean end of its data. }
-    property PeerClosed: Boolean read FPeerClosed;
-    property Dead: Boolean read FDead;
-    { The alert we sent when we failed, -1 for none. }
-    property SentAlert: Int read FSentAlert;
-    { The alert the peer sent, -1 for none. }
-    property ReceivedAlert: Int read FReceivedAlert;
     { The result of path validation (vrOk until it fails). }
     property VerifyResult: TVerifyResult read FVerifyResult;
-    { How many KeyUpdate messages the peer has sent. }
-    property KeyUpdatesReceived: Int read FKeyUpdatesReceived;
     { Whether the server sent a CertificateRequest (answered with an empty
       Certificate). }
     property CertificateRequested: Boolean read FCertRequested;
@@ -257,10 +175,6 @@ type
     property HelloRetried: Boolean read FHrrSeen;
     { The server's certificates as sent, leaf first. }
     property ServerCertificates: TList<TCertificate> read FServerCerts;
-    { The current record protection of each direction, nil before keys:
-      for tests and diagnostics. }
-    property ReadProtection: TTls13RecordProtection read FReadProt;
-    property WriteProtection: TTls13RecordProtection read FWriteProt;
   end;
 
 implementation
@@ -268,39 +182,6 @@ implementation
 uses
   Security.Aes, Security.Kdf, Security.Random, Security.Tls13.KeySchedule,
   Security.X509.Signatures, Security.X509.Trust.System, Security.Rsa;
-
-type
-  PByte = ^Byte;
-
-const
-  { the context string of the server's CertificateVerify (4.4.3) }
-  SERVER_CV_CONTEXT = 'TLS 1.3, server CertificateVerify';
-  { client records are kept well clear of the AES-GCM limit of 2^24.5
-    records per key (5.5) by a key update every 2^24 }
-  TLS_WRITE_KEY_UPDATE_AFTER = 16777216;
-
-function ZeroBytes(ACount: Int): string;
-var
-  I: Int;
-begin
-  SetLength(Result, ACount);
-  for I := 0 to ACount - 1 do
-    Result[I] := Chr(0);
-end;
-
-function SpaceBytes(ACount: Int): string;
-var
-  I: Int;
-begin
-  SetLength(Result, ACount);
-  for I := 0 to ACount - 1 do
-    Result[I] := Chr($20);
-end;
-
-procedure Alert(AAlert: Int; const AText: string);
-begin
-  raise ETlsAlert.CreateAlert(AAlert, AText);
-end;
 
 { The X.509 signature algorithm a TLS 1.3 SignatureScheme names for
   CertificateVerify; False for one that may not be used there (RSA PKCS#1
@@ -462,18 +343,7 @@ begin
   FOptions := AOptions;
   FState := hsStart;
   FServerCerts := TList<TCertificate>.Create();
-  FMaxSendFragment := TLS_MAX_PLAINTEXT;
-  FSentAlert := -1;
-  FReceivedAlert := -1;
-  FDeadAlert := -1;
-  FLastWant := twRead;
   FVerifyResult := vrOk;
-end;
-
-destructor TTls13ClientEngine.Destroy;
-begin
-  Self.WipeSecrets();
-  inherited Destroy();
 end;
 
 procedure TTls13ClientEngine.WipeSecrets;
@@ -486,277 +356,19 @@ begin
     FKeyPair.Free();
     FKeyPair := nil;
   end;
-  if FTranscript <> nil then
-  begin
-    FTranscript.Free();
-    FTranscript := nil;
-  end;
-  if FReadProt <> nil then
-  begin
-    FReadProt.Free();
-    FReadProt := nil;
-  end;
-  if FWriteProt <> nil then
-  begin
-    FWriteProt.Free();
-    FWriteProt := nil;
-  end;
+  inherited WipeSecrets();
 end;
 
-procedure TTls13ClientEngine.FeedCiphertext(const AData: string);
+procedure TTls13ClientEngine.BeforeRecords;
 begin
-  if AData = '' then
-    Exit;
-  if FRecvPos > 0 then
-  begin
-    FRecvBuf := Copy(FRecvBuf, FRecvPos, Length(FRecvBuf) - FRecvPos);
-    FRecvPos := 0;
-  end;
-  FRecvBuf := FRecvBuf + AData;
+  if FState = hsStart then
+    Self.SendClientHello();
 end;
 
-function TTls13ClientEngine.TakeCiphertext: string;
+function TTls13ClientEngine.CcsAllowed: Boolean;
 begin
-  Result := FSendBuf;
-  FSendBuf := '';
-end;
-
-function TTls13ClientEngine.HasPendingCiphertext: Boolean;
-begin
-  Result := FSendBuf <> '';
-end;
-
-function TTls13ClientEngine.LastWant: TTlsWant;
-begin
-  Result := FLastWant;
-end;
-
-function TTls13ClientEngine.Connected: Boolean;
-begin
-  Result := (FState = hsConnected) and not FDead;
-end;
-
-function TTls13ClientEngine.NegotiatedAlpn: string;
-begin
-  Result := FAlpn;
-end;
-
-function TTls13ClientEngine.NegotiatedCipherSuite: TTls13CipherSuite;
-begin
-  Result := FSuite;
-end;
-
-procedure TTls13ClientEngine.CheckAlive;
-begin
-  if FDead then
-  begin
-    if FReceivedAlert >= 0 then
-      raise ETlsAlertReceived.CreateAlert(FDeadAlert, FDeadMessage)
-    else
-      raise ETlsAlert.CreateAlert(FDeadAlert, FDeadMessage);
-  end;
-end;
-
-procedure TTls13ClientEngine.QueueRecord(const ARecord: string);
-begin
-  FSendBuf := FSendBuf + ARecord;
-end;
-
-procedure TTls13ClientEngine.QueueProtected(AType: Byte; const AData: string);
-var
-  Off, N: Int;
-begin
-  Off := 0;
-  repeat
-    N := Length(AData) - Off;
-    if N > FMaxSendFragment then
-      N := FMaxSendFragment;
-    Self.QueueRecord(FWriteProt.Seal(AType, Copy(AData, Off, N)));
-    Off := Off + N;
-  until Off >= Length(AData);
-end;
-
-procedure TTls13ClientEngine.QueueChangeCipherSpec;
-begin
-  if FCompat and not FCcsSent then
-  begin
-    Self.QueueRecord(TlsPlaintextRecords(TLS_CT_CHANGE_CIPHER_SPEC, Chr(1)));
-    FCcsSent := True;
-  end;
-end;
-
-procedure TTls13ClientEngine.Fatal(AAlert: Int; const AMessage: string);
-var
-  Content: string;
-begin
-  if FDead then
-    Exit;
-  Content := Chr(TLS_ALERT_LEVEL_FATAL) + Chr(AAlert and $FF);
-  try
-    if FWriteProt <> nil then
-      Self.QueueProtected(TLS_CT_ALERT, Content)
-    else
-      Self.QueueRecord(TlsPlaintextRecords(TLS_CT_ALERT, Content));
-  except
-    on E: Exception do
-      Content := '';
-  end;
-  FSentAlert := AAlert;
-  FDeadAlert := AAlert;
-  FDeadMessage := AMessage;
-  FDead := True;
-  Self.WipeSecrets();
-end;
-
-procedure TTls13ClientEngine.Pump;
-begin
-  try
-    if FState = hsStart then
-      Self.SendClientHello();
-    Self.ProcessRecords();
-  except
-    on E: ETlsAlertReceived do
-      raise;
-    on E: ETlsAlert do
-    begin
-      Self.Fatal(E.Alert, E.Message);
-      raise;
-    end;
-    on E: Exception do
-    begin
-      Self.Fatal(TLS_ALERT_INTERNAL_ERROR, E.Message);
-      raise ETlsAlert.CreateAlert(TLS_ALERT_INTERNAL_ERROR, E.Message);
-    end;
-  end;
-end;
-
-function TTls13ClientEngine.Handshake: TTlsWant;
-begin
-  Self.CheckAlive();
-  if FState <> hsConnected then
-    Self.Pump();
-  if FSendBuf <> '' then
-    Result := twWrite
-  else if FState = hsConnected then
-    Result := twNone
-  else
-    Result := twRead;
-  FLastWant := Result;
-end;
-
-function TTls13ClientEngine.ReadString: string;
-begin
-  Self.CheckAlive();
-  if FState <> hsConnected then
-  begin
-    Self.Handshake();
-    if FState <> hsConnected then
-      Exit('');
-  end;
-  if FAppPos >= Length(FAppIn) then
-    Self.Pump();
-  Result := Copy(FAppIn, FAppPos, Length(FAppIn) - FAppPos);
-  FAppIn := '';
-  FAppPos := 0;
-  if Result <> '' then
-    FLastWant := twNone
-  else if FPeerClosed then
-    FLastWant := twNone
-  else
-    FLastWant := twRead;
-end;
-
-function TTls13ClientEngine.Read(ABuf: Pointer; ACount: Int): Int;
-var
-  P: PByte;
-  I: Int;
-begin
-  Result := 0;
-  Self.CheckAlive();
-  if FState <> hsConnected then
-  begin
-    Self.Handshake();
-    if FState <> hsConnected then
-      Exit(0);
-  end;
-  if FAppPos >= Length(FAppIn) then
-  begin
-    FAppIn := '';
-    FAppPos := 0;
-    Self.Pump();
-  end;
-  Result := Length(FAppIn) - FAppPos;
-  if Result > ACount then
-    Result := ACount;
-  P := ABuf;
-  for I := 0 to Result - 1 do
-  begin
-    P^ := Byte(FAppIn[FAppPos + I]);
-    P := P + 1;
-  end;
-  FAppPos := FAppPos + Result;
-  if Result > 0 then
-    FLastWant := twNone
-  else if FPeerClosed then
-    FLastWant := twNone
-  else
-    FLastWant := twRead;
-end;
-
-function TTls13ClientEngine.Write(const AData: string): Int;
-begin
-  Self.CheckAlive();
-  if FState <> hsConnected then
-    raise ETlsStateError.Create('TLS: Write before the handshake is complete');
-  if FCloseSent then
-    raise ETlsStateError.Create('TLS: Write after Shutdown');
-  Result := Length(AData);
-  if AData = '' then
-    Exit;
-  try
-    if FWriteProt.SequenceNumber >= TLS_WRITE_KEY_UPDATE_AFTER then
-      Self.SendKeyUpdate(TLS_KEY_UPDATE_NOT_REQUESTED);
-    Self.QueueProtected(TLS_CT_APPLICATION_DATA, AData);
-  except
-    on E: ETlsAlert do
-    begin
-      Self.Fatal(E.Alert, E.Message);
-      raise;
-    end;
-  end;
-  FLastWant := twWrite;
-end;
-
-procedure TTls13ClientEngine.Shutdown;
-var
-  Content: string;
-begin
-  if FDead or FCloseSent then
-    Exit;
-  Content := Chr(TLS_ALERT_LEVEL_WARNING) + Chr(TLS_ALERT_CLOSE_NOTIFY);
-  if FWriteProt <> nil then
-    Self.QueueProtected(TLS_CT_ALERT, Content)
-  else
-    Self.QueueRecord(TlsPlaintextRecords(TLS_CT_ALERT, Content));
-  FCloseSent := True;
-  FLastWant := twWrite;
-end;
-
-function TTls13ClientEngine.TranscriptHash: string;
-var
-  D: THashDigest;
-begin
-  D := FHash.Create();
-  D.Assign(FTranscript);
-  Result := D.Finish();
-  D.Free();
-end;
-
-procedure TTls13ClientEngine.StartTranscript;
-begin
-  FHash := TlsCipherSuiteHash(FSuite);
-  FTranscript := FHash.Create();
-  FHashLen := FTranscript.DigestSize();
+  { after our first ClientHello and before the server's Finished }
+  Result := (FState >= hsWaitServerHello) and (FState <= hsWaitFinished);
 end;
 
 { ---- sending ---- }
@@ -785,9 +397,9 @@ begin
     else
       SessionId := RandomBytes(32);
     if Length(Random) <> 32 then
-      Alert(TLS_ALERT_INTERNAL_ERROR, 'the client random must be 32 bytes');
+      TlsFail(TLS_ALERT_INTERNAL_ERROR, 'the client random must be 32 bytes');
     if Length(SessionId) > 32 then
-      Alert(TLS_ALERT_INTERNAL_ERROR, 'the legacy_session_id is at most 32 bytes');
+      TlsFail(TLS_ALERT_INTERNAL_ERROR, 'the legacy_session_id is at most 32 bytes');
     FOffer := NewTls13Offer(Random, SessionId, FOptions.HostName, FKeyPair.PublicKey,
       FOptions.Alpn);
     Hello := BuildClientHello(FOffer, '');
@@ -799,145 +411,7 @@ begin
   FState := hsWaitServerHello;
 end;
 
-procedure TTls13ClientEngine.SendKeyUpdate(ARequest: Int);
-begin
-  if FCloseSent then
-    Exit;
-  Self.QueueProtected(TLS_CT_HANDSHAKE, BuildKeyUpdate(ARequest));
-  FWriteProt.UpdateTrafficSecret();
-end;
-
 { ---- receiving ---- }
-
-procedure TTls13ClientEngine.ProcessRecords;
-var
-  Rec, Content: string;
-  T, InnerType: Byte;
-  MaxFragment: Int;
-begin
-  while not FDead and not FPeerClosed do
-  begin
-    if FReadProt = nil then
-      MaxFragment := TLS_MAX_PLAINTEXT
-    else
-      MaxFragment := TLS_MAX_CIPHERTEXT;
-    if not TryTakeRecord(FRecvBuf, FRecvPos, Rec, MaxFragment) then
-      Break;
-    T := Byte(Rec[0]);
-    Content := Copy(Rec, TLS_RECORD_HEADER_SIZE, Length(Rec) - TLS_RECORD_HEADER_SIZE);
-    if T = TLS_CT_CHANGE_CIPHER_SPEC then
-    begin
-      { one unprotected change_cipher_spec may arrive after our first
-        ClientHello and before the server's Finished, and is dropped (5,
-        D.4) }
-      if (FState < hsWaitServerHello) or (FState > hsWaitFinished) or FCcsReceived then
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'an unexpected change_cipher_spec record');
-      if (Length(Content) <> 1) or (Byte(Content[0]) <> 1) then
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'a change_cipher_spec record that is not 0x01');
-      if FHsBuf <> '' then
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'a change_cipher_spec inside a handshake message');
-      FCcsReceived := True;
-    end
-    else if FReadProt = nil then
-    begin
-      if (T <> TLS_CT_HANDSHAKE) and (T <> TLS_CT_ALERT) then
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE,
-          'an unprotected record of type ' + IntToStr(T) + ' before the handshake keys');
-      Self.HandleRecordContent(T, Content, False);
-    end
-    else
-    begin
-      if not FReadProt.Open(Rec, InnerType, Content) then
-        Alert(TLS_ALERT_BAD_RECORD_MAC, 'a record that does not authenticate');
-      if InnerType = TLS_CT_CHANGE_CIPHER_SPEC then
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'a protected change_cipher_spec');
-      Self.HandleRecordContent(InnerType, Content, True);
-    end;
-  end;
-  if FRecvPos > 0 then
-  begin
-    FRecvBuf := Copy(FRecvBuf, FRecvPos, Length(FRecvBuf) - FRecvPos);
-    FRecvPos := 0;
-  end;
-end;
-
-procedure TTls13ClientEngine.HandleRecordContent(AType: Byte; const AContent: string;
-  AProtected: Boolean);
-begin
-  case AType of
-    TLS_CT_HANDSHAKE:
-      begin
-        if AContent = '' then
-          Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'a zero-length handshake fragment');
-        Self.HandleHandshakeBytes(AContent);
-      end;
-    TLS_CT_ALERT:
-      begin
-        if FHsBuf <> '' then
-          Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'an alert inside a handshake message');
-        Self.HandleAlert(AContent);
-      end;
-    TLS_CT_APPLICATION_DATA:
-      begin
-        if FState <> hsConnected then
-          Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'application data before the handshake completed');
-        if FHsBuf <> '' then
-          Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'application data inside a handshake message');
-        FAppIn := FAppIn + AContent;
-      end;
-  else
-    Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'a record of unknown content type ' + IntToStr(AType));
-  end;
-end;
-
-procedure TTls13ClientEngine.HandleHandshakeBytes(const AContent: string);
-var
-  Len, Pos: Int;
-  Msg: string;
-begin
-  FHsBuf := FHsBuf + AContent;
-  Pos := 0;
-  while (Length(FHsBuf) - Pos >= TLS_HANDSHAKE_HEADER_SIZE) and not FDead do
-  begin
-    Len := (Byte(FHsBuf[Pos + 1]) shl 16) or (Byte(FHsBuf[Pos + 2]) shl 8) or Byte(FHsBuf[Pos + 3]);
-    if Len > TLS_MAX_HANDSHAKE_MESSAGE then
-      Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'a handshake message of ' + IntToStr(Len) + ' bytes');
-    if Length(FHsBuf) - Pos < TLS_HANDSHAKE_HEADER_SIZE + Len then
-      Break;
-    Msg := Copy(FHsBuf, Pos, TLS_HANDSHAKE_HEADER_SIZE + Len);
-    Pos := Pos + TLS_HANDSHAKE_HEADER_SIZE + Len;
-    FReadKeyChanged := False;
-    Self.HandleHandshakeMessage(Msg);
-    { a message before a key change must end its record (5.1) }
-    if FReadKeyChanged and (Pos < Length(FHsBuf)) then
-      Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'a handshake message straddles a key change');
-  end;
-  FHsBuf := Copy(FHsBuf, Pos, Length(FHsBuf) - Pos);
-end;
-
-procedure TTls13ClientEngine.HandleAlert(const AContent: string);
-var
-  Desc: Int;
-begin
-  if Length(AContent) <> 2 then
-    Alert(TLS_ALERT_DECODE_ERROR, 'an alert record that is not 2 bytes');
-  Desc := Byte(AContent[1]);
-  if Desc = TLS_ALERT_USER_CANCELED then
-    Exit;
-  if (Desc = TLS_ALERT_CLOSE_NOTIFY) and (FState = hsConnected) then
-  begin
-    { the clean end of the peer's data; anything after it is ignored (6.1) }
-    FPeerClosed := True;
-    FReceivedAlert := Desc;
-    Exit;
-  end;
-  FReceivedAlert := Desc;
-  FDeadAlert := Desc;
-  FDeadMessage := 'TLS: the peer sent ' + TlsAlertName(Desc);
-  FDead := True;
-  Self.WipeSecrets();
-  raise ETlsAlertReceived.CreateAlert(Desc, FDeadMessage);
-end;
 
 procedure TTls13ClientEngine.HandleHandshakeMessage(const AMessage: string);
 var
@@ -951,13 +425,13 @@ begin
       if MsgType = TLS_HS_SERVER_HELLO then
         Self.HandleServerHello(AMessage, Body)
       else
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE,
+        TlsFail(TLS_ALERT_UNEXPECTED_MESSAGE,
           'handshake message ' + IntToStr(MsgType) + ' where ServerHello was due');
     hsWaitEncryptedExtensions:
       if MsgType = TLS_HS_ENCRYPTED_EXTENSIONS then
         Self.HandleEncryptedExtensions(AMessage, Body)
       else
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE,
+        TlsFail(TLS_ALERT_UNEXPECTED_MESSAGE,
           'handshake message ' + IntToStr(MsgType) + ' where EncryptedExtensions was due');
     hsWaitCertificateOrRequest:
       if MsgType = TLS_HS_CERTIFICATE_REQUEST then
@@ -965,30 +439,28 @@ begin
       else if MsgType = TLS_HS_CERTIFICATE then
         Self.HandleCertificate(AMessage, Body)
       else
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE,
+        TlsFail(TLS_ALERT_UNEXPECTED_MESSAGE,
           'handshake message ' + IntToStr(MsgType) + ' where Certificate was due');
     hsWaitCertificate:
       if MsgType = TLS_HS_CERTIFICATE then
         Self.HandleCertificate(AMessage, Body)
       else
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE,
+        TlsFail(TLS_ALERT_UNEXPECTED_MESSAGE,
           'handshake message ' + IntToStr(MsgType) + ' where Certificate was due');
     hsWaitCertificateVerify:
       if MsgType = TLS_HS_CERTIFICATE_VERIFY then
         Self.HandleCertificateVerify(AMessage, Body)
       else
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE,
+        TlsFail(TLS_ALERT_UNEXPECTED_MESSAGE,
           'handshake message ' + IntToStr(MsgType) + ' where CertificateVerify was due');
     hsWaitFinished:
       if MsgType = TLS_HS_FINISHED then
         Self.HandleServerFinished(AMessage, Body)
       else
-        Alert(TLS_ALERT_UNEXPECTED_MESSAGE,
+        TlsFail(TLS_ALERT_UNEXPECTED_MESSAGE,
           'handshake message ' + IntToStr(MsgType) + ' where Finished was due');
-    hsConnected:
-      Self.HandlePostHandshake(AMessage, Body);
   else
-    Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'a handshake message before the ClientHello');
+    TlsFail(TLS_ALERT_UNEXPECTED_MESSAGE, 'a handshake message before the ClientHello');
   end;
 end;
 
@@ -1011,22 +483,22 @@ begin
       the version this client does not speak }
     Tail := Copy(ASh.Random, 24, 8);
     if (Tail = TlsDowngradeSentinel(True)) or (Tail = TlsDowngradeSentinel(False)) then
-      Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: the downgrade sentinel is set');
-    Alert(TLS_ALERT_PROTOCOL_VERSION,
+      TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: the downgrade sentinel is set');
+    TlsFail(TLS_ALERT_PROTOCOL_VERSION,
       'ServerHello: the server chose version ' + IntToHex(ASh.LegacyVersion, 4) + ', not TLS 1.3');
   end;
   if AVersion <> TLS_VERSION_13 then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
       'ServerHello: supported_versions selects ' + IntToHex(AVersion, 4) + ', which was not offered');
   if ASh.LegacyVersion <> TLS_VERSION_12 then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: legacy_version is not 0x0303');
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: legacy_version is not 0x0303');
   if ASh.SessionIdEcho <> FOffer.SessionId then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: legacy_session_id_echo does not match');
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: legacy_session_id_echo does not match');
   if not FOffer.OffersSuite(ASh.CipherSuite) then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
       'ServerHello: cipher suite ' + IntToHex(ASh.CipherSuite, 4) + ' was not offered');
   if ASh.CompressionMethod <> 0 then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: legacy_compression_method is not 0');
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: legacy_compression_method is not 0');
 end;
 
 procedure TTls13ClientEngine.CheckExtensionsAllowed(AExts: TList<TTlsExtension>;
@@ -1038,12 +510,12 @@ begin
   begin
     T := AExts[I].ExtType;
     if IsRecognisedExtension(T) and not ExtensionAllowedIn(T, AKind) then
-      Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+      TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
         AWhat + ': extension ' + IntToStr(T) + ' may not appear here');
     { a response to an extension we did not send; the HelloRetryRequest's
       cookie is the one exception (4.2) }
     if not FOffer.SentExtension(T) and not ((AKind = 'HRR') and (T = TLS_EXT_COOKIE)) then
-      Alert(TLS_ALERT_UNSUPPORTED_EXTENSION,
+      TlsFail(TLS_ALERT_UNSUPPORTED_EXTENSION,
         AWhat + ': extension ' + IntToStr(T) + ' was not offered');
   end;
 end;
@@ -1063,22 +535,22 @@ begin
     Exit;
   end;
   if FHrrSeen and (Sh.CipherSuite <> FHrrSuiteCode) then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
       'ServerHello: the cipher suite differs from the HelloRetryRequest''s');
   Self.CheckExtensionsAllowed(Sh.Extensions, 'SH', 'ServerHello');
   if not Sh.Find(TLS_EXT_KEY_SHARE, Data) then
-    Alert(TLS_ALERT_MISSING_EXTENSION, 'ServerHello: no key_share');
+    TlsFail(TLS_ALERT_MISSING_EXTENSION, 'ServerHello: no key_share');
   R := TTlsReader.Create(Data, 'ServerHello key_share');
   Group := R.U16();
   Share := R.Vector16();
   R.ExpectEnd();
   if not FOffer.SentKeyShare(Group) or (Group <> TLS_GROUP_X25519) then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
       'ServerHello: key_share group ' + IntToHex(Group, 4) + ' was not offered');
   if Length(Share) <> X25519_KEY_SIZE then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: an x25519 key share is 32 bytes');
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: an x25519 key share is 32 bytes');
   if not FKeyPair.SharedSecret(Share, Shared) then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: the x25519 shared secret is zero');
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'ServerHello: the x25519 shared secret is zero');
   FKeyPair.Free();
   FKeyPair := nil;
 
@@ -1092,7 +564,7 @@ begin
 
   { the key schedule of 7.1, with no PSK }
   EmptyHash := FHash.Create().Finish();
-  Early := HkdfExtract(FHash, '', ZeroBytes(FHashLen));
+  Early := HkdfExtract(FHash, '', TlsZeroBytes(FHashLen));
   Derived := Tls13DeriveSecret(FHash, Early, 'derived', EmptyHash);
   HsSecret := HkdfExtract(FHash, Derived, Shared);
   WipeString(Shared);
@@ -1102,7 +574,7 @@ begin
   FClientHsSecret := Tls13DeriveSecret(FHash, HsSecret, 'c hs traffic', Th);
   FServerHsSecret := Tls13DeriveSecret(FHash, HsSecret, 's hs traffic', Th);
   Derived := Tls13DeriveSecret(FHash, HsSecret, 'derived', EmptyHash);
-  FMasterSecret := HkdfExtract(FHash, Derived, ZeroBytes(FHashLen));
+  FMasterSecret := HkdfExtract(FHash, Derived, TlsZeroBytes(FHashLen));
   WipeString(Derived);
   WipeString(HsSecret);
 
@@ -1121,7 +593,7 @@ var
   R: TTlsReader;
 begin
   if FHrrSeen then
-    Alert(TLS_ALERT_UNEXPECTED_MESSAGE, 'a second HelloRetryRequest');
+    TlsFail(TLS_ALERT_UNEXPECTED_MESSAGE, 'a second HelloRetryRequest');
   Self.CheckExtensionsAllowed(ASh.Extensions, 'HRR', 'HelloRetryRequest');
   HasKeyShare := ASh.Find(TLS_EXT_KEY_SHARE, Data);
   if HasKeyShare then
@@ -1132,11 +604,11 @@ begin
     { 4.2.8: the group must be offered in supported_groups and must not be
       one we already sent a share for }
     if not FOffer.OffersGroup(Group) or FOffer.SentKeyShare(Group) then
-      Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+      TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
         'HelloRetryRequest: selected_group ' + IntToHex(Group, 4) + ' is not acceptable');
     { a group offered but not implemented here (only a replayed trace
       offers one) cannot be satisfied }
-    Alert(TLS_ALERT_HANDSHAKE_FAILURE,
+    TlsFail(TLS_ALERT_HANDSHAKE_FAILURE,
       'HelloRetryRequest: group ' + IntToHex(Group, 4) + ' is not supported');
   end;
   HasCookie := ASh.Find(TLS_EXT_COOKIE, Data);
@@ -1147,10 +619,10 @@ begin
     Cookie := R.Vector16();
     R.ExpectEnd();
     if Cookie = '' then
-      Alert(TLS_ALERT_DECODE_ERROR, 'HelloRetryRequest: an empty cookie');
+      TlsFail(TLS_ALERT_DECODE_ERROR, 'HelloRetryRequest: an empty cookie');
   end;
   if not HasCookie then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'HelloRetryRequest: it would not change the ClientHello');
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'HelloRetryRequest: it would not change the ClientHello');
 
   FHrrSeen := True;
   FHrrSuiteCode := ASh.CipherSuite;
@@ -1189,20 +661,20 @@ begin
         begin
           Proto := ParseServerAlpn(Exts[I].Data);
           if not FOffer.OffersAlpn(Proto) then
-            Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+            TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
               'EncryptedExtensions: ALPN protocol "' + Proto + '" was not offered');
           FAlpn := Proto;
         end;
       TLS_EXT_SERVER_NAME:
         if Exts[I].Data <> '' then
-          Alert(TLS_ALERT_DECODE_ERROR, 'EncryptedExtensions: server_name is not empty');
+          TlsFail(TLS_ALERT_DECODE_ERROR, 'EncryptedExtensions: server_name is not empty');
       TLS_EXT_RECORD_SIZE_LIMIT:
         begin
           R := TTlsReader.Create(Exts[I].Data, 'record_size_limit');
           Limit := R.U16();
           R.ExpectEnd();
           if Limit < 64 then
-            Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'record_size_limit below 64');
+            TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'record_size_limit below 64');
           { the limit counts the inner content type in TLS 1.3 (RFC 8449 4) }
           if Limit - 1 < FMaxSendFragment then
             FMaxSendFragment := Limit - 1;
@@ -1220,7 +692,7 @@ var
 begin
   Req := ParseCertificateRequest(ABody);
   if Req.RequestContext <> '' then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
       'CertificateRequest: the context must be empty during the handshake');
   HasSigAlgs := False;
   for I := 0 to Req.Extensions.Count - 1 do
@@ -1230,11 +702,11 @@ begin
       HasSigAlgs := True;
     { unrecognised extensions are ignored here (4.3.2) }
     if IsRecognisedExtension(T) and not ExtensionAllowedIn(T, 'CR') then
-      Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+      TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
         'CertificateRequest: extension ' + IntToStr(T) + ' may not appear here');
   end;
   if not HasSigAlgs then
-    Alert(TLS_ALERT_MISSING_EXTENSION, 'CertificateRequest: no signature_algorithms');
+    TlsFail(TLS_ALERT_MISSING_EXTENSION, 'CertificateRequest: no signature_algorithms');
   FCertRequested := True;
   FCertRequestContext := Req.RequestContext;
   FTranscript.Update(AMessage);
@@ -1249,9 +721,9 @@ var
 begin
   Msg := ParseCertificateMessage(ABody);
   if Msg.RequestContext <> '' then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER, 'Certificate: a server''s request context must be empty');
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER, 'Certificate: a server''s request context must be empty');
   if Msg.Certificates.Count = 0 then
-    Alert(TLS_ALERT_DECODE_ERROR, 'Certificate: the server sent no certificate');
+    TlsFail(TLS_ALERT_DECODE_ERROR, 'Certificate: the server sent no certificate');
   for I := 0 to Msg.EntryExtensions.Count - 1 do
     Self.CheckExtensionsAllowed(Msg.EntryExtensions[I], 'CT', 'Certificate entry');
   FServerCerts.Clear();
@@ -1261,7 +733,7 @@ begin
       Cert := ParseCertificate(Msg.Certificates[I]);
     except
       on E: Exception do
-        Alert(TLS_ALERT_BAD_CERTIFICATE,
+        TlsFail(TLS_ALERT_BAD_CERTIFICATE,
           'Certificate: certificate ' + IntToStr(I) + ' does not parse: ' + E.Message);
     end;
     FServerCerts.Add(Cert);
@@ -1280,23 +752,23 @@ var
 begin
   ParseCertificateVerify(ABody, Scheme, Signature);
   if not FOffer.OffersScheme(Scheme) then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
       'CertificateVerify: signature scheme ' + IntToHex(Scheme, 4) + ' was not offered');
   if not SchemeAlgorithm(Scheme, Alg) then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
       'CertificateVerify: signature scheme ' + IntToHex(Scheme, 4) + ' may not be used here');
   Leaf := FServerCerts[0];
   if not SchemeFitsKey(Scheme, Leaf.PublicKey) then
-    Alert(TLS_ALERT_ILLEGAL_PARAMETER,
+    TlsFail(TLS_ALERT_ILLEGAL_PARAMETER,
       'CertificateVerify: signature scheme ' + IntToHex(Scheme, 4) + ' does not fit the server key');
   { 64 spaces, the context string, a zero byte, Transcript-Hash(CH..Cert)
     (4.4.3) }
-  Content := SpaceBytes(64) + SERVER_CV_CONTEXT + Chr(0) + Self.TranscriptHash();
+  Content := Tls13CertificateVerifyContent(True, Self.TranscriptHash());
   Check := VerifySignature(Alg, Leaf.PublicKey, Content, Signature, FOptions.MinRsaBits);
   if Check = scUnsupported then
-    Alert(TLS_ALERT_BAD_CERTIFICATE, 'CertificateVerify: the server key is unsupported or too weak');
+    TlsFail(TLS_ALERT_BAD_CERTIFICATE, 'CertificateVerify: the server key is unsupported or too weak');
   if Check <> scValid then
-    Alert(TLS_ALERT_DECRYPT_ERROR, 'CertificateVerify: the signature does not verify');
+    TlsFail(TLS_ALERT_DECRYPT_ERROR, 'CertificateVerify: the signature does not verify');
   if FOptions.VerifyPeer then
     Self.ValidateChain();
   FTranscript.Update(AMessage);
@@ -1320,7 +792,7 @@ begin
     Verifier.SetTime(FOptions.VerifyTime);
   FVerifyResult := Verifier.VerifyChain(FServerCerts, FOptions.HostName);
   if FVerifyResult <> vrOk then
-    Alert(ChainAlert(FVerifyResult), 'the server certificate is not valid: ' +
+    TlsFail(ChainAlert(FVerifyResult), 'the server certificate is not valid: ' +
       VerifyResultName(FVerifyResult) + ' (' + Verifier.ErrorText + ')');
 end;
 
@@ -1329,12 +801,12 @@ var
   FinishedKey, Expected, Th, ClientAp, ServerAp: string;
 begin
   if Length(ABody) <> FHashLen then
-    Alert(TLS_ALERT_DECODE_ERROR, 'Finished: verify_data is not ' + IntToStr(FHashLen) + ' bytes');
+    TlsFail(TLS_ALERT_DECODE_ERROR, 'Finished: verify_data is not ' + IntToStr(FHashLen) + ' bytes');
   FinishedKey := Tls13HkdfExpandLabel(FHash, FServerHsSecret, 'finished', '', FHashLen);
   Expected := Hmac(FHash, FinishedKey, Self.TranscriptHash());
   WipeString(FinishedKey);
   if not ConstantTimeEqual(Expected, ABody) then
-    Alert(TLS_ALERT_DECRYPT_ERROR, 'Finished: the server''s verify_data is wrong');
+    TlsFail(TLS_ALERT_DECRYPT_ERROR, 'Finished: the server''s verify_data is wrong');
   FTranscript.Update(AMessage);
 
   { application traffic secrets over CH..server Finished }
@@ -1368,29 +840,16 @@ begin
   FTranscript.Free();
   FTranscript := nil;
   FState := hsConnected;
+  FHandshakeDone := True;
 end;
 
-procedure TTls13ClientEngine.HandlePostHandshake(const AMessage, ABody: string);
-var
-  MsgType: Int;
+procedure TTls13ClientEngine.HandlePostHandshakeMessage(const AMessage, ABody: string);
 begin
-  MsgType := Byte(AMessage[0]);
-  case MsgType of
-    TLS_HS_NEW_SESSION_TICKET:
-      { no resumption: the ticket is checked for framing and dropped }
-      ParseNewSessionTicket(ABody);
-    TLS_HS_KEY_UPDATE:
-      begin
-        FKeyUpdatesReceived := FKeyUpdatesReceived + 1;
-        if ParseKeyUpdate(ABody) = TLS_KEY_UPDATE_REQUESTED then
-          Self.SendKeyUpdate(TLS_KEY_UPDATE_NOT_REQUESTED);
-        FReadProt.UpdateTrafficSecret();
-        FReadKeyChanged := True;
-      end;
+  if Byte(AMessage[0]) = TLS_HS_NEW_SESSION_TICKET then
+    { no resumption: the ticket is checked for framing and dropped }
+    ParseNewSessionTicket(ABody)
   else
-    Alert(TLS_ALERT_UNEXPECTED_MESSAGE,
-      'handshake message ' + IntToStr(MsgType) + ' after the handshake');
-  end;
+    inherited HandlePostHandshakeMessage(AMessage, ABody);
 end;
 
 end.

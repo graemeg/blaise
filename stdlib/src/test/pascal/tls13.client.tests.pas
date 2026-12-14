@@ -32,7 +32,7 @@ uses
   blaise.testing, SysUtils, StrUtils, Generics.Collections, Security.Crypto, Security.Kdf,
   Security.X25519, Security.X509, Security.X509.Verify, Security.X509.Trust,
   Security.Tls13.KeySchedule, Security.Tls13.Record, Security.Tls13.Handshake,
-  Security.Tls13.Client, CipherTest.Support, Tls13.Rfc8448;
+  Security.Tls13.Engine, Security.Tls13.Client, CipherTest.Support, Tls13.Rfc8448;
 
 type
   { A test server: answers a ClientHello with a ServerHello of the test's
