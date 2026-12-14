@@ -6,7 +6,8 @@
   See LICENSE file in the project root for full license terms.
 }
 
-{ Blaise stdlib - RSA signature verification (RFC 8017).
+{ Blaise stdlib - RSA signatures (RFC 8017): verification, and RSASSA-PSS
+  signing.
 
   RSASSA-PSS (section 8.1.2, EMSA-PSS-VERIFY 9.1.2, MGF1 B.2.1), which TLS
   1.3 requires for CertificateVerify, and RSASSA-PKCS1-v1_5 (section 8.2.2,
@@ -28,7 +29,30 @@
   modulus.  Moduli up to 8192 bits are supported.
 
   Verification works on public values only; it uses the variable-time
-  modular exponentiation of Security.BigInt. }
+  modular exponentiation of Security.BigInt.
+
+  Signing.  TRsaPrivateKey signs with RSASSA-PSS (section 8.1.1,
+  EMSA-PSS-ENCODE 9.1.1, MGF1 over the same digest, a random salt of the
+  digest's length) using RSASP1 with the CRT (5.1.2 second form: p, q, dP,
+  dQ, qInv; d is not needed and not kept).  Every private operation:
+
+  . blinds the representative: c' = c * r^e mod n for a fresh random r;
+  . computes m1 = c'^dP mod p and m2 = c'^dQ mod q with the constant-time
+    ModPowSecretBE of Security.BigInt (exponents padded to the prime's
+    length), and recombines by Garner, h = qInv (m1 - m2) mod p and
+    s' = m2 + q h;
+  . unblinds with r^-1 mod n built from r^(p-2) mod p and r^(q-2) mod q
+    (Fermat) recombined the same way, so no extended Euclid runs on a
+    secret-related value;
+  . checks s^e mod n = c before releasing s, so a fault in the CRT halves
+    (Boneh-DeMillo-Lipton, Lenstra) raises ECryptoError instead of leaking
+    a factor of n.
+
+  No branch or memory index depends on a secret; the secret intermediates
+  and, on Wipe or Free, the key's own components are zeroed.  Blinding and
+  the check are always on.  The key is checked when created: n mod p and
+  n mod q must be zero, and a pairwise private operation must pass the
+  check (which catches a wrong dP, dQ or qInv). }
 
 unit Security.Rsa;
 
@@ -91,6 +115,48 @@ type
     property Exponent: string read FExponent;
   end;
 
+  { An RSA private key in its CRT form (RFC 8017 3.2, second
+    representation, two primes), signing with RSASSA-PSS. }
+  TRsaPrivateKey = class
+  private
+    FPublic: TRsaPublicKey;
+    FModN: TMontgomeryModulus;
+    FModP: TMontgomeryModulus;
+    FModQ: TMontgomeryModulus;
+    { q padded to n's length; dP, qInv and p - 2 padded to p's length; dQ
+      and q - 2 to q's.  Each is a private copy, wiped by Wipe. }
+    FQ: string;
+    FDP: string;
+    FDQ: string;
+    FQInv: string;
+    FPMinus2: string;
+    FQMinus2: string;
+    FWiped: Boolean;
+    function Garner(const AModP, AModQ: string): string;
+    function PrivateOp(const AC: string): string;
+  public
+    { The key with modulus AModulus, public exponent AExponent, primes
+      APrime1 (p) and APrime2 (q), CRT exponents AExponent1 (dP) and
+      AExponent2 (dQ) and coefficient ACoefficient (qInv = q^-1 mod p), all
+      big-endian unsigned.  Raises ECryptoError as TRsaPublicKey.Create
+      does, or when the components are not one consistent key. }
+    constructor Create(const AModulus, AExponent, APrime1, APrime2, AExponent1,
+      AExponent2, ACoefficient: string; AMinBits: Int = RSA_MIN_MODULUS_BITS);
+    { Wipes the key. }
+    destructor Destroy; override;
+    { Zeroes the private components; signing afterwards raises. }
+    procedure Wipe;
+    { The RSASSA-PSS signature of AMessage with the digest AHash, MGF1 over
+      AHash and a random salt of the digest's length (RFC 8446 4.2.3). }
+    function SignPss(const AMessage: string; AHash: THashDigestClass): string;
+    { SignPss with the caller's salt ASalt: for known-answer tests. }
+    function SignPssWithSalt(const AMessage, ASalt: string; AHash: THashDigestClass): string;
+    function ModulusBits: Int;
+    function ByteLength: Int;
+    { The public half; owned by the private key. }
+    property PublicKey: TRsaPublicKey read FPublic;
+  end;
+
 { RSASSA-PSS verification with a one-off key: AModulus and AExponent
   big-endian, the salt the digest's length.  Raises ECryptoError as
   TRsaPublicKey.Create does. }
@@ -104,7 +170,7 @@ function RsaPkcs1Verify(const AModulus, AExponent, AMessage, ASignature: string;
 implementation
 
 uses
-  StrUtils;
+  StrUtils, Security.Random;
 
 function HashOf(AHash: THashDigestClass; const AData: string): string;
 var
@@ -366,6 +432,277 @@ begin
   for I := 0 to Length(T) - 1 do
     Expected[K - Length(T) + I] := Byte(T[I]);
   Result := ConstantTimeEqual(Em, Expected);
+end;
+
+{ ---- TRsaPrivateKey ----------------------------------------------------- }
+
+{ Zeroes a string this unit allocated and holds the only reference to. }
+procedure WipeOwned(var S: string);
+var
+  P: PByte;
+  I: Int;
+begin
+  if Length(S) > 0 then
+  begin
+    P := Pointer(S);
+    for I := 0 to Length(S) - 1 do
+    begin
+      P^ := 0;
+      P := P + 1;
+    end;
+  end;
+  S := '';
+end;
+
+{ A fresh copy of the big-endian AValue as exactly ALen bytes: leading
+  zero bytes added, or dropped (raising ECryptoError when a dropped byte
+  is not zero, for a value too wide).  The copy is made byte by byte so
+  that it shares no buffer with AValue and can be wiped. }
+function PadSecret(const AValue: string; ALen: Int; const AWhat: string): string;
+var
+  I, Src, Excess: Int;
+begin
+  Excess := 0;
+  for I := 0 to Length(AValue) - ALen - 1 do
+    Excess := Excess or Byte(AValue[I]);
+  if Excess <> 0 then
+    raise ECryptoError.Create('RSA ' + AWhat + ' is too wide');
+  SetLength(Result, ALen);
+  for I := 0 to ALen - 1 do
+  begin
+    Src := I - (ALen - Length(AValue));
+    if Src >= 0 then
+      Result[I] := AValue[Src]
+    else
+      Result[I] := #0;
+  end;
+end;
+
+{ AValue - 2, big-endian, for an odd AValue >= 3: a borrow chain over every
+  byte. }
+function MinusTwo(const AValue: string): string;
+var
+  I, D, Borrow: Int;
+begin
+  SetLength(Result, Length(AValue));
+  Borrow := 2;
+  for I := Length(AValue) - 1 downto 0 do
+  begin
+    D := Byte(AValue[I]) - Borrow;
+    Borrow := (D shr 8) and 1;
+    Result[I] := Byte(D and $FF);
+  end;
+end;
+
+{ True when every byte of S is zero, reading every byte. }
+function AllZero(const S: string): Boolean;
+var
+  I, Acc: Int;
+begin
+  Acc := 0;
+  for I := 0 to Length(S) - 1 do
+    Acc := Acc or Byte(S[I]);
+  Result := Acc = 0;
+end;
+
+constructor TRsaPrivateKey.Create(const AModulus, AExponent, APrime1, APrime2, AExponent1,
+  AExponent2, ACoefficient: string; AMinBits: Int);
+var
+  P, Q, Rem, Probe, S: string;
+  NLen, PLen, QLen: Int;
+begin
+  inherited Create();
+  FPublic := TRsaPublicKey.Create(AModulus, AExponent, AMinBits);
+  NLen := FPublic.ByteLength();
+  FModN := TMontgomeryModulus.Create(FPublic.Modulus);
+  FModP := TMontgomeryModulus.Create(APrime1);
+  FModQ := TMontgomeryModulus.Create(APrime2);
+  PLen := FModP.ByteLength;
+  QLen := FModQ.ByteLength;
+  if (8 * FModP.LimbCount < NLen) or (8 * FModQ.LimbCount < NLen) or (PLen + QLen > NLen + 1)
+  then
+  begin
+    Self.Wipe();
+    raise ECryptoError.Create('RSA primes do not match the modulus');
+  end;
+  P := PadSecret(APrime1, PLen, 'prime');
+  Q := PadSecret(APrime2, QLen, 'prime');
+  FQ := PadSecret(Q, NLen, 'prime');
+  FDP := PadSecret(AExponent1, PLen, 'CRT exponent');
+  FDQ := PadSecret(AExponent2, QLen, 'CRT exponent');
+  FQInv := PadSecret(ACoefficient, PLen, 'CRT coefficient');
+  FPMinus2 := MinusTwo(P);
+  FQMinus2 := MinusTwo(Q);
+  WipeOwned(P);
+  WipeOwned(Q);
+  { n mod p = 0 and n mod q = 0 }
+  Rem := FModP.ReduceSecretBE(FPublic.Modulus);
+  if not AllZero(Rem) then
+  begin
+    Self.Wipe();
+    raise ECryptoError.Create('RSA prime p does not divide the modulus');
+  end;
+  Rem := FModQ.ReduceSecretBE(FPublic.Modulus);
+  if not AllZero(Rem) then
+  begin
+    Self.Wipe();
+    raise ECryptoError.Create('RSA prime q does not divide the modulus');
+  end;
+  { pairwise test: a private operation on a fixed value must pass the
+    fault check, which a wrong dP, dQ or qInv fails }
+  Probe := DupeString(#0, NLen - 1) + #2;
+  try
+    S := Self.PrivateOp(Probe);
+  except
+    on E: ECryptoError do
+    begin
+      Self.Wipe();
+      raise ECryptoError.Create('RSA private key components are inconsistent');
+    end;
+  end;
+end;
+
+destructor TRsaPrivateKey.Destroy;
+begin
+  Self.Wipe();
+  FModN.Free();
+  FModP.Free();
+  FModQ.Free();
+  FPublic.Free();
+  inherited Destroy();
+end;
+
+procedure TRsaPrivateKey.Wipe;
+begin
+  if FModP <> nil then
+    FModP.Wipe();
+  if FModQ <> nil then
+    FModQ.Wipe();
+  WipeOwned(FQ);
+  WipeOwned(FDP);
+  WipeOwned(FDQ);
+  WipeOwned(FQInv);
+  WipeOwned(FPMinus2);
+  WipeOwned(FQMinus2);
+  FWiped := True;
+end;
+
+function TRsaPrivateKey.ModulusBits: Int;
+begin
+  Result := FPublic.ModulusBits();
+end;
+
+function TRsaPrivateKey.ByteLength: Int;
+begin
+  Result := FPublic.ByteLength();
+end;
+
+{ The x mod n with x = AModP mod p and x = AModQ mod q (Garner):
+  h = qInv (xp - xq) mod p, x = xq + q h, which is below n. }
+function TRsaPrivateKey.Garner(const AModP, AModQ: string): string;
+var
+  XqModP, Diff, H, HWide, QH, XqWide: string;
+begin
+  XqModP := FModP.ReduceSecretBE(AModQ);
+  Diff := FModP.ModSubSecretBE(AModP, XqModP);
+  H := FModP.ModMulSecretBE(FQInv, Diff);
+  HWide := PadSecret(H, FModN.ByteLength, 'h');
+  QH := FModN.ModMulSecretBE(FQ, HWide);
+  XqWide := PadSecret(AModQ, FModN.ByteLength, 'm2');
+  Result := FModN.ModAddSecretBE(QH, XqWide);
+  WipeOwned(XqModP);
+  WipeOwned(Diff);
+  WipeOwned(H);
+  WipeOwned(HWide);
+  WipeOwned(QH);
+  WipeOwned(XqWide);
+end;
+
+{ RSASP1 (RFC 8017 5.2.1) on the ByteLength-byte representative AC < n,
+  with blinding and the fault check described in the unit header. }
+function TRsaPrivateKey.PrivateOp(const AC: string): string;
+var
+  Raw, R, RE, CB, CP, CQ, M1, M2, SB, RP, RQ, IP, IQ, RInv, Check: string;
+begin
+  if FWiped then
+    raise ECryptoError.Create('RSA private key has been wiped');
+  { r from 64 more random bits than n has, reduced: bias below 2^-64 }
+  Raw := RandomBytes(FModN.ByteLength + 8);
+  R := FModN.ReduceSecretBE(Raw);
+  WipeOwned(Raw);
+  RE := FModN.ModPowVartimeBE(R, FPublic.Exponent);
+  CB := FModN.ModMulSecretBE(AC, RE);
+  CP := FModP.ReduceSecretBE(CB);
+  CQ := FModQ.ReduceSecretBE(CB);
+  M1 := FModP.ModPowSecretBE(CP, FDP);
+  M2 := FModQ.ModPowSecretBE(CQ, FDQ);
+  SB := Self.Garner(M1, M2);
+  { r^-1 mod n from r^(p-2) mod p and r^(q-2) mod q }
+  RP := FModP.ReduceSecretBE(R);
+  RQ := FModQ.ReduceSecretBE(R);
+  IP := FModP.ModPowSecretBE(RP, FPMinus2);
+  IQ := FModQ.ModPowSecretBE(RQ, FQMinus2);
+  RInv := Self.Garner(IP, IQ);
+  Result := FModN.ModMulSecretBE(SB, RInv);
+  WipeOwned(R);
+  WipeOwned(RE);
+  WipeOwned(CB);
+  WipeOwned(CP);
+  WipeOwned(CQ);
+  WipeOwned(M1);
+  WipeOwned(M2);
+  WipeOwned(SB);
+  WipeOwned(RP);
+  WipeOwned(RQ);
+  WipeOwned(IP);
+  WipeOwned(IQ);
+  WipeOwned(RInv);
+  { the fault check: s^e = c }
+  Check := FModN.ModPowVartimeBE(Result, FPublic.Exponent);
+  if not ConstantTimeEqual(Check, AC) then
+  begin
+    WipeOwned(Result);
+    raise ECryptoError.Create('RSA signature failed its verification (fault check)');
+  end;
+end;
+
+function TRsaPrivateKey.SignPss(const AMessage: string; AHash: THashDigestClass): string;
+begin
+  Result := Self.SignPssWithSalt(AMessage, RandomBytes(DigestLength(AHash)), AHash);
+end;
+
+{ RSASSA-PSS-SIGN (8.1.1) with EMSA-PSS-ENCODE (9.1.1). }
+function TRsaPrivateKey.SignPssWithSalt(const AMessage, ASalt: string;
+  AHash: THashDigestClass): string;
+var
+  HLen, SLen, EmBits, EmLen, DbLen, I, TopMask: Int;
+  MHash, H, Db, Mask, Em: string;
+begin
+  if FWiped then
+    raise ECryptoError.Create('RSA private key has been wiped');
+  HLen := DigestLength(AHash);
+  SLen := Length(ASalt);
+  MHash := HashOf(AHash, AMessage);
+  EmBits := FPublic.ModulusBits() - 1;
+  EmLen := (EmBits + 7) div 8;
+  { step 3 }
+  if EmLen < HLen + SLen + 2 then
+    raise ECryptoError.Create('RSA-PSS: the modulus is too short for this digest and salt');
+  { steps 5-6: H = Hash(00 x 8 || mHash || salt) }
+  H := HashOf(AHash, #0#0#0#0#0#0#0#0 + MHash + ASalt);
+  { steps 7-10: DB = PS || 01 || salt, masked with MGF1(H) }
+  DbLen := EmLen - HLen - 1;
+  Db := DupeString(#0, DbLen - SLen - 1) + #1 + ASalt;
+  Mask := Mgf1(AHash, H, DbLen);
+  for I := 0 to DbLen - 1 do
+    Db[I] := Byte(Byte(Db[I]) xor Byte(Mask[I]));
+  { step 11: clear the leftmost 8 emLen - emBits bits }
+  TopMask := $FF shr (8 * EmLen - EmBits);
+  Db[0] := Byte(Byte(Db[0]) and TopMask);
+  { step 12: EM = maskedDB || H || BC (Chr, as #$BC is a code point) }
+  Em := Db + H + Chr($BC);
+  { 8.1.1 step 2: RSASP1 on OS2IP(EM), then I2OSP to k bytes }
+  Result := Self.PrivateOp(DupeString(#0, FModN.ByteLength - EmLen) + Em);
 end;
 
 function RsaPssVerify(const AModulus, AExponent, AMessage, ASignature: string;

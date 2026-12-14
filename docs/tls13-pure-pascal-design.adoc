@@ -1898,6 +1898,47 @@ are production lines plus test lines, estimated against the client's units.
 S1 to S3 and S5 can proceed in parallel once S1 exists.  S4 is the first
 milestone with a working server; S6 is the B5 acceptance gate.
 
+[#server-as-built]
+==== As built
+
+Where the implementation departs from the design above, or settles a detail
+it left open, the departure is recorded here.
+
+S0::
+  `Security.Tls13.Engine` holds `TTlsWant`, `ETlsAlertReceived`,
+  `ETlsStateError` and `TTls13Engine`.  The role hooks are `BeforeRecords`
+  (the client sends its ClientHello there), `HandleHandshakeMessage`,
+  `HandlePostHandshakeMessage`, `CcsAllowed`, `SkipUndecryptable` and
+  `WipeSecrets`; `Tls13CertificateVerifyContent` builds the signed content
+  for either role.
+
+S1::
+  `Security.PrivateKey` parses into one material class, `TPrivateKeyInfo`
+  (algorithm, RSA components, EC scalar and point, Ed25519 seed and public
+  key), rather than an abstract `TPrivateKey` with a subclass per algorithm.
+  The signers live with their algorithms (`TEd25519PrivateKey` in
+  `Security.Ed25519`, `TRsaPrivateKey` in `Security.Rsa`, the ECDSA signer
+  in `Security.Ecdsa`), and the server credentials map the material to a
+  signer, so `Security.PrivateKey` depends on no signing unit.  Curves
+  accepted: P-256 and P-384.  A DER file is read as PKCS#8.
+
+S3::
+  The large-operand path is a family of byte-string routines on
+  `TMontgomeryModulus`: `ReduceSecretBE`, `ModMulSecretBE`,
+  `ModAddSecretBE`, `ModSubSecretBE`, `ModPowSecretBE` and `Wipe`.  The
+  CIOS multiplication and its masked final subtraction were already
+  constant time for every width, so no `MontMulLarge` change was needed.
+  `ModPowSecretBE` processes all `8 * Length(exponent)` bits; the RSA key
+  pads `dP`, `dQ`, `p - 2` and `q - 2` to the prime's length, so the
+  exponent length is public.  `TRsaPrivateKey` takes `n`, `e`, `p`, `q`,
+  `dP`, `dQ`, `qInv` and does not keep `d`, which the CRT never uses.  The
+  blinding factor `r` is drawn as `ByteLength + 8` random bytes reduced
+  mod `n`.  Key creation checks `n mod p = 0`, `n mod q = 0` and runs one
+  private operation through the fault check, which catches a wrong `dP`,
+  `dQ` or `qInv`.  Measured cost: about 18 ms per RSA-2048 signature on an
+  Apple M-series core, against about 1 ms for OpenSSL;
+  the throughput advice above (prefer P-256) stands.
+
 [#server-questions]
 === Risks and open questions
 

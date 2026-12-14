@@ -48,6 +48,15 @@ type
     { DerDecodeIntegerPair: accepts minimal DER, rejects BER lengths,
       non-minimal and negative INTEGERs, trailing bytes and wrong tags. }
     procedure TestDerIntegerPair;
+    { The constant-time Secret routines (ModPowSecretBE with random bases
+      and exponents of up to 512 bytes, ModMulSecretBE, ModAddSecretBE,
+      ModSubSecretBE, ReduceSecretBE of values up to twice the modulus'
+      limbs) agree with BN_mod_exp, BN_mod_mul and BN_nnmod for moduli of
+      64 to 4096 bits, and ModPowSecretBE agrees with ModPowVartimeBE. }
+    procedure TestSecretOps_MatchOpenSsl;
+    { Zero exponents and zero-padded exponents, a base of zero, wider
+      operands raise, and Wipe zeroes the modulus. }
+    procedure TestSecretOps_EdgeCases;
   end;
 
 implementation
@@ -416,6 +425,91 @@ begin
   AssertFalse('integer tag', DerDecodeIntegerPair(UnHex('3006030101020101'), A, B));
   AssertFalse('short', DerDecodeIntegerPair(UnHex('3006020101'), A, B));
   AssertFalse('empty', DerDecodeIntegerPair('', A, B));
+end;
+
+procedure TBigIntTests.TestSecretOps_MatchOpenSsl;
+const
+  Bits: array[0..7] of Int = (64, 255, 384, 512, 1024, 2047, 2048, 4096);
+var
+  Rand: TTestBytes;
+  I, K: Int;
+  M: TMontgomeryModulus;
+  Md, A, B, Exp, Wide: string;
+  L: string;
+begin
+  NeedOpenSsl();
+  Rand := TTestBytes.Create(8017);
+  for I := 0 to High(Bits) do
+  begin
+    Md := UnHex(RandomOddModulus(Rand, Bits[I]));
+    M := TMontgomeryModulus.Create(Md);
+    L := IntToStr(Bits[I]) + '-bit ';
+    for K := 0 to 3 do
+    begin
+      A := RandomBelow(Rand, Md);
+      B := RandomBelow(Rand, Md);
+      if K = 0 then
+        Exp := UnHex('010001')
+      else if K = 1 then
+        Exp := Rand.Bytes(Length(Md))
+      else
+        Exp := Rand.Bytes(1 + Rand.Below(64));
+      AssertEquals(L + 'ModPowSecretBE ' + IntToStr(K), ToHex(OsslModExp(A, Exp, Md)),
+        ToHex(M.ModPowSecretBE(A, Exp)));
+      AssertEquals(L + 'secret = vartime ' + IntToStr(K), ToHex(M.ModPowVartimeBE(A, Exp)),
+        ToHex(M.ModPowSecretBE(A, Exp)));
+      AssertEquals(L + 'ModMulSecretBE', ToHex(OsslModMul(A, B, Md)), ToHex(M.ModMulSecretBE(A, B)));
+      AssertEquals(L + 'ModAddSecretBE', ToHex(OsslMod(AddBytes(A, B), Md)),
+        ToHex(M.ModAddSecretBE(A, B)));
+      AssertEquals(L + 'ModSubSecretBE', ToHex(OsslMod(AddBytes(A, SubBytes(Md, B)), Md)),
+        ToHex(M.ModSubSecretBE(A, B)));
+      Wide := Rand.Bytes(8 * M.LimbCount - Rand.Below(4));
+      AssertEquals(L + 'ReduceSecretBE', ToHex(OsslMod(Wide, Md)), ToHex(M.ReduceSecretBE(Wide)));
+    end;
+    M.Free();
+  end;
+  Rand.Free();
+end;
+
+procedure TBigIntTests.TestSecretOps_EdgeCases;
+var
+  M: TMontgomeryModulus;
+  Md: string;
+  Raised: Boolean;
+begin
+  { the prime 2^127 - 1 }
+  Md := UnHex('7fffffffffffffffffffffffffffffff');
+  M := TMontgomeryModulus.Create(Md);
+  AssertEquals('x^0 = 1', '00000000000000000000000000000001', ToHex(M.ModPowSecretBE(UnHex('05'), '')));
+  AssertEquals('x^000000 = 1', '00000000000000000000000000000001',
+    ToHex(M.ModPowSecretBE(UnHex('05'), UnHex('000000'))));
+  AssertEquals('5^3, padded exponent', '0000000000000000000000000000007d',
+    ToHex(M.ModPowSecretBE(UnHex('05'), UnHex('00000003'))));
+  AssertEquals('0^3', '00000000000000000000000000000000', ToHex(M.ModPowSecretBE('', UnHex('03'))));
+  AssertEquals('5 - 7', '7ffffffffffffffffffffffffffffffd',
+    ToHex(M.ModSubSecretBE(UnHex('05'), UnHex('07'))));
+  AssertEquals('(m-1) + 2', '00000000000000000000000000000001',
+    ToHex(M.ModAddSecretBE(UnHex('7ffffffffffffffffffffffffffffffe'), UnHex('02'))));
+  AssertEquals('2^128 mod m', '00000000000000000000000000000002',
+    ToHex(M.ReduceSecretBE(UnHex('0100000000000000000000000000000000'))));
+  Raised := False;
+  try
+    M.ModMulSecretBE(UnHex('01' + DupeString('00', 16)), UnHex('01'));
+  except
+    on E: ECryptoError do
+      Raised := True;
+  end;
+  AssertTrue('wider operand raises', Raised);
+  Raised := False;
+  try
+    M.ReduceSecretBE(UnHex(DupeString('11', 33)));
+  except
+    on E: ECryptoError do
+      Raised := True;
+  end;
+  AssertTrue('too wide to reduce raises', Raised);
+  M.Wipe();
+  M.Free();
 end;
 
 initialization

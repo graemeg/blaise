@@ -26,10 +26,22 @@
 
   Timing.  Mul, Sqr, Add, Sub, Neg, ToMont, FromMont, ReduceBE, IsZero,
   Equal, DecodeBE and Inv take the same time whatever the values (no branch
-  and no memory index depends on them), so code that handles secrets, such
-  as a later signing path, may use them.  Routines whose name ends in
+  and no memory index depends on them), so code that handles secrets may
+  use them; Inv's exponent m - 2 is fixed by the modulus, so Inv is
+  constant time only for a public modulus.  Routines whose name ends in
   Vartime take time that depends on an operand, named in their comment; use
   them only on public values (a public exponent, a signature being verified).
+
+  Secret operands of any width (RSA signing, Security.Rsa TRsaPrivateKey):
+  the routines whose name ends in Secret (ReduceSecretBE, ModMulSecretBE,
+  ModAddSecretBE, ModSubSecretBE, ModPowSecretBE) are constant time in
+  their operands, the exponent included: ModPowSecretBE uses a fixed 4-bit
+  window whose 16-entry table is scanned in full with a mask for every
+  window, over all 8 * Length(exponent) bits.  Their working limbs are
+  wiped.  A modulus that is itself secret (an RSA prime) is made with the
+  ordinary constructor, whose precomputation depends only on the modulus'
+  length except for the few-byte borrow chain of m - 2; Wipe zeroes it
+  when it is no longer needed.
 
   NB: shifts and 'not' are not masked to the operand width by the backend;
   every limb result is stored into a UInt32 or masked with $FFFFFFFF. }
@@ -72,6 +84,7 @@ type
     procedure MulP(R, A, B: PLimb);
     procedure AddP(R, A, B: PLimb);
     procedure PowP(R, A: PLimb; const AExpBE: string);
+    function SecretLimbs(const ABytes: string; const AWhat: string): TLimbArray;
   public
     { The modulus AModulusBE, big-endian unsigned (leading zero bytes
       allowed).  Raises ECryptoError unless it is odd, greater than 1 and at
@@ -131,6 +144,26 @@ type
       unsigned and ABase below m (raises ECryptoError otherwise).  Variable
       time in AExp: for public exponents only, such as RSA verification. }
     function ModPowVartimeBE(const ABaseBE, AExpBE: string): string;
+
+    { --- Constant-time byte-string arithmetic, for secrets.  Values are
+      big-endian unsigned; results are ByteLength bytes. }
+
+    { ABytes mod m, for ABytes up to 8 * LimbCount bytes (twice the
+      modulus' limbs).  Raises ECryptoError when it is longer. }
+    function ReduceSecretBE(const ABytes: string): string;
+    { A * B mod m; A and B below m (raises ECryptoError when longer than
+      ByteLength; a value of that length not below m gives a wrong
+      result). }
+    function ModMulSecretBE(const A, B: string): string;
+    { A + B mod m and A - B mod m; A and B below m. }
+    function ModAddSecretBE(const A, B: string): string;
+    function ModSubSecretBE(const A, B: string): string;
+    { ABase^AExp mod m, ABase below m.  Constant time in both, the
+      exponent's length aside: pad a secret exponent to a public length. }
+    function ModPowSecretBE(const ABaseBE, AExpBE: string): string;
+    { Zeroes the modulus and its constants, for a secret modulus; the
+      object must not be used afterwards. }
+    procedure Wipe;
   end;
 
 { Compares the big-endian unsigned A and B (leading zero bytes allowed):
@@ -671,6 +704,192 @@ begin
   One[0] := 1;
   Self.MulP(@Acc[0], @Acc[0], @One[0]);
   Result := LimbsToBytes(@Acc[0], FN, FByteLen);
+end;
+
+{ ---- constant-time byte-string arithmetic ------------------------------ }
+
+procedure WipeLimbs(var A: TLimbArray);
+var
+  J: Int;
+begin
+  for J := 0 to Length(A) - 1 do
+    A[J] := 0;
+end;
+
+procedure WipeOwnedString(var S: string);
+var
+  P: PByte;
+  I: Int;
+begin
+  if Length(S) > 0 then
+  begin
+    P := Pointer(S);
+    for I := 0 to Length(S) - 1 do
+    begin
+      P^ := 0;
+      P := P + 1;
+    end;
+  end;
+  S := '';
+end;
+
+{ Big-endian ABytes (at most ByteLength) into a fresh FN-limb array. }
+function TMontgomeryModulus.SecretLimbs(const ABytes: string; const AWhat: string): TLimbArray;
+begin
+  if Length(ABytes) > FByteLen then
+    raise ECryptoError.Create(AWhat + ' is wider than the modulus');
+  SetLength(Result, FN);
+  BytesToLimbs(ABytes, @Result[0], FN);
+end;
+
+function TMontgomeryModulus.ReduceSecretBE(const ABytes: string): string;
+var
+  Wide, Lo, Hi, One: TLimbArray;
+  J: Int;
+begin
+  if Length(ABytes) > 8 * FN then
+    raise ECryptoError.Create('value to reduce is wider than twice the modulus');
+  SetLength(Wide, 2 * FN);
+  SetLength(Lo, FN);
+  SetLength(Hi, FN);
+  SetLength(One, FN);
+  BytesToLimbs(ABytes, @Wide[0], 2 * FN);
+  for J := 0 to FN - 1 do
+  begin
+    Lo[J] := Wide[J];
+    Hi[J] := Wide[FN + J];
+  end;
+  { Hi R + Lo: Montgomery form Hi R^3 / R + Lo R^2 / R; Hi < R, so the
+    first product is below 2m before its final subtraction, as CIOS needs
+    of operands below R }
+  Self.MulP(@Hi[0], @Hi[0], @FR3[0]);
+  Self.MulP(@Lo[0], @Lo[0], @FR2[0]);
+  Self.AddP(@Lo[0], @Lo[0], @Hi[0]);
+  One[0] := 1;
+  Self.MulP(@Lo[0], @Lo[0], @One[0]);
+  Result := LimbsToBytes(@Lo[0], FN, FByteLen);
+  WipeLimbs(Wide);
+  WipeLimbs(Lo);
+  WipeLimbs(Hi);
+end;
+
+function TMontgomeryModulus.ModMulSecretBE(const A, B: string): string;
+var
+  LA, LB: TLimbArray;
+begin
+  LA := Self.SecretLimbs(A, 'ModMulSecretBE operand');
+  LB := Self.SecretLimbs(B, 'ModMulSecretBE operand');
+  { (A R) B / R = A B }
+  Self.MulP(@LA[0], @LA[0], @FR2[0]);
+  Self.MulP(@LA[0], @LA[0], @LB[0]);
+  Result := LimbsToBytes(@LA[0], FN, FByteLen);
+  WipeLimbs(LA);
+  WipeLimbs(LB);
+end;
+
+function TMontgomeryModulus.ModAddSecretBE(const A, B: string): string;
+var
+  LA, LB: TLimbArray;
+begin
+  LA := Self.SecretLimbs(A, 'ModAddSecretBE operand');
+  LB := Self.SecretLimbs(B, 'ModAddSecretBE operand');
+  Self.AddP(@LA[0], @LA[0], @LB[0]);
+  Result := LimbsToBytes(@LA[0], FN, FByteLen);
+  WipeLimbs(LA);
+  WipeLimbs(LB);
+end;
+
+function TMontgomeryModulus.ModSubSecretBE(const A, B: string): string;
+var
+  LA, LB: TLimbArray;
+  J: Int;
+  D, Borrow, S, Carry: UInt64;
+  Mask: UInt32;
+begin
+  LA := Self.SecretLimbs(A, 'ModSubSecretBE operand');
+  LB := Self.SecretLimbs(B, 'ModSubSecretBE operand');
+  Borrow := 0;
+  for J := 0 to FN - 1 do
+  begin
+    D := UInt64(LA[J]) - UInt64(LB[J]) - Borrow;
+    LA[J] := UInt32(D and M32);
+    Borrow := D shr 63;
+  end;
+  { went negative: add m back }
+  Mask := UInt32((UInt64(0) - Borrow) and M32);
+  Carry := 0;
+  for J := 0 to FN - 1 do
+  begin
+    S := UInt64(LA[J]) + UInt64(FM[J] and Mask) + Carry;
+    LA[J] := UInt32(S and M32);
+    Carry := S shr 32;
+  end;
+  Result := LimbsToBytes(@LA[0], FN, FByteLen);
+  WipeLimbs(LA);
+  WipeLimbs(LB);
+end;
+
+function TMontgomeryModulus.ModPowSecretBE(const ABaseBE, AExpBE: string): string;
+var
+  Table: array[0..15] of TLimbArray;
+  Acc, Sel, One: TLimbArray;
+  I, J, K, Nibble, Shift: Int;
+  Mask: UInt32;
+  E: Int;
+begin
+  for K := 0 to 15 do
+    SetLength(Table[K], FN);
+  SetLength(Sel, FN);
+  SetLength(One, FN);
+  Acc := Self.SecretLimbs(ABaseBE, 'ModPowSecretBE base');
+  { Table[k] = base^k in Montgomery form }
+  for J := 0 to FN - 1 do
+    Table[0][J] := FR1[J];
+  Self.MulP(@Table[1][0], @Acc[0], @FR2[0]);
+  for K := 2 to 15 do
+    Self.MulP(@Table[K][0], @Table[K - 1][0], @Table[1][0]);
+  for J := 0 to FN - 1 do
+    Acc[J] := FR1[J];
+  for I := 0 to 2 * Length(AExpBE) - 1 do
+  begin
+    for K := 0 to 3 do
+      Self.MulP(@Acc[0], @Acc[0], @Acc[0]);
+    { the window's nibble, high first; Shift is public, the byte secret }
+    E := Byte(AExpBE[I div 2]);
+    Shift := 4 * (1 - (I mod 2));
+    Nibble := (E shr Shift) and 15;
+    { Sel := Table[Nibble], reading every entry }
+    for J := 0 to FN - 1 do
+      Sel[J] := 0;
+    for K := 0 to 15 do
+    begin
+      { all ones when K = Nibble: (K xor Nibble) - 1 borrows only from 0 }
+      Mask := UInt32(((UInt64(K xor Nibble) - 1) shr 63) and 1);
+      Mask := UInt32((UInt64(0) - UInt64(Mask)) and M32);
+      for J := 0 to FN - 1 do
+        Sel[J] := Sel[J] or (Table[K][J] and Mask);
+    end;
+    Self.MulP(@Acc[0], @Acc[0], @Sel[0]);
+  end;
+  One[0] := 1;
+  Self.MulP(@Acc[0], @Acc[0], @One[0]);
+  Result := LimbsToBytes(@Acc[0], FN, FByteLen);
+  for K := 0 to 15 do
+    WipeLimbs(Table[K]);
+  WipeLimbs(Acc);
+  WipeLimbs(Sel);
+  E := 0;
+  Nibble := 0;
+end;
+
+procedure TMontgomeryModulus.Wipe;
+begin
+  WipeLimbs(FM);
+  WipeLimbs(FR1);
+  WipeLimbs(FR2);
+  WipeLimbs(FR3);
+  WipeOwnedString(FInvExpBE);
+  FN0 := 0;
 end;
 
 { ---- DER ---------------------------------------------------------------- }

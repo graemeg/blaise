@@ -19,13 +19,15 @@ interface
 
 uses
   blaise.testing, SysUtils, Security.Crypto, Security.BigInt, Security.Rsa,
-  CipherTest.Support, SigTest.Support, OpenSSL.Reference, Wycheproof.Rsa, StrUtils;
+  CipherTest.Support, SigTest.Support, OpenSSL.Reference, Wycheproof.Rsa, StrUtils,
+  Security.PrivateKey, Classes;
 
 type
   TRsaTests = class(TTestCase)
   private
     procedure NeedOpenSsl;
     procedure CheckOpenSslKey(ABits: Int; ARand: TTestBytes);
+    procedure CheckOpenSslSigning(ABits: Int; ARand: TTestBytes);
   published
     { Wycheproof rsa_signature_2048_sha256_test.json, all 259 cases:
       valid signatures verify, and every invalid one (BER and missing-NULL
@@ -50,9 +52,34 @@ type
     procedure TestKeyValidation;
     { A signature one byte short or long, or empty, is rejected. }
     procedure TestWrongSignatureLength_Rejected;
+    { NIST CAVP FIPS 186-3 SigGenPSS_186-3.txt (resources/rsa): with the
+      salt the file gives, SignPssWithSalt reproduces S byte for byte for
+      SHA-256, SHA-384 and SHA-512 at 2048 and 3072 bits (the CRT result
+      with blinding equals the non-CRT m^d mod n the file holds), and every
+      signature verifies. }
+    procedure TestSignPss_CavpVectors;
+    { Fresh OpenSSL 2048- and 3072-bit keys: SignPss with a random salt of
+      the digest's length verifies with VerifyPss and with OpenSSL's
+      EVP_DigestVerify; the representative s^e mod n raised to OpenSSL's d
+      gives s back (CRT against non-CRT); two signatures of one message
+      differ, while one salt signed twice (fresh blinding each time) gives
+      the same signature. }
+    procedure TestSignPss_MatchesOpenSsl;
+    { n mod p <> 0, n mod q <> 0, a corrupted dP or qInv (caught by the
+      pairwise check and fault check), a modulus below AMinBits and a key
+      used after Wipe all raise ECryptoError. }
+    procedure TestPrivateKeyValidation;
+    { The PKCS#8 fixture (resources/privatekey/rsa-pkcs8.pem) loaded by
+      Security.PrivateKey signs, and the signature verifies under the
+      key's public half. }
+    procedure TestSignPss_PrivateKeyFixture;
   end;
 
 implementation
+
+const
+  CAVP_SIGGENPSS = {$EMBEDSTR '../resources/rsa/siggenpss-186-3-subset.txt'};
+  PEM_RSA_PKCS8 = {$EMBEDSTR '../resources/privatekey/rsa-pkcs8.pem'};
 
 procedure TRsaTests.NeedOpenSsl;
 begin
@@ -307,6 +334,277 @@ begin
   AssertFalse('empty', Key.VerifyPkcs1(C.Msg, '', TSha256Digest));
   AssertFalse('PSS empty', Key.VerifyPss(C.Msg, '', TSha256Digest));
   Key.Free();
+end;
+
+function HashByName(const AName: string): THashDigestClass;
+begin
+  if AName = 'SHA256' then
+    Result := TSha256Digest
+  else if AName = 'SHA384' then
+    Result := TSha384Digest
+  else if AName = 'SHA512' then
+    Result := TSha512Digest
+  else
+    raise Exception.Create('unknown digest ' + AName);
+end;
+
+{ One CAVP key: [mod = ...] then n, e, d, p, q, dp, dq, qinv lines. }
+type
+  TCavpKey = record
+    N, E, D, P, Q, DP, DQ, QInv: string;
+  end;
+
+function MakePrivateKey(const K: TCavpKey; AMinBits: Int = RSA_MIN_MODULUS_BITS): TRsaPrivateKey;
+begin
+  Result := TRsaPrivateKey.Create(K.N, K.E, K.P, K.Q, K.DP, K.DQ, K.QInv, AMinBits);
+end;
+
+{ Reads the CAVP subset: ACases receives one 'mod:alg:msg:salt:s' entry
+  per case (hex), AKeys the keys in file order. }
+procedure ReadCavp(var AKeys: array of TCavpKey; out AKeyCount: Int; ACases: TStringList);
+var
+  Lines: TStringList;
+  I, Eq: Int;
+  Line, Name, Value, Alg, Msg, Sig: string;
+begin
+  Lines := TStringList.Create();
+  Lines.Text := CAVP_SIGGENPSS;
+  AKeyCount := 0;
+  for I := 0 to Lines.Count - 1 do
+  begin
+    Line := Trim(Lines[I]);
+    if (Length(Line) = 0) or (Line[0] = '#') then
+      Continue;
+    if Line[0] = '[' then
+    begin
+      AKeyCount := AKeyCount + 1;
+      Continue;
+    end;
+    Eq := Pos('=', Line);
+    Name := Trim(Copy(Line, 0, Eq));
+    Value := Trim(Copy(Line, Eq + 1, Length(Line) - Eq - 1));
+    if Name = 'n' then
+      AKeys[AKeyCount - 1].N := UnHex(Value)
+    else if Name = 'e' then
+      AKeys[AKeyCount - 1].E := UnHex(Value)
+    else if Name = 'd' then
+      AKeys[AKeyCount - 1].D := UnHex(Value)
+    else if Name = 'p' then
+      AKeys[AKeyCount - 1].P := UnHex(Value)
+    else if Name = 'q' then
+      AKeys[AKeyCount - 1].Q := UnHex(Value)
+    else if Name = 'dp' then
+      AKeys[AKeyCount - 1].DP := UnHex(Value)
+    else if Name = 'dq' then
+      AKeys[AKeyCount - 1].DQ := UnHex(Value)
+    else if Name = 'qinv' then
+      AKeys[AKeyCount - 1].QInv := UnHex(Value)
+    else if Name = 'SHAAlg' then
+      Alg := Value
+    else if Name = 'Msg' then
+      Msg := Value
+    else if Name = 'S' then
+      Sig := Value
+    else if Name = 'SaltVal' then
+      ACases.Add(IntToStr(AKeyCount - 1) + ':' + Alg + ':' + Msg + ':' + Value + ':' + Sig);
+  end;
+  Lines.Free();
+end;
+
+{ Field APart (0-based) of a colon-separated entry. }
+function Field(const AEntry: string; APart: Int): string;
+var
+  Rest: string;
+  I: Int;
+begin
+  Rest := AEntry;
+  for I := 1 to APart do
+    Rest := SplitColon(Rest, 1);
+  if Pos(':', Rest) >= 0 then
+    Result := SplitColon(Rest, 0)
+  else
+    Result := Rest;
+end;
+
+procedure TRsaTests.TestSignPss_CavpVectors;
+var
+  Keys: array[0..1] of TCavpKey;
+  KeyCount, I, KeyIdx: Int;
+  Cases: TStringList;
+  Priv: array[0..1] of TRsaPrivateKey;
+  Msg, Salt, Expected, Sig, Tag: string;
+  Hash: THashDigestClass;
+begin
+  Cases := TStringList.Create();
+  ReadCavp(Keys, KeyCount, Cases);
+  AssertEquals('keys', 2, KeyCount);
+  AssertEquals('cases', 12, Cases.Count);
+  for I := 0 to KeyCount - 1 do
+    Priv[I] := MakePrivateKey(Keys[I]);
+  AssertEquals('2048 bits', 2048, Priv[0].ModulusBits());
+  AssertEquals('3072 bits', 3072, Priv[1].ModulusBits());
+  for I := 0 to Cases.Count - 1 do
+  begin
+    KeyIdx := StrToInt(Field(Cases[I], 0));
+    Hash := HashByName(Field(Cases[I], 1));
+    Msg := UnHex(Field(Cases[I], 2));
+    Salt := UnHex(Field(Cases[I], 3));
+    Expected := Field(Cases[I], 4);
+    Tag := IntToStr(Priv[KeyIdx].ModulusBits()) + '-bit ' + Field(Cases[I], 1) + ' #' + IntToStr(I);
+    Sig := Priv[KeyIdx].SignPssWithSalt(Msg, Salt, Hash);
+    AssertEquals(Tag + ' signature', Expected, ToHex(Sig));
+    AssertTrue(Tag + ' verifies', Priv[KeyIdx].PublicKey.VerifyPss(Msg, Sig, Hash,
+      Length(Salt)));
+  end;
+  for I := 0 to KeyCount - 1 do
+    Priv[I].Free();
+  Cases.Free();
+end;
+
+procedure TRsaTests.CheckOpenSslSigning(ABits: Int; ARand: TTestBytes);
+const
+  Digests: array[0..2] of string = ('SHA256', 'SHA384', 'SHA512');
+var
+  OKey: Pointer;
+  N, E, D, Msg, Sig, Sig2, Salt, Em, Tag: string;
+  Priv: TRsaPrivateKey;
+  K: Int;
+  Hash: THashDigestClass;
+begin
+  OKey := OsslGenerateKey('RSA', IntToStr(ABits));
+  try
+    OsslRsaPublicKey(OKey, N, E);
+    D := OsslBnParam(OKey, 'd');
+    Priv := TRsaPrivateKey.Create(N, E, OsslBnParam(OKey, 'rsa-factor1'),
+      OsslBnParam(OKey, 'rsa-factor2'), OsslBnParam(OKey, 'rsa-exponent1'),
+      OsslBnParam(OKey, 'rsa-exponent2'), OsslBnParam(OKey, 'rsa-coefficient1'));
+    AssertEquals('bits', ABits, Priv.ModulusBits());
+    AssertEquals('byte length', ABits div 8, Priv.ByteLength());
+    for K := 0 to 2 do
+    begin
+      Hash := HashByName(Digests[K]);
+      Msg := ARand.Bytes(ARand.Below(300));
+      Tag := IntToStr(ABits) + '-bit ' + Digests[K];
+      Sig := Priv.SignPss(Msg, Hash);
+      AssertEquals(Tag + ' length', ABits div 8, Length(Sig));
+      AssertTrue(Tag + ' VerifyPss', Priv.PublicKey.VerifyPss(Msg, Sig, Hash));
+      AssertTrue(Tag + ' OpenSSL verifies', OsslVerify(OKey, Digests[K], Msg, Sig, True, -1));
+      AssertFalse(Tag + ' OpenSSL rejects other message',
+        OsslVerify(OKey, Digests[K], Msg + 'x', Sig, True, -1));
+      { non-CRT: (s^e)^d = s }
+      Em := OsslModExp(Sig, E, N);
+      AssertEquals(Tag + ' CRT = non-CRT', ToHex(StripLeadingZeros(Sig)),
+        ToHex(StripLeadingZeros(OsslModExp(Em, D, N))));
+      Sig2 := Priv.SignPss(Msg, Hash);
+      AssertTrue(Tag + ' random salt', Sig <> Sig2);
+      AssertTrue(Tag + ' second verifies', Priv.PublicKey.VerifyPss(Msg, Sig2, Hash));
+      Salt := ARand.Bytes(Length(OsslDigest(Digests[K], '')));
+      Sig := Priv.SignPssWithSalt(Msg, Salt, Hash);
+      Sig2 := Priv.SignPssWithSalt(Msg, Salt, Hash);
+      AssertEquals(Tag + ' blinding does not change the signature', ToHex(Sig), ToHex(Sig2));
+    end;
+    Priv.Free();
+  finally
+    OsslFreeKey(OKey);
+  end;
+end;
+
+procedure TRsaTests.TestSignPss_MatchesOpenSsl;
+var
+  Rand: TTestBytes;
+begin
+  NeedOpenSsl();
+  Rand := TTestBytes.Create(8446);
+  CheckOpenSslSigning(2048, Rand);
+  CheckOpenSslSigning(3072, Rand);
+  Rand.Free();
+end;
+
+{ True when MakePrivateKey(AKey, AMinBits) raises ECryptoError. }
+function PrivateRaises(const AKey: TCavpKey; AMinBits: Int = RSA_MIN_MODULUS_BITS): Boolean;
+var
+  Priv: TRsaPrivateKey;
+begin
+  Result := False;
+  try
+    Priv := MakePrivateKey(AKey, AMinBits);
+    Priv.Free();
+  except
+    on E: ECryptoError do
+      Result := True;
+  end;
+end;
+
+{ S with its last byte xor AMask. }
+function XorLast(const S: string; AMask: Int): string;
+begin
+  Result := Copy(S, 0, Length(S));
+  Result[Length(Result) - 1] := Byte(Byte(Result[Length(Result) - 1]) xor AMask);
+end;
+
+procedure TRsaTests.TestPrivateKeyValidation;
+var
+  Keys: array[0..1] of TCavpKey;
+  KeyCount: Int;
+  Cases: TStringList;
+  Bad: TCavpKey;
+  Priv: TRsaPrivateKey;
+  Raised: Boolean;
+begin
+  Cases := TStringList.Create();
+  ReadCavp(Keys, KeyCount, Cases);
+  Cases.Free();
+  AssertFalse('the good key', PrivateRaises(Keys[0]));
+  Bad := Keys[0];
+  Bad.P := XorLast(Keys[0].P, 2);
+  AssertTrue('n mod p <> 0', PrivateRaises(Bad));
+  Bad := Keys[0];
+  Bad.Q := XorLast(Keys[0].Q, 2);
+  AssertTrue('n mod q <> 0', PrivateRaises(Bad));
+  Bad := Keys[0];
+  Bad.DP := XorLast(Keys[0].DP, 4);
+  AssertTrue('corrupted dP', PrivateRaises(Bad));
+  Bad := Keys[0];
+  Bad.DQ := XorLast(Keys[0].DQ, 4);
+  AssertTrue('corrupted dQ', PrivateRaises(Bad));
+  Bad := Keys[0];
+  Bad.QInv := XorLast(Keys[0].QInv, 1);
+  AssertTrue('corrupted qInv', PrivateRaises(Bad));
+  Bad := Keys[0];
+  Bad.P := Keys[0].Q;
+  Bad.Q := Keys[0].P;
+  AssertTrue('p and q swapped (qInv belongs to the other order)', PrivateRaises(Bad));
+  AssertTrue('below AMinBits', PrivateRaises(Keys[0], 3072));
+  AssertFalse('3072 at 3072', PrivateRaises(Keys[1], 3072));
+  Priv := MakePrivateKey(Keys[0]);
+  Priv.Wipe();
+  Raised := False;
+  try
+    Priv.SignPss('message', TSha256Digest);
+  except
+    on E: ECryptoError do
+      Raised := True;
+  end;
+  AssertTrue('sign after Wipe', Raised);
+  Priv.Free();
+end;
+
+procedure TRsaTests.TestSignPss_PrivateKeyFixture;
+var
+  Info: TPrivateKeyInfo;
+  Priv: TRsaPrivateKey;
+  Sig: string;
+begin
+  Info := ParsePrivateKeyPem(PEM_RSA_PKCS8);
+  Priv := TRsaPrivateKey.Create(Info.RsaModulus, Info.RsaPublicExponent, Info.RsaPrime1,
+    Info.RsaPrime2, Info.RsaExponent1, Info.RsaExponent2, Info.RsaCoefficient);
+  Info.Free();
+  Sig := Priv.SignPss('TLS 1.3, server CertificateVerify', TSha256Digest);
+  AssertTrue('verifies', Priv.PublicKey.VerifyPss('TLS 1.3, server CertificateVerify', Sig,
+    TSha256Digest));
+  AssertFalse('other message', Priv.PublicKey.VerifyPss('TLS 1.3, client CertificateVerify', Sig,
+    TSha256Digest));
+  Priv.Free();
 end;
 
 initialization
