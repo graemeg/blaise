@@ -2418,7 +2418,8 @@ var
   A: Int64;
   Base, PageSz: Int64;
   ExecLo, ExecHi, WriteLo, WriteMemHi, WriteFileHi: Int64;
-  PhOff, FirstSecFileEnd: Int;
+  HasWrite: Boolean;
+  PhOff, PhNum, FirstSecFileEnd: Int;
   ShStr: string;
   ShStrOff: TList<Int>;
   SecCount, ShTabOff: Int;
@@ -2450,7 +2451,11 @@ begin
     end;
   end;
   if ExecLo < 0 then ExecLo := Base + ELF64_EHDR_SIZE;
-  if WriteLo < 0 then begin WriteLo := ExecHi; WriteFileHi := ExecHi;
+  { A program with no writable section gets no writable PT_LOAD: an empty
+    one would start inside the code page, and a loader that maps it anyway
+    (Rosetta does) leaves that page writable and not executable. }
+  HasWrite := WriteLo >= 0;
+  if not HasWrite then begin WriteLo := ExecHi; WriteFileHi := ExecHi;
     WriteMemHi := ExecHi; end;
 
   { ---- ELF header + program headers (assembled front-to-back) ---- }
@@ -2469,12 +2474,15 @@ begin
   Buf := Buf + LkLE(0, 4);                   { e_flags }
   Buf := Buf + LkLE(ELF64_EHDR_SIZE, 2);     { e_ehsize }
   Buf := Buf + LkLE(56, 2);                  { e_phentsize }
-  { 2 PT_LOAD, plus PT_TLS when the program has threadvars (so the static
-    _start can set up the thread pointer from the PT_TLS init image). }
+  { The exec PT_LOAD, the writable one when there is writable data, plus
+    PT_TLS when the program has threadvars (so the static _start can set up
+    the thread pointer from the PT_TLS init image). }
+  PhNum := 1;
+  if HasWrite then
+    Inc(PhNum);
   if FTlsSize > 0 then
-    Buf := Buf + LkLE(3, 2)                  { e_phnum }
-  else
-    Buf := Buf + LkLE(2, 2);
+    Inc(PhNum);
+  Buf := Buf + LkLE(PhNum, 2);               { e_phnum }
   Buf := Buf + LkLE(ELF64_SHDR_SIZE, 2);     { e_shentsize }
   Buf := Buf + LkLE(0, 2);                   { e_shnum (patched later) }
   Buf := Buf + LkLE(0, 2);                   { e_shstrndx (patched later) }
@@ -2488,14 +2496,17 @@ begin
   Buf := Buf + LkLE(ExecHi - Base, 8);        { p_memsz }
   Buf := Buf + LkLE(PageSz, 8);               { p_align }
 
-  { PT_LOAD #1 — writable run (data + bss). }
-  Buf := Buf + LkLE(PT_LOAD, 4) + LkLE(PF_R or PF_W, 4);
-  Buf := Buf + LkLE(Self.FileOffset(WriteLo), 8);   { p_offset }
-  Buf := Buf + LkLE(WriteLo, 8);              { p_vaddr }
-  Buf := Buf + LkLE(WriteLo, 8);              { p_paddr }
-  Buf := Buf + LkLE(WriteFileHi - WriteLo, 8);{ p_filesz }
-  Buf := Buf + LkLE(WriteMemHi - WriteLo, 8); { p_memsz }
-  Buf := Buf + LkLE(PageSz, 8);               { p_align }
+  { PT_LOAD #1 — writable run (data + bss), when there is one. }
+  if HasWrite then
+  begin
+    Buf := Buf + LkLE(PT_LOAD, 4) + LkLE(PF_R or PF_W, 4);
+    Buf := Buf + LkLE(Self.FileOffset(WriteLo), 8);   { p_offset }
+    Buf := Buf + LkLE(WriteLo, 8);              { p_vaddr }
+    Buf := Buf + LkLE(WriteLo, 8);              { p_paddr }
+    Buf := Buf + LkLE(WriteFileHi - WriteLo, 8);{ p_filesz }
+    Buf := Buf + LkLE(WriteMemHi - WriteLo, 8); { p_memsz }
+    Buf := Buf + LkLE(PageSz, 8);               { p_align }
+  end;
 
   { PT_TLS — the initial TLS image (.tdata file bytes + .tbss zero size).  The
     static _start reads this segment to build the per-thread block and set %fs.

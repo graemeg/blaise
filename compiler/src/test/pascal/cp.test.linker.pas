@@ -108,6 +108,7 @@ type
       numbers), so this asserts the emitted header shape only — the structural
       check the cross-compile lane relies on. }
     procedure TestLink_FreeBSDTarget_StampsOSABI;
+    procedure TestLink_NoWritableSections_NoEmptyLoadSegment;
     { Step 3: linking the freestanding FreeBSD _start with the FreeBSD target
       yields a static ET_EXEC whose entry point is _start and which has no
       PT_INTERP — the Strategy-B shape a cross-compiled FreeBSD binary needs.
@@ -1673,6 +1674,59 @@ begin
   AssertEquals('ELF magic byte 0', $7F, OrdAt(Bytes, 0));
   AssertEquals('EI_CLASS = ELFCLASS64', 2, OrdAt(Bytes, 4));
   AssertEquals('EI_OSABI = ELFOSABI_FREEBSD (9)', 9, OrdAt(Bytes, 7));
+end;
+
+procedure TLinkerE2ETests.TestLink_NoWritableSections_NoEmptyLoadSegment;
+const
+  { Code and read-only data only: nothing for a writable segment to hold. }
+  FixtureAsm =
+    '.text' + LineEnding +
+    '.globl _start' + LineEnding +
+    '_start:' + LineEnding +
+    '  leaq msg(%rip), %rsi' + LineEnding +
+    '  movq $60, %rax' + LineEnding +
+    '  movq $0, %rdi' + LineEnding +
+    '  .byte 15' + LineEnding + '  .byte 5' + LineEnding +
+    '.section .rodata' + LineEnding +
+    'msg:' + LineEnding +
+    '  .ascii "x"' + LineEnding;
+var
+  Lk: TLinker;
+  Obj: TElfObjectFile;
+  BinPath, Bytes: string;
+  PhOff, PhEntSz, PhCount, J, E, Loads: Int;
+begin
+  BinPath := FScratch + '/no_writable';
+  Lk := TLinker.Create();
+  try
+    Obj := ParseElfObject(AssembleToBytes(FixtureAsm), 'nw.o');
+    Lk.AddOwnedObject(Obj);
+    Lk.Link('_start', BinPath);
+  finally
+    Lk.Free();
+  end;
+
+  AssertTrue('linked binary missing', FileExists(BinPath));
+  Bytes := ReadFile(BinPath);
+  PhOff := Int32(LeAt(Bytes, 32, 8));
+  PhEntSz := Int32(LeAt(Bytes, 54, 2));
+  PhCount := Int32(LeAt(Bytes, 56, 2));
+  Loads := 0;
+  for J := 0 to PhCount - 1 do
+  begin
+    E := PhOff + J * PhEntSz;
+    if LeAt(Bytes, E, 4) = 1 then
+    begin
+      Inc(Loads);
+      { A PT_LOAD of zero size sharing the code page is mapped writable and
+        not executable by some loaders (Rosetta), killing the program. }
+      AssertTrue('PT_LOAD #' + IntToStr(J) + ' has zero memory size',
+        LeAt(Bytes, E + 40, 8) > 0);
+      AssertEquals('PT_LOAD #' + IntToStr(J) + ' is writable', 0,
+        LeAt(Bytes, E + 4, 4) and 2);
+    end;
+  end;
+  AssertEquals('PT_LOAD count', 1, Loads);
 end;
 
 procedure TLinkerE2ETests.TestLink_FreeBSDStart_StaticExecShape;
