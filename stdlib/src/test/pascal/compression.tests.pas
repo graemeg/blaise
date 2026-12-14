@@ -34,6 +34,16 @@ type
       buffer whose value zlib gives. }
     procedure TestCrc32_MatchesBitwiseAtEveryAlignment;
     procedure TestCrc32_LongBufferMatchesZlib;
+    { CRC-32C (Castagnoli): the catalogue check value, the RFC 3720
+      appendix B.4 iSCSI vectors, chained updates, and agreement with a
+      bitwise CRC at every alignment both for Crc32cUpdateBuf (the SSE4.2
+      or ARMv8 instructions where the CPU has them) and for the portable
+      table code every target can fall back to. }
+    procedure TestCrc32c_CheckValue;
+    procedure TestCrc32c_Rfc3720Vectors;
+    procedure TestCrc32c_Incremental;
+    procedure TestCrc32c_MatchesBitwiseAtEveryAlignment;
+    procedure TestCrc32c_LongBuffer;
     procedure TestAdler32_KnownVectors;
     procedure TestAdler32_Incremental;
     procedure TestAdler32_LongInputReducesModulo;
@@ -217,6 +227,121 @@ begin
   AssertEquals('whole', Int64(2110429297), Int64(Crc32(D)));
   AssertEquals('from 3', Int64(740253947), Int64(Crc32UpdateBuf(0, Base + 3, 69998)));
   AssertEquals('bitwise', Int64(BitwiseCrc32(Base + 5, 69990)), Int64(Crc32UpdateBuf(0, Base + 5, 69990)));
+end;
+
+procedure TChecksumTests.TestCrc32c_CheckValue;
+begin
+  { The CRC-32C "check" value (CRC-32/ISCSI in the CRC catalogue). }
+  AssertEquals('empty', Int64(0), Int64(Crc32c('')));
+  AssertEquals('123456789', Int64($E3069283), Int64(Crc32c('123456789')));
+end;
+
+{ ACount bytes, byte I being AFirst + I * AStep (mod 256). }
+function RampBytes(ACount, AFirst, AStep: Int): string;
+var
+  I: Int;
+begin
+  SetLength(Result, ACount);
+  for I := 0 to ACount - 1 do
+    Result[I] := Chr((AFirst + I * AStep) and 255);
+end;
+
+procedure TChecksumTests.TestCrc32c_Rfc3720Vectors;
+var
+  Pdu: string;
+begin
+  { RFC 3720, appendix B.4 (CRCs).  The RFC lists each CRC as the bytes
+    sent on the wire, least significant first: 'aa 36 91 8a' is $8A9136AA. }
+  AssertEquals('32 bytes of zeros', Int64($8A9136AA), Int64(Crc32c(RampBytes(32, 0, 0))));
+  AssertEquals('32 bytes of ones', Int64($62A8AB43), Int64(Crc32c(RampBytes(32, 255, 0))));
+  AssertEquals('32 incrementing bytes', Int64($46DD794E), Int64(Crc32c(RampBytes(32, 0, 1))));
+  AssertEquals('32 decrementing bytes', Int64($113FDB5C), Int64(Crc32c(RampBytes(32, 31, -1))));
+  { the iSCSI SCSI Read (10) command PDU }
+  Pdu := RampBytes(48, 0, 0);
+  Pdu[0] := Chr($01);
+  Pdu[1] := Chr($C0);
+  Pdu[16] := Chr($14);
+  Pdu[22] := Chr($04);
+  Pdu[27] := Chr($14);
+  Pdu[31] := Chr($18);
+  Pdu[32] := Chr($28);
+  Pdu[40] := Chr($02);
+  AssertEquals('iSCSI read PDU', Int64($D9963A56), Int64(Crc32c(Pdu)));
+end;
+
+procedure TChecksumTests.TestCrc32c_Incremental;
+var
+  C: UInt32;
+begin
+  C := Crc32cUpdate(0, '1234');
+  C := Crc32cUpdate(C, '');
+  C := Crc32cUpdate(C, '56789');
+  AssertEquals('split', Int64($E3069283), Int64(C));
+  C := Crc32cUpdateBufPortable(0, Pointer('1234'), 4);
+  C := Crc32cUpdateBufPortable(C, Pointer('56789'), 5);
+  AssertEquals('portable split', Int64($E3069283), Int64(C));
+end;
+
+{ CRC-32C a bit at a time from the reflected polynomial $82F63B78. }
+function BitwiseCrc32c(ABuf: Pointer; ACount: Int): UInt32;
+var
+  P: ^Byte;
+  I, K: Int;
+  C: UInt32;
+begin
+  P := ABuf;
+  C := $FFFFFFFF;
+  for I := 0 to ACount - 1 do
+  begin
+    C := C xor (P + I)^;
+    for K := 1 to 8 do
+      if (C and 1) <> 0 then
+        C := $82F63B78 xor (C shr 1)
+      else
+        C := C shr 1;
+  end;
+  Result := C xor $FFFFFFFF;
+end;
+
+procedure TChecksumTests.TestCrc32c_MatchesBitwiseAtEveryAlignment;
+var
+  D: string;
+  Base: ^Byte;
+  Start, Len, Split: Int;
+  Want: UInt32;
+begin
+  D := PatternBytes();
+  Base := Pointer(D);
+  for Start := 0 to 15 do
+    for Len := 0 to 72 do
+    begin
+      Want := BitwiseCrc32c(Base + Start, Len);
+      AssertEquals(Format('%d bytes from %d', [Len, Start]), Int64(Want),
+        Int64(Crc32cUpdateBuf(0, Base + Start, Len)));
+      AssertEquals(Format('portable: %d bytes from %d', [Len, Start]), Int64(Want),
+        Int64(Crc32cUpdateBufPortable(0, Base + Start, Len)));
+      for Split := 0 to Len do
+      begin
+        AssertEquals(Format('%d bytes from %d split at %d', [Len, Start, Split]), Int64(Want),
+          Int64(Crc32cUpdateBuf(Crc32cUpdateBuf(0, Base + Start, Split), Base + Start + Split, Len - Split)));
+        AssertEquals(Format('portable: %d bytes from %d split at %d', [Len, Start, Split]), Int64(Want),
+          Int64(Crc32cUpdateBufPortable(Crc32cUpdateBufPortable(0, Base + Start, Split), Base + Start + Split, Len - Split)));
+      end;
+    end;
+end;
+
+procedure TChecksumTests.TestCrc32c_LongBuffer;
+var
+  D: string;
+  Base: ^Byte;
+begin
+  D := PatternBytes();
+  Base := Pointer(D);
+  { Values from a bitwise CRC-32C in Python. }
+  AssertEquals('whole', Int64(3447795444), Int64(Crc32c(D)));
+  AssertEquals('from 3', Int64(1107319956), Int64(Crc32cUpdateBuf(0, Base + 3, 69998)));
+  AssertEquals('portable from 3', Int64(1107319956), Int64(Crc32cUpdateBufPortable(0, Base + 3, 69998)));
+  AssertEquals('bitwise', Int64(BitwiseCrc32c(Base + 5, 69990)), Int64(Crc32cUpdateBuf(0, Base + 5, 69990)));
 end;
 
 procedure TChecksumTests.TestAdler32_KnownVectors;
