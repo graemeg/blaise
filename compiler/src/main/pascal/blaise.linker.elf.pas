@@ -286,6 +286,7 @@ type
     function FindOrCreateGotSlot(const AName: string): TGotSlot;
     procedure BuildDynamic;
     procedure LayoutDynamic;
+    procedure BuildDynamicData;
     function ObjectsDefine(const AName: string): Boolean;
     procedure PatchExportedDynSyms;
     function EmitDynExecutable(AEntry: Int64): string;
@@ -613,6 +614,8 @@ const
   DT_RELACOUNT  = $6FFFFFF9;
   DT_DEBUG      = 21;
 
+  DF_BIND_NOW = $00000008;
+  DF_1_NOW = $00000001;
   DF_1_PIE = $08000000;
 
   R_X86_64_RELATIVE   = 8;
@@ -845,6 +848,8 @@ var
   I: Int;
 begin
   if ASoname = '' then Exit;
+  { The target's libc is always the first DT_NEEDED (BuildDynamicData). }
+  if ASoname = FTarget.LibcSoname then Exit;
   { De-dup by value (small list; avoids a second DT_NEEDED for the same lib). }
   for I := 0 to FExtraNeeded.Count - 1 do
     if FExtraNeeded.Get(I) = ASoname then Exit;
@@ -1846,9 +1851,21 @@ begin
   end;
 
 
-  { Build .dynamic section.  The target's libc soname is at offset 1 in .dynstr
-    (BuildDynamic writes it first).  Any extra DT_NEEDED libs (libthr/libm)
-    follow immediately — empty string when none. }
+  Self.BuildDynamicData();
+end;
+
+{ The .dynamic section.  The target's libc soname is at offset 1 in .dynstr
+  (BuildDynamic writes it first).  Any extra DT_NEEDED libs (libthr/libm)
+  follow immediately: empty string when none.  Called again once .rela.dyn
+  is final; no section address changes in between.
+
+  PT_GNU_RELRO covers .dynamic and .got, and .got is DT_PLTGOT, where the
+  lazy binder would store resolved PLT targets.  The loader write-protects
+  the RELRO range after relocation, so the image asks for every PLT slot to
+  be bound at load (DF_BIND_NOW, DF_1_NOW): full RELRO.  Lazy binding into
+  the protected page faults on the first PLT call (FreeBSD 15's rtld). }
+procedure TLinker.BuildDynamicData;
+begin
   FDynamicData := '';
   FDynamicData := FDynamicData + LkLE(DT_NEEDED, 8) + LkLE(1, 8);
   FDynamicData := FDynamicData + FExtraNeededDyn;
@@ -1879,7 +1896,8 @@ begin
     FDynamicData := FDynamicData + LkLE(DT_FINI_ARRAYSZ, 8) + LkLE(FFiniArraySize, 8);
   end;
   FDynamicData := FDynamicData + LkLE(DT_DEBUG, 8) + LkLE(0, 8);
-  FDynamicData := FDynamicData + LkLE(DT_FLAGS_1, 8) + LkLE(DF_1_PIE, 8);
+  FDynamicData := FDynamicData + LkLE(DT_FLAGS, 8) + LkLE(DF_BIND_NOW, 8);
+  FDynamicData := FDynamicData + LkLE(DT_FLAGS_1, 8) + LkLE(DF_1_PIE or DF_1_NOW, 8);
   FDynamicData := FDynamicData + LkLE(DT_NULL, 8) + LkLE(0, 8);
   { Pad to the reserved size. }
   if Length(FDynamicData) < DYN_MAX_ENTRIES * 16 then
@@ -3178,37 +3196,7 @@ begin
     begin
       { Rebuild the .dynamic section with correct .rela.dyn entries.
         The addresses of other sections haven't changed. }
-      FDynamicData := '';
-      FDynamicData := FDynamicData + LkLE(DT_NEEDED, 8) + LkLE(1, 8);
-      FDynamicData := FDynamicData + FExtraNeededDyn;
-      FDynamicData := FDynamicData + LkLE(DT_HASH, 8) + LkLE(FHashAddr, 8);
-      FDynamicData := FDynamicData + LkLE(DT_STRTAB, 8) + LkLE(FDynStrAddr, 8);
-      FDynamicData := FDynamicData + LkLE(DT_SYMTAB, 8) + LkLE(FDynSymAddr, 8);
-      FDynamicData := FDynamicData + LkLE(DT_STRSZ, 8) + LkLE(Length(FDynStrTab), 8);
-      FDynamicData := FDynamicData + LkLE(DT_SYMENT, 8) + LkLE(ELF64_SYM_SIZE, 8);
-      FDynamicData := FDynamicData + LkLE(DT_PLTGOT, 8) + LkLE(FGotAddr, 8);
-      FDynamicData := FDynamicData + LkLE(DT_PLTRELSZ, 8) + LkLE(Length(FRelaPlt), 8);
-      FDynamicData := FDynamicData + LkLE(DT_PLTREL, 8) + LkLE(DT_RELA, 8);
-      FDynamicData := FDynamicData + LkLE(DT_JMPREL, 8) + LkLE(FRelaPltAddr, 8);
-      FDynamicData := FDynamicData + LkLE(DT_RELA, 8) + LkLE(FRelaDynAddr, 8);
-      FDynamicData := FDynamicData + LkLE(DT_RELASZ, 8) + LkLE(Length(FRelaDynData), 8);
-      FDynamicData := FDynamicData + LkLE(DT_RELAENT, 8) + LkLE(ELF64_RELA_SIZE, 8);
-      FDynamicData := FDynamicData + LkLE(DT_RELACOUNT, 8) + LkLE(FRelaDyn.Count, 8);
-      if FInitArraySize > 0 then
-      begin
-        FDynamicData := FDynamicData + LkLE(DT_INIT_ARRAY, 8) + LkLE(FInitArrayAddr, 8);
-        FDynamicData := FDynamicData + LkLE(DT_INIT_ARRAYSZ, 8) + LkLE(FInitArraySize, 8);
-      end;
-      if FFiniArraySize > 0 then
-      begin
-        FDynamicData := FDynamicData + LkLE(DT_FINI_ARRAY, 8) + LkLE(FFiniArrayAddr, 8);
-        FDynamicData := FDynamicData + LkLE(DT_FINI_ARRAYSZ, 8) + LkLE(FFiniArraySize, 8);
-      end;
-      FDynamicData := FDynamicData + LkLE(DT_DEBUG, 8) + LkLE(0, 8);
-      FDynamicData := FDynamicData + LkLE(DT_FLAGS_1, 8) + LkLE(DF_1_PIE, 8);
-      FDynamicData := FDynamicData + LkLE(DT_NULL, 8) + LkLE(0, 8);
-      if Length(FDynamicData) < DYN_MAX_ENTRIES * 16 then
-        FDynamicData := FDynamicData + LkZeros(DYN_MAX_ENTRIES * 16 - Length(FDynamicData));
+      Self.BuildDynamicData();
     end;
 
     Sym := Self.FindSymbol(AEntryName);
