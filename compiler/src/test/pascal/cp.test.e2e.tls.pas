@@ -22,9 +22,10 @@
   The program source is the committed proof program
   stdlib/src/test/pascal/tlsloopback.pas.  The self-signed server certificate is
   generated in SetUp via the openssl CLI into the scratch dir, so nothing secret
-  is committed.  The proof runs twice: OpenSSL on both ends, then with the client
-  on Net.Tls.Blaise, the pure-Blaise TLS provider (the program's 'blaise'
-  argument).  The suite skips cleanly when the compiler binary, the C
+  is committed.  The proof runs four times: OpenSSL on both ends, then with
+  Net.Tls.Blaise, the pure-Blaise TLS provider, as the client, as the server
+  and on both ends (the program's 'blaise', 'blaise-server' and 'blaise-both'
+  arguments).  The suite skips cleanly when the compiler binary, the C
   toolchain, or the openssl CLI is unavailable. }
 
 unit Cp.Test.E2E.Tls;
@@ -44,9 +45,9 @@ type
     function GenerateCert: Boolean;
     function BuildTlsProgram(out ABuildLog: string): Boolean;
     { Builds the proof program and runs it with the cert, the key and
-      AProviderArg ('' for OpenSSL on both sides, 'blaise' for the
-      pure-Blaise client), its stdout in AOutput; False when the test was
-      ignored. }
+      AProviderArg ('' for OpenSSL on both sides; 'blaise',
+      'blaise-server' or 'blaise-both' for the pure-Blaise client, server
+      or both), its stdout in AOutput; False when the test was ignored. }
     function RunProof(const AProviderArg: string; out AOutput: string): Boolean;
     { Asserts the proof program's transcript. }
     procedure CheckTranscript(const Output: string);
@@ -57,6 +58,10 @@ type
     { the same proof with the client on Net.Tls.Blaise, the pure-Blaise
       TLS provider, against the OpenSSL server }
     procedure TestTlsLoopbackEcho_BlaiseClient;
+    { the pure-Blaise server against the OpenSSL client }
+    procedure TestTlsLoopbackEcho_BlaiseServer;
+    { the pure-Blaise provider on both ends }
+    procedure TestTlsLoopbackEcho_BlaiseBoth;
   end;
 
 implementation
@@ -254,6 +259,22 @@ var
   Output: string;
 begin
   if Self.RunProof('blaise', Output) then
+    Self.CheckTranscript(Output);
+end;
+
+procedure TeTlsE2ETests.TestTlsLoopbackEcho_BlaiseServer;
+var
+  Output: string;
+begin
+  if Self.RunProof('blaise-server', Output) then
+    Self.CheckTranscript(Output);
+end;
+
+procedure TeTlsE2ETests.TestTlsLoopbackEcho_BlaiseBoth;
+var
+  Output: string;
+begin
+  if Self.RunProof('blaise-both', Output) then
     Self.CheckTranscript(Output);
 end;
 

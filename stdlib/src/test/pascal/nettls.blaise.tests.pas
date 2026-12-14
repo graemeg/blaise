@@ -9,8 +9,9 @@
 { Tests for Net.Tls.Blaise, the pure-Blaise TLS provider, and for the
   Net.Tls.Provider port it shares with the OpenSSL provider.
 
-  TBlaiseTlsProviderTests needs no network: contexts, trust files, the
-  missing server side, the RSA floor of the connections it makes.
+  TBlaiseTlsProviderTests needs no network: client and server contexts,
+  trust files, refused credentials, TTlsServer's bind address, the RSA
+  floor of the connections it makes.
 
   TTlsPortInteropTests runs the L5 components (TTlsClient, TTlsStream,
   THttpClient through Net.Http.Client.Tls) and the TTlsConn port against
@@ -18,12 +19,10 @@
   PKI (Tls13.Client.Interop.Tests' MakePki) and verification on.  It is
   abstract: TOpenSSLPortInteropTests runs it over TOpenSSLProvider and
   TBlaiseTlsPortInteropTests over TBlaiseTlsProvider, so both providers
-  pass the same tests, failure cases included.  The TTlsServer test needs
-  a server side, which the pure-Blaise provider lacks: there the server
-  comes from OpenSSL (CreateWithServerProvider) and the client from
-  Net.Tls.Blaise.  Tests are
-  ignored when the openssl tool (or, for the OpenSSL provider, libssl) is
-  missing.
+  pass the same tests, failure cases included.  The TTlsServer tests run
+  the provider's server side too: against its own client, and against
+  openssl s_client.  Tests are ignored when the openssl tool (or, for the
+  OpenSSL provider, libssl) is missing.
 
   TTlsPublicHostsTests connects to public HTTPS servers through the system
   trust store; it needs the network, so it runs only when the environment
@@ -53,8 +52,16 @@ type
     procedure TestClientContext_VerifyOff;
     procedure TestTrustCertFile_AddsToACopy;
     procedure TestTrustCertFile_MissingOrEmpty;
-    procedure TestServerContext_NotSupported;
-    procedure TestTlsServer_NotSupported;
+    { a server context loads the certificate chain and the key, and makes
+      server-side connections }
+    procedure TestServerContext_LoadsCredentials;
+    { a missing file or a key that does not match: no context, and
+      LastServerError says why }
+    procedure TestServerContext_BadFiles;
+    procedure TestTlsServer_BadCredentials_StartFails;
+    { TTlsServer binds 127.0.0.1 unless told otherwise; an address that is
+      not numeric IPv4 fails Start }
+    procedure TestTlsServer_BindAddress;
     procedure TestServerContext_FromServerProvider;
     { the provider's connections keep the engine's 2048-bit RSA floor }
     procedure TestConn_RsaFloorUnchanged;
@@ -96,6 +103,9 @@ type
     procedure TestHttpsGet;
     { TTlsServer and TTlsClient in fibers under the scheduler }
     procedure TestTlsServerEcho_InFibers;
+    { TTlsServer, bound to an explicit address, against openssl s_client
+      with verification on }
+    procedure TestTlsServer_OpenSslClient;
   end;
 
   TOpenSSLPortInteropTests = class(TTlsPortInteropTests)
@@ -128,6 +138,13 @@ type
   end;
 
 implementation
+
+const
+  { a self-signed CN=localhost P-256 certificate and its key
+    (stdlib/src/test/resources/privatekey/make-fixtures.sh) }
+  SERVER_CERT_PEM = {$EMBEDSTR '../resources/privatekey/p256-cert.pem'};
+  SERVER_KEY_PEM = {$EMBEDSTR '../resources/privatekey/p256-pkcs8.pem'};
+  OTHER_KEY_PEM = {$EMBEDSTR '../resources/privatekey/ed25519-pkcs8.pem'};
 
 function TempPath(const AName: string): string;
 begin
@@ -243,40 +260,94 @@ begin
   end;
 end;
 
-procedure TBlaiseTlsProviderTests.TestServerContext_NotSupported;
+procedure TBlaiseTlsProviderTests.TestServerContext_LoadsCredentials;
 var
   P: TBlaiseTlsProvider;
-  Raised: Boolean;
-  Msg: string;
+  Ctx: TTlsContext;
+  Conn: TBlaiseTlsConn;
+  CertPath, KeyPath: string;
 begin
-  P := TBlaiseTlsProvider.Create();
-  Raised := False;
+  CertPath := TempPath('server.pem');
+  KeyPath := TempPath('server.key');
+  WriteFile(CertPath, SERVER_CERT_PEM);
+  WriteFile(KeyPath, SERVER_KEY_PEM);
   try
-    P.CreateServerContext('cert.pem', 'key.pem');
-  except
-    on E: ETlsUnavailable do
-    begin
-      Raised := E is ETlsNotSupported;
-      Msg := E.Message;
-    end;
+    P := TBlaiseTlsProvider.Create();
+    Ctx := P.CreateServerContext(CertPath, KeyPath);
+    AssertTrue('a context: ' + P.LastServerError, Ctx <> nil);
+    AssertTrue('a Blaise server context', Ctx is TBlaiseTlsServerContext);
+    AssertTrue('a server context', Ctx.IsServer);
+    AssertEquals('the P-256 key', Ord(pkEc),
+      Ord(TBlaiseTlsServerContext(Ctx).Options.Credentials.Algorithm));
+    AssertFalse('no client authentication, so no anchors', Ctx.TrustCertFile(CertPath));
+    Conn := TBlaiseTlsConn(Ctx.NewConn(-1, ''));
+    AssertTrue('a server connection', Conn.IsServer);
+    AssertTrue('a server engine', Conn.ServerEngine <> nil);
+    AssertTrue('no client engine', Conn.ClientEngine = nil);
+    AssertTrue('no client options', Conn.Options = nil);
+    AssertFalse('not connected yet', Conn.Engine.Connected());
+  finally
+    DeleteFile(CertPath);
+    DeleteFile(KeyPath);
   end;
-  AssertTrue('ETlsNotSupported', Raised);
-  AssertTrue('says why: ' + Msg, Pos('no server side', Msg) >= 0);
 end;
 
-procedure TBlaiseTlsProviderTests.TestTlsServer_NotSupported;
+procedure TBlaiseTlsProviderTests.TestServerContext_BadFiles;
 var
-  Raised: Boolean;
+  P: TBlaiseTlsProvider;
+  CertPath, KeyPath: string;
+begin
+  CertPath := TempPath('server.pem');
+  KeyPath := TempPath('server.key');
+  P := TBlaiseTlsProvider.Create();
+  AssertTrue('no context for missing files', P.CreateServerContext(CertPath, KeyPath) = nil);
+  AssertTrue('names the file: ' + P.LastServerError, Pos(CertPath, P.LastServerError) >= 0);
+  WriteFile(CertPath, SERVER_CERT_PEM);
+  WriteFile(KeyPath, OTHER_KEY_PEM);
+  try
+    AssertTrue('no context for a key of another certificate',
+      P.CreateServerContext(CertPath, KeyPath) = nil);
+    AssertTrue('says why: ' + P.LastServerError, P.LastServerError <> '');
+    WriteFile(KeyPath, SERVER_KEY_PEM);
+    AssertTrue('a context once the key matches', P.CreateServerContext(CertPath, KeyPath) <> nil);
+    AssertEquals('the error is cleared', '', P.LastServerError);
+  finally
+    DeleteFile(CertPath);
+    DeleteFile(KeyPath);
+  end;
+end;
+
+procedure TBlaiseTlsProviderTests.TestTlsServer_BadCredentials_StartFails;
+var
+  Server: TTlsServer;
 begin
   GTlsProvider := TBlaiseTlsProvider.Create();
-  Raised := False;
+  Server := TTlsServer.Create(0, TempPath('missing.pem'), TempPath('missing.key'));
+  AssertFalse('Start fails without credentials', Server.Start());
+end;
+
+procedure TBlaiseTlsProviderTests.TestTlsServer_BindAddress;
+var
+  Server: TTlsServer;
+  CertPath, KeyPath: string;
+begin
+  CertPath := TempPath('server.pem');
+  KeyPath := TempPath('server.key');
+  WriteFile(CertPath, SERVER_CERT_PEM);
+  WriteFile(KeyPath, SERVER_KEY_PEM);
   try
-    TTlsServer.Create(1, 'cert.pem', 'key.pem');
-  except
-    on E: ETlsNotSupported do
-      Raised := True;
+    GTlsProvider := TBlaiseTlsProvider.Create();
+    Server := TTlsServer.Create(0, CertPath, KeyPath);
+    AssertEquals('loopback by default', '127.0.0.1', Server.BindAddress);
+    Server := TTlsServer.Create(0, CertPath, KeyPath, 'localhost');
+    AssertEquals('kept as given', 'localhost', Server.BindAddress);
+    AssertFalse('a name is not a numeric address', Server.Start());
+    Server := TTlsServer.Create(0, CertPath, KeyPath, '127.0.0.256');
+    AssertFalse('nor is an octet out of range', Server.Start());
+  finally
+    DeleteFile(CertPath);
+    DeleteFile(KeyPath);
   end;
-  AssertTrue('a TTlsServer is refused', Raised);
 end;
 
 type
@@ -727,6 +798,89 @@ begin
   AssertEquals('the echo', 'echo:hello-net-tls', GTlsEcho);
 end;
 
+var
+  GSClient: TSubprocess;
+  GSClientOut: string;
+
+{ One connection: a line from s_client, echoed back, then close_notify. }
+type
+  TLineEchoHandler = class(ITlsConnHandler)
+    procedure Handle(AStream: TTlsStream);
+  end;
+
+procedure TLineEchoHandler.Handle(AStream: TTlsStream);
+var
+  Msg: string;
+  I: Int;
+begin
+  Msg := '';
+  for I := 0 to 100 do
+  begin
+    Msg := Msg + AStream.Read(256);
+    if (Pos(Chr(10), Msg) >= 0) or AStream.Closed then
+      Break;
+  end;
+  AStream.Write('echo:' + Msg);
+  GTlsServer.Stop();
+end;
+
+procedure SClientServerFiber(AArg: Pointer);
+begin
+  GTlsServer.Serve(GTlsHandler);
+end;
+
+procedure TTlsPortInteropTests.TestTlsServer_OpenSslClient;
+var
+  L, I: Int;
+  O, E: string;
+begin
+  if not Self.NeedServer() then
+    Exit;
+  L := TcpListenEphemeral(IPv4(127, 0, 0, 1), 1, FPort);
+  AssertTrue('a free port', L > 0);
+  Close(L);
+  GTlsServer := TTlsServer.Create(FPort, FPkiDir + '/ec.pem', FPkiDir + '/ec.key', '127.0.0.1');
+  AssertTrue('server start', GTlsServer.Start());
+  GTlsHandler := TLineEchoHandler.Create();
+  { the listen socket is up, so the client's connection waits in the
+    backlog until the scheduler runs the accept loop }
+  GSClient := TSubprocess.Create(OpenSsl3Tool());
+  GSClient.WorkingDirectory := FPkiDir;
+  GSClient.Args.Add('s_client');
+  GSClient.Args.Add('-tls1_3');
+  GSClient.Args.Add('-connect');
+  GSClient.Args.Add('127.0.0.1:' + IntToStr(FPort));
+  GSClient.Args.Add('-servername');
+  GSClient.Args.Add('localhost');
+  GSClient.Args.Add('-verify_hostname');
+  GSClient.Args.Add('localhost');
+  GSClient.Args.Add('-CAfile');
+  GSClient.Args.Add('ca.pem');
+  GSClient.Args.Add('-verify_return_error');
+  GSClient.Start();
+  GSClient.WriteInput('hello-s_client' + Chr(10));
+  SpawnFiber(@SClientServerFiber, nil);
+  RunScheduler();
+  GSClientOut := '';
+  for I := 0 to 100 do
+  begin
+    if GSClient.Read(100, O, E) then
+      GSClientOut := GSClientOut + O + E;
+    if Pos('echo:hello-s_client', GSClientOut) >= 0 then
+      Break;
+  end;
+  if GSClient.Running() then
+    GSClient.Kill();
+  GSClient.ReadToEnd(O, E);
+  GSClientOut := GSClientOut + O + E;
+  GSClient.WaitForExit();
+  GSClient := nil;
+  GTlsServer := nil;
+  GTlsHandler := nil;
+  AssertTrue('verified: ' + GSClientOut, Pos('Verify return code: 0 (ok)', GSClientOut) >= 0);
+  AssertTrue('the echo: ' + GSClientOut, Pos('echo:hello-s_client', GSClientOut) >= 0);
+end;
+
 { TOpenSSLPortInteropTests }
 
 function TOpenSSLPortInteropTests.MakeProvider(out AWhy: string): TTlsProvider;
@@ -742,12 +896,8 @@ end;
 function TBlaiseTlsPortInteropTests.MakeProvider(out AWhy: string): TTlsProvider;
 begin
   AWhy := '';
-  { the client under test is pure Blaise; a TTlsServer test takes its
-    server side from OpenSSL when it is there }
-  if TryLoadOpenSSL(AWhy) then
-    Result := TBlaiseTlsProvider.CreateWithServerProvider(TOpenSSLProvider.Create())
-  else
-    Result := TBlaiseTlsProvider.Create();
+  { pure Blaise on both sides: the TTlsServer tests run its server }
+  Result := TBlaiseTlsProvider.Create();
 end;
 
 { ---------------------------------------------------------------------------
@@ -813,9 +963,9 @@ begin
     Tls.IoTimeoutMs := 10000;
     if not Tls.Handshake() then
       Self.Fail(AHost + ': ' + Tls.LastError);
-    WriteLn('  ', AHost, ': ', TlsCipherSuiteName(Tls.Engine.NegotiatedCipherSuite()),
-      ', ', KeyName(Tls.Engine.ServerCertificates[0]),
-      ', chain of ', Tls.Engine.ServerCertificates.Count,
+    WriteLn('  ', AHost, ': ', TlsCipherSuiteName(Tls.ClientEngine.NegotiatedCipherSuite()),
+      ', ', KeyName(Tls.ClientEngine.ServerCertificates[0]),
+      ', chain of ', Tls.ClientEngine.ServerCertificates.Count,
       ', ALPN ', Tls.NegotiatedAlpn());
     if Tls.NegotiatedAlpn() <> 'h2' then
     begin

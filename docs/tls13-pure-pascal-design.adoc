@@ -1980,6 +1980,26 @@ S6::
   tests pass on Linux x86-64 (OpenSSL 3.0.13, curl 8.5.0) with the stdlib
   runner cross-compiled from the Mac.
 
+S7::
+  `TBlaiseTlsServerContext` holds one `TTls13ServerOptions` (and through
+  it the credentials, wiped when the context goes); its `NewConn` makes a
+  `TBlaiseTlsConn` through the new `CreateServer` constructor.  The
+  connection holds its engine as `TTls13Engine`, with `ClientEngine` and
+  `ServerEngine` as typed views (nil for the other role), and
+  `ServerOptions` beside the client `Options`.  `CreateServerContext`
+  returns nil when the files cannot be loaded, as the OpenSSL provider
+  does, and keeps the reason in the provider's `LastServerError`;
+  `CreateWithServerProvider` still delegates server contexts.
+  `ETlsNotSupported` stays declared but nothing raises it.
+  `TTlsServer.Create` takes `ABindAddress`, a numeric IPv4 string
+  defaulting to `'127.0.0.1'`; `Start` fails for anything `ParseIPv4`
+  refuses, for either provider.  A string, not a `UInt32` defaulting to
+  `INADDR_LOOPBACK`, so callers need not use `Net.Sockets`.  The
+  provider's port-interop tests now run the pure-Blaise provider on both
+  sides, and both providers' `TTlsServer` is checked against
+  `openssl s_client`; `tlsloopback.pas` gains `blaise-server` and
+  `blaise-both` modes, run by `cp.test.e2e.tls`.
+
 [#server-questions]
 === Risks and open questions
 

@@ -6,16 +6,22 @@
   See LICENSE file in the project root for full license terms.
 }
 
-{ Net.Tls.Blaise - the pure-Blaise TLS provider: the TLS 1.3 client engine
-  of Security.Tls13.Client behind the Net.Tls.Provider port, so Net.Tls and
+{ Net.Tls.Blaise - the pure-Blaise TLS provider: the TLS 1.3 client and
+  server engines of Security.Tls13.Client and Security.Tls13.Server behind
+  the Net.Tls.Provider port, so Net.Tls (TTlsClient and TTlsServer) and
   Net.Http.Client speak TLS with no OpenSSL at all.
 
     InstallBlaiseTlsProvider();     // instead of InstallOpenSSLProvider
 
-  Only the client side exists.  CreateServerContext raises ETlsNotSupported
-  (an ETlsUnavailable), so a TTlsServer needs the OpenSSL provider for now;
-  CreateWithServerProvider pairs this client with another provider's
-  server side:
+  Server contexts.  CreateServerContext loads the certificate chain and the
+  private key (RSA, ECDSA P-256 or P-384, or Ed25519, unencrypted PEM or
+  DER) with TTls13ServerCredentials.LoadFromFiles; when that fails it
+  returns nil, as the OpenSSL provider does, so TTlsServer.Start returns
+  False, and LastServerError says why.  A server context has no client
+  authentication, so TrustCertFile returns False; AddAlpn sets the
+  protocols the server accepts, in its order of preference.
+  CreateWithServerProvider still hands server contexts to another provider
+  instead:
 
     GTlsProvider := TBlaiseTlsProvider.CreateWithServerProvider(
       TOpenSSLProvider.Create());
@@ -31,11 +37,12 @@
   floor stays at the engine's default (2048 bits); nothing here lowers it.
   AddAlpn offers ALPN protocols, a provider extra the port has no call for.
 
-  Connections.  TBlaiseTlsConn owns a TTls13ClientEngine and pumps it over
+  Connections.  TBlaiseTlsConn owns a client or a server engine (a
+  TTls13Engine either way) and pumps it over
   the transport fd with async.io's FiberSendT/FiberRecvT, the primitives the
   OpenSSL provider's memory-BIO pump uses: under a scheduler a wait parks
   the fiber, outside one it blocks in poll(2), and IoTimeoutMs bounds each
-  wait.  Read returns '' at the end of the stream: after the server's
+  wait.  Read returns '' at the end of the stream: after the peer's
   close_notify (the clean end), or after a transport EOF without one, which
   is a truncation: Truncated is set and LastError says so.  A protocol
   failure sends the engine's fatal alert to the peer, closes the connection
@@ -51,17 +58,19 @@ interface
 
 uses
   SysUtils, Classes, Generics.Collections, Net.Tls.Provider, Security.X509, Security.X509.Trust,
-  Security.Tls13.Engine, Security.Tls13.Client;
+  Security.Tls13.Engine, Security.Tls13.Client, Security.Tls13.Server;
 
 type
-  { Raised for a TLS feature this provider does not have (the server side). }
+  { Raised for a TLS feature this provider does not have.  Nothing raises
+    it since the server side was added; kept for callers that catch it. }
   ETlsNotSupported = class(ETlsUnavailable);
 
   { A connection: the engine and the pump. }
   TBlaiseTlsConn = class(TTlsConn)
   private
-    FEngine: TTls13ClientEngine;
+    FEngine: TTls13Engine;
     FOptions: TTls13ClientOptions;
+    FServerOptions: TTls13ServerOptions;
     FShutDown: Boolean;
     procedure Fail(const AMessage: string);
     { Records why the connection will fail before it has started. }
@@ -72,8 +81,13 @@ type
     { One read from the transport into the engine: >0 bytes fed, 0 EOF, <0
       an error or a timeout. }
     function PumpIn: Int64;
+    function GetClientEngine: TTls13ClientEngine;
+    function GetServerEngine: TTls13ServerEngine;
   public
+    { A client connection. }
     constructor Create(AOptions: TTls13ClientOptions; AFd: Int);
+    { A server connection. }
+    constructor CreateServer(AOptions: TTls13ServerOptions; AFd: Int);
     destructor Destroy; override;
     function Handshake: Boolean; override;
     function Read(AMaxBytes: Int): string; override;
@@ -81,10 +95,18 @@ type
     procedure Close; override;
     { The protocol the server chose by ALPN, '' when none. }
     function NegotiatedAlpn: string;
-    { The engine, for diagnostics (the suite, the server's certificates). }
-    property Engine: TTls13ClientEngine read FEngine;
-    { The options the engine runs with. }
+    { The engine, for diagnostics (the suite, the alerts). }
+    property Engine: TTls13Engine read FEngine;
+    { The engine of a client connection (the server's certificates), nil
+      on a server connection. }
+    property ClientEngine: TTls13ClientEngine read GetClientEngine;
+    { The engine of a server connection (the server name the client asked
+      for), nil on a client connection. }
+    property ServerEngine: TTls13ServerEngine read GetServerEngine;
+    { The options a client connection runs with, nil on a server one. }
     property Options: TTls13ClientOptions read FOptions;
+    { The options a server connection runs with, nil on a client one. }
+    property ServerOptions: TTls13ServerOptions read FServerOptions;
   end;
 
   { A client context: verification, trust anchors and ALPN. }
@@ -111,6 +133,24 @@ type
     property TrustStore: TTrustStore read FTrust;
   end;
 
+  { A server context: the credentials and the options every connection
+    made from it shares.  The credentials' key is wiped when the context
+    goes. }
+  TBlaiseTlsServerContext = class(TTlsContext)
+  private
+    FOptions: TTls13ServerOptions;
+  public
+    constructor Create(AOptions: TTls13ServerOptions);
+    destructor Destroy; override;
+    function NewConn(AFd: Int; const AHostName: string): TTlsConn; override;
+    { False: the server does not ask for client certificates. }
+    function TrustCertFile(const APemPath: string): Boolean; override;
+    { Accepts AProtocol by ALPN on the connections made from now on, after
+      those added before it. }
+    procedure AddAlpn(const AProtocol: string);
+    property Options: TTls13ServerOptions read FOptions;
+  end;
+
   { The provider. }
   TBlaiseTlsProvider = class(TTlsProvider)
   private
@@ -119,17 +159,23 @@ type
     FSystemLoaded: Boolean;
     FSystemTrust: TTrustStore;
     FSystemError: string;
+    FLastServerError: string;
     procedure LoadSystemTrust;
   public
     constructor Create;
     { The pure-Blaise client, with server contexts made by AServerProvider
-      (a TOpenSSLProvider, say) until this provider has a server side. }
+      (a TOpenSSLProvider, say). }
     constructor CreateWithServerProvider(AServerProvider: TTlsProvider);
     destructor Destroy; override;
     function CreateClientContext(const AVerify: Boolean): TTlsContext; override;
-    { Raises ETlsNotSupported, the server side not being written yet,
-      unless a server provider was given. }
+    { A TBlaiseTlsServerContext for the chain in ACertPemPath and the key
+      in AKeyPemPath; nil, with LastServerError saying why, when they
+      cannot be loaded or do not match.  Made by the server provider
+      instead when one was given. }
     function CreateServerContext(const ACertPemPath, AKeyPemPath: string): TTlsContext; override;
+    { Why the last CreateServerContext returned nil; '' after one that
+      succeeded. }
+    property LastServerError: string read FLastServerError;
   end;
 
 { Install a TBlaiseTlsProvider as GTlsProvider when none is installed
@@ -139,7 +185,7 @@ procedure InstallBlaiseTlsProvider;
 implementation
 
 uses
-  async.io, Net.Sockets, Security.X509.Trust.System;
+  async.io, Net.Sockets, Security.Rsa, Security.X509.Trust.System;
 
 const
   { Ciphertext read from the transport per call. }
@@ -153,7 +199,17 @@ constructor TBlaiseTlsConn.Create(AOptions: TTls13ClientOptions; AFd: Int);
 begin
   inherited Create(AFd, False);
   FOptions := AOptions;
+  FServerOptions := nil;
   FEngine := TTls13ClientEngine.Create(AOptions);
+  FShutDown := False;
+end;
+
+constructor TBlaiseTlsConn.CreateServer(AOptions: TTls13ServerOptions; AFd: Int);
+begin
+  inherited Create(AFd, True);
+  FOptions := nil;
+  FServerOptions := AOptions;
+  FEngine := TTls13ServerEngine.Create(AOptions);
   FShutDown := False;
 end;
 
@@ -162,7 +218,24 @@ begin
   Self.Close();
   FEngine := nil;
   FOptions := nil;
+  FServerOptions := nil;
   inherited Destroy();
+end;
+
+function TBlaiseTlsConn.GetClientEngine: TTls13ClientEngine;
+begin
+  if FEngine is TTls13ClientEngine then
+    Result := TTls13ClientEngine(FEngine)
+  else
+    Result := nil;
+end;
+
+function TBlaiseTlsConn.GetServerEngine: TTls13ServerEngine;
+begin
+  if FEngine is TTls13ServerEngine then
+    Result := TTls13ServerEngine(FEngine)
+  else
+    Result := nil;
 end;
 
 { The first failure is the one reported.  A dead engine has queued the
@@ -440,6 +513,41 @@ begin
 end;
 
 { ---------------------------------------------------------------------------
+  TBlaiseTlsServerContext
+  --------------------------------------------------------------------------- }
+
+constructor TBlaiseTlsServerContext.Create(AOptions: TTls13ServerOptions);
+begin
+  inherited Create(True);
+  FOptions := AOptions;
+end;
+
+destructor TBlaiseTlsServerContext.Destroy;
+begin
+  { the connections hold the options too, but a context outlives the
+    connections made from it (TTlsServer, TTlsStream) }
+  if FOptions <> nil then
+    FOptions.Credentials.Wipe();
+  FOptions := nil;
+  inherited Destroy();
+end;
+
+function TBlaiseTlsServerContext.NewConn(AFd: Int; const AHostName: string): TTlsConn;
+begin
+  Result := TBlaiseTlsConn.CreateServer(FOptions, AFd);
+end;
+
+function TBlaiseTlsServerContext.TrustCertFile(const APemPath: string): Boolean;
+begin
+  Result := False;
+end;
+
+procedure TBlaiseTlsServerContext.AddAlpn(const AProtocol: string);
+begin
+  FOptions.AddAlpn(AProtocol);
+end;
+
+{ ---------------------------------------------------------------------------
   TBlaiseTlsProvider
   --------------------------------------------------------------------------- }
 
@@ -500,13 +608,24 @@ begin
 end;
 
 function TBlaiseTlsProvider.CreateServerContext(const ACertPemPath, AKeyPemPath: string): TTlsContext;
+var
+  Creds: TTls13ServerCredentials;
 begin
   if FServerProvider <> nil then
     Exit(FServerProvider.CreateServerContext(ACertPemPath, AKeyPemPath));
   Result := nil;
-  raise ETlsNotSupported.Create('Net.Tls.Blaise: the pure-Blaise TLS provider ' +
-    'has no server side yet; use TOpenSSLProvider (InstallOpenSSLProvider) ' +
-    'for a TLS server');
+  try
+    Creds := TTls13ServerCredentials.LoadFromFiles(ACertPemPath, AKeyPemPath,
+      RSA_MIN_MODULUS_BITS);
+  except
+    on E: Exception do
+    begin
+      FLastServerError := E.Message;
+      Exit;
+    end;
+  end;
+  FLastServerError := '';
+  Result := TBlaiseTlsServerContext.Create(TTls13ServerOptions.Create(Creds));
 end;
 
 procedure InstallBlaiseTlsProvider;

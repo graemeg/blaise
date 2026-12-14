@@ -98,14 +98,19 @@ type
     FCtx: TTlsContext;         { server context (cert+key), shared by all conns }
     FAppHandler: ITlsConnHandler;
     FTlsAdapter: IConnHandler;  { the TCP-level handler that does the TLS wrap }
+    FBindAddress: string;
   public
     { APort to listen on; ACertPemPath/AKeyPemPath are the server certificate
-      chain + private key PEM file paths.  Raises ETlsError if no provider. }
-    constructor Create(APort: UInt16; const ACertPemPath, AKeyPemPath: string);
+      chain + private key PEM file paths; ABindAddress is the numeric IPv4
+      address to listen on ('0.0.0.0' for every interface).  Raises ETlsError
+      if no provider. }
+    constructor Create(APort: UInt16; const ACertPemPath, AKeyPemPath: string;
+      const ABindAddress: string = '127.0.0.1');
     destructor Destroy; override;
 
-    { Bind + listen on 127.0.0.1:APort.  Returns False on bind failure or if the
-      certificate/key could not be loaded. }
+    { Bind + listen on BindAddress:APort.  Returns False on bind failure, if
+      BindAddress is not a numeric IPv4 address, or if the certificate/key
+      could not be loaded. }
     function Start: Boolean;
 
     { Accept loop: per connection, handshake TLS then call AHandler.Handle on the
@@ -116,11 +121,15 @@ type
     procedure Stop;
 
     property Port: UInt16 read GetPort;
+    property BindAddress: string read FBindAddress;
   private
     function GetPort: UInt16;
   end;
 
 implementation
+
+uses
+  Net.Sockets;
 
 { ---------------------------------------------------------------------------
   TTlsStream
@@ -287,8 +296,10 @@ end;
   TTlsServer
   --------------------------------------------------------------------------- }
 
-constructor TTlsServer.Create(APort: UInt16; const ACertPemPath, AKeyPemPath: string);
+constructor TTlsServer.Create(APort: UInt16; const ACertPemPath, AKeyPemPath: string;
+  const ABindAddress: string = '127.0.0.1');
 begin
+  FBindAddress := ABindAddress;
   if GTlsProvider = nil then
     raise ETlsError.Create('TLS server requested but no GTlsProvider is installed');
   FTcp := TTcpServer.Create(APort);
@@ -314,10 +325,14 @@ begin
 end;
 
 function TTlsServer.Start: Boolean;
+var
+  Addr: UInt32;
 begin
   if FCtx = nil then
     Exit(False);               { certificate/key failed to load }
-  Result := FTcp.Start();
+  if not ParseIPv4(FBindAddress, Addr) then
+    Exit(False);
+  Result := FTcp.StartOn(Addr);
 end;
 
 procedure TTlsServer.Serve(AHandler: ITlsConnHandler);
