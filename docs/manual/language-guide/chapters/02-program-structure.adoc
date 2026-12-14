@@ -62,7 +62,8 @@ Each unit's `initialization` section runs before the program's main
 block, in the order the units are first used: a unit's own dependencies
 initialise before it.  The `finalization` sections run after the main
 block, in the reverse order, so a unit can still rely on the units it
-uses while it cleans up (ADR-0054).
+uses while it cleans up (ADR-0054).  `Halt` runs the `finalization`
+sections too, before the program exits with its code.
 
 A unit cannot use a bare `begin ... end.` block in place of
 `initialization`, as Turbo Pascal allowed (ADR-0053):

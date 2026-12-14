@@ -38,6 +38,18 @@ interface
 procedure _PushExcFrame(Frame: Pointer);
 procedure _PopExcFrame;
 
+{ Program teardown and Halt (ADR-0054).  A program's main registers its
+  teardown routine once every unit is initialised: the main thread's
+  threadvars, the program's globals, then each unit's finalization and
+  globals in reverse initialisation order, then the generic static slots.
+  The end of main runs it through _RunProgramTeardown, and Halt through
+  _HaltProgram, which then exits with the code.  The routine is taken out
+  before it runs, so it runs at most once: a Halt from a finalization
+  section, or from a second thread, exits without starting it again. }
+procedure _SetProgramTeardown(ATeardown: Pointer);
+procedure _RunProgramTeardown;
+procedure _HaltProgram(ACode: Int32);
+
 { Per-fiber exception-state snapshot hooks (async design, P1).  The exception
   machine is rooted in the threadvars g_exc_top / g_current_exception — per
   OS thread, shared by every fiber on a worker.  A fiber switch must save the
@@ -151,6 +163,7 @@ procedure _blaise_longjmp(Buf: Pointer; Val: Int32); external name '_blaise_long
 function  _BlaiseGetMem(Size: Int64): Pointer; external name '_BlaiseGetMem';
 function  _libc_write(Fd: Int32; Buf: Pointer; Count: Int64): Int64; external name 'write';
 procedure _libc_exit(Code: Int32); external name 'exit';
+function  _AtomicXchgPtr(Ptr: Pointer; NewVal: Pointer): Pointer; external name '_AtomicXchgPtr';
 
 threadvar
   g_exc_top: Pointer;
@@ -534,6 +547,36 @@ begin
   _libc_write(2, Pointer(AMsg), Int64(Length(AMsg)));
   NL := 10;
   _libc_write(2, @NL, 1);
+  _libc_exit(ACode);
+end;
+
+type
+  TProgramTeardown = procedure;
+
+var
+  g_program_teardown: Pointer;
+
+procedure _SetProgramTeardown(ATeardown: Pointer);
+begin
+  g_program_teardown := ATeardown;
+end;
+
+procedure _RunProgramTeardown;
+var
+  P: Pointer;
+  Teardown: TProgramTeardown;
+begin
+  P := _AtomicXchgPtr(@g_program_teardown, nil);
+  if P <> nil then
+  begin
+    Teardown := TProgramTeardown(P);
+    Teardown();
+  end;
+end;
+
+procedure _HaltProgram(ACode: Int32);
+begin
+  _RunProgramTeardown();
   _libc_exit(ACode);
 end;
 

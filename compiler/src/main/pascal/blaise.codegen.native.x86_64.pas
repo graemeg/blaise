@@ -548,6 +548,11 @@ type
       backend's @main_exit release pass.  Called from EmitProgram after the
       exit label. }
     procedure EmitGlobalReleases;
+    { The program's teardown routine (PROG_TEARDOWN_SYM), in REVERSE
+      initialisation order: the main thread's threadvars, the program's
+      globals, each <Unit>_fini last initialised first, then the generic
+      static slots.  Called from EmitProgram after main. }
+    procedure EmitProgramTeardown;
     { Release ONE ARC-managed global slot (owner-prefixed name AName of type
       ATy) via the shared ArcScopeExitReleaseKind dispatch.  The single walk
       body behind BOTH program-exit teardown (EmitGlobalReleases) and the
@@ -3478,6 +3483,42 @@ begin
         Result := Result + Chr(C);
     end;
   end;
+end;
+
+procedure TX86_64Backend.EmitProgramTeardown;
+var
+  I: Int;
+  SavedArmNodes: TStringList;
+  SavedArmPos: Int;
+begin
+  Self.Emit('.text');
+  Self.Emit(PROG_TEARDOWN_SYM + ':');
+  Self.Emit(#9'pushq %rbp');
+  Self.Emit(#9'movq %rsp, %rbp');
+  Self.TvArmBegin(SavedArmNodes, SavedArmPos);
+  Self.TvArmMark();
+  { Teardown is REVERSE initialisation order (ADR-0054).  The main
+    thread's managed threadvars come first: it ends with exit(), not a
+    thread exit, so its copies are released here, as a worker's are while
+    every unit is still alive (runtime.mem _ThreadVarsRelease).  Then the
+    program's own globals: the program body ran after every unit's
+    initialisation, so it is torn down before them, and an object a
+    program global holds (an application, a thread it owns) is destroyed
+    while the units it uses are still alive.  Last, each <Unit>_fini, last
+    initialised first: that unit's finalization section, then the release
+    of its managed globals -- including implementation-section privates
+    this translation unit cannot name. }
+  Self.Emit(#9'callq _ThreadVarsRelease');
+  Self.EmitGlobalReleases();
+  for I := FUnitFiniNames.Count - 1 downto 0 do
+    Self.Emit(#9'callq ' + FUnitFiniNames.Strings[I] + '_fini');
+  { the static vars of generic instances, after EVERY unit's fini: a unit
+    finalized late may still read one (runtime.arc _StaticSlotsRelease) }
+  Self.Emit(#9'callq _StaticSlotsRelease');
+  Self.Emit(#9'leave');
+  Self.Emit(#9'ret');
+  Self.TvArmEnd(SavedArmNodes, SavedArmPos);
+  Self.Emit('.type ' + PROG_TEARDOWN_SYM + ', @function');
 end;
 
 procedure TX86_64Backend.EmitGlobalReleases;
@@ -19784,9 +19825,11 @@ begin
     end;
     if IsBuiltinCall(PC, 'Halt') and (PC.Args.Count = 1) then
     begin
+      { the program's teardown first, then exit (runtime.exc
+        _HaltProgram; BUG-20261214-halt-skips-finalization) }
       Self.EmitExprToEax(TASTExpr(PC.Args.Items[0]));
       Self.Emit(#9'movl %eax, %edi');
-      Self.Emit(#9'callq exit');
+      Self.Emit(#9'callq _HaltProgram');
       Exit;
     end;
     { Move(Source, Dest, Count) -> _BlaiseMove(@Source, @Dest, Count): the
@@ -29571,6 +29614,11 @@ begin
     Self.Emit(#9'callq ' + FUnitInitNames.Strings[I] + '_init');
   Self.EmitGenStaticRegistrations(AProg.GenericInstances,
     AProg.GenericRecordInstances);
+  { every unit is initialised: hand the runtime the program's teardown, so
+    a Halt runs it before it exits, as the end of main does (ADR-0054;
+    BUG-20261214-halt-skips-finalization) }
+  Self.Emit(#9'leaq ' + PROG_TEARDOWN_SYM + '(%rip), %rdi');
+  Self.Emit(#9'callq _SetProgramTeardown');
   if FDebugMode then
     Self.Emit(#9'callq _LeakTrackerEnable');
   { Program body. }
@@ -29584,24 +29632,8 @@ begin
     end. }
   Self.Emit(FExitLabel + ':');
   FExitLabel := '';
-  { Teardown is REVERSE initialisation order (language-rationale, "Unit
-    Teardown").  The main thread's managed threadvars come first: it ends
-    with exit(), not a thread exit, so its copies are released here, as a
-    worker's are while every unit is still alive (runtime.mem
-    _ThreadVarsRelease).  Then the program's own globals: the program body
-    ran after every unit's initialisation, so it is torn down before them,
-    and an object a program global holds (an application, a thread it owns)
-    is destroyed while the units it uses are still alive.  Last, each
-    <Unit>_fini, last initialised first: that unit's finalization section,
-    then the release of its managed globals -- including
-    implementation-section privates this translation unit cannot name. }
-  Self.Emit(#9'callq _ThreadVarsRelease');
-  Self.EmitGlobalReleases();
-  for I := FUnitFiniNames.Count - 1 downto 0 do
-    Self.Emit(#9'callq ' + FUnitFiniNames.Strings[I] + '_fini');
-  { the static vars of generic instances, after EVERY unit's fini: a unit
-    finalized late may still read one (runtime.arc _StaticSlotsRelease) }
-  Self.Emit(#9'callq _StaticSlotsRelease');
+  { the teardown routine below, unless a Halt has already run it }
+  Self.Emit(#9'callq _RunProgramTeardown');
   Self.Emit(#9'movl $0, %eax');
   Self.Emit(#9'leave');
   Self.Emit(#9'ret');
@@ -29614,6 +29646,7 @@ begin
   Self.TvArmEnd(SavedArmNodes, SavedArmPos);
   Self.DbgEndFunc();
   Self.Emit('.type main, @function');
+  Self.EmitProgramTeardown();
   { Mark the stack non-executable (matches QBE output). }
   Self.Emit('.section .note.GNU-stack,"",@progbits');
 

@@ -938,6 +938,11 @@ type
     procedure EmitUnitSection(AUnit: TUnit; AStmts: TObjectList;
       const ASym: string; ARegistry: TStringList; AReleaseUnit: TUnit);
     procedure EmitUnitGlobalReleases(ABlock: TBlock);
+    { The program's teardown routine (PROG_TEARDOWN_SYM), in REVERSE
+      initialisation order: the main thread's threadvars, the program's
+      globals, each unit's final last initialised first, then the generic
+      static slots.  Called from EmitProgram after main. }
+    procedure EmitProgramTeardown;
     function  ClassPrefixOwner(const AOwner: string): string;
     function  PropAccessorSym(const AOwnerType: string; AOwnerDesc: TTypeDesc;
       const AMethod: string): string;
@@ -11283,7 +11288,9 @@ begin
       Self.EmitExprToX0(TASTExpr(ACall.Args.Items[0]))
     else
       Self.Emit(#9'movz x0, #0');
-    EmitCallSym('exit');
+    { the program's teardown first, then exit (runtime.exc _HaltProgram;
+      BUG-20261214-halt-skips-finalization) }
+    EmitCallSym('_HaltProgram');
     Exit;
   end;
   if IsBuiltinCall(ACall, 'Sleep') and (ACall.ResolvedDecl = nil) and
@@ -21961,6 +21968,12 @@ begin
     Self.Emit(Format(#9'bl %s', [FUnitInits.Strings[I]]));
   EmitGenStaticRegistrations(AProg.GenericInstances,
     AProg.GenericRecordInstances);
+  { every unit is initialised: hand the runtime the program's teardown, so
+    a Halt runs it before it exits, as the end of main does (ADR-0054;
+    BUG-20261214-halt-skips-finalization) }
+  Self.Emit(Format(#9'adrp x0, %s@PAGE', [DarwinSym(PROG_TEARDOWN_SYM)]));
+  Self.Emit(Format(#9'add x0, x0, %s@PAGEOFF', [DarwinSym(PROG_TEARDOWN_SYM)]));
+  EmitCallSym('_SetProgramTeardown');
   { --debug: switch the ARC leak tracker on (it registers its own exit-time
     report); strings and dyn-arrays are then tracked by the RTL, class
     instances at each construction site (EmitLeakTrackerRegister).  Mirrors
@@ -21972,65 +21985,9 @@ begin
   EmitStmtList(AProg.Block.Stmts);
 
   Self.Emit(FExitLabel + ':');
-  { the main thread's managed threadvars: it ends with exit(), not a thread
-    exit, so its copies are released here -- first, as a worker's are while
-    every unit is still alive (runtime.mem _ThreadVarsRelease) }
-  EmitCallSym('_ThreadVarsRelease');
-  { Then the program's own globals, BEFORE any unit is finalised: teardown
-    is reverse initialisation order and the program body ran after every
-    unit's initialisation (x86-64 parity; language-rationale, "Unit
-    Teardown").  A unit-owned global is released by its unit's final below,
-    never here (FFiniReleased) -- in a whole-program build the unit's
-    globals share these lists with the program's. }
-  for I := 0 to FStrGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FStrGlobals.Strings[I]) >= 0 then Continue;
-    EmitLoadSlot('x0', FStrGlobals.Strings[I]);
-    EmitCallSym('_StringRelease');
-  end;
-  for I := 0 to FRecGlobals.Count - 1 do
-    if AggHasManaged(TTypeDesc(FRecGlobals.Objects[I])) and
-       (FFiniReleased.IndexOf(FRecGlobals.Strings[I]) < 0) then
-    begin
-      Self.Emit(#9'str x19, [sp, #-16]!');
-      EmitSlotAddr('x19', FRecGlobals.Strings[I]);
-      Self.EmitManagedReleaseAt(TTypeDesc(FRecGlobals.Objects[I]),
-        'x19', False);
-      Self.Emit(#9'ldr x19, [sp], #16');
-    end;
-  for I := 0 to FObjGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FObjGlobals.Strings[I]) >= 0 then Continue;
-    EmitLoadSlot('x0', FObjGlobals.Strings[I]);
-    EmitCallSym('_ClassRelease');
-  end;
-  for I := 0 to FIntfGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FIntfGlobals.Strings[I]) >= 0 then Continue;
-    EmitLoadSlot('x0', FIntfGlobals.Strings[I]);
-    EmitCallSym('_ClassRelease');
-  end;
-  for I := 0 to FDynGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FDynGlobals.Strings[I]) >= 0 then Continue;
-    EmitLoadSlot('x0', FDynGlobals.Strings[I]);
-    EmitCallSym('_DynArrayRelease');
-  end;
-  { release the Env half of 'reference to' closure globals (arkRefEnv) }
-  for I := 0 to FRefGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FRefGlobals.Strings[I]) >= 0 then Continue;
-    EmitSlotAddr('x0', FRefGlobals.Strings[I]);
-    Self.Emit(#9'ldr x0, [x0, #8]');
-    EmitCallSym('_ClassRelease');
-  end;
-  { last, the unit teardowns in REVERSE initialisation order: each runs its
-    finalization section, then releases the unit's managed globals }
-  for I := FUnitFinals.Count - 1 downto 0 do
-    Self.Emit(Format(#9'bl %s', [FUnitFinals.Strings[I]]));
-  { the static vars of generic instances, after EVERY unit's final: a unit
-    finalized late may still read one (runtime.arc _StaticSlotsRelease) }
-  EmitCallSym('_StaticSlotsRelease');
+  { the teardown routine (EmitProgramTeardown), unless a Halt has
+    already run it }
+  EmitCallSym('_RunProgramTeardown');
   Self.Emit(#9'movz w0, #0');
   Self.Emit(#9'mov sp, x29');
   Self.Emit(#9'ldp x29, x30, [sp], #16');
@@ -22051,6 +22008,7 @@ begin
   FAsm.Append(BodyBuf.ToString());
   BodyBuf.Free();
 
+  EmitProgramTeardown();
   EmitGenStaticReleaseRoutines();
   EmitDynElemHooks();
   EmitUnwindBlock();
@@ -22801,6 +22759,78 @@ end;
   WEAK, like the slot, so the linker keeps one.  It releases the value with
   the same per-kind code the program-exit walk uses, then clears the slot
   (an interface's itab half too), so a second call is harmless. }
+procedure TArm64Backend.EmitProgramTeardown;
+var
+  I: Int;
+begin
+  Self.Emit('.text');
+  Self.Emit('.balign 4');
+  Self.Emit(DarwinSym(PROG_TEARDOWN_SYM) + ':');
+  Self.Emit(#9'stp x29, x30, [sp, #-16]!');
+  Self.Emit(#9'mov x29, sp');
+  { the main thread's managed threadvars: it ends with exit(), not a thread
+    exit, so its copies are released here -- first, as a worker's are while
+    every unit is still alive (runtime.mem _ThreadVarsRelease) }
+  EmitCallSym('_ThreadVarsRelease');
+  { Then the program's own globals, BEFORE any unit is finalised: teardown
+    is reverse initialisation order and the program body ran after every
+    unit's initialisation (x86-64 parity; language-rationale, "Unit
+    Teardown").  A unit-owned global is released by its unit's final below,
+    never here (FFiniReleased) -- in a whole-program build the unit's
+    globals share these lists with the program's. }
+  for I := 0 to FStrGlobals.Count - 1 do
+  begin
+    if FFiniReleased.IndexOf(FStrGlobals.Strings[I]) >= 0 then Continue;
+    EmitLoadSlot('x0', FStrGlobals.Strings[I]);
+    EmitCallSym('_StringRelease');
+  end;
+  for I := 0 to FRecGlobals.Count - 1 do
+    if AggHasManaged(TTypeDesc(FRecGlobals.Objects[I])) and
+       (FFiniReleased.IndexOf(FRecGlobals.Strings[I]) < 0) then
+    begin
+      Self.Emit(#9'str x19, [sp, #-16]!');
+      EmitSlotAddr('x19', FRecGlobals.Strings[I]);
+      Self.EmitManagedReleaseAt(TTypeDesc(FRecGlobals.Objects[I]),
+        'x19', False);
+      Self.Emit(#9'ldr x19, [sp], #16');
+    end;
+  for I := 0 to FObjGlobals.Count - 1 do
+  begin
+    if FFiniReleased.IndexOf(FObjGlobals.Strings[I]) >= 0 then Continue;
+    EmitLoadSlot('x0', FObjGlobals.Strings[I]);
+    EmitCallSym('_ClassRelease');
+  end;
+  for I := 0 to FIntfGlobals.Count - 1 do
+  begin
+    if FFiniReleased.IndexOf(FIntfGlobals.Strings[I]) >= 0 then Continue;
+    EmitLoadSlot('x0', FIntfGlobals.Strings[I]);
+    EmitCallSym('_ClassRelease');
+  end;
+  for I := 0 to FDynGlobals.Count - 1 do
+  begin
+    if FFiniReleased.IndexOf(FDynGlobals.Strings[I]) >= 0 then Continue;
+    EmitLoadSlot('x0', FDynGlobals.Strings[I]);
+    EmitCallSym('_DynArrayRelease');
+  end;
+  { release the Env half of 'reference to' closure globals (arkRefEnv) }
+  for I := 0 to FRefGlobals.Count - 1 do
+  begin
+    if FFiniReleased.IndexOf(FRefGlobals.Strings[I]) >= 0 then Continue;
+    EmitSlotAddr('x0', FRefGlobals.Strings[I]);
+    Self.Emit(#9'ldr x0, [x0, #8]');
+    EmitCallSym('_ClassRelease');
+  end;
+  { last, the unit teardowns in REVERSE initialisation order: each runs its
+    finalization section, then releases the unit's managed globals }
+  for I := FUnitFinals.Count - 1 downto 0 do
+    Self.Emit(Format(#9'bl %s', [FUnitFinals.Strings[I]]));
+  { the static vars of generic instances, after EVERY unit's final: a unit
+    finalized late may still read one (runtime.arc _StaticSlotsRelease) }
+  EmitCallSym('_StaticSlotsRelease');
+  Self.Emit(#9'ldp x29, x30, [sp], #16');
+  Self.Emit(#9'ret');
+end;
+
 procedure TArm64Backend.EmitGenStaticReleaseRoutines;
 var
   I, K, Sz, Off: Int;

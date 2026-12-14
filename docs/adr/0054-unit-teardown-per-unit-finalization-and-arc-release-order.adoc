@@ -30,6 +30,20 @@ order is:
 
 The program's own globals are released before any unit teardown runs.
 
+`Halt(N)` runs the same teardown before the program exits with `N`, as
+FPC and Delphi run the finalization sections on `Halt`.  The program's
+main emits the teardown (its globals, then every `<Unit>_fini` in reverse
+order, then the static variables of generic instances) as one routine,
+hands it to the runtime once every unit is initialised, and runs it
+through the runtime at its end; `Halt` runs it through the runtime and
+then exits.  The routine runs at most once: a `Halt` from a finalization
+section, or from a second thread while the teardown is running, exits
+without starting it again.  A `Halt` during a unit's initialization exits
+without a teardown, because units after it have not been initialised.
+(Amended 2026-12-14, BUG-20261214-halt-skips-finalization: `Halt` had
+called `exit` directly, so no finalization section ran and no global was
+released.)
+
 == Rationale
 
 * *Implementation-section privacy.*  Implementation-section globals are
@@ -71,3 +85,9 @@ The program's own globals are released before any unit teardown runs.
 * *`atexit`-style runtime registration* — dynamic registration costs
   startup work and hides the teardown order from the emitted code; the
   static reverse-order call list is deterministic and inspectable.
+  The one registration `Halt` needs is a single pointer to that static
+  list, not a registration per unit, so the order stays in the emitted
+  code.  Registering the teardown with the C library's `atexit` was not
+  chosen either: the leak tracker's report is registered there after it,
+  and `atexit` runs last-registered first, so the report would run before
+  the releases it reports on.

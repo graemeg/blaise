@@ -46,6 +46,11 @@ const
     to its data pointer. }
   STR_LIT_HDR = 24;
   STR_LEN_OFS = -8;    { the Int64 Length, from the data pointer }
+  { The program's teardown routine: EmitProgram emits it beside main and
+    registers it with the runtime (_SetProgramTeardown) once every unit is
+    initialised; the end of main or a Halt, whichever comes first, runs it
+    (runtime.exc _RunProgramTeardown). }
+  PROG_TEARDOWN_SYM = 'blaise_program_teardown';
 
 type
   ENativeCodeGenError = class(Exception);

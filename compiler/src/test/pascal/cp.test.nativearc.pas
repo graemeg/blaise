@@ -293,11 +293,13 @@ begin
         #9'callq _ClassRelease', AsmT) >= 0);
 end;
 
-{ Slice the main-body EPILOGUE — everything from the .Lmain_exitN label to the
-  end of main.  Slicing the whole of main would be useless: the body itself
-  emits _ClassRelease/_StringRelease for ordinary assignments and transients,
-  so a whole-main assertion passes vacuously whether or not the exit cleanup
-  exists.  The global ARC releases are emitted only after the exit label. }
+{ Slice the program's exit cleanup: the teardown routine main runs at its
+  exit label (and Halt runs, ADR-0054), from its label to its '.type'
+  line.  Slicing the whole of main would be useless: the body itself emits
+  _ClassRelease/_StringRelease for ordinary assignments and transients, so
+  a whole-main assertion passes vacuously whether or not the exit cleanup
+  exists.  The global ARC releases are emitted only in the teardown
+  routine, which main's epilogue must call. }
 function TNativeArcTests.MainExitRegion(const AAsm: string): string;
 var
   StartP, EndP, MainP: Int;
@@ -311,7 +313,14 @@ begin
   Tail := StrCopyFrom(AAsm, MainP, EndP);
   StartP := Pos('.Lmain_exit', Tail);
   AssertTrue('main exit label present', StartP >= 0);
-  Result := StrCopyTail(Tail, StartP);
+  AssertTrue('main exit runs the teardown',
+    Pos('callq _RunProgramTeardown', StrCopyTail(Tail, StartP)) >= 0);
+  StartP := Pos('blaise_program_teardown:', AAsm);
+  AssertTrue('teardown routine present', StartP >= 0);
+  Tail := StrCopyTail(AAsm, StartP);
+  EndP := StrPos('.type blaise_program_teardown', Tail);
+  AssertTrue('teardown routine closed', EndP >= 0);
+  Result := StrCopyFrom(AAsm, StartP, EndP);
 end;
 
 const

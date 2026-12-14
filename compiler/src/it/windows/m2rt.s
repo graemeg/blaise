@@ -34,6 +34,12 @@ _ThreadVarsRelease:
         .globl _StaticSlotsRelease
 _StaticSlotsRelease:
         ret
+        .globl _SetProgramTeardown
+_SetProgramTeardown:
+        ret
+        .globl _RunProgramTeardown
+_RunProgramTeardown:
+        ret
         .globl TObject_Destroy
 TObject_Destroy:
         ret

@@ -210,6 +210,7 @@ uses
   cp.test.unitinterface,
   cp.test.e2e.sepcompile,
   cp.test.threadvar,
+  cp.test.halt,
   cp.test.config,
   cp.test.assembler,
   cp.test.macho,
