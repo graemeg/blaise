@@ -23,6 +23,11 @@ The semantic analyser sets `IsMetaclassRef := True` on the
 `TIdentExpr`, retypes the expression to `FTable.TypePointer`, and
 codegen emits `$typeinfo_<Name>` as an `l copy` immediate.
 
+`nil` is a value of every class-reference type (`class of T`), as in
+Delphi and Free Pascal: it can be assigned to one, passed for a
+parameter of one and given as such a parameter's default, and it
+compares equal only to a class reference that holds no class.
+
 == Rationale
 
 A class identifier in value position is the canonical Pascal/Delphi

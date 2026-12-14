@@ -37,6 +37,10 @@ type
     procedure TestSemantic_ClassOf_BaseClass;
     procedure TestSemantic_AssignClassIdent_ToMetaClass;
     procedure TestSemantic_AssignDescendant_ToBaseMetaClass;
+    { nil is a class reference: assignment, argument and a parameter's
+      default (it was "Type mismatch in assignment: expected 'class of
+      TBase' but got 'nil'") }
+    procedure TestSemantic_AssignNil_ToMetaClass;
     procedure TestSemantic_RejectUnrelatedClass_ToMetaClass;
     procedure TestSemantic_RejectClassOf_Nonclass;
     procedure TestSemantic_MetaClass_AcceptedAsPointerArg;
@@ -296,6 +300,34 @@ begin
   Prog := AnalyseSrc(Src);
   try
     AssertEquals('one stmt', 1, Prog.Block.Stmts.Count);
+  finally
+    Prog.Free();
+  end;
+end;
+
+procedure TClassOfTests.TestSemantic_AssignNil_ToMetaClass;
+const
+  Src =
+    '''
+        program P;
+        type
+          TBase = class(TObject) end;
+          TBaseClass = class of TBase;
+        var C: TBaseClass;
+        procedure Take(AC: TBaseClass = nil);
+        begin
+        end;
+        begin
+          C := nil;
+          Take(nil);
+          Take()
+        end.
+        ''';
+var Prog: TProgram;
+begin
+  Prog := AnalyseSrc(Src);
+  try
+    AssertEquals('three stmts', 3, Prog.Block.Stmts.Count);
   finally
     Prog.Free();
   end;

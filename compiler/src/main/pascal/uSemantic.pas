@@ -3433,9 +3433,10 @@ begin
       ALine, ACol);
   if AExpected = nil then
     Exit;
-  { nil is compatible with any class, interface, pointer, PChar, string,
-    procedural or dynamic-array type (nil empties a dynamic array) }
-  if (AActual.Kind = tyNil) and (AExpected.Kind in [tyClass, tyInterface, tyPointer, tyPChar, tyString, tyProcedural, tyDynArray]) then
+  { nil is compatible with any class, class-reference, interface, pointer,
+    PChar, string, procedural or dynamic-array type (nil empties a dynamic
+    array) }
+  if (AActual.Kind = tyNil) and (AExpected.Kind in [tyClass, tyMetaClass, tyInterface, tyPointer, tyPChar, tyString, tyProcedural, tyDynArray]) then
     Exit;
   { Two pointer types are compatible when:
       - either is untyped (Pointer), or

@@ -36,6 +36,9 @@ type
     { metaclass values in static- and dynamic-array elements, written by
       element store and by a literal, read back and compared }
     procedure TestRun_MetaclassArrayElements;
+    { nil in a class reference: assigned, passed, as a parameter's default,
+      compared, and a field reset to it }
+    procedure TestRun_MetaclassNil;
     { Class and record array consts written with a named array type
       (const CA: TArr = (...), const CN: TNames = (...)), read qualified, bare
       inside a method, passed as an open array and iterated.  The declaration was
@@ -4176,6 +4179,48 @@ begin
   AssertRunsOnAll(Src, 'TrueTrueTrue' + LE + 'False True True ' + LE, 0);
 end;
 
+
+procedure TE2EClasses2Tests.TestRun_MetaclassNil;
+const
+  Src = '''
+    program P;
+    type
+      TA = class end;
+      TB = class(TA) end;
+      TAC = class of TA;
+      THolder = class
+        Cls: TAC;
+      end;
+    var
+      C: TAC;
+      H: THolder;
+
+    function Describe(AC: TAC = nil): string;
+    begin
+      if AC = nil then
+        Result := 'nil'
+      else if AC = TB then
+        Result := 'TB'
+      else
+        Result := 'TA';
+    end;
+
+    begin
+      C := TB;
+      Write(Describe(C), ' ');
+      C := nil;
+      Write(Describe(C), ' ', C = nil, ' ');
+      Write(Describe(nil), ' ', Describe(), ' ', Describe(TA), ' ');
+      H := THolder.Create();
+      H.Cls := TB;
+      H.Cls := nil;
+      WriteLn(H.Cls = nil)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'TB nil True nil nil TA True' + LE, 0);
+end;
 
 procedure TE2EClasses2Tests.TestRun_CallReceiverEvaluatedBeforeArgs;
 const
