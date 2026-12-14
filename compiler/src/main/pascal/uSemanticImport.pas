@@ -707,7 +707,7 @@ end;
   TIntfParamInfo): a plain type name resolves against the importing table
   now; an open-array or generic one waits for the first call site. }
 function ImportIntfParamInfos(AMethod: TMethodDecl;
-  ATable: TSymbolTable): TObjectList;
+  ATable: TSymbolTable; const AUnitName: string): TObjectList;
 var
   K: Int;
   P: TMethodParam;
@@ -724,6 +724,7 @@ begin
     Info.IsOpenArray := P.IsOpenArray;
     if (P.DefaultValue <> nil) or P.HasDefault then
       Info.DefaultParam := P;
+    Info.DeclUnit := AUnitName;
     if (not Info.IsOpenArray) and (StrPos('<', Info.TypeName) < 0) then
       Info.TypeDesc := ResolveTypeName(Info.TypeName, ATable);
     Result.Add(Info);
@@ -795,7 +796,7 @@ begin
   begin
     M := TMethodDecl(IntfDef.Methods.Items[I]);
     IntfDesc.AddMethod(M.Name, M.ReturnTypeName, ParamVarFlags(M),
-      ImportIntfParamInfos(M, ATable));
+      ImportIntfParamInfos(M, ATable, AUnitName));
   end;
 
   { Register interface properties.  Accessors are always interface methods

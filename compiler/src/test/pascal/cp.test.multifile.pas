@@ -148,6 +148,11 @@ type
     procedure TestUsesVisibility_GenericClosureBodySeesDeclaringUnitUses;
     { ...while the consumer's own type arguments still resolve. }
     procedure TestUsesVisibility_GenericOverConsumerType;
+    { A default argument names a constant of a unit its DECLARING unit uses;
+      a call that omits it resolves the constant there, so the caller need
+      not use that unit (BUG-20261214-default-param-caller-scope): for a
+      routine, a method, an interface method and a negated constant. }
+    procedure TestUsesVisibility_DefaultArgFromDeclaringUnitUses;
     { A loaded unit that declares its own PInteger takes the flat slot; a
       program that does not use it still gets System's PInteger, and one that
       does gets the unit's. }
@@ -1605,6 +1610,63 @@ const
 begin
   AssertEquals('type arguments declared by the consumer still resolve', '',
     AnalyseUnitsAndProg([VisHelpSrc, VisGenSrc], ProgSrc));
+end;
+
+const
+  VisDefSrc =
+    '''
+        unit VisDef;
+        interface
+        uses VisTypes;
+        type
+          IDefTwice = interface
+            function Twice(N: Int; M: Int = VisAnswer): Int;
+          end;
+          TDefObj = class(TObject, IDefTwice)
+            function Scale(N: Int; M: Int = VisAnswer): Int;
+            function Twice(N: Int; M: Int = VisAnswer): Int;
+          end;
+        function DefAdd(N: Int; M: Int = VisAnswer): Int;
+        function DefSub(N: Int; M: Int = -VisAnswer): Int;
+        implementation
+        function TDefObj.Scale(N: Int; M: Int): Int;
+        begin
+          Result := N * M
+        end;
+        function TDefObj.Twice(N: Int; M: Int): Int;
+        begin
+          Result := 2 * N + M
+        end;
+        function DefAdd(N: Int; M: Int): Int;
+        begin
+          Result := N + M
+        end;
+        function DefSub(N: Int; M: Int): Int;
+        begin
+          Result := N + M
+        end;
+        end.
+        ''';
+
+procedure TMultifileTests.TestUsesVisibility_DefaultArgFromDeclaringUnitUses;
+const
+  ProgSrc =
+    '''
+        program P;
+        uses VisDef;
+        var
+          O: TDefObj;
+          I: IDefTwice;
+          N: Int;
+        begin
+          O := TDefObj.Create();
+          I := O;
+          N := DefAdd(1) + DefSub(1) + O.Scale(2) + I.Twice(3)
+        end.
+        ''';
+begin
+  AssertEquals('omitted defaults resolve in the declaring unit', '',
+    AnalyseUnitsAndProg([VisTypesSrc, VisDefSrc], ProgSrc));
 end;
 
 procedure TMultifileTests.TestUsesVisibility_UnitShadowsSystemPointerAlias;

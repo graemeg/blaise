@@ -343,6 +343,9 @@ type
       value, else nil: a call that leaves the parameter out takes the
       default from it, as a direct call takes it from the declaration. }
     DefaultParam: TObject;
+    { The unit that declared the method, whose uses the default's names
+      resolve in; '' for the program. }
+    DeclUnit: string;
     function Clone: TIntfParamInfo;
   end;
 
@@ -1693,6 +1696,7 @@ begin
   Result.IsOpenArray := IsOpenArray;
   Result.TypeDesc := TypeDesc;
   Result.DefaultParam := DefaultParam;
+  Result.DeclUnit := DeclUnit;
 end;
 
 procedure TInterfaceTypeDesc.AddMethod(const AName: string;

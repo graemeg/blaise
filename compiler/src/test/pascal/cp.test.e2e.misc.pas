@@ -172,6 +172,11 @@ type
       method and inherited calls take their omitted trailing arguments from
       the declared defaults (they failed to compile) }
     procedure TestRun_DefaultParam_MethodCallForms;
+    { an omitted default naming a constant of a unit the declaring unit uses
+      takes that constant's value, even when the caller does not use the unit
+      and declares a constant of the same name itself
+      (BUG-20261214-default-param-caller-scope) }
+    procedure TestRun_DefaultParam_ConstFromDeclaringUnit;
     { macOS: a program binding a C library (external 'z') links with the
       internal Mach-O linker and runs -- the library gets its own
       LC_LOAD_DYLIB and its imports its ordinal.  Every import used to be
@@ -1916,6 +1921,78 @@ begin
     CompileNativeCLI(SrcBad, False, '', BinFile, ToolOut) <> 0);
   AssertTrue('names the symbol: ' + ToolOut,
     (Pos('undefined symbol ''_kqeueu''', ToolOut) >= 0));
+end;
+
+procedure TE2EMiscTests.TestRun_DefaultParam_ConstFromDeclaringUnit;
+const
+  BaseSrc =
+    '''
+        unit DefBase;
+        interface
+        const
+          DEF_ANSWER = 42;
+        implementation
+        end.
+        ''';
+  DefSrc =
+    '''
+        unit DefUser;
+        interface
+        uses DefBase;
+        type
+          IDefTwice = interface
+            function Twice(N: Int; M: Int = DEF_ANSWER): Int;
+          end;
+          TDefObj = class(TObject, IDefTwice)
+            function Scale(N: Int; M: Int = DEF_ANSWER): Int;
+            function Twice(N: Int; M: Int = DEF_ANSWER): Int;
+          end;
+        function DefAdd(N: Int; M: Int = DEF_ANSWER): Int;
+        function DefSub(N: Int; M: Int = -DEF_ANSWER): Int;
+        implementation
+        function TDefObj.Scale(N: Int; M: Int): Int;
+        begin
+          Result := N * M
+        end;
+        function TDefObj.Twice(N: Int; M: Int): Int;
+        begin
+          Result := 2 * N + M
+        end;
+        function DefAdd(N: Int; M: Int): Int;
+        begin
+          Result := N + M
+        end;
+        function DefSub(N: Int; M: Int): Int;
+        begin
+          Result := N + M
+        end;
+        end.
+        ''';
+  ProgSrc =
+    '''
+        program P;
+        uses DefUser;
+        const
+          DEF_ANSWER = 1;
+        var
+          O: TDefObj;
+          I: IDefTwice;
+        begin
+          O := TDefObj.Create();
+          I := O;
+          WriteLn(DefAdd(1), ' ', DefSub(1), ' ', O.Scale(2), ' ', I.Twice(3),
+            ' ', DEF_ANSWER)
+        end.
+        ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compiles and runs: ' + Output,
+    CompileAndRunWithUnits(BaseSrc, DefSrc, ProgSrc, Output, RCode));
+  AssertEquals('defaults take the declaring unit''s constant',
+    '43 -41 84 48 1' + LineEnding, Output);
 end;
 
 procedure TE2EMiscTests.TestRun_DefaultParam_MethodCallForms;

@@ -30,12 +30,10 @@ unit Tls13.Server.Interop.Tests;
 
 interface
 
-{ Security.Rsa only for LoadFromFiles' default AMinRsaBits, which the
-  compiler resolves at the call site (BUG-20261214-default-param-caller-scope) }
 uses
   blaise.testing, SysUtils, StrUtils, Generics.Collections, IO.Process, Net.Sockets,
   Security.Tls13.Record, Security.Tls13.Handshake, Security.Tls13.Engine,
-  Security.Rsa, Security.Tls13.Server, Tls13.Client.Interop.Tests;
+  Security.Tls13.Server, Tls13.Client.Interop.Tests;
 
 type
   TTls13ServerInteropTests = class(TTestCase)

@@ -1275,6 +1275,11 @@ type
     procedure TransferDefaultValues(AFrom, AInto: TMethodDecl);
     procedure AnalyseDefaultValueExpr(APar: TMethodParam;
       const AContext: string; ALine, ACol: Int);
+    { AnalyseDefaultValueExpr in the view of ADeclUnit, the unit that
+      declared the parameter: a default names constants as that unit sees
+      them, not as the calling unit does. }
+    procedure AnalyseDefaultInDeclUnit(APar: TMethodParam;
+      const ADeclUnit, AContext: string; ALine, ACol: Int);
     function  CloneDefaultExprNode(ASrc: TASTExpr): TASTExpr;
     { A set-constant parameter default ([], [mShift], [lo..hi]): every element
       a literal or named constant, typed against the formal's set. }
@@ -1781,6 +1786,9 @@ type
     PinSyms:    TObjectList;   { owns the pinned TSymbols }
     DeclUnit:   string;        { the unit declaring the generic viewed }
     InstName:   string;        { the instance (or routine instance) viewed }
+    { A default argument's view: positions in it are the call site's, in
+      the unit being analysed, so errors name no generic view. }
+    AtCallSite: Boolean;
   end;
 
 { Split the argument list of a generic instance name -- the text between
@@ -2200,7 +2208,12 @@ var
 begin
   Depth := 0;
   if FGenericViews <> nil then
+  begin
     Depth := FGenericViews.Count;
+    while (Depth > 0) and
+          TGenericViewFrame(FGenericViews.Items[Depth - 1]).AtCallSite do
+      Depth := Depth - 1;
+  end;
   Self.SemanticErrorInView(AMsg, ALine, ACol, Depth);
 end;
 
@@ -18923,6 +18936,7 @@ begin
     Info.IsOpenArray := Par.IsOpenArray;
     if (Par.DefaultValue <> nil) or Par.HasDefault then
       Info.DefaultParam := Par;
+    Info.DeclUnit := FCurrentUnitName;
     if (not Info.IsOpenArray) and (StrPos('<', Info.TypeName) < 0) then
       Info.TypeDesc := LookupDeclaredType(Info.TypeName);
     Result.Add(Info);
@@ -18976,7 +18990,7 @@ begin
       Par.ResolvedType := Self.ResolveIntfParam(Info);
     FXrefSuspended := FXrefSuspended + 1;
     try
-      AnalyseDefaultValueExpr(Par, AName, ALine, ACol);
+      Self.AnalyseDefaultInDeclUnit(Par, Info.DeclUnit, AName, ALine, ACol);
     finally
       FXrefSuspended := FXrefSuspended - 1;
     end;
@@ -20258,6 +20272,33 @@ begin
     ALine, ACol);
 end;
 
+procedure TSemanticAnalyser.AnalyseDefaultInDeclUnit(APar: TMethodParam;
+  const ADeclUnit, AContext: string; ALine, ACol: Int);
+var
+  Viewed, Hidden: Boolean;
+begin
+  { Only the first call that omits the argument analyses the default; the
+    resolved node is then cloned at every call site.  Analysed in the
+    calling unit's scope it failed when that unit did not use the
+    constant's unit, and took a same-named constant of the caller's
+    instead (BUG-20261214-default-param-caller-scope).  The program and
+    the unit being analysed need no view. }
+  if (APar.DefaultValue = nil) or (APar.DefaultValue.ResolvedType <> nil) then
+    Exit;
+  Viewed := False;
+  if (ADeclUnit <> '') and not SameText(ADeclUnit, FCurrentUnitName) then
+    Viewed := Self.EnterGenericView(ADeclUnit, ADeclUnit, True, Hidden);
+  if Viewed then
+    TGenericViewFrame(FGenericViews.Items[FGenericViews.Count - 1]).AtCallSite :=
+      True;
+  try
+    Self.AnalyseDefaultValueExpr(APar, AContext, ALine, ACol);
+  finally
+    if Viewed then
+      Self.LeaveGenericView();
+  end;
+end;
+
 procedure TSemanticAnalyser.AnalyseDefaultSetLiteral(APar: TMethodParam;
   AExpr: TArrayLiteralExpr; ALine, ACol: Int);
 var
@@ -20461,7 +20502,12 @@ begin
         ALine, ACol);
     FXrefSuspended := FXrefSuspended + 1;
     try
-      AnalyseDefaultValueExpr(Par, AContext, ALine, ACol);
+      if ADecl.VisibilityUnit <> '' then
+        Self.AnalyseDefaultInDeclUnit(Par, ADecl.VisibilityUnit, AContext,
+          ALine, ACol)
+      else
+        Self.AnalyseDefaultInDeclUnit(Par, ADecl.OwningUnit, AContext,
+          ALine, ACol);
     finally
       FXrefSuspended := FXrefSuspended - 1;
     end;
