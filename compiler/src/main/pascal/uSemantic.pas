@@ -1656,6 +1656,10 @@ type
       first, then the unit's interface as a fallback for symbols not yet
       harvested into the cache. }
     function ResolveQualified(const AUnit, AName: string): TSymbol;
+    { AName looked up with every routine scope hidden: the module-level
+      symbol a qualified reference can name, never a local, parameter or
+      nested routine that shares its name. }
+    function LookupModuleLevel(const AName: string): TSymbol;
 
     { Define a module-scope global (interface var) with cross-unit
       last-in-uses-wins semantics, mirroring AnalyseConstDecls.  On a
@@ -5642,13 +5646,29 @@ begin
        OwningUnit is treated as a match, a non-empty mismatch is rejected. }
   FTable.BypassUsesChain := True;
   try
-    Result := FTable.Lookup(AName);
+    Result := Self.LookupModuleLevel(AName);
   finally
     FTable.BypassUsesChain := False;
   end;
   if (Result <> nil) and (Result.OwningUnit <> '')
      and not SameText(Result.OwningUnit, AUnit) then
     Result := nil;
+end;
+
+function TSemanticAnalyser.LookupModuleLevel(const AName: string): TSymbol;
+var
+  SavedHideFrom, SavedHideTo: Int;
+begin
+  if FTable.ScopeDepth <= FModuleScopeDepth then
+    Exit(FTable.Lookup(AName));
+  SavedHideFrom := FTable.HideFrom;
+  SavedHideTo := FTable.HideTo;
+  FTable.HideScopes(FModuleScopeDepth, FTable.ScopeDepth);
+  try
+    Result := FTable.Lookup(AName);
+  finally
+    FTable.HideScopes(SavedHideFrom, SavedHideTo);
+  end;
 end;
 
 function TSemanticAnalyser.LookupViaUsesChain(const AName: string): TSymbol;
@@ -23217,9 +23237,15 @@ begin
          CountOccurrences inside a class method to strutils's
          version, even when the enclosing class declared its own.
       3. Unit-level proc / function (program-level or uses-clause). }
-  Sym := FTable.Lookup(ACall.Name);
-  if ACall.QualifierUnit = '' then
+  { A unit-qualified call names a module-level routine: a local or
+    parameter of the same name is not a candidate. }
+  if ACall.QualifierUnit <> '' then
+    Sym := Self.LookupModuleLevel(ACall.Name)
+  else
+  begin
+    Sym := FTable.Lookup(ACall.Name);
     NoteNameXref(ACall.Line, ACall.Col, ACall.Name, Sym, True);
+  end;
   { Only a LOCAL variable/parameter shadows the implicit-Self method — a
     PROGRAM-LEVEL global of the same (case-insensitive) name must not: the
     class scope sits between locals and the unit scope (BUG-037; same rule
@@ -24421,9 +24447,15 @@ begin
   { Resolution order: see AnalyseProcCall for the matching pattern.
     Local vars/parameters win over implicit-Self method, which wins
     over unit-level. }
-  Sym := FTable.Lookup(AExpr.Name);
-  if AExpr.QualifierUnit = '' then
+  { A unit-qualified call names a module-level routine (as in
+    AnalyseProcCall). }
+  if AExpr.QualifierUnit <> '' then
+    Sym := Self.LookupModuleLevel(AExpr.Name)
+  else
+  begin
+    Sym := FTable.Lookup(AExpr.Name);
     NoteNameXref(AExpr.Line, AExpr.Col, AExpr.Name, Sym, True);
+  end;
   { A program-level global does not shadow an implicit-Self method — see
     the matching note in AnalyseProcCall (BUG-037). }
   { Inside a STATIC method FCurrentClass is unset (no Self), but the type's

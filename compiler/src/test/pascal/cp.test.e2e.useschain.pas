@@ -94,6 +94,12 @@ type
       (FPC/Delphi scoping); the unit's stays reachable as Unit.Name.  It was
       "Duplicate identifier 'PadRight'" beside StrUtils.PadRight. }
     procedure TestRun_ProgramRoutine_ShadowsUnitRoutine;
+    { A unit-qualified reference reaches the unit's symbol past a local of
+      the same name: a call to the routine, through a var parameter, and a
+      read and write of the unit's const and var.  A local variable was taken
+      for the qualified callee ("'Twice' is not a function"), and a local
+      procedural variable was called in the unit routine's place. }
+    procedure TestRun_QualifiedReference_PastSameNamedLocal;
     { A unit's private routine is not ambiguous with a same-named routine
       exported by a unit it does not use, even when that unit was compiled
       first in the same build ("Ambiguous overload of 'JoinPath'"). }
@@ -805,6 +811,66 @@ begin
     CompileAndRunWithUnits(QuSrc, QvSrc, DrvSrc, Output, RCode));
   AssertEquals('exit 0', 0, RCode);
   AssertEquals('x1' + LE + '42' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_QualifiedReference_PastSameNamedLocal;
+const
+  UxSrc = '''
+    unit ux;
+    interface
+    const
+      K = 5;
+    var
+      GV: Int;
+    function Twice(X: Int): Int;
+    procedure Bump(var N: Int);
+    implementation
+    function Twice(X: Int): Int; begin Result := X * 2; end;
+    procedure Bump(var N: Int); begin N := N + 1000; end;
+    end.
+    ''';
+  DrvSrc = '''
+    program P;
+    uses ux;
+    type
+      TFn = function(X: Int): Int;
+    function Neg(X: Int): Int; begin Result := -X; end;
+    function Loc(X: Int): Int;
+    var
+      Twice: Int;
+      K: Int;
+      GV: Int;
+      Bump: Int;
+    begin
+      Twice := 100;
+      K := 50;
+      GV := 7;
+      ux.GV := 9;
+      Bump := 0;
+      ux.Bump(Bump);
+      Result := ux.Twice(X) + Twice + ux.K + K + GV + ux.GV + Bump;
+    end;
+    function Loc2(X: Int): Int;
+    var
+      Twice: TFn;
+    begin
+      Twice := @Neg;
+      Result := ux.Twice(X) + Twice(X);
+    end;
+    begin
+      WriteLn(Loc(3));
+      WriteLn(Loc2(3));
+      WriteLn(GV);
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnit('ux', UxSrc, DrvSrc, Output, RCode));
+  AssertEquals('cold', '1177' + LE + '3' + LE + '9' + LE, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(DrvSrc, Output, RCode));
+  AssertEquals('warm', '1177' + LE + '3' + LE + '9' + LE, Output);
 end;
 
 procedure TE2EUsesChainTests.TestRun_GenericPropertyOfUnitRecord_FromUnitCache;

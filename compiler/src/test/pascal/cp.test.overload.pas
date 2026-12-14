@@ -162,6 +162,11 @@ type
       was "Duplicate identifier", then -- once defined -- "Ambiguous
       overload", and a qualified call lost its qualifier) }
     procedure TestCodegen_ProgramRoutineShadowsUnit_QualifiedReachesUnit;
+    { a unit-qualified call reaches the unit's routine past a LOCAL of the
+      same name too: the local variable was taken for the callee ("'Twice'
+      is not a function"), and a local procedural variable was called in
+      the routine's place }
+    procedure TestCodegen_QualifiedCall_PastSameNamedLocal;
   end;
 
 implementation
@@ -202,6 +207,56 @@ begin
   AssertTrue('arm64 qualified call', Pos(#9'bl _UA_Foo' + #10, A) >= 0);
   AssertTrue('arm64 bare proc', Pos(#9'bl _Bar' + #10, A) >= 0);
   AssertTrue('arm64 qualified proc', Pos(#9'bl _UA_Bar' + #10, A) >= 0);
+end;
+
+procedure TOverloadTests.TestCodegen_QualifiedCall_PastSameNamedLocal;
+const
+  USrc = '''
+    unit UA;
+    interface
+    function Twice(X: Int): Int;
+    procedure Bump(var N: Int);
+    implementation
+    function Twice(X: Int): Int; begin Result := X * 2 end;
+    procedure Bump(var N: Int); begin N := N + 1 end;
+    end.
+    ''';
+  PSrc = '''
+    program P;
+    uses UA;
+    type
+      TFn = function(X: Int): Int;
+    function Neg(X: Int): Int; begin Result := -X end;
+    function Loc(X: Int): Int;
+    var
+      Twice: Int;
+      Bump: Int;
+    begin
+      Twice := 1;
+      Bump := 0;
+      UA.Bump(Bump);
+      Result := UA.Twice(X) + Twice + Bump
+    end;
+    function Loc2(X: Int): Int;
+    var
+      Twice: TFn;
+    begin
+      Twice := @Neg;
+      Result := UA.Twice(X) + Twice(X)
+    end;
+    begin
+      WriteLn(Loc(3) + Loc2(3))
+    end.
+    ''';
+var
+  X, A: string;
+begin
+  X := GenAsmWithUnit(USrc, PSrc, TargetX86_64);
+  A := GenAsmWithUnit(USrc, PSrc, TargetArm64);
+  AssertTrue('x86-64 qualified call', Pos(#9'callq UA_Twice' + #10, X) >= 0);
+  AssertTrue('x86-64 qualified proc', Pos(#9'callq UA_Bump' + #10, X) >= 0);
+  AssertTrue('arm64 qualified call', Pos(#9'bl _UA_Twice' + #10, A) >= 0);
+  AssertTrue('arm64 qualified proc', Pos(#9'bl _UA_Bump' + #10, A) >= 0);
 end;
 
 { ------------------------------------------------------------------ }
