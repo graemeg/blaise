@@ -87,6 +87,16 @@ procedure OsslFreeKey(AKey: Pointer);
 procedure OsslRsaPublicKey(AKey: Pointer; out AModulus, AExponent: string);
 function OsslEcPublicKey(AKey: Pointer): string;
 function OsslRawPublicKey(AKey: Pointer): string;
+{ The raw private key of an Ed25519 key (its 32-byte seed). }
+function OsslRawPrivateKey(AKey: Pointer): string;
+{ A big-number parameter of a key, big-endian without leading zeros:
+  'd', 'rsa-factor1', 'rsa-exponent1', 'rsa-coefficient1', 'priv' ... }
+function OsslBnParam(AKey: Pointer; const AName: string): string;
+
+{ EVP_DigestVerify of ASignature over AMessage with AKey, as OsslSign
+  signs. }
+function OsslVerify(AKey: Pointer; const ADigest, AMessage, ASignature: string;
+  APss: Boolean; ASaltLen: Int): Boolean;
 
 { EVP_DigestSign of AMessage with AKey and the digest ADigest ('' for
   Ed25519).  APss selects RSA-PSS with ASaltLen bytes of salt (OpenSSL's -1
@@ -787,6 +797,8 @@ type
   TFnRawPub = function(AKey, ABuf, ALen: Pointer): Int64; cdecl;
   TFnDigestSignInit = function(AMdCtx, APctx, AMd, AEngine, AKey: Pointer): Int64; cdecl;
   TFnDigestSign = function(AMdCtx, ASig, ASigLen, ATbs: Pointer; ATbsLen: UInt64): Int64; cdecl;
+  TFnDigestVerify = function(AMdCtx, ASig: Pointer; ASigLen: UInt64; ATbs: Pointer;
+    ATbsLen: UInt64): Int64; cdecl;
 
 var
   GPkeyTried, GPkeyLoaded: Boolean;
@@ -817,13 +829,16 @@ var
   r_EVP_DigestSign: TFnDigestSign;
   r_EVP_PKEY_CTX_set_rsa_padding: TFnCtxSetInt;
   r_EVP_PKEY_CTX_set_rsa_pss_saltlen: TFnCtxSetInt;
+  r_EVP_PKEY_get_raw_private_key: TFnRawPub;
+  r_EVP_DigestVerifyInit: TFnDigestSignInit;
+  r_EVP_DigestVerify: TFnDigestVerify;
 
 function OsslPkeyAvailable: Boolean;
 var
-  P: array[0..27] of Pointer;
+  P: array[0..30] of Pointer;
   K: Int;
 const
-  Names: array[0..27] of string = ('BN_new', 'BN_free', 'BN_bin2bn',
+  Names: array[0..30] of string = ('BN_new', 'BN_free', 'BN_bin2bn',
     'BN_bn2binpad', 'BN_CTX_new', 'BN_CTX_free', 'BN_mod_exp', 'BN_mod_mul',
     'BN_mod_inverse', 'BN_nnmod', 'BN_num_bits', 'EVP_PKEY_CTX_new_from_name',
     'EVP_PKEY_CTX_free', 'EVP_PKEY_keygen_init',
@@ -832,7 +847,8 @@ const
     'EVP_PKEY_get_octet_string_param', 'EVP_PKEY_get_raw_public_key',
     'EVP_MD_CTX_new', 'EVP_MD_CTX_free', 'EVP_DigestSignInit',
     'EVP_DigestSign', 'EVP_PKEY_CTX_set_rsa_padding',
-    'EVP_PKEY_CTX_set_rsa_pss_saltlen', 'EVP_get_digestbyname');
+    'EVP_PKEY_CTX_set_rsa_pss_saltlen', 'EVP_get_digestbyname',
+    'EVP_PKEY_get_raw_private_key', 'EVP_DigestVerifyInit', 'EVP_DigestVerify');
 begin
   if not GPkeyTried then
   begin
@@ -872,6 +888,9 @@ begin
     r_EVP_DigestSign := TFnDigestSign(P[24]);
     r_EVP_PKEY_CTX_set_rsa_padding := TFnCtxSetInt(P[25]);
     r_EVP_PKEY_CTX_set_rsa_pss_saltlen := TFnCtxSetInt(P[26]);
+    r_EVP_PKEY_get_raw_private_key := TFnRawPub(P[28]);
+    r_EVP_DigestVerifyInit := TFnDigestSignInit(P[29]);
+    r_EVP_DigestVerify := TFnDigestVerify(P[30]);
     GPkeyLoaded := True;
   end;
   Result := GPkeyLoaded;
@@ -1043,6 +1062,54 @@ begin
   if not EvpOk(r_EVP_PKEY_get_raw_public_key(AKey, Pointer(Result), @Len)) then
     raise Exception.Create('EVP_PKEY_get_raw_public_key failed');
   Result := Copy(Result, 0, Int(Len));
+end;
+
+function OsslRawPrivateKey(AKey: Pointer): string;
+var
+  Len: UInt64;
+begin
+  NeedPkey();
+  Len := 64;
+  SetLength(Result, 64);
+  if not EvpOk(r_EVP_PKEY_get_raw_private_key(AKey, Pointer(Result), @Len)) then
+    raise Exception.Create('EVP_PKEY_get_raw_private_key failed');
+  Result := Copy(Result, 0, Int(Len));
+end;
+
+function OsslBnParam(AKey: Pointer; const AName: string): string;
+begin
+  NeedPkey();
+  Result := BnParam(AKey, AName);
+end;
+
+function OsslVerify(AKey: Pointer; const ADigest, AMessage, ASignature: string;
+  APss: Boolean; ASaltLen: Int): Boolean;
+const
+  RSA_PKCS1_PSS_PADDING = 6;
+var
+  MdCtx, PCtx, Md: Pointer;
+begin
+  NeedPkey();
+  Md := nil;
+  if Length(ADigest) > 0 then
+    Md := Digest(ADigest);
+  MdCtx := c_EVP_MD_CTX_new();
+  PCtx := nil;
+  try
+    if not EvpOk(r_EVP_DigestVerifyInit(MdCtx, @PCtx, Md, nil, AKey)) then
+      raise Exception.Create('EVP_DigestVerifyInit failed');
+    if APss then
+    begin
+      if not EvpOk(r_EVP_PKEY_CTX_set_rsa_padding(PCtx, RSA_PKCS1_PSS_PADDING)) then
+        raise Exception.Create('EVP_PKEY_CTX_set_rsa_padding failed');
+      if not EvpOk(r_EVP_PKEY_CTX_set_rsa_pss_saltlen(PCtx, Int32(ASaltLen))) then
+        raise Exception.Create('EVP_PKEY_CTX_set_rsa_pss_saltlen failed');
+    end;
+    Result := (r_EVP_DigestVerify(MdCtx, DataPtr(ASignature), UInt64(Length(ASignature)),
+      DataPtr(AMessage), UInt64(Length(AMessage))) and $FFFFFFFF) = 1;
+  finally
+    c_EVP_MD_CTX_free(MdCtx);
+  end;
 end;
 
 function OsslSign(AKey: Pointer; const ADigest, AMessage: string;

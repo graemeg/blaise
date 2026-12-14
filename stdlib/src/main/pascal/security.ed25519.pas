@@ -20,10 +20,21 @@
   * an R that is not the canonical encoding of the computed point, which
     covers an R that is not a point or not canonical.
 
-  Verification only: no key generation and no signing.  The Edwards point
-  arithmetic is the extended-coordinate addition and doubling of RFC 8032
-  5.1.4 over the field GF(2^255 - 19) of Security.BigInt, and the double
-  scalar multiplication is variable time, which is fine for public values. }
+  The Edwards point arithmetic is the extended-coordinate addition and
+  doubling of RFC 8032 5.1.4 over the field GF(2^255 - 19) of
+  Security.BigInt.  Verification's double scalar multiplication is variable
+  time, which is fine for public values.
+
+  Signing (RFC 8032 5.1.5 and 5.1.6).  TEd25519PrivateKey holds a 32-byte
+  seed's expanded key: the clamped scalar a and the prefix, both halves of
+  SHA-512(seed), and the public key [a]B.  Sign computes r = SHA-512(prefix
+  || M) mod L, R = [r]B, k = SHA-512(R || A || M) mod L and S = r + k a mod
+  L.  The secret scalars a and r only meet constant-time code: the
+  fixed-base multiplication is double-and-add-always over all 256 bits
+  with a masked point select, the scalar arithmetic modulo L uses the
+  constant-time Montgomery operations of Security.BigInt, and no branch or
+  memory index depends on a secret.  The expanded key and every
+  intermediate are wiped. }
 
 unit Security.Ed25519;
 
@@ -40,6 +51,39 @@ const
   AMessage under the 32-byte public key APublicKey.  False for anything
   else, including wrong lengths. }
 function Ed25519Verify(const APublicKey, AMessage, ASignature: string): Boolean;
+
+const
+  ED25519_SEED_SIZE = 32;
+
+type
+  { An Ed25519 signing key, from its 32-byte seed (the private key of RFC
+    8032, as PKCS#8 and OpenSSL carry it). }
+  TEd25519PrivateKey = class
+  private
+    FScalar: TFieldElement;
+    FScalarMont: TFieldElement;
+    FPrefix: string;
+    FPublicKey: string;
+    FWiped: Boolean;
+  public
+    { The key of the 32-byte ASeed; raises ECryptoError for another
+      length. }
+    constructor Create(const ASeed: string);
+    { Wipes the key. }
+    destructor Destroy; override;
+    { Zeroes the secret scalar and prefix; Sign then raises. }
+    procedure Wipe;
+    { The 64-byte signature R || S of AMessage (RFC 8032 5.1.6). }
+    function Sign(const AMessage: string): string;
+    { The 32-byte public key A. }
+    property PublicKey: string read FPublicKey;
+  end;
+
+{ The public key of the 32-byte seed ASeed (RFC 8032 5.1.5). }
+function Ed25519PublicKeyFromSeed(const ASeed: string): string;
+
+{ The signature of AMessage under the 32-byte seed ASeed. }
+function Ed25519Sign(const ASeed, AMessage: string): string;
 
 implementation
 
@@ -261,6 +305,215 @@ begin
   GField.Neg(NegA.T, A.T);
   DoubleScalarMulVartime(RCheck, S, GBase, K, NegA);
   Result := ConstantTimeEqual(EncodePoint(RCheck), Copy(ASignature, 0, 32));
+end;
+
+{ ---- signing ------------------------------------------------------------ }
+
+procedure WipeOwned(var S: string);
+var
+  P: ^Byte;
+  I: Int;
+begin
+  if Length(S) > 0 then
+  begin
+    P := Pointer(S);
+    for I := 0 to Length(S) - 1 do
+    begin
+      P^ := 0;
+      P := P + 1;
+    end;
+  end;
+  S := '';
+end;
+
+procedure ZeroElement(var A: TFieldElement);
+var
+  J: Int;
+begin
+  for J := 0 to FIELD_MAX_LIMBS - 1 do
+    A[J] := 0;
+end;
+
+{ R := A where AMask is $FFFFFFFF, R unchanged where it is 0; no branch. }
+procedure SelectElement(var R: TFieldElement; const A: TFieldElement; AMask: UInt32);
+var
+  J: Int;
+begin
+  for J := 0 to FIELD_MAX_LIMBS - 1 do
+    R[J] := UInt32((R[J] xor ((R[J] xor A[J]) and AMask)) and $FFFFFFFF);
+end;
+
+procedure SelectPoint(var R: TEdPoint; const A: TEdPoint; AMask: UInt32);
+begin
+  SelectElement(R.X, A.X, AMask);
+  SelectElement(R.Y, A.Y, AMask);
+  SelectElement(R.Z, A.Z, AMask);
+  SelectElement(R.T, A.T, AMask);
+end;
+
+procedure ZeroPoint(var P: TEdPoint);
+begin
+  ZeroElement(P.X);
+  ZeroElement(P.Y);
+  ZeroElement(P.Z);
+  ZeroElement(P.T);
+end;
+
+{ The 32 little-endian bytes AScalar as plain limbs (no reduction). }
+procedure ScalarFromLE(const AScalar: string; out R: TFieldElement);
+var
+  I: Int;
+begin
+  ZeroElement(R);
+  for I := 0 to 31 do
+    R[I div 4] := UInt32((R[I div 4] or (UInt32(Byte(AScalar[I])) shl (8 * (I mod 4)))) and $FFFFFFFF);
+end;
+
+{ [AScalar]B for a secret scalar below 2^256: double-and-add-always over
+  all 256 bits, the sum kept or dropped by a masked select, so the same
+  operations run whatever the bits. }
+procedure ScalarMulBase(var R: TEdPoint; const AScalar: TFieldElement);
+var
+  Acc, Sum: TEdPoint;
+  I: Int;
+  Bit: UInt32;
+  Mask: UInt32;
+begin
+  Acc.X := SmallElement(0);
+  Acc.Y := SmallElement(1);
+  Acc.Z := SmallElement(1);
+  Acc.T := SmallElement(0);
+  for I := 255 downto 0 do
+  begin
+    PointDouble(Acc, Acc);
+    PointAdd(Sum, Acc, GBase);
+    Bit := UInt32((AScalar[I div 32] shr (I mod 32)) and 1);
+    Mask := UInt32((0 - Int64(Bit)) and $FFFFFFFF);
+    SelectPoint(Acc, Sum, Mask);
+  end;
+  R := Acc;
+  ZeroPoint(Acc);
+  ZeroPoint(Sum);
+  Bit := 0;
+  Mask := 0;
+end;
+
+function Sha512Of(const A, B, C: string): string;
+var
+  D: TSha512Digest;
+begin
+  D := TSha512Digest.Create();
+  try
+    D.Update(A);
+    D.Update(B);
+    D.Update(C);
+    Result := D.Finish();
+  finally
+    D.Free();
+  end;
+end;
+
+constructor TEd25519PrivateKey.Create(const ASeed: string);
+var
+  H, ABytes, ABE: string;
+  A: TEdPoint;
+  Reduced: TFieldElement;
+begin
+  inherited Create();
+  if Length(ASeed) <> ED25519_SEED_SIZE then
+    raise ECryptoError.Create('Ed25519: a private key (seed) is 32 bytes');
+  H := Sha512Of(ASeed, '', '');
+  { a: the first half, clamped (RFC 8032 5.1.5 step 2) }
+  ABytes := Copy(H, 0, 32);
+  ABytes[0] := Byte(Byte(ABytes[0]) and 248);
+  ABytes[31] := Byte((Byte(ABytes[31]) and 127) or 64);
+  FPrefix := Copy(H, 32, 32);
+  ScalarFromLE(ABytes, FScalar);
+  ScalarMulBase(A, FScalar);
+  FPublicKey := EncodePoint(A);
+  ABE := Reverse(ABytes);
+  GOrder.ReduceBE(ABE, Reduced);
+  GOrder.ToMont(FScalarMont, Reduced);
+  ZeroElement(Reduced);
+  ZeroPoint(A);
+  WipeOwned(H);
+  WipeOwned(ABytes);
+  WipeOwned(ABE);
+end;
+
+destructor TEd25519PrivateKey.Destroy;
+begin
+  Self.Wipe();
+  inherited Destroy();
+end;
+
+procedure TEd25519PrivateKey.Wipe;
+begin
+  ZeroElement(FScalar);
+  ZeroElement(FScalarMont);
+  WipeOwned(FPrefix);
+  FWiped := True;
+end;
+
+function TEd25519PrivateKey.Sign(const AMessage: string): string;
+var
+  RHash, KHash, RevR, RevK, REnc, SBE: string;
+  RPlain, RMont, KPlain, KMont, T, SMont, SPlain: TFieldElement;
+  RPoint: TEdPoint;
+begin
+  if FWiped then
+    raise ECryptoError.Create('Ed25519: the key has been wiped');
+  { r = SHA-512(prefix || M) mod L, R = [r]B }
+  RHash := Sha512Of(FPrefix, AMessage, '');
+  RevR := Reverse(RHash);
+  GOrder.ReduceBE(RevR, RPlain);
+  ScalarMulBase(RPoint, RPlain);
+  REnc := EncodePoint(RPoint);
+  { k = SHA-512(R || A || M) mod L; public }
+  KHash := Sha512Of(REnc, FPublicKey, AMessage);
+  RevK := Reverse(KHash);
+  GOrder.ReduceBE(RevK, KPlain);
+  { S = r + k a mod L }
+  GOrder.ToMont(KMont, KPlain);
+  GOrder.Mul(T, KMont, FScalarMont);
+  GOrder.ToMont(RMont, RPlain);
+  GOrder.Add(SMont, RMont, T);
+  GOrder.FromMont(SPlain, SMont);
+  SBE := GOrder.EncodeBE(SPlain);
+  Result := REnc + Reverse(SBE);
+  ZeroElement(RPlain);
+  ZeroElement(RMont);
+  ZeroElement(T);
+  ZeroElement(SMont);
+  ZeroElement(SPlain);
+  ZeroPoint(RPoint);
+  WipeOwned(RHash);
+  WipeOwned(RevR);
+  WipeOwned(SBE);
+end;
+
+function Ed25519PublicKeyFromSeed(const ASeed: string): string;
+var
+  Key: TEd25519PrivateKey;
+begin
+  Key := TEd25519PrivateKey.Create(ASeed);
+  try
+    Result := Key.PublicKey;
+  finally
+    Key.Free();
+  end;
+end;
+
+function Ed25519Sign(const ASeed, AMessage: string): string;
+var
+  Key: TEd25519PrivateKey;
+begin
+  Key := TEd25519PrivateKey.Create(ASeed);
+  try
+    Result := Key.Sign(AMessage);
+  finally
+    Key.Free();
+  end;
 end;
 
 function UnHexBytes(const AHex: string): string;
