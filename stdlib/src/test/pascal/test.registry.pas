@@ -34,6 +34,7 @@ uses
   Utf16.Tests,
   PlatformInfo.Tests,
   Crypto.Tests,
+  Kdf.Tests,
   Compression.Tests,
   Gzip.Tests,
   Zip.Tests,
