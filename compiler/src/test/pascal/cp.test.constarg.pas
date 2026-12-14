@@ -45,6 +45,7 @@ type
     procedure TestConstArg_ParamForward_NoArcOps;
     procedure TestConstArg_LocalVar_NoPin;
     procedure TestConstArg_AddrTakenLocal_Pins;
+    procedure TestValueArg_LocalOutInLaterArg_Pins;
     procedure TestConstArg_CapturedLocal_Pins;
     procedure TestConstArg_Literal_NoPin;
     procedure TestConstArg_GlobalVar_Pins;
@@ -348,6 +349,43 @@ begin
   begin
     Region := FuncRegion(Src, T, 'Caller');
     AssertTrue(TargetOf(T) + ': AddRef pins address-taken local',
+      Pos('_StringAddRef', Region) >= 0);
+  end;
+end;
+
+procedure TConstArgTests.TestValueArg_LocalOutInLaterArg_Pins;
+const
+  Src = '''
+      program P;
+      procedure Take(AMsg: string; ACond: Boolean);
+      begin
+      end;
+      function Fill(out AMsg: string): Boolean;
+      begin
+        AMsg := IntToStr(7);
+        Result := True
+      end;
+      procedure Caller;
+      var
+        L: string;
+      begin
+        Take(L, Fill(L))
+      end;
+      begin
+        Caller()
+      end.
+      ''';
+var
+  Region: string;
+  T: Int;
+begin
+  { A later argument rewrites L through an out param before Take is
+    entered, so Take's entry retain comes too late: the caller pins L when
+    it reads it. }
+  for T := 0 to 1 do
+  begin
+    Region := FuncRegion(Src, T, 'Caller');
+    AssertTrue(TargetOf(T) + ': AddRef pins a local a later argument rewrites',
       Pos('_StringAddRef', Region) >= 0);
   end;
 end;

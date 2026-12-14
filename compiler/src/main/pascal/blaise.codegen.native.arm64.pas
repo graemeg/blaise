@@ -1806,8 +1806,13 @@ begin
   if (not IE.IsGlobal) and (IE.ParamMode = pmNone) and
      (IE.ImplicitFieldInfo = nil) and not Self.IsCaptured(IE.Name) then
     { Plain non-captured local: the frame's own reference outlives the call,
-      UNLESS a var/out string sibling param can free it mid-call (F(L, L)). }
-    Exit(APinPlain);
+      UNLESS a var/out string sibling param can free it mid-call (F(L, L)),
+      or something besides its slot can reach it: a local whose address
+      escapes (@L, or a var/out argument anywhere in the routine) can be
+      rewritten before the callee's entry retain, as in F(L, G(L)) with G's
+      out param.  x86-64's ConstStrShape pins the same set
+      (FConstArgUnsafe). }
+    Exit(APinPlain or (FAppendReach.IndexOf(IE.Name) >= 0));
   { global, const/by-value/var param read, implicit-Self field, captured
     local — aliasable; the frame does not guarantee liveness across the call. }
   Result := True;

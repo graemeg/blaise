@@ -31,7 +31,7 @@ unit cp.test.e2e.constarg;
 interface
 
 uses
-  blaise.testing, cp.test.e2e.base;
+  SysUtils, blaise.testing, cp.test.e2e.base;
 
 type
   [Threaded]
@@ -54,6 +54,8 @@ type
     procedure TestRun_ConstStr_MethodPtr;
     procedure TestRun_ConstStr_GlobalReassignedByCallee;
     procedure TestRun_ConstStr_VarSiblingAlias;
+    procedure TestRun_ValueStr_LaterOutArgReassigns;
+    procedure TestRun_ConstStr_LaterOutArgReassigns;
     procedure TestRun_ConstStr_IntfSretArgs;
     procedure TestRun_ConstStr_Inherited;
     procedure TestRun_ConstStr_BorrowedLocalStillUsable;
@@ -353,6 +355,39 @@ const
       end.
       ''';
 
+  SrcLaterOutArg = '''
+      program P;
+      procedure TakeValue(AMsg: string; ACond: Boolean);
+      begin
+        WriteLn('[', AMsg, ']');
+      end;
+      procedure TakeConst(const AMsg: string; ACond: Boolean);
+      begin
+        WriteLn('<', AMsg, '>');
+      end;
+      function Fill(N: Int; out AMsg: string): Boolean;
+      begin
+        AMsg := 'message ' + IntToStr(N);
+        Result := True;
+      end;
+      procedure Run(AConst: Boolean);
+      var
+        Msg: string;
+        N: Int;
+      begin
+        Msg := '';
+        for N := 1 to 3 do
+          if AConst then
+            TakeConst(Msg, Fill(N, Msg))
+          else
+            TakeValue(Msg, Fill(N, Msg));
+        WriteLn(Msg);
+      end;
+      begin
+        Run(%s);
+      end.
+      ''';
+
   SrcVarSibling = '''
       program P;
       procedure Swapish(const A: string; var B: string);
@@ -600,6 +635,23 @@ begin
   { A aliases L which the callee rewrites through B — A must still read the
     old buffer during the call. }
   AssertRunsOnAll(SrcVarSibling, 'old2' + LE + 'new' + LE, 0);
+end;
+
+procedure TE2EConstArgTests.TestRun_ValueStr_LaterOutArgReassigns;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  { Msg is read for the first argument, then Fill rewrites it through its
+    out param before TakeValue is entered: the argument is the old value,
+    and the old buffer is released once. }
+  AssertRunsOnAll(Format(SrcLaterOutArg, ['False']),
+    '[]' + LE + '[message 1]' + LE + '[message 2]' + LE + 'message 3' + LE, 0);
+end;
+
+procedure TE2EConstArgTests.TestRun_ConstStr_LaterOutArgReassigns;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Format(SrcLaterOutArg, ['True']),
+    '<>' + LE + '<message 1>' + LE + '<message 2>' + LE + 'message 3' + LE, 0);
 end;
 
 procedure TE2EConstArgTests.TestRun_ConstStr_IntfSretArgs;
