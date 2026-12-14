@@ -205,6 +205,47 @@ type
     constructor Create;
   end;
 
+  { A ClientHello as a server receives it (4.1.2), framing checked by
+    ParseClientHello; the server applies the policy rules.  The Has...
+    flags say whether an extension was sent at all. }
+  TTls13ClientHello = class
+  public
+    LegacyVersion: Int;
+    Random: string;
+    SessionId: string;
+    CipherSuites: TList<Int>;
+    CompressionMethods: string;
+    { every extension in order, data unparsed }
+    Extensions: TList<TTlsExtension>;
+    HasSupportedVersions: Boolean;
+    SupportedVersions: TList<Int>;
+    HasSupportedGroups: Boolean;
+    Groups: TList<Int>;
+    HasKeyShare: Boolean;
+    { the key shares in order: group and key_exchange bytes }
+    KeyShareGroups: TList<Int>;
+    KeyShares: TList<string>;
+    HasSignatureAlgorithms: Boolean;
+    SignatureSchemes: TList<Int>;
+    HasAlpn: Boolean;
+    Alpn: TList<string>;
+    { the SNI host name, '' when none was sent }
+    ServerName: string;
+    OffersEarlyData: Boolean;
+    HasCookie: Boolean;
+    HasPreSharedKey: Boolean;
+    { pre_shared_key, when sent, is the last extension (4.2.11) }
+    PskIsLast: Boolean;
+    constructor Create;
+    function OffersSuite(ACode: Int): Boolean;
+    function OffersVersion(AVersion: Int): Boolean;
+    function OffersGroup(AGroup: Int): Boolean;
+    function OffersScheme(AScheme: Int): Boolean;
+    function OffersAlpn(const AProtocol: string): Boolean;
+    { The key share for AGroup: True with its bytes when one was sent. }
+    function FindKeyShare(AGroup: Int; out AData: string): Boolean;
+  end;
+
 { Byte-string writers: big-endian integers and length-prefixed vectors.
   The vector writers raise ETlsAlert(internal_error) when the content does
   not fit the length prefix. }
@@ -282,6 +323,36 @@ function BuildKeyUpdate(ARequest: Int): string;
 { Whether AHost is an IPv4 or IPv6 literal (SNI never carries one, RFC
   6066 3). }
 function TlsIsIpLiteral(const AHost: string): Boolean;
+
+const
+  { The largest ClientHello a server accepts: real ones, post-quantum key
+    shares included, are under 2 KiB. }
+  TLS_MAX_CLIENT_HELLO = 65536;
+
+{ The ClientHello message AMessage (header and body) for a server: raises
+  ETlsAlert(decode_error) for truncated or over-long fields, trailing
+  bytes, a repeated extension, a malformed extension this server reads
+  (supported_versions, supported_groups, key_share, signature_algorithms,
+  ALPN, server_name, early_data, pre_shared_key's position aside) or a
+  message over TLS_MAX_CLIENT_HELLO bytes. }
+function ParseClientHello(const AMessage: string): TTls13ClientHello;
+
+{ ServerHello (4.1.3): legacy_version 0x0303, ARandom, the echoed session
+  id, the suite, compression 0, then a key_share with the x25519
+  AX25519Public and supported_versions 0x0304 (the order of RFC 8448). }
+function BuildServerHello(const ARandom, ASessionIdEcho: string; ASuiteCode: Int;
+  const AX25519Public: string): string;
+{ HelloRetryRequest (4.1.4): a ServerHello with the special random, the
+  suite, then a key_share naming AGroup and supported_versions 0x0304. }
+function BuildHelloRetryRequest(const ASessionIdEcho: string; ASuiteCode, AGroup: Int): string;
+{ EncryptedExtensions (4.3.1) with ALPN (RFC 7301 3.1) when AAlpn is not
+  empty, else with no extensions. }
+function BuildEncryptedExtensions(const AAlpn: string): string;
+{ Certificate (4.4.2): an empty request context and the DER certificates
+  of AChainDer, leaf first, each with an empty extensions block. }
+function BuildCertificate(AChainDer: TList<string>): string;
+{ CertificateVerify (4.4.3): the scheme and the signature. }
+function BuildCertificateVerify(AScheme: Int; const ASignature: string): string;
 
 implementation
 
@@ -891,6 +962,262 @@ end;
 function BuildEmptyCertificate(const AContext: string): string;
 begin
   Result := TlsHandshakeMessage(TLS_HS_CERTIFICATE, TlsVector8(AContext) + TlsVector24(''));
+end;
+
+{ TTls13ClientHello }
+
+constructor TTls13ClientHello.Create;
+begin
+  inherited Create();
+  CipherSuites := TList<Int>.Create();
+  Extensions := TList<TTlsExtension>.Create();
+  SupportedVersions := TList<Int>.Create();
+  Groups := TList<Int>.Create();
+  KeyShareGroups := TList<Int>.Create();
+  KeyShares := TList<string>.Create();
+  SignatureSchemes := TList<Int>.Create();
+  Alpn := TList<string>.Create();
+end;
+
+function TTls13ClientHello.OffersSuite(ACode: Int): Boolean;
+begin
+  Result := CipherSuites.IndexOf(ACode) >= 0;
+end;
+
+function TTls13ClientHello.OffersVersion(AVersion: Int): Boolean;
+begin
+  Result := SupportedVersions.IndexOf(AVersion) >= 0;
+end;
+
+function TTls13ClientHello.OffersGroup(AGroup: Int): Boolean;
+begin
+  Result := Groups.IndexOf(AGroup) >= 0;
+end;
+
+function TTls13ClientHello.OffersScheme(AScheme: Int): Boolean;
+begin
+  Result := SignatureSchemes.IndexOf(AScheme) >= 0;
+end;
+
+function TTls13ClientHello.OffersAlpn(const AProtocol: string): Boolean;
+var
+  I: Int;
+begin
+  Result := False;
+  for I := 0 to Alpn.Count - 1 do
+    if Alpn[I] = AProtocol then
+      Exit(True);
+end;
+
+function TTls13ClientHello.FindKeyShare(AGroup: Int; out AData: string): Boolean;
+var
+  I: Int;
+begin
+  AData := '';
+  Result := False;
+  for I := 0 to KeyShareGroups.Count - 1 do
+    if KeyShareGroups[I] = AGroup then
+    begin
+      AData := KeyShares[I];
+      Exit(True);
+    end;
+end;
+
+{ A list of 16-bit values in a vector with an AHeader-byte length: even,
+  and not empty. }
+procedure ReadU16List(const AData: string; AHeader: Int; const AWhat: string; AList: TList<Int>);
+var
+  L, S: TTlsReader;
+begin
+  L := TTlsReader.Create(AData, AWhat);
+  if AHeader = 1 then
+    S := TTlsReader.Create(L.Vector8(), AWhat)
+  else
+    S := TTlsReader.Create(L.Vector16(), AWhat);
+  L.ExpectEnd();
+  if (S.Remaining() = 0) or (S.Remaining() mod 2 <> 0) then
+    DecodeError(AWhat, 'a malformed list');
+  while not S.AtEnd() do
+    AList.Add(S.U16());
+end;
+
+function ParseClientHello(const AMessage: string): TTls13ClientHello;
+var
+  R, S, L: TTlsReader;
+  I, Kind: Int;
+  Name: string;
+  HasHostName: Boolean;
+begin
+  if Length(AMessage) > TLS_MAX_CLIENT_HELLO then
+    DecodeError('ClientHello', 'larger than ' + IntToStr(TLS_MAX_CLIENT_HELLO) + ' bytes');
+  R := TTlsReader.Create(AMessage, 'ClientHello');
+  if R.U8() <> TLS_HS_CLIENT_HELLO then
+    DecodeError('ClientHello', 'not a ClientHello');
+  R := TTlsReader.Create(R.Vector24(), 'ClientHello');
+  Result := TTls13ClientHello.Create();
+  Result.LegacyVersion := R.U16();
+  Result.Random := R.Bytes(32);
+  Result.SessionId := R.Vector8();
+  if Length(Result.SessionId) > 32 then
+    DecodeError('ClientHello', 'a legacy_session_id over 32 bytes');
+  S := TTlsReader.Create(R.Vector16(), 'ClientHello cipher_suites');
+  if (S.Remaining() = 0) or (S.Remaining() mod 2 <> 0) then
+    DecodeError('ClientHello', 'a malformed cipher_suites list');
+  while not S.AtEnd() do
+    Result.CipherSuites.Add(S.U16());
+  Result.CompressionMethods := R.Vector8();
+  if Result.CompressionMethods = '' then
+    DecodeError('ClientHello', 'no legacy_compression_methods');
+  { a ClientHello without extensions is a TLS 1.2 one: the version check
+    then refuses it }
+  if not R.AtEnd() then
+    Result.Extensions := ReadTlsExtensions(R);
+  R.ExpectEnd();
+  for I := 0 to Result.Extensions.Count - 1 do
+  begin
+    case Result.Extensions[I].ExtType of
+      TLS_EXT_SUPPORTED_VERSIONS:
+        begin
+          Result.HasSupportedVersions := True;
+          ReadU16List(Result.Extensions[I].Data, 1, 'supported_versions',
+            Result.SupportedVersions);
+        end;
+      TLS_EXT_SUPPORTED_GROUPS:
+        begin
+          Result.HasSupportedGroups := True;
+          ReadU16List(Result.Extensions[I].Data, 2, 'supported_groups', Result.Groups);
+        end;
+      TLS_EXT_KEY_SHARE:
+        begin
+          Result.HasKeyShare := True;
+          L := TTlsReader.Create(Result.Extensions[I].Data, 'key_share');
+          S := TTlsReader.Create(L.Vector16(), 'key_share');
+          L.ExpectEnd();
+          while not S.AtEnd() do
+          begin
+            Result.KeyShareGroups.Add(S.U16());
+            Name := S.Vector16();
+            if Name = '' then
+              DecodeError('key_share', 'an empty key_exchange');
+            Result.KeyShares.Add(Name);
+          end;
+        end;
+      TLS_EXT_SIGNATURE_ALGORITHMS:
+        begin
+          Result.HasSignatureAlgorithms := True;
+          Result.SignatureSchemes := ParseSignatureSchemeList(Result.Extensions[I].Data);
+        end;
+      TLS_EXT_ALPN:
+        begin
+          Result.HasAlpn := True;
+          L := TTlsReader.Create(Result.Extensions[I].Data, 'ALPN');
+          S := TTlsReader.Create(L.Vector16(), 'ALPN');
+          L.ExpectEnd();
+          if S.AtEnd() then
+            DecodeError('ALPN', 'an empty protocol list');
+          while not S.AtEnd() do
+          begin
+            Name := S.Vector8();
+            if Name = '' then
+              DecodeError('ALPN', 'an empty protocol name');
+            Result.Alpn.Add(Name);
+          end;
+        end;
+      TLS_EXT_SERVER_NAME:
+        begin
+          { ServerNameList (RFC 6066 3): not empty, at most one host_name,
+            which is not empty }
+          L := TTlsReader.Create(Result.Extensions[I].Data, 'server_name');
+          S := TTlsReader.Create(L.Vector16(), 'server_name');
+          L.ExpectEnd();
+          if S.AtEnd() then
+            DecodeError('server_name', 'an empty server name list');
+          HasHostName := False;
+          while not S.AtEnd() do
+          begin
+            Kind := S.U8();
+            Name := S.Vector16();
+            if Kind = 0 then
+            begin
+              if HasHostName then
+                DecodeError('server_name', 'two host names');
+              if Name = '' then
+                DecodeError('server_name', 'an empty host name');
+              if Pos(Chr(0), Name) >= 0 then
+                DecodeError('server_name', 'a host name with a zero byte');
+              HasHostName := True;
+              Result.ServerName := Name;
+            end;
+          end;
+        end;
+      TLS_EXT_EARLY_DATA:
+        begin
+          if Result.Extensions[I].Data <> '' then
+            DecodeError('early_data', 'not empty in a ClientHello');
+          Result.OffersEarlyData := True;
+        end;
+      TLS_EXT_COOKIE:
+        Result.HasCookie := True;
+      TLS_EXT_PRE_SHARED_KEY:
+        begin
+          Result.HasPreSharedKey := True;
+          Result.PskIsLast := I = Result.Extensions.Count - 1;
+        end;
+    end;
+  end;
+end;
+
+{ The ServerHello layout shared by ServerHello and HelloRetryRequest. }
+function ServerHelloLike(const ARandom, ASessionIdEcho: string; ASuiteCode: Int;
+  const AKeyShare: string): string;
+var
+  Exts: string;
+begin
+  Exts := TlsExtensionBytes(TLS_EXT_KEY_SHARE, AKeyShare) +
+    TlsExtensionBytes(TLS_EXT_SUPPORTED_VERSIONS, TlsU16(TLS_VERSION_13));
+  Result := TlsHandshakeMessage(TLS_HS_SERVER_HELLO, TlsU16(TLS_VERSION_12) + ARandom +
+    TlsVector8(ASessionIdEcho) + TlsU16(ASuiteCode) + TlsU8(0) + TlsVector16(Exts));
+end;
+
+function BuildServerHello(const ARandom, ASessionIdEcho: string; ASuiteCode: Int;
+  const AX25519Public: string): string;
+begin
+  if Length(ARandom) <> 32 then
+    raise ETlsAlert.CreateAlert(TLS_ALERT_INTERNAL_ERROR, 'the server random must be 32 bytes');
+  Result := ServerHelloLike(ARandom, ASessionIdEcho, ASuiteCode,
+    TlsU16(TLS_GROUP_X25519) + TlsVector16(AX25519Public));
+end;
+
+function BuildHelloRetryRequest(const ASessionIdEcho: string; ASuiteCode, AGroup: Int): string;
+begin
+  Result := ServerHelloLike(TlsHelloRetryRandom(), ASessionIdEcho, ASuiteCode, TlsU16(AGroup));
+end;
+
+function BuildEncryptedExtensions(const AAlpn: string): string;
+var
+  Exts: string;
+begin
+  Exts := '';
+  if AAlpn <> '' then
+    Exts := TlsExtensionBytes(TLS_EXT_ALPN, TlsVector16(TlsVector8(AAlpn)));
+  Result := TlsHandshakeMessage(TLS_HS_ENCRYPTED_EXTENSIONS, TlsVector16(Exts));
+end;
+
+function BuildCertificate(AChainDer: TList<string>): string;
+var
+  List: string;
+  I: Int;
+begin
+  List := '';
+  for I := 0 to AChainDer.Count - 1 do
+    List := List + TlsVector24(AChainDer[I]) + TlsVector16('');
+  Result := TlsHandshakeMessage(TLS_HS_CERTIFICATE, TlsVector8('') + TlsVector24(List));
+end;
+
+function BuildCertificateVerify(AScheme: Int; const ASignature: string): string;
+begin
+  Result := TlsHandshakeMessage(TLS_HS_CERTIFICATE_VERIFY, TlsU16(AScheme) +
+    TlsVector16(ASignature));
 end;
 
 function BuildFinished(const AVerifyData: string): string;

@@ -8,8 +8,9 @@
 
 { Tls13.Rfc8448 - the byte strings of RFC 8448 ("Example Handshake Traces
   for TLS 1.3"), as hex, for the record layer and handshake engine tests:
-  section 3 (simple 1-RTT handshake, S3_), section 5 (HelloRetryRequest,
-  S5_) and section 7 (compatibility mode, S7_).  Extracted from the RFC text
+  section 2 (the server's RSA key, RFC8448_RSA_), section 3 (simple 1-RTT
+  handshake, S3_), section 5 (HelloRetryRequest, S5_) and section 7
+  (compatibility mode, S7_).  Extracted from the RFC text
   by the label of each value; a _RECORD is a complete record as sent, a
   _PAYLOAD its fragment, _KEY and _IV the traffic keys of that direction. }
 
@@ -291,6 +292,47 @@ const
     '0000000000000000000000000000000000000000000000000000000000000000' +
     '0000000000000000000000000000000000000000000000000000000000000000' +
     '0000000000000000000000000000000000000000000000000000000000000000';
+
+  { Section 2: the server's RSA private key (RFC 8017 3.2 components),
+    for the server traces; section 3 and 7 server x25519 private keys;
+    and the RSA-PSS salts of the section 3 and 7 CertificateVerify
+    signatures, recovered once from the traces by the public operation
+    (s^e mod n, then EMSA-PSS decoding) and pinned here. }
+  RFC8448_RSA_MODULUS =
+    'b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd' +
+    '2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0' +
+    'ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8c' +
+    'a9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f';
+  RFC8448_RSA_PUBLIC_EXPONENT =
+    '010001';
+  RFC8448_RSA_PRIVATE_EXPONENT =
+    '04dea705d43a6ea7209dd8072111a83c81e322a59278b33480641eaf7c0a6985' +
+    'b8e31c44f6de62e1b4c2309f6126e77b7c41e923314bbfa3881305dc1217f16c' +
+    '819ce538e922f369828d0e57195d8c8488460207b2faa726bcf708bbd7db7f67' +
+    '9f893492fc2a622e08970aac441ce4e0c3088df25ae679233df8a3bda2ff9941';
+  RFC8448_RSA_PRIME1 =
+    'e435fb7cc83737756dacea96ab7f59a2cc1069db7deb190e17e33a532b273f30' +
+    'a327aa0aaabc58cd67466af9845fadc675fe094af92c4bd1f2c1bc33dd2e0515';
+  RFC8448_RSA_PRIME2 =
+    'cabd3bc0e0438664c8d4cc9f99977a94d9bbfead8e43870abae3f7eb8b4e0eee' +
+    '8af1d9b4719ba6196cf2cbbaeeebf8b3490afe9e9ffa74a88aa51fc645629303';
+  RFC8448_RSA_EXPONENT1 =
+    '3f57345c27fe1b687e6e761627b78b1b826433dd760fa0bea6a6acf39490aa1b' +
+    '47cda4869d68f584dd5b5029bd32093b8258661fe715025e5d70a45a08d3d319';
+  RFC8448_RSA_EXPONENT2 =
+    '183da01363bd2f2885cacbdc9964bf4764f1517636f86401286f71893c52ccfe' +
+    '40a6c23d0d086b47c6fb10d8fd1041e04def7e9a40ce957c417794e10412d139';
+  RFC8448_RSA_COEFFICIENT =
+    '839ca9a085e4286b2c90e466997a2c681f21339aa3477814e4dec11833050ed5' +
+    '0dd13cc038048a43c59b2acc416889c037665fe5afa605969f8c01dfa5ca969d';
+  S3_SERVER_PRIVATE =
+    'b1580eeadf6dd589b8ef4f2d5652578cc810e9980191ec8d058308cea216a21e';
+  S7_SERVER_PRIVATE =
+    '017c38a3647921ca2d9ed6bd7ae7132b94211b1331bb208c8ccdd51556409995';
+  S3_PSS_SALT =
+    '9e796c6cae552f4bbda874d33bb9f5a7b98172441b7954b463cee3f3b1818826';
+  S7_PSS_SALT =
+    '478423cd451770fb40544fe9ab0fbc263e274c76f1e20815956f046ff131fa80';
 
 implementation
 

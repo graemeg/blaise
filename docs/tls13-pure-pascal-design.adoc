@@ -1939,6 +1939,22 @@ S3::
   Apple M-series core, against about 1 ms for OpenSSL;
   the throughput advice above (prefer P-256) stands.
 
+S4::
+  `TTls13ServerCredentials.Create` takes the `TPrivateKeyInfo` material
+  and builds the signer from it; it raises `EPrivateKeyError` for every
+  refusal, and `LoadFromFiles` appends the file name.  It does not keep
+  the material.  The pairwise check signs a fixed string and verifies it
+  with the leaf's key directly (`TRsaPublicKey.VerifyPss`,
+  `Ed25519Verify`).  ECDSA keys are refused until S5.  `TTls13Engine` gains
+  a public `UpdateKeys(ARequestPeer)`, so an application (or a test) can
+  send KeyUpdate; until now only the record-count trigger sent one.  The
+  server's ServerHello puts `key_share` before `supported_versions`, the
+  order of RFC 8448, so the section 3 and 7 flights match byte for byte.
+  The Blaise client cannot answer a HelloRetryRequest that asks for a key
+  share (it only ever offers x25519 with a share), so the HRR path is
+  tested by driving the server with hand-built ClientHellos; the
+  transcript after an HRR is proven against OpenSSL in S6.
+
 [#server-questions]
 === Risks and open questions
 

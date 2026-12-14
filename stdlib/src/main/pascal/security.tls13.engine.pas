@@ -147,6 +147,10 @@ type
     function Write(const AData: string): Int;
     { Queues close_notify; nothing more can be written. }
     procedure Shutdown;
+    { Sends a KeyUpdate (4.6.3) and moves our write key on; with
+      ARequestPeer the peer is asked to update its write key too.  Raises
+      ETlsStateError before the handshake completes or after Shutdown. }
+    procedure UpdateKeys(ARequestPeer: Boolean);
     function LastWant: TTlsWant;
     function Connected: Boolean;
     { The protocol chosen by ALPN, '' when none. }
@@ -507,6 +511,20 @@ begin
   else
     Self.QueueRecord(TlsPlaintextRecords(TLS_CT_ALERT, Content));
   FCloseSent := True;
+  FLastWant := twWrite;
+end;
+
+procedure TTls13Engine.UpdateKeys(ARequestPeer: Boolean);
+begin
+  Self.CheckAlive();
+  if not FHandshakeDone then
+    raise ETlsStateError.Create('TLS: UpdateKeys before the handshake is complete');
+  if FCloseSent then
+    raise ETlsStateError.Create('TLS: UpdateKeys after Shutdown');
+  if ARequestPeer then
+    Self.SendKeyUpdate(TLS_KEY_UPDATE_REQUESTED)
+  else
+    Self.SendKeyUpdate(TLS_KEY_UPDATE_NOT_REQUESTED);
   FLastWant := twWrite;
 end;
 
