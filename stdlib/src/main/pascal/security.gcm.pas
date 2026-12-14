@@ -26,8 +26,9 @@
   (SP 800-38D 5.2.1.2), with the limits that appendix C places on the
   short ones left to the caller.  A t-byte tag is the first t bytes of the
   full one, so the tag length must be fixed for a key by the protocol, not
-  taken from a received message: Decrypt checks as many bytes as it is
-  given.
+  taken from a received message: every decrypting routine takes the length
+  as a parameter (16 when omitted) and Decrypt rejects a tag of any other
+  length.
 
   GHASH runs on the CPU's carry-less multiply (PCLMULQDQ, or PMULL on
   arm64) where there is one, and otherwise on a constant-time software
@@ -81,10 +82,12 @@ type
       separately. }
     procedure Encrypt(const AIV, AAad, APlain: string; out ACipher, ATag: string;
       ATagLen: Int = 16);
-    { Decrypts ACipher if ATag (whose length is the tag length) is right;
-      otherwise returns False with APlain empty. }
+    { Decrypts ACipher if ATag is the right ATagLen-byte tag; otherwise
+      returns False with APlain empty.  A tag of any other length is
+      rejected: a t-byte GCM tag is a prefix of the full one, so taking the
+      length from the tag would let a forger send a short tag. }
     function Decrypt(const AIV, AAad, ACipher, ATag: string;
-      out APlain: string): Boolean;
+      out APlain: string; ATagLen: Int = 16): Boolean;
     { The ciphertext followed by the tag, as TLS 1.3 records carry them. }
     function Seal(const AIV, AAad, APlain: string; ATagLen: Int = 16): string;
     { Opens what Seal made: False, with APlain empty, when ASealed is
@@ -711,10 +714,13 @@ begin
 end;
 
 function TAesGcm.Decrypt(const AIV, AAad, ACipher, ATag: string;
-  out APlain: string): Boolean;
+  out APlain: string; ATagLen: Int = 16): Boolean;
 begin
-  CheckLengths(Length(ACipher), Length(ATag));
+  CheckLengths(Length(ACipher), ATagLen);
   APlain := '';
+  { the length of a tag is public, so this early exit leaks nothing }
+  if Length(ATag) <> ATagLen then
+    Exit(False);
   SetLength(APlain, Length(ACipher));
   Result := DecryptBuf(AIV, AAad, Pointer(ACipher), Pointer(APlain),
     Length(ACipher), Pointer(ATag), Length(ATag));

@@ -88,7 +88,7 @@ begin
   AssertEquals(ALabel + ' ciphertext', ACipher, ToHex(C));
   AssertEquals(ALabel + ' tag', ATag, ToHex(T));
   AssertTrue(ALabel + ' decrypts', G.Decrypt(UnHex(AIV), UnHex(AAad), UnHex(ACipher),
-    UnHex(ATag), P));
+    UnHex(ATag), P, Length(ATag) div 2));
   AssertEquals(ALabel + ' plaintext', APlain, ToHex(P));
 end;
 
@@ -256,10 +256,17 @@ begin
   AssertFalse('AAD bit', G.Decrypt(IV, Flip(Aad, 0), C, T, P));
   AssertFalse('IV bit', G.Decrypt(Flip(IV, 11), Aad, C, T, P));
   { a tag of t bytes is the first t bytes of the full tag (MSB_t), so a
-    truncated tag verifies as a shorter one: the tag length has to be
-    fixed by the protocol, never taken from the message }
-  AssertTrue('truncated tag is a valid 12-byte tag', G.Decrypt(IV, Aad, C, Copy(T, 0, 12), P));
-  AssertFalse('truncated, then altered', G.Decrypt(IV, Aad, C, Flip(Copy(T, 0, 12), 3), P));
+    truncated tag would verify as a shorter one: the tag length is fixed by
+    the caller (16 by default), never taken from the tag it is given }
+  AssertFalse('truncated tag rejected at the default length',
+    G.Decrypt(IV, Aad, C, Copy(T, 0, 12), P));
+  AssertEquals('no plaintext for a truncated tag', '', P);
+  AssertFalse('4-byte prefix rejected at the default length',
+    G.Decrypt(IV, Aad, C, Copy(T, 0, 4), P));
+  AssertFalse('long tag rejected', G.Decrypt(IV, Aad, C, T + 'x', P));
+  AssertTrue('12-byte tag accepted when 12 is asked for',
+    G.Decrypt(IV, Aad, C, Copy(T, 0, 12), P, 12));
+  AssertFalse('truncated, then altered', G.Decrypt(IV, Aad, C, Flip(Copy(T, 0, 12), 3), P, 12));
   AssertFalse('missing AAD', G.Decrypt(IV, '', C, T, P));
   { in place: on failure the buffer is zeroed, not left as ciphertext or
     turned into plaintext }
