@@ -38,6 +38,7 @@ uses
   SaslPrep.Tests,
   Scram.Tests,
   Scram.Postgres.Tests,
+  Asn1.Tests,
   Crypto.OpenSSL.Tests,
   SecureRandom.Tests,
   Sync.Atomics.Tests,
