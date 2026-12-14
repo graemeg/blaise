@@ -70,11 +70,13 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
 
 | `zipper`, `paszlib`, `System.Zip`, `System.ZLib`
 | `Compression.Zip`, `Compression.GZip`, `Compression.Deflate`;
-  `Compression.Checksums` for CRC-32 and Adler-32
+  `Compression.Checksums` for CRC-32, CRC-32C and Adler-32
 
 | `md5`, `sha1`, `System.Hash`
-| `Security.Crypto`: `Md5`, `Sha1`, `Sha256`, `Sha512`, `HmacSha256`, each
-  with a `...Hex` form
+| `Security.Crypto`: `Md5`, `Sha1`, `Sha256`, `Sha512`, `HmacSha256`,
+  `HmacSha512` and `Hmac` over any digest, each with a `...Hex` form;
+  `Security.Kdf` for PBKDF2 and HKDF; `Security.Random` for key, salt and
+  nonce bytes
 
 | `CreateGUID`, `TGUID`
 | `UUID`: `TUuid.RandomUuid`, `TUuid.Parse`

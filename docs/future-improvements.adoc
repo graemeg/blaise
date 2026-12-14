@@ -524,8 +524,10 @@ Polynomials Using PCLMULQDQ Instruction" (2009), zlib-ng and the JDK's
   (`movdqu`, `movdqa`, `pclmulqdq`, `pxor`, `pshufd`, `pextrd`, `movq`), with
   byte-level tests against the system assembler's encodings.
 * An `asm` routine for 64 bytes or more, falling back to slicing for short
-  buffers and the tail.  Windows x64 passes its arguments in `rcx`, `rdx` and
-  `r8` rather than `rdi`, `rsi` and `rdx`, so the routine needs both entries.
+  buffers and the tail.  Blaise routines take their arguments in `rdi`,
+  `rsi` and `rdx` on every x86-64 target, Windows included (the Windows x64
+  convention applies only at calls to and from foreign code), so one entry
+  serves all three systems, as `Crc32cSse42` does for CRC-32C.
 * A run-time check of `CPUID` leaf 1 (`ECX` bit 1, PCLMULQDQ), since early
   x86-64 processors lack it; the result is read once and cached.
 * Meanwhile, slicing by eight or sixteen in Pascal is a cheaper step up from
