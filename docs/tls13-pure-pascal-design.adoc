@@ -24,7 +24,7 @@ design document." This is that document.
 It specifies, to a build-ready level of detail, a **TLS 1.3 client** (RFC 8446)
 written entirely in Blaise Pascal on top of an expanded `Security.Crypto`. The
 client is scoped first deliberately, to bound the work; the server is a later
-phase (<<out-of-scope>>). The provider slots into the existing
+phase, specified in <<server>>. The provider slots into the existing
 `TTlsProvider`/`TTlsConn` port from the networking document with **zero change
 to any L5 component** — `Net.Http.Client`, `Net.WebSockets`, `Net.Smtp` — by
 swapping `GTlsProvider`.
@@ -1125,6 +1125,848 @@ the scheduler's park-and-resume, with no scheduler dependency *inside* the
 engine. The same engine runs unchanged under a blocking loop (tests) and a
 proactor (IOCP) — it only ever moves bytes through two `TBuffer`s.
 
+[#server]
+== Part VI — the TLS 1.3 server (milestone B5)
+
+Parts I to V specify the client, which is on master as
+`Security.Tls13.Client`.  This part specifies the server: phase 2 of
+<<phased-plan>>, delivered as milestone B5.  The driving consumer is
+blaise-db, a database server written in Blaise, which needs to accept TLS
+connections from its own clients, from `openssl s_client` and from `curl`
+without linking OpenSSL.
+
+NOTE: The unit names in Parts I to V predate the code.  This part uses the
+real names: `security.tls13.record.pas`, `security.tls13.handshake.pas`,
+`security.tls13.keyschedule.pas`, `security.tls13.client.pas`,
+`security.rsa.pas`, `security.ecdsa.pas`, `security.ed25519.pas`,
+`security.bigint.pas`, `security.x509*.pas` and `net.tls.provider.pas`.
+
+The server reuses, unchanged, the record layer (`TTls13RecordProtection`,
+`TryTakeRecord`), the key schedule (`Tls13HkdfExpandLabel`,
+`Tls13DeriveSecret`), the AEADs, X25519 (`TX25519KeyPair`,
+`X25519SharedSecret`), the transcript digests and `TTlsReader`.  The new
+work is the server state machine, ClientHello validation, server-side
+message builders, private-key loading and, the largest gap, *signing*.
+
+[#server-scope]
+=== Scope and non-goals
+
+[cols="2,1,5",options="header"]
+|===
+| Feature | B5 | Decision and justification
+
+| TLS 1.3 only (RFC 8446 §4.2.1)
+| Yes
+| A ClientHello without `supported_versions`, or one that does not list
+  `0x0304`, is answered with a fatal `protocol_version` alert.  A server that
+  "supports TLS 1.2" would have to negotiate it (§4.2.1, Appendix D); this one
+  does not, so it never negotiates below 1.3.
+
+| Cipher suites (§9.1)
+| Yes
+| `TLS_AES_128_GCM_SHA256` (the MUST), `TLS_AES_256_GCM_SHA384`,
+  `TLS_CHACHA20_POLY1305_SHA256`.  All three are constant-time on master
+  (`Security.Aes` is AES-NI/ARMv8 or bitsliced), so the server honours the
+  *client's* preference order by default; `PreferServerCiphers` switches to
+  the server's order.
+
+| X25519 key exchange (§4.2.7, §4.2.8)
+| Yes
+| The only group.  §9.1 makes `secp256r1` the MUST group and X25519 a
+  SHOULD; every client B5 targets (OpenSSL 1.1.1+, curl, Go, rustls,
+  browsers, the Blaise client) offers X25519, so this deviation is accepted
+  and documented, as it was for the client.  P-256 ECDHE stays a later
+  addition behind the same extension code.
+
+| HelloRetryRequest (§4.1.4)
+| Yes
+| Sent when the client lists `x25519` in `supported_groups` but sends no
+  X25519 key share (for example `openssl s_client -groups P-256:X25519`).  No
+  cookie: the server keeps per-connection state, so a stateless HRR (§4.2.2)
+  is unnecessary.  At most one HRR per connection.
+
+| Server certificate authentication (§4.4.2, §4.4.3)
+| Yes
+| One certificate chain and one private key per server context: RSA
+  (`rsa_pss_rsae_sha256/384/512`), ECDSA P-256 (`ecdsa_secp256r1_sha256`)
+  and Ed25519 (`ed25519`).  See <<server-signing>>.
+
+| ALPN (RFC 7301)
+| Yes
+| A server-preference list in the options.  The first server protocol the
+  client also offers is selected and returned in EncryptedExtensions; no
+  overlap is a fatal `no_application_protocol` alert (RFC 7301 §3.2).  With no
+  list configured, the client's ALPN offer is ignored.  Cheap, and needed for
+  `curl` and any HTTP use.
+
+| SNI (RFC 6066 §3)
+| Parsed only
+| The host name is validated for framing and exposed as
+  `RequestedServerName`; it does not select a certificate (one identity per
+  context) and is not acknowledged in EncryptedExtensions.  An SNI the server
+  does not recognise is not an error: the single certificate is sent, as
+  §4.4.2.2 allows.  Certificate selection by SNI is a later extension point.
+
+| Client certificates / mTLS (§4.3.2, §4.4.2)
+| No
+| Deferred to a follow-up milestone.  The state machine reserves the states
+  (<<server-sm>>) and the chain verifier already exists, so the addition is a
+  CertificateRequest builder, two states and a policy option.  Whether
+  blaise-db needs it soon is an open question (<<server-questions>>).
+
+| PSK, resumption, NewSessionTicket (§2.2, §4.6.1)
+| No
+| The server never sends NewSessionTicket and never selects a PSK: a
+  `pre_shared_key` offer is ignored and a full handshake follows, which
+  §4.2.11 permits.  `pre_shared_key` must still be the last extension of the
+  ClientHello (§4.2.11), else `illegal_parameter`.
+
+| 0-RTT early data (§4.2.10, §8)
+| Rejected
+| `early_data` is never accepted in EncryptedExtensions.  Because a client
+  may still send 0-RTT records (for example with a ticket from an earlier
+  server process), the engine skips records that fail to deprotect under the
+  client handshake key while it waits for the client's Finished, up to
+  `MaxSkippedEarlyData` bytes (16 KiB), exactly as §4.2.10 prescribes.  No
+  replay-protection machinery is needed because nothing is accepted.
+
+| 0.5-RTT data (§4.4.4)
+| No
+| The server sends no application data before it has verified the client's
+  Finished.  `Write` raises `ETlsStateError` until then.
+
+| Post-handshake (§4.6.2, §4.6.3)
+| KeyUpdate only
+| KeyUpdate in both directions as in the client.  Post-handshake client
+  authentication is out of scope with mTLS.
+
+| `record_size_limit` (RFC 8449), `max_fragment_length`, OCSP stapling, SCT
+| No
+| Ignored when offered; none of them can be required by a client.
+
+| Encrypted private-key files
+| No
+| Recognised and refused with a clear message (<<server-keys>>).
+|===
+
+[#server-sm]
+=== Server handshake state machine
+
+`Security.Tls13.Server` holds `TTls13ServerEngine`.  The server's handshake
+is: read the ClientHello (or two, around an HRR), send the whole server flight
+in one go, read the client's Finished.
+
+----
+                       start
+                         |
+                         v
+          +-------------------------------+
+          | ssWaitClientHello             |<--- ClientHello (plaintext, may
+          +-------------------------------+     span records; nothing may
+             | validate (table below);          follow it in its record, §5.1)
+             | choose suite, X25519, sig scheme, ALPN
+             |
+             | x25519 in supported_groups, no x25519 share?
+             |    yes -> transcript := message_hash(CH1) (§4.4.1)
+             |           emit HelloRetryRequest [+ CCS if compat]  --> wbio
+             |           -> ssWaitClientHello2 ---------------------+
+             |                                                      |
+             |    +-------------------------------+                 |
+             |    | ssWaitClientHello2            |<----------------+
+             |    +-------------------------------+<--- [CCS] ClientHello2
+             |       | same suite still offered, exactly one key share,
+             |       | x25519; no early_data; no cookie;
+             |       | else illegal_parameter
+             v       v
+          +-------------------------------+   shared = X25519(eph_priv, client_pub)
+          | ssSendFlight                  |   KEY SCHEDULE: handshake secrets
+          +-------------------------------+
+             | emit ServerHello (plaintext)
+             | emit CCS if compat and no HRR came first (Appendix D.4)
+             | install server_hs write key, client_hs read key
+             | emit EncryptedExtensions   (ALPN; nothing else in B5)
+             | [CertificateRequest: reserved for mTLS]
+             | emit Certificate           (chain as loaded, empty entry exts)
+             | emit CertificateVerify     (SIGN transcript CH..Certificate)
+             | emit Finished              (HMAC over CH..CertificateVerify)
+             | derive master + application secrets (CH..server Finished)
+             | install server_ap write key  (nothing written under it yet)
+             v                         --> whole flight in wbio, return twWrite
+          +-------------------------------+
+          | ssWaitClientFinished          |<--- [CCS] (one, dropped)
+          +-------------------------------+<--- 0-RTT records failing AEAD:
+             |  [ssWaitClientCertificate,         skipped, bounded (early data)
+             |   ssWaitClientCertVerify:  <--- Finished (client, under client_hs)
+             |   reserved for mTLS]
+             | verify_data = HMAC(client finished_key, CH..server Finished),
+             | ConstantTimeEqual, else decrypt_error
+             | install client_ap read key; wipe handshake secrets
+             v
+          +-------------------------------+
+          | ssConnected                   |  Read/Write application data;
+          +-------------------------------+  KeyUpdate; close_notify
+             |
+             any state: parse error, bad MAC, unexpected message, policy failure
+             v
+          +-------------------------------+
+          | dead: fatal alert queued,     |  as the client engine: the caller
+          | secrets wiped, ETlsAlert      |  still flushes TakeCiphertext
+          +-------------------------------+
+----
+
+==== ClientHello validation and selection
+
+The existing `ParseClientHelloOffer` is a test-replay helper and does not
+enforce the server-side rules.  A new `ParseClientHello` in
+`Security.Tls13.Handshake` returns a `TTls13ClientHello` (the offer fields
+plus `LegacyVersion`, `CompressionMethods`, `SupportedVersions`,
+`KeyShares` as group/bytes pairs, `OffersEarlyData`, `HasCookie`,
+`PskIsLast`) and applies the wire rules; the engine applies the policy rules.
+Checks run in this order, and the first failure decides the alert:
+
+[cols="4,2,2",options="header"]
+|===
+| Condition | Alert | RFC 8446
+
+| Truncated or overlong field, trailing bytes, repeated extension type
+| `decode_error`
+| §4, §4.2
+
+| Message larger than 64 KiB (server cap; real ClientHellos, post-quantum
+  shares included, are under 2 KiB)
+| `decode_error`
+| §4
+
+| `legacy_version` below `0x0303`; no `supported_versions`; `0x0304` not
+  listed
+| `protocol_version`
+| §4.1.2, §4.2.1
+
+| `legacy_compression_methods` other than exactly `[0]`
+| `illegal_parameter`
+| §4.1.2
+
+| `pre_shared_key` present and not the last extension
+| `illegal_parameter`
+| §4.2.11
+
+| `supported_groups` without `key_share`, or the reverse; no
+  `signature_algorithms`
+| `missing_extension`
+| §9.2
+
+| A key share whose group is not in `supported_groups`, a group repeated in
+  `key_share`, an X25519 share not 32 bytes
+| `illegal_parameter`
+| §4.2.8
+
+| No suite in common
+| `handshake_failure`
+| §4.1.1
+
+| `x25519` neither shared nor listed in `supported_groups`
+| `handshake_failure`
+| §4.1.1
+
+| No offered signature scheme usable with the configured key
+| `handshake_failure`
+| §4.4.2.2, §4.4.3
+
+| ALPN offered, server list configured, no overlap
+| `no_application_protocol`
+| RFC 7301 §3.2
+
+| X25519 shared secret all zero (RFC 7748 §6.1)
+| `illegal_parameter`
+| §7.4.2
+
+| Malformed `server_name`
+| `decode_error`
+| RFC 6066 §3
+|===
+
+Unknown extensions are ignored (§4.2), as are `signature_algorithms_cert`,
+`psk_key_exchange_modes`, `status_request`, `record_size_limit` and padding.
+The ClientHello's `legacy_session_id` is echoed; when it is non-empty the
+client is in middlebox-compatibility mode and the server sends one
+`change_cipher_spec` record directly after its ServerHello or its
+HelloRetryRequest, whichever comes first (Appendix D.4).  One unprotected
+`change_cipher_spec` (value `0x01`) from the client is dropped at any point
+after the first ClientHello and before its Finished (§5); a second one, or
+any other value, is `unexpected_message`.
+
+*Signature scheme choice.*  The key decides the candidates and the server's
+order breaks ties: RSA key: `rsa_pss_rsae_sha256`, then `_sha384`, then
+`_sha512`; P-256 key: `ecdsa_secp256r1_sha256`; Ed25519 key: `ed25519`.  The
+first candidate present in the client's `signature_algorithms` is used.
+`rsa_pkcs1_*` is never used for CertificateVerify (§4.2.3), and
+`rsa_pss_pss_*` (an `id-RSASSA-PSS` key) is not supported.
+
+==== Server messages
+
+New builders in `Security.Tls13.Handshake`:
+
+[source,pascal]
+----
+{ ServerHello: legacy_version 0x0303, ARandom, the echoed session id,
+  the suite, compression 0, supported_versions 0x0304 and an x25519
+  key_share carrying AX25519Public. }
+function BuildServerHello(const ARandom, ASessionIdEcho: string;
+  ASuiteCode: Int; const AX25519Public: string): string;
+{ HelloRetryRequest: a ServerHello with the 4.1.3 random, the suite,
+  supported_versions and a key_share naming AGroup only. }
+function BuildHelloRetryRequest(const ASessionIdEcho: string;
+  ASuiteCode, AGroup: Int): string;
+{ EncryptedExtensions with ALPN when AAlpn is not empty. }
+function BuildEncryptedExtensions(const AAlpn: string): string;
+{ Certificate with an empty request context and the DER certificates,
+  leaf first, each with an empty extensions block. }
+function BuildCertificate(AChainDer: TList<string>): string;
+function BuildCertificateVerify(AScheme: Int; const ASignature: string): string;
+----
+
+The CertificateVerify signed content (§4.4.3: 64 bytes of `0x20`, the context
+string, a zero byte, the transcript hash) is factored out of the client into
+`Tls13CertificateVerifyContent(AServer: Boolean; const ATranscriptHash:
+string): string`, so the client's verification and the server's signing use
+one definition.
+
+==== Keys and transcript
+
+The key schedule is the client's (<<hrr>> and Part III), with the directions
+swapped: the server writes under `s hs traffic` from its EncryptedExtensions
+onward and reads under `c hs traffic` until the client's Finished.  The
+application secrets are derived over `CH..server Finished` immediately after
+the server's Finished is queued; the server's write key switches then, the
+read key only after the client's Finished verifies.  After an HRR the
+transcript starts with `message_hash(254) || 00 00 || Hash.length ||
+Hash(ClientHello1)` (§4.4.1).  The ephemeral X25519 private key and the
+handshake secret are wiped as soon as the handshake secrets are derived and
+the master secret when the application secrets exist, as in the client.
+
+*ServerHello.random and the downgrade sentinel (§4.1.3).*  The random is 32
+bytes from `RandomBytes`.  The sentinels `DOWNGRD\x01` and `DOWNGRD\x00`
+are written only by a TLS 1.3 server that *negotiates* TLS 1.2 or below,
+which this server never does.  As a belt-and-braces measure, a random whose
+last 8 bytes equal either sentinel (probability 2^-63^) is regenerated, so a
+client can never mistake this server's random for a downgrade signal; the
+test hook bypasses this only for the fixed RFC 8448 random, which does not
+collide.
+
+[#server-signing]
+=== Server-side signing
+
+Today the stdlib can only *verify*.  B5 adds one signing path per key type.
+All three are needed: RSA because `openssl req -newkey rsa:2048` (the default
+in most database documentation, PostgreSQL's included) and `mkcert` make RSA
+keys; ECDSA P-256 because Let's Encrypt clients (certbot 2.0 onward) now
+default to it; Ed25519 because it is the cheapest to implement, fully
+deterministic (byte-exact test vectors) and supported by `openssl s_client`
+and OpenSSL-backed `curl`, which makes it the natural first key for driving
+the state machine.  Browsers do not accept Ed25519 server certificates, which
+does not matter for blaise-db.
+
+==== Constant-time rules for every signing path
+
+* No branch, loop bound or memory index depends on a secret: private
+  exponents, CRT primes, scalars, nonces, seeds.
+* Scalar and exponent loops run a fixed number of iterations, set by the
+  public modulus or group order length, never by the secret's bit length.
+* Table lookups (windowed exponentiation, fixed-base multiples) scan the
+  whole table and select with a mask.
+* Only the `TFieldElement` operations that `Security.BigInt` documents as
+  constant-time (`Mul`, `Sqr`, `Add`, `Sub`, `Neg`, `ToMont`, `FromMont`,
+  `ReduceBE`, `Inv`, `Equal`, `IsZero`) and the new large-operand routines
+  below may touch secrets; any routine whose name ends in `Vartime` may not.
+* Every secret buffer is wiped when the operation finishes or fails.
+* Precomputation done once at key-load time (Montgomery constants for `p`
+  and `q`) is also written constant-time where practical; any residual
+  variable-time step there is a single, non-repeatable observation and is
+  documented in the unit header.
+
+The backend masking trap (Risks table) applies doubly: a missing
+`and $FFFFFFFF` in a masked select is both a wrong answer and a leak.
+
+==== RSA (`security.rsa.pas`, `security.bigint.pas`)
+
+`TRsaPrivateKey` holds `n`, `e`, `d`, `p`, `q`, `dP`, `dQ`, `qInv` (RFC 8017
+§3.2, second representation) and signs with RSASSA-PSS (§8.1.1, EMSA-PSS-ENCODE
+§9.1.1, MGF1 over the same digest, salt length = digest length as §4.2.3
+requires).
+
+*New in `Security.BigInt`.*  `ModPowVartimeBE` is variable time and the
+`TFieldElement` API stops at 384 bits.  RSA-2048 needs 1024-bit CRT halves,
+so a large-operand constant-time path over `TLimbArray` is added:
+
+* `ReduceSecretBE` — a big-endian value up to twice the modulus width,
+  reduced mod `m` (the ciphertext mod `p`);
+* `MulSecret`, `ToMontLarge`, `FromMontLarge` — on the existing
+  `MontMulLarge`, whose final subtraction must be audited and, if needed,
+  made masked (the small path is already constant-time);
+* `ModPowSecretBE` — fixed 4-bit window, 16-entry table scanned in full per
+  window, exponent processed over `BitLength` of the modulus;
+* `Wipe` — zeroes `FM`, `FR1..FR3` and `FInvExpBE`, which for `p` and `q`
+  are secrets.
+
+*Private-key operation (RSASP1 with CRT, §5.2.1).*
+
+. Blinding: draw `r` uniformly in `[1, n)` from `RandomBytes`; `c' = c * r^e
+  mod n` (`e` is public, so `ModPowVartimeBE` is acceptable for `r^e`).
+. `m1 = c'^dP mod p`, `m2 = c'^dQ mod q` with `ModPowSecretBE`.
+. Garner: `h = qInv * (m1 - m2) mod p`; `s' = m2 + q * h`, computed as a
+  modular operation mod `n` (both factors are below `n`).
+. Unblind: `s = s' * r^-1 mod n`, with `r^-1` built from `r^(p-2) mod p` and
+  `r^(q-2) mod q` (Fermat, constant-time) recombined by Garner, so no
+  extended-Euclid on a secret-related value is needed.
+. Fault check: verify `s^e mod n = c` with the public key before releasing
+  `s`; on mismatch raise `ECryptoError` and never emit the signature (the
+  Boneh-DeMillo-Lipton / Lenstra CRT fault attack).
+
+Moduli 2048 to 8192 bits are accepted (`RSA_MIN_MODULUS_BITS` stays the
+floor; tests lower it for RFC 8448's 1024-bit key).  `rsaEncryption` keys
+only.
+
+==== Ed25519 (`security.ed25519.pas`)
+
+RFC 8032 §5.1.5 (key generation from the 32-byte seed) and §5.1.6 (signing):
+`h = SHA-512(seed)`, clamp the lower half to scalar `a`, prefix = upper half;
+`r = SHA-512(prefix || M) mod L`; `R = [r]B`; `k = SHA-512(R || A || M) mod
+L`; `S = r + k * a mod L`.
+
+* `[r]B` and `[a]B` use a new constant-time fixed-base multiplication:
+  double-and-add-always over 256 bits with a masked `TEdPoint` select (a
+  signed 4-bit window with a masked 8-entry table scan is the optimisation,
+  if profiling asks for it).  The existing `DoubleScalarMulVartime` is never
+  used on secrets.
+* Scalars mod `L` use a `TMontgomeryModulus` for `L` (`ReduceBE` takes the
+  64-byte hashes directly, after the little-endian to big-endian reversal the
+  unit already does).
+* The public key derived from the seed must equal the certificate's
+  `Ed25519Key`; this is the key/certificate match check.
+
+==== ECDSA P-256 (`security.ecdsa.pas`)
+
+FIPS 186-5 §6.4.1 with the nonce from RFC 6979 (HMAC-DRBG over `THmac` with
+the curve's digest), *hedged*: the RFC 6979 §3.6 additional-data input carries
+32 bytes from `RandomBytes`, so a fault or a repeated message never repeats a
+nonce, and a broken CSPRNG degrades to plain RFC 6979 rather than to nonce
+reuse.  A test hook turns the extra input off for the RFC 6979 vectors.
+
+* `[k]G` uses a constant-time ladder over the complete Renes-Costello-Batina
+  formulas already in the unit (complete, so no secret-dependent special
+  case) with a masked `TEcPoint` select; `DoubleMulVartime` is never used.
+* `k^-1 mod n` by `Inv` (Fermat; `n` is prime); `s = k^-1 (z + r d) mod n` in
+  constant-time Montgomery arithmetic; `r = 0` or `s = 0` restarts with the
+  next DRBG output.
+* The signature is DER `ECDSA-Sig-Value`.  P-384 (`ecdsa_secp384r1_sha384`)
+  falls out of the generic `TEcCurve` at no extra cost and is enabled.
+* The public point is recomputed from `d` at load and must equal the
+  certificate's `EcPoint` (and the SEC1 `publicKey`, when present).
+
+==== Test vectors
+
+[cols="2,5",options="header"]
+|===
+| Primitive | Sources
+
+| RSA-PSS signing
+| NIST CAVP FIPS 186-3 `SigGenPSS_186-3.txt` (SHA-256/384/512, 2048 and 3072
+  bits, salts given, so outputs are byte-exact with a salt test hook); RFC
+  8448 §3 CertificateVerify (salt recovered once from the trace signature by
+  the public operation and pinned as a literal); every produced signature also
+  checked by the existing Wycheproof-tested `VerifyPss`.
+
+| RSA private operation
+| Differential: `ModPowSecretBE` against `ModPowVartimeBE` on random inputs;
+  CRT result against the non-CRT `c^d mod n`; blinding on and off give the
+  same signature; a corrupted `dP` triggers the fault check.
+
+| Ed25519 signing
+| RFC 8032 §7.1 TEST 1, 2, 3, the 1023-byte message and SHA(abc); round trip
+  through `Ed25519Verify`.
+
+| ECDSA P-256/P-384 signing
+| RFC 6979 §A.2.5 (P-256) and §A.2.6 (P-384), SHA-256/384/512 messages
+  "sample" and "test"; NIST CAVP/ACVP ECDSA SigGen with a fixed-`k` hook;
+  round trip through `TEcdsaPublicKey.Verify`.
+
+| Cross-implementation
+| Interop-gated: a signature made here verified by `openssl pkeyutl -verify`
+  for each key type.
+|===
+
+[#server-keys]
+=== Loading the certificate chain and private key
+
+*Certificates.*  `LoadCertificatesFromFile` (existing) reads the chain PEM.
+The chain is sent in file order, leaf first, as RFC 8446 §4.4.2 requires of
+the leaf; intermediates are not reordered or completed.  The DER of each
+certificate is kept for the Certificate message and the leaf's
+`TPublicKeyInfo` for the key match.  Expired certificates load (the server
+cannot repair them) but `NotAfter` is exposed for the application to log.
+
+*Private keys.*  A new unit `Security.PrivateKey` (`security.privatekey.pas`)
+parses keys into the signing classes above.  A generic RFC 7468 PEM block
+reader (label plus decoded DER) is added to it; `PemCertificateBlocks` may
+later move onto it.
+
+[cols="2,2,4",options="header"]
+|===
+| PEM label | Structure | Produced by
+
+| `PRIVATE KEY`
+| PKCS#8 `OneAsymmetricKey` (RFC 5208, RFC 5958) wrapping RSAPrivateKey
+  (`rsaEncryption`), ECPrivateKey (`id-ecPublicKey` with a named-curve
+  parameter, RFC 5915) or `CurvePrivateKey` (`id-Ed25519`, RFC 8410)
+| OpenSSL 3 by default (`genpkey`, `genrsa`, `req -newkey`), mkcert
+
+| `RSA PRIVATE KEY`
+| PKCS#1 RSAPrivateKey (RFC 8017 §A.1.2), version 0 (two primes only)
+| OpenSSL 1.x, `-traditional`, older tooling
+
+| `EC PRIVATE KEY`
+| SEC1 / RFC 5915 ECPrivateKey with `[0]` namedCurve required; a preceding
+  `EC PARAMETERS` block is skipped
+| `openssl ecparam -genkey`, some ACME clients
+
+| `ENCRYPTED PRIVATE KEY`, or any block with `Proc-Type: 4,ENCRYPTED`
+| PKCS#8 PBES2 / legacy PEM encryption
+| *Refused* with `EPrivateKeyError`: "encrypted private keys are not
+  supported; decrypt with: openssl pkey -in key.pem -out plain.pem"
+|===
+
+Validation at load: strict DER via `TAsn1Reader`; RSA version 0, `n = p * q`
+checked via `n mod p = 0` and `n mod q = 0`, `e` odd and at least 3, modulus
+within limits; EC curve P-256 or P-384, `0 < d < n`; Ed25519 seed exactly 32
+bytes.  Then a pairwise-consistency check: the key's public half must equal
+the leaf certificate's `TPublicKeyInfo`, and one test signature over a fixed
+string must verify.  Any failure raises `EPrivateKeyError` naming the file.
+If the leaf carries a keyUsage extension it must assert `digitalSignature`.
+
+*Zeroing.*  The file contents, the base64-decoded DER and every intermediate
+string are wiped with `WipeString` as soon as parsing finishes, in a
+`try ... finally`.  Key classes keep secrets in `TLimbArray`s or private
+strings and wipe them, and their secret `TMontgomeryModulus` objects, in
+`Destroy` and in an explicit `Wipe`.  The loader takes paths rather than PEM
+strings in its primary API precisely so that it owns the only copy;
+`FromPem` exists for tests and documents that the caller must wipe its own
+copy.
+
+=== Public API
+
+[source,pascal]
+----
+unit Security.PrivateKey;
+type
+  EPrivateKeyError = class(Exception);
+  { A signing key; immutable after load and safe to share between engines. }
+  TPrivateKey = class
+  public
+    function Algorithm: TPublicKeyAlgorithm; virtual; abstract;   (* pkRsa, pkEc, pkEd25519 *)
+    function MatchesPublicKey(AInfo: TPublicKeyInfo): Boolean; virtual; abstract;
+    procedure Wipe; virtual; abstract;
+  end;
+function LoadPrivateKeyFromFile(const APath: string): TPrivateKey;
+function ParsePrivateKeyPem(const APem: string): TPrivateKey;   (* tests *)
+
+unit Security.Tls13.Server;
+type
+  { The server's identity: chain plus key, checked against each other.
+    Immutable and shared by every connection of a context. }
+  TTls13ServerCredentials = class
+  public
+    constructor Create(AChain: TList<TCertificate>; AKey: TPrivateKey;
+      AMinRsaBits: Int = RSA_MIN_MODULUS_BITS);
+    static function LoadFromFiles(const ACertPemPath, AKeyPemPath: string): TTls13ServerCredentials;
+    { The scheme for this key among AOffered, False when none fits. }
+    function SelectScheme(AOffered: TList<Int>; out AScheme: Int): Boolean;
+    { The CertificateVerify signature of AContent under AScheme. }
+    function Sign(AScheme: Int; const AContent: string): string;
+    property ChainDer: TList<string> read FChainDer;
+    property Leaf: TCertificate read GetLeaf;
+  end;
+
+  TTls13ServerOptions = class
+  public
+    Credentials: TTls13ServerCredentials;
+    Alpn: TList<string>;              (* server preference; empty ignores ALPN *)
+    PreferServerCiphers: Boolean;     (* False: honour the client's order *)
+    MaxSkippedEarlyData: Int;         (* 16384 *)
+    { Test hooks, as the client's: fixed server random, x25519 private key,
+      a replacement EncryptedExtensions body (RFC 8448's carries extensions
+      this server never sends), and a fixed PSS salt or ECDSA k. }
+    TestServerRandom: string;
+    TestX25519PrivateKey: string;
+    TestEncryptedExtensions: string;
+    TestSignatureSalt: string;
+    constructor Create(ACredentials: TTls13ServerCredentials);
+    procedure AddAlpn(const AProtocol: string);
+  end;
+
+  TTls13ServerState = (ssWaitClientHello, ssWaitClientHello2, ssWaitClientFinished,
+    ssConnected);
+
+  TTls13ServerEngine = class(TTls13Engine)
+  public
+    constructor Create(AOptions: TTls13ServerOptions);
+    { Inherited, identical in meaning to the client's: FeedCiphertext,
+      TakeCiphertext, HasPendingCiphertext, Handshake, Read, ReadString,
+      Write, Shutdown, LastWant, Connected, NegotiatedAlpn,
+      NegotiatedCipherSuite, PeerClosed, Dead, SentAlert, ReceivedAlert,
+      KeyUpdatesReceived. }
+    property State: TTls13ServerState read FState;
+    property RequestedServerName: string read FServerName;     (* SNI, '' if none *)
+    property NegotiatedSignatureScheme: Int read FScheme;
+    property HelloRetried: Boolean read FHrrSent;
+  end;
+----
+
+*Shared engine base.*  The record I/O, send and receive buffers, alert
+handling, change_cipher_spec dropping, handshake-message reassembly,
+KeyUpdate, application data and close_notify are identical for both roles.
+They move out of `TTls13ClientEngine` into an abstract `TTls13Engine` in a new
+`Security.Tls13.Engine` unit (Template Method: the base pumps records and
+calls an abstract `HandleHandshakeMessage`; each role implements its states).
+`TTlsWant`, `ETlsAlertReceived` and `ETlsStateError` move with it.  The
+client's public surface is unchanged, and its tests are the guard for the
+refactor.  Options objects are shared by every engine of a context and must
+not be changed while any engine lives.
+
+*The provider port and the meeting point with `TBlaiseTlsProvider`.*  The
+port already has the server entry point:
+`TTlsProvider.CreateServerContext(ACertPemPath, AKeyPemPath): TTlsContext`,
+then `TTlsContext.NewConn(AFd, '')` and `TTlsConn.Handshake/Read/Write/Close`.
+`Net.Tls.TTlsServer` drives exactly that and needs no change.  In the Blaise
+provider:
+
+* `CreateServerContext` calls `TTls13ServerCredentials.LoadFromFiles` and
+  keeps the credentials and one `TTls13ServerOptions` in its context; a load
+  failure surfaces as `TTlsServer.Start` returning `False`, as with OpenSSL.
+* `NewConn` on a server context creates a `TTls13ServerEngine` and wraps it in
+  the same fiber-pumping connection class the client uses.
+
+That pumping wrapper is being written now, with `TBlaiseTlsProvider`'s
+client side, on another branch.  The two meet at two points, and B5 depends
+on nothing else of that work:
+
+. The wrapper must hold the engine as `TTls13Engine`, not
+  `TTls13ClientEngine`, so one class pumps both roles.  If it lands first
+  holding the client type, B5's integration milestone retypes the field.
+. `TTlsConn` and `TTlsContext` are concrete OpenSSL classes today; the
+  client-side work has to make them abstract (or subclassable) for any pure
+  provider.  B5 consumes whatever shape that work settles on and adds only
+  the server branch of `CreateServerContext`/`NewConn`.
+
+*A fiber accept loop.*  Unchanged from `Net.Tls.TTlsServer`: a `TTcpServer`
+accepts, spawns one fiber per connection, and the fiber pumps the engine with
+the identical loop of Part V (`Handshake`, flush `TakeCiphertext` with
+`FiberSend`, on `twRead` `FiberRecv` and `FeedCiphertext`, until `twNone`),
+then hands the stream to the application's `ITlsConnHandler`.  blaise-db may
+equally drive `TTls13ServerEngine` directly from its own reactor, since the
+engine never sees a socket.  A server should set `IoTimeoutMs` so a client
+that stalls mid-handshake cannot hold a fiber and its signing work
+indefinitely; rate-limiting accepts is the application's concern.
+
+=== Security posture (server)
+
+* TLS 1.3 only; no TLS 1.2 code exists to be downgraded to.  The downgrade
+  sentinels are never written, and a random that would equal one is redrawn.
+* Fail closed: every row of the validation table is fatal; no "ignore and
+  continue" for anything the RFC makes an error.
+* Constant-time: the signing rules above; `ConstantTimeEqual` for the client
+  Finished; X25519's masked ladder; AEAD tags compared in constant time.
+* Secrets wiped on success, on failure and on destruction: ephemeral X25519
+  key, handshake and master secrets, traffic secrets, signing intermediates,
+  blinding factors, nonces, and the private key itself when the credentials
+  go.
+* RSA-PSS blinding and the post-signature verification are always on; there
+  is no option to turn them off.
+* No RSA key transport and no decryption with the private key, so no
+  Bleichenbacher-style oracle surface exists.
+* Default RSA floor 2048 bits; the credentials refuse a weaker key unless a
+  test lowers `AMinRsaBits`.
+* No tickets, no PSK, no 0-RTT: no replay surface (§8).
+
+[#server-testing]
+=== Testing strategy (server)
+
+All suites are `blaise.testing` stdlib tests in `stdlib/src/test/pascal/`,
+each added to the `uses` of `test.registry.pas` (an unlisted suite never
+runs).
+
+. *Primitive KATs* — the vectors table above, in `rsa.tests.pas`,
+  `ed25519.tests.pas`, `ecdsa.tests.pas` and `bigint.tests.pas` (new cases for
+  the constant-time large path).
+. *Key loading* (`privatekey.tests.pas`) — PEM fixtures for every row of the
+  key table, made once with `openssl` and committed as test-only literals;
+  negatives: encrypted key (message text asserted), PKCS#1 multi-prime,
+  unsupported curve, `n` not `p * q`, key not matching the certificate, RSA
+  below the floor, truncated base64, trailing DER bytes.
+. *Server codecs* — each builder against hand-checked bytes; `ParseClientHello`
+  with one negative per validation-table row, asserting the alert code.  A
+  truncation sweep cuts a valid ClientHello at every offset and asserts a
+  clean alert, never a crash.
+. *RFC 8448 server traces* (`tls13.server.tests.pas`) — §3 (simple 1-RTT) and
+  §7 (compatibility mode): feed the recorded ClientHello record with the
+  trace's server random, server X25519 private key, EncryptedExtensions body
+  and RSA key (1024-bit, `AMinRsaBits` lowered; the trace's private key
+  components are added to `tls13.rfc8448.pas`) plus the pinned PSS salt, and
+  assert the server's output equals `S3_SH_RECORD` followed by
+  `S3_SERVER_HS_RECORD` byte for byte; then feed `S3_CLIENT_FIN_RECORD` and
+  `S3_CLIENT_APP_RECORD` and assert the connection and the plaintext.  The
+  trace's NewSessionTicket is not produced and not compared.  §5 (HRR) selects
+  P-256, which this server never does, so HRR is covered by the next layer.
+. *Engine against engine* — the Blaise client and server pumped through
+  memory: 3 suites × 3 key types, HRR (client forced to send no share via a
+  test ClientHello), ALPN match and mismatch, KeyUpdate both ways,
+  close_notify, a client in compat mode, 0-RTT records skipped and the skip
+  limit exceeded, bytes fed one at a time.  Negatives by tampering in transit:
+  each flipped bit in the server flight or client Finished produces the
+  expected alert on the other side.
+. *Interop* (`tls13.server.interop.tests.pas`) — the test makes a temporary
+  PKI with `openssl` as the client interop tests do, listens on a free
+  loopback port in-process, and runs as a child process:
+  `openssl s_client -tls1_3 -connect 127.0.0.1:<port> -CAfile ca.pem
+  -verify_return_error`, once per suite (`-ciphersuites`) and per key type,
+  with `-groups P-256:X25519` for HRR and `-alpn`; data both ways over
+  stdin/stdout; `K` for KeyUpdate.  Then `curl --tlsv1.3 --cacert ca.pem
+  https://localhost:<port>/` against a minimal HTTP/1.1 responder, for RSA and
+  P-256 keys.  Each test is ignored, not failed, when `openssl` (3.x) or a
+  TLS 1.3-capable `curl` is not found, the same gating as
+  `tls13.client.interop.tests.pas`.
+. *Provider* — at integration, the existing `tlsloopback` and
+  `nettlsloopback` tests run with `TBlaiseTlsProvider` installed, `TTlsServer`
+  included.
+
+[#server-plan]
+=== Phased implementation plan (server)
+
+Each milestone lands on its own, with its tests, in dependency order.  Sizes
+are production lines plus test lines, estimated against the client's units.
+
+[cols="1,4,2,2",options="header"]
+|===
+| # | Milestone | Depends on | Size
+
+| S0
+| `Security.Tls13.Engine`: extract the role-neutral engine base from the
+  client; client tests unchanged.
+| —
+| ~500 moved, ~50 new
+
+| S1
+| `Security.PrivateKey`: PEM block reader, PKCS#8 / PKCS#1 / SEC1 / RFC 8410
+  parsing into key material, validation, zeroing.  No signing yet.
+| —
+| ~600 + ~400 tests
+
+| S2
+| Ed25519 signing and key derivation; constant-time fixed-base multiply.
+| S1
+| ~250 + ~150
+
+| S3
+| Constant-time large-operand `Security.BigInt` path; `TRsaPrivateKey`
+  (CRT, blinding, fault check); EMSA-PSS-ENCODE.  The riskiest crypto.
+| S1
+| ~600 + ~350
+
+| S4
+| Server codecs, `TTls13ServerCredentials`, `TTls13ServerEngine`;
+  RFC 8448 §3/§7 server traces; engine-against-engine matrix (Ed25519, RSA).
+| S0, S2, S3
+| ~1300 + ~900
+
+| S5
+| ECDSA P-256/P-384 signing with hedged RFC 6979; wired into the
+  credentials.
+| S1, S4
+| ~350 + ~250
+
+| S6
+| Interop suite: `openssl s_client` and `curl`, all suites and key types.
+| S4, S5
+| ~450 tests
+
+| S7
+| Provider meeting point: server branch of `TBlaiseTlsProvider`,
+  `TTlsServer` over the Blaise provider, bind address (see open questions).
+| S4, the client provider branch
+| ~200 + ~150
+|===
+
+S1 to S3 and S5 can proceed in parallel once S1 exists.  S4 is the first
+milestone with a working server; S6 is the B5 acceptance gate.
+
+[#server-questions]
+=== Risks and open questions
+
+[cols="3,4",options="header"]
+|===
+| Question or risk | Recommendation
+
+| *Key types.* Are all of RSA, ECDSA P-256 and Ed25519 wanted for B5?
+| Yes.  RSA and P-256 cover what operators actually generate; Ed25519 costs
+  about 250 lines and is the best vehicle for exact tests.  If scope must
+  shrink, drop Ed25519 last-in, not RSA.
+
+| *Encrypted key files* (PKCS#8 PBES2, legacy PEM encryption).
+| Out of scope for B5, refused with an actionable message.  PBKDF2 exists in
+  `Security.Kdf`; PBES2 with AES-CBC is a small follow-up (an AES-CBC mode
+  plus a passphrase callback) if blaise-db operators ask for it.
+
+| *Client certificates (mTLS)* for blaise-db authentication.
+| Defer to a follow-up milestone; the states are reserved.  Confirm whether
+  blaise-db's authentication plan (SCRAM exists in the stdlib) needs client
+  certificates in its first release.
+
+| *S0 refactor timing.* Extracting `TTls13Engine` moves `TTlsWant` to a new
+  unit, which touches every consumer's `uses`, including the concurrent
+  `TBlaiseTlsProvider` branch.
+| Land S0 after the client provider branch merges, then update its `uses` in
+  the same commit; until then S1 to S3 proceed, as they do not touch the
+  engine.  The alternative, duplicating the record handling in the server, is
+  rejected: two copies of the KeyUpdate and alert logic would drift.
+
+| *Cipher-suite preference.*
+| Honour the client's order by default (all three suites are constant-time
+  now); `PreferServerCiphers` for operators who want control.
+
+| *ECDSA nonces.*
+| Hedged RFC 6979 (deterministic plus random additional data), pure RFC 6979
+  only behind the test hook.
+
+| *One identity per context.* Multiple certificates (an RSA and an ECDSA
+  chain, or SNI-based selection) are not supported.
+| Accept for B5; a later `SelectCredentials(ServerName, Schemes)` callback on
+  the options is the extension point.
+
+| *`TTlsServer` binds 127.0.0.1 only* (`Net.Tls`), which blaise-db cannot
+  use in production.
+| Add a bind-address parameter to `TTlsServer` in S7; it is
+  provider-independent and also affects the OpenSSL path.
+
+| *Port shape.* `TTlsConn`/`TTlsContext` are OpenSSL-concrete today.
+| Owned by the client provider work; B5 adopts its result and adds only the
+  server branch.  Flagged so the two efforts agree on one abstract shape.
+
+| *Signing cost as a DoS lever.* RSA-2048 CRT signing in Blaise is estimated
+  at a few milliseconds per handshake.
+| Measure in S3; recommend P-256 keys to blaise-db operators for throughput;
+  `IoTimeoutMs` and accept rate-limiting in the application.
+
+| *Constant-time regressions* in the new large-operand and select code.
+| Review checklist per routine; differential tests; an optional dudect-style
+  timing test for `ModPowSecretBE` and the fixed-base multiplies, run
+  outside CI.
+
+| *Naming.* No FPC-versus-Delphi divergence arises: the API uses the
+  stdlib's existing conventions (`static function`, `Int`, `TList<T>`,
+  `LoadXFromFile`).
+| Keep `TTls13ServerEngine`, `TTls13ServerOptions`,
+  `TTls13ServerCredentials` and `Security.PrivateKey` as proposed.
+|===
+
 == Security posture (v1 defaults)
 
 * **Certificate verification ON by default.** `CreateClientContext(AVerify :=
@@ -1156,17 +1998,16 @@ proactor (IOCP) — it only ever moves bytes through two `TBuffer`s.
   RSA key transport, renegotiation, and the Lucky-13/BEAST/POODLE family of
   side channels — roughly doubling the attack surface and the code. TLS 1.3 is
   universally deployed server-side; 1.3-only is a *security feature*, not a gap.
-| *Server side* | The client is the dominant use case (`Net.Http.Client`, mail
-  clients, the load generator). The server needs cert/key loading, signing
-  (private-key ops we deliberately avoid in v1), session tickets, and
-  client-cert request logic. It reuses ~80% of this (record layer, key schedule,
-  crypto) and is a clean phase 2.
+| *Server side* | Out of scope for the v1 *client*; now specified as phase 2
+  in <<server>> (cert/key loading, signing, the server state machine). It
+  reuses the record layer, key schedule and crypto unchanged.
 | *Session resumption / PSK / 0-RTT* | 0-RTT has subtle replay-safety
   requirements (RFC 8446 §8) that are easy to get dangerously wrong; PSK adds a
   second key-schedule path. Pure performance optimisation — correctness first.
-| *Client certificates* | Requires *signing* with a client private key (the one
-  primitive family — RSA/Ed25519/ECDSA *signing* — we otherwise never need).
-  Rare for the target clients. Deferred with the server.
+| *Client certificates* | Requires *signing* with a client private key. The
+  signing primitives arrive with the server (<<server-signing>>), after which
+  presenting a client certificate is a small follow-up. Rare for the target
+  clients.
 | *P-256 / RSA key-exchange-equivalent* | X25519 alone interoperates with
   essentially the entire modern web; P-256 ECDHE (+ ECDSA verify) is designed
   but lands in v1.1 to bound the constant-time field-arithmetic work.
@@ -1221,6 +2062,7 @@ we never "test our implementation against our implementation."**
    self-hosting fixpoints; the stdlib test suite gains all of the above and must
    stay green.
 
+[#phased-plan]
 == Phased implementation plan
 
 The ordering is bottom-up so every phase is testable against published vectors
@@ -1250,9 +2092,12 @@ field arithmetic) is isolated.
   pure-Pascal provider. Interop smoke test (phase 6 of <<testing>>).
 . *v1.1 follow-ups* — `p256` (ECDHE + ECDSA verify), AES-NI/bitsliced AES,
   macOS/Windows trust + CSPRNG loaders, OCSP stapling.
-. *Phase 2 (separate effort)* — the **server** side; session resumption/PSK;
-  client certificates (the signing primitives).
+. *Phase 2 (milestone B5)* — the **server** side, including the signing
+  primitives and private-key loading: specified in <<server>>, delivered in
+  the milestones of <<server-plan>>.  Session resumption/PSK and client
+  certificates remain later work.
 
+[#risks]
 == Risks and mitigations
 
 [cols="2,5",options="header"]
