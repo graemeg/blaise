@@ -65,6 +65,8 @@ type
     function FindIssuers(ACert: TCertificate): TList<TCertificate>; virtual;
     { True when this exact certificate is an anchor. }
     function Contains(ACert: TCertificate): Boolean; virtual;
+    { Counts a certificate a loader could not parse. }
+    procedure NoteSkipped;
     property SkippedCount: Int read FSkipped;
   end;
 
@@ -75,6 +77,15 @@ type
     constructor Create(const APemText: string);
     constructor CreateFromFile(const APath: string);
   end;
+
+{ A store from the first of AFiles that exists and yields a certificate,
+  or failing that from every directory of ADirs that exists.  With
+  AUseEnvironment, SSL_CERT_FILE and SSL_CERT_DIR (as OpenSSL and Go read
+  them) replace the candidates when set.  Certificates that do not parse
+  are skipped (SkippedCount).  Raises ETrustStoreError when no certificate
+  was found. }
+function LoadTrustStoreFromPaths(const AFiles, ADirs: array of string;
+  AUseEnvironment: Boolean): TTrustStore;
 
 implementation
 
@@ -202,6 +213,11 @@ begin
   end;
 end;
 
+procedure TTrustStore.NoteSkipped;
+begin
+  FSkipped := FSkipped + 1;
+end;
+
 function TTrustStore.Count: Int;
 begin
   Result := FAnchors.Count;
@@ -240,6 +256,62 @@ begin
   inherited Create();
   Self.AddFile(APath, False);
   Source := APath;
+end;
+
+function LoadTrustStoreFromPaths(const AFiles, ADirs: array of string;
+  AUseEnvironment: Boolean): TTrustStore;
+var
+  Files, Dirs: TList<string>;
+  EnvFile, EnvDir: string;
+  I: Int;
+begin
+  Files := TList<string>.Create();
+  Dirs := TList<string>.Create();
+  EnvFile := '';
+  EnvDir := '';
+  if AUseEnvironment then
+  begin
+    EnvFile := GetEnvironmentVariable('SSL_CERT_FILE');
+    EnvDir := GetEnvironmentVariable('SSL_CERT_DIR');
+  end;
+  if (EnvFile <> '') or (EnvDir <> '') then
+  begin
+    if EnvFile <> '' then
+      Files.Add(EnvFile);
+    if EnvDir <> '' then
+      Dirs.Add(EnvDir);
+  end
+  else
+  begin
+    for I := 0 to High(AFiles) do
+      Files.Add(AFiles[I]);
+    for I := 0 to High(ADirs) do
+      Dirs.Add(ADirs[I]);
+  end;
+  Result := TTrustStore.Create();
+  for I := 0 to Files.Count - 1 do
+    if FileExists(Files[I]) then
+    begin
+      Result.AddFile(Files[I], True);
+      if Result.Count() > 0 then
+      begin
+        Result.Source := Files[I];
+        Exit;
+      end;
+    end;
+  for I := 0 to Dirs.Count - 1 do
+    if DirectoryExists(Dirs[I]) then
+    begin
+      Result.AddDirectory(Dirs[I], True);
+      if Result.Count() > 0 then
+      begin
+        if Result.Source <> '' then
+          Result.Source := Result.Source + ', ';
+        Result.Source := Result.Source + Dirs[I];
+      end;
+    end;
+  if Result.Count() = 0 then
+    raise ETrustStoreError.Create('trust store: no CA certificates found in the system locations');
 end;
 
 end.

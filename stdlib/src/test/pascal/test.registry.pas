@@ -41,6 +41,7 @@ uses
   Asn1.Tests,
   X509.Tests,
   X509.Path.Tests,
+  X509.Trust.Tests,
   Crypto.OpenSSL.Tests,
   SecureRandom.Tests,
   Sync.Atomics.Tests,
