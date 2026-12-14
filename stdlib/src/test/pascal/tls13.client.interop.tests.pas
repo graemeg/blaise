@@ -88,6 +88,11 @@ function MakePki: string;
 { Removes a directory MakePki made. }
 procedure RemovePki(const ADir: string);
 
+{ One more leaf in a MakePki directory: AName.pem and AName.key for
+  localhost and 127.0.0.1, the key made by AKeyArgs (req's arguments),
+  signed by the test CA with ASigOpts.  The caller removes the files. }
+procedure MakePkiLeaf(const ADir, AName: string; const AKeyArgs, ASigOpts: array of string);
+
 implementation
 
 const
@@ -194,6 +199,11 @@ begin
     ['-sigopt', 'rsa_padding_mode:pss', '-sigopt', 'rsa_pss_saltlen:32']);
   MakeLeaf(Dir, 'ec', ['-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256'], []);
   MakeLeaf(Dir, 'ed25519', ['-newkey', 'ed25519'], []);
+end;
+
+procedure MakePkiLeaf(const ADir, AName: string; const AKeyArgs, ASigOpts: array of string);
+begin
+  MakeLeaf(ADir, AName, AKeyArgs, ASigOpts);
 end;
 
 procedure RemovePki(const ADir: string);

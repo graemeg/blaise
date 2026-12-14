@@ -1966,6 +1966,20 @@ S5::
   `ecdsa_secp256r1_sha256`, so P-384 server keys are exercised against
   OpenSSL in S6.
 
+S6::
+  `Tls13.Server.Interop.Tests` runs the server engine in-process over an
+  accepted loopback socket against `openssl s_client` (each suite, RSA,
+  P-256, P-384 and Ed25519 keys, `rsa_pss_rsae_sha512` on request, a
+  HelloRetryRequest forced by `-groups P-256:X25519`, ALPN, a KeyUpdate
+  with update_requested and close_notify) and against curl (a page over
+  HTTP/1.1, RSA and P-256 keys, with and without ALPN).  curl is run with
+  `--tlsv1.2` as the floor, not `--tlsv1.3`: macOS's system curl refuses
+  that option yet negotiates TLS 1.3, and the server speaks nothing else.
+  s_client takes a whole stdin read as one command, so the test sends the
+  `K` line, waits for the KeyUpdate to arrive, then sends data.  The same
+  tests pass on Linux x86-64 (OpenSSL 3.0.13, curl 8.5.0) with the stdlib
+  runner cross-compiled from the Mac.
+
 [#server-questions]
 === Risks and open questions
 

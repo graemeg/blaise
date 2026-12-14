@@ -100,7 +100,8 @@ uses
   ChaCha.Tests,
   X25519.Tests,
   PrivateKey.Tests,
-  Tls13.Server.Tests;
+  Tls13.Server.Tests,
+  Tls13.Server.Interop.Tests;
 
 implementation
 
