@@ -106,6 +106,11 @@ type
       whose ADDRESS is the argument; x86-64 passed the Code word as the
       pair's address (a crash), arm64 refused the form. }
     procedure TestCodegen_ClosureCallResultArg_PassesScratchAddress;
+    { a stack-passed closure parameter arrives as a pointer to the caller's
+      16-byte pair: the prologue copies the pair into a 16-byte local, not
+      into the 8-byte incoming slot, whose second word is the next
+      argument (BUG-20261214-x86-stack-closure-param-overwrites-next-arg) }
+    procedure TestCodegen_StackClosureParam_CopiedIntoLocal;
     { an interface parameter captured by an anonymous method: both 8-byte
       halves into the env, plus the env's own reference; x86-64 copied the
       obj word only (the closure dispatched through a nil itab), arm64
@@ -1251,6 +1256,27 @@ begin
     AsmMissing(Src,
       #9'movq %rax, _pendrel_0(%rip)'#10#9'movq %rax, %rdi'#10#9'callq Use',
       #9'bl _Plain'#10#9'sub x0, x29, #'));
+end;
+
+procedure TAnonMethodTests.TestCodegen_StackClosureParam_CopiedIntoLocal;
+const
+  Src = '''
+    program Prg;
+    type TF = reference to function: Int;
+    function Two(A1, A2, A3, A4, A5, A6, A7, A8: Int; F, G: TF): Int;
+    begin
+      Result := F() + G()
+    end;
+    begin
+      WriteLn(Two(1, 2, 3, 4, 5, 6, 7, 8, function: Int begin Result := 1 end,
+        function: Int begin Result := 2 end))
+    end.
+    ''';
+begin
+  AssertEquals('G''s pair is copied from its incoming pointer into a local', '',
+    AsmMissing(Src,
+      #9'movq 40(%rbp), %rsi'#10#9'leaq -',
+      #9'ldr x9, [x29, #24]'#10#9'stur x9, [x29, #-'));
 end;
 
 procedure TAnonMethodTests.TestCodegen_CapturedIntfParam_CopiesBothHalves;

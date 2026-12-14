@@ -405,6 +405,12 @@ type
       whose itab half arrived on the stack: name -> that half's +rbp offset.
       The prologue copies it into the param's 16-byte slot. }
     FIntfSplitHalf: TDictionary<string, Int>;
+    { stack-passed method-pointer / closure parameters: name -> the +rbp
+      offset of the incoming POINTER to the caller's 16-byte pair.  The
+      param's own slot is a 16-byte local the prologue copies the pair
+      into: the incoming slot is one word, and the next argument's after
+      it. }
+    FMethodPtrStackIn: TDictionary<string, Int>;
     FProgScratchSz: TList<Int>;
     FScratchN: Int;
     { Whole-program multi-unit guard: the system-class (TObject /
@@ -2097,6 +2103,7 @@ begin
   FProgScratch.Free();
   FProgScratchSz.Free();
   FIntfSplitHalf.Free();
+  FMethodPtrStackIn.Free();
   Self.ClearFrame();
   FByValAggParams.Free();
   FFrameVarParams.Free();
@@ -7051,6 +7058,9 @@ begin
   if FIntfSplitHalf = nil then
     FIntfSplitHalf := TDictionary<string, Int>.Create();
   FIntfSplitHalf.Clear();
+  if FMethodPtrStackIn = nil then
+    FMethodPtrStackIn := TDictionary<string, Int>.Create();
+  FMethodPtrStackIn.Clear();
   Offset   := 0;
   StackOff := 16;  { first stack arg: +16(%rbp) — above saved %rbp and ret addr }
 
@@ -7307,6 +7317,16 @@ begin
       begin
         if IntIdx2 < 6 then
           Self.AddSlot(P.ParamName, P.ResolvedType, Offset)
+        else if IsMethodPtrType(P.ResolvedType) and not P.IsVarParam and not P.IsOpenArray then
+        begin
+          { Stack-passed closure: the caller's word at +StackOff(%rbp) is a
+            pointer to its 16-byte pair; the param is a 16-byte local the
+            prologue fills from it (Phase 2b).  Copying the pair into the
+            incoming word overwrote the next argument. }
+          Self.AddSlot(P.ParamName, P.ResolvedType, Offset);
+          FMethodPtrStackIn.Add(P.ParamName, StackOff);
+          Inc(StackOff, 8);
+        end
         else
         begin
           { Stack-passed param: lives at +StackOff(%rbp), pushed by caller. }
@@ -28745,6 +28765,7 @@ end;
 procedure TX86_64Backend.EmitFunctionCore(ADecl: TMethodDecl; AExported: Boolean);
 var
   I, J:    Int;
+  InOff: Int;
   UnwLbl:  string;
   FrameSlots: TList<TUnwSlot>;
   P:       TMethodParam;
@@ -29078,7 +29099,10 @@ begin
     P := TMethodParam(ADecl.Params.Items[I]);
     if P.IsOpenArray or P.IsVarParam then Continue;
     if not IsMethodPtrType(P.ResolvedType) then Continue;
-    Self.Emit(Format(#9'movq %s, %%rsi', [Self.VarOperand(P.ParamName)]));
+    if FMethodPtrStackIn.TryGetValue(P.ParamName, InOff) then
+      Self.Emit(Format(#9'movq %d(%%rbp), %%rsi', [InOff]))
+    else
+      Self.Emit(Format(#9'movq %s, %%rsi', [Self.VarOperand(P.ParamName)]));
     Self.Emit(Format(#9'leaq %s, %%rdx', [Self.VarOperand(P.ParamName)]));
     Self.Emit(#9'movq (%rsi), %rax');
     Self.Emit(#9'movq 8(%rsi), %rcx');

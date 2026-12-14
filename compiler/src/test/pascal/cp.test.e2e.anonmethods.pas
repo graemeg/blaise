@@ -231,6 +231,12 @@ type
       Use(Obj.Mk()), mixed with float args): x86-64 passed the Code word as
       the pair's address (exit 255); arm64 refused the form }
     procedure TestRun_ClosureCallResult_AsArgument;
+    { closures passed as stack arguments, capturing and not: the 7th and
+      8th (on the stack on x86-64) and the 9th and 10th (on both ISAs).
+      x86-64 copied each pair into its 8-byte incoming slot, overwriting
+      the next argument, and called G through F's environment (SIGSEGV)
+      (BUG-20261214-x86-stack-closure-param-overwrites-next-arg) }
+    procedure TestRun_ClosureArgs_OnTheStack;
     { capturing a parameter wider than a word -- closure, static array
       (by value and const), jumbo set, record (by value and const),
       interface, Single, Double, plain procedural.  x86-64 copied one word
@@ -3165,6 +3171,39 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertLeakFreeOnAll(Src, 'arg 3 6 4 9');
+end;
+
+procedure TE2EAnonMethodTests.TestRun_ClosureArgs_OnTheStack;
+const
+  Src = '''
+    program StackClosures;
+    type
+      TF = reference to function: Int;
+    function Seven(A1, A2, A3, A4, A5, A6: Int; F, G: TF): Int;
+    begin
+      Result := F() * 10 + G() + A6
+    end;
+    function Nine(A1, A2, A3, A4, A5, A6, A7, A8: Int; F, G: TF): Int;
+    begin
+      Result := F() * 10 + G() + A8
+    end;
+    procedure Run;
+    var N, M: Int;
+    begin
+      N := 4;
+      M := 2;
+      WriteLn('seven ', Seven(1, 2, 3, 4, 5, 100, function: Int begin Result := N end,
+        function: Int begin Result := M end));
+      WriteLn('nine ', Nine(1, 2, 3, 4, 5, 6, 7, 200, function: Int begin Result := N end,
+        function: Int begin Result := 3 end));
+    end;
+    begin
+      Run();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertLeakFreeOnAll(Src, 'seven 142'#10'nine 243');
 end;
 
 procedure TE2EAnonMethodTests.TestRun_Capture_WideParameters;
