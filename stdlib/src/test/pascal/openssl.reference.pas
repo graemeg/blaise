@@ -88,6 +88,18 @@ function OsslRawPublicKey(AKey: Pointer): string;
 function OsslSign(AKey: Pointer; const ADigest, AMessage: string;
   APss: Boolean; ASaltLen: Int): string;
 
+{ AEAD encryption with the EVP cipher named ACipher ('aes-128-gcm',
+  'chacha20-poly1305', ...): the ciphertext, with the ATagLen-byte tag in
+  ATag. }
+function OsslAeadEncrypt(const ACipher, AKey, AIV, AAad, APlain: string;
+  ATagLen: Int; out ATag: string): string;
+
+{ True once OpenSSLAvailable is and the EVP_MAC routines are bound too. }
+function OsslMacAvailable: Boolean;
+
+{ The EVP_MAC named AMac ('POLY1305', ...) of AData under AKey. }
+function OsslMac(const AMac, AKey, AData: string): string;
+
 implementation
 
 uses
@@ -495,6 +507,13 @@ end;
 
 function OsslGcmEncrypt(const AKey, AIV, AAad, APlain: string;
   ATagLen: Int; out ATag: string): string;
+begin
+  Result := OsslAeadEncrypt('aes-' + IntToStr(Length(AKey) * 8) + '-gcm', AKey,
+    AIV, AAad, APlain, ATagLen, ATag);
+end;
+
+function OsslAeadEncrypt(const ACipher, AKey, AIV, AAad, APlain: string;
+  ATagLen: Int; out ATag: string): string;
 const
   EVP_CTRL_GCM_SET_IVLEN = $9;
   EVP_CTRL_GCM_GET_TAG = $10;
@@ -503,7 +522,7 @@ var
   OutLen, Fin: Int32;
   P: ^Byte;
 begin
-  Cip := Cipher('aes-' + IntToStr(Length(AKey) * 8) + '-gcm');
+  Cip := Cipher(ACipher);
   Ctx := c_EVP_CIPHER_CTX_new();
   SetLength(Result, Length(APlain) + 16);
   SetLength(ATag, ATagLen);
@@ -514,7 +533,7 @@ begin
       raise Exception.Create('EVP_EncryptInit_ex failed');
     if not EvpOk(r_EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_SET_IVLEN,
        Int32(Length(AIV)), nil)) then
-      raise Exception.Create('EVP_CTRL_GCM_SET_IVLEN failed');
+      raise Exception.Create('EVP_CTRL_AEAD_SET_IVLEN failed');
     if not EvpOk(r_EVP_EncryptInit_ex(Ctx, nil, nil, Pointer(AKey), Pointer(AIV))) then
       raise Exception.Create('EVP_EncryptInit_ex (key) failed');
     if Length(AAad) > 0 then
@@ -531,13 +550,91 @@ begin
       raise Exception.Create('EVP_EncryptFinal_ex failed');
     if not EvpOk(r_EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_GET_TAG,
        Int32(ATagLen), Pointer(ATag))) then
-      raise Exception.Create('EVP_CTRL_GCM_GET_TAG failed');
+      raise Exception.Create('EVP_CTRL_AEAD_GET_TAG failed');
   finally
     c_EVP_CIPHER_CTX_free(Ctx);
   end;
   Result := Copy(Result, 0, OutLen + Fin);
 end;
 
+
+type
+  TFnMacFetch = function(ALibCtx: Pointer; AName: PChar; AProps: PChar): Pointer; cdecl;
+  TFnMacInit = function(ACtx, AKey: Pointer; AKeyLen: UInt64; AParams: Pointer): Int64; cdecl;
+  TFnMacUpdate = function(ACtx, AData: Pointer; ALen: UInt64): Int64; cdecl;
+  TFnMacFinal = function(ACtx, AOut, AOutLen: Pointer; AOutSize: UInt64): Int64; cdecl;
+
+var
+  GMacTried, GMacLoaded: Boolean;
+  c_EVP_MAC_fetch: TFnMacFetch;
+  c_EVP_MAC_CTX_new: TFnKdfCtxNew;
+  r_EVP_MAC_init: TFnMacInit;
+  r_EVP_MAC_update: TFnMacUpdate;
+  r_EVP_MAC_final: TFnMacFinal;
+  c_EVP_MAC_CTX_free: TProcPtr;
+  c_EVP_MAC_free: TProcPtr;
+
+function OsslMacAvailable: Boolean;
+var
+  P: array[0..6] of Pointer;
+  K: Int;
+const
+  Names: array[0..6] of string = ('EVP_MAC_fetch', 'EVP_MAC_CTX_new',
+    'EVP_MAC_init', 'EVP_MAC_update', 'EVP_MAC_final', 'EVP_MAC_CTX_free',
+    'EVP_MAC_free');
+begin
+  if not GMacTried then
+  begin
+    GMacTried := True;
+    if not OpenSSLAvailable() then
+      Exit(False);
+    for K := 0 to High(Names) do
+    begin
+      P[K] := LibrarySymbol(GHandle, Names[K]);
+      if P[K] = nil then
+        Exit(False);
+    end;
+    c_EVP_MAC_fetch := TFnMacFetch(P[0]);
+    c_EVP_MAC_CTX_new := TFnKdfCtxNew(P[1]);
+    r_EVP_MAC_init := TFnMacInit(P[2]);
+    r_EVP_MAC_update := TFnMacUpdate(P[3]);
+    r_EVP_MAC_final := TFnMacFinal(P[4]);
+    c_EVP_MAC_CTX_free := TProcPtr(P[5]);
+    c_EVP_MAC_free := TProcPtr(P[6]);
+    GMacLoaded := True;
+  end;
+  Result := GMacLoaded;
+end;
+
+function OsslMac(const AMac, AKey, AData: string): string;
+var
+  Mac, Ctx: Pointer;
+  Buf: array[0..63] of Byte;
+  OutLen: UInt64;
+  I: Int;
+begin
+  if not OsslMacAvailable() then
+    raise Exception.Create('OpenSSL EVP_MAC is not loaded');
+  Mac := c_EVP_MAC_fetch(nil, PChar(AMac), nil);
+  if Mac = nil then
+    raise Exception.Create('OpenSSL has no MAC ' + AMac);
+  Ctx := c_EVP_MAC_CTX_new(Mac);
+  OutLen := 0;
+  try
+    if not EvpOk(r_EVP_MAC_init(Ctx, DataPtr(AKey), UInt64(Length(AKey)), nil)) then
+      raise Exception.Create('EVP_MAC_init failed');
+    if not EvpOk(r_EVP_MAC_update(Ctx, DataPtr(AData), UInt64(Length(AData)))) then
+      raise Exception.Create('EVP_MAC_update failed');
+    if not EvpOk(r_EVP_MAC_final(Ctx, @Buf[0], @OutLen, 64)) then
+      raise Exception.Create('EVP_MAC_final failed');
+  finally
+    c_EVP_MAC_CTX_free(Ctx);
+    c_EVP_MAC_free(Mac);
+  end;
+  SetLength(Result, OutLen);
+  for I := 0 to Int(OutLen) - 1 do
+    Result[I] := Buf[I];
+end;
 
 { ---- BN and EVP_PKEY ---------------------------------------------------- }
 

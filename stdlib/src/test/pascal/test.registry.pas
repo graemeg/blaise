@@ -88,7 +88,8 @@ uses
   Rsa.Tests,
   Ed25519.Tests,
   Ecdsa.Tests,
-  Tls13.KeySchedule.Tests;
+  Tls13.KeySchedule.Tests,
+  ChaCha.Tests;
 
 implementation
 
