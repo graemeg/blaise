@@ -35,6 +35,7 @@ uses
   PlatformInfo.Tests,
   Crypto.Tests,
   Kdf.Tests,
+  SaslPrep.Tests,
   Crypto.OpenSSL.Tests,
   SecureRandom.Tests,
   Sync.Atomics.Tests,
