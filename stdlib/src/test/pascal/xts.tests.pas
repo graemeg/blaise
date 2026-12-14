@@ -16,7 +16,7 @@ unit Xts.Tests;
 interface
 
 uses
-  blaise.testing, SysUtils, Security.Aes, Security.Xts, CipherTest.Support;
+  blaise.testing, SysUtils, Security.Aes, Security.Xts, CipherTest.Support, OpenSSL.Reference;
 
 type
   TXtsTests = class(TTestCase)
@@ -240,7 +240,7 @@ var
   Key, Tweak, Data, Name, Want: string;
   I, KeyLen, Len: Int;
 begin
-  if not OpenSslAvailable() then
+  if not OsslCiphersAvailable() then
     Ignore('OpenSSL 3 libcrypto not found');
   R := TTestBytes.Create(800038);
   for I := 0 to 39 do
@@ -255,12 +255,12 @@ begin
     Name := 'aes-' + IntToStr(KeyLen * 4) + '-xts';
     Soft := TAesXts.Create(Key, aiSoftware);
     Auto := TAesXts.Create(Key);
-    Want := ToHex(OpenSslCipher(Name, Key, Tweak, Data, False));
+    Want := ToHex(OsslCipher(Name, Key, Tweak, Data, False));
     AssertEquals(Name + ' software, ' + IntToStr(Len) + ' bytes', Want,
       ToHex(Soft.EncryptWithTweak(Data, Tweak)));
     AssertEquals(Name + ' default, ' + IntToStr(Len) + ' bytes', Want,
       ToHex(Auto.EncryptWithTweak(Data, Tweak)));
-    Want := ToHex(OpenSslCipher(Name, Key, Tweak, Data, True));
+    Want := ToHex(OsslCipher(Name, Key, Tweak, Data, True));
     AssertEquals(Name + ' decrypt, ' + IntToStr(Len) + ' bytes', Want,
       ToHex(Auto.DecryptWithTweak(Data, Tweak)));
   end;

@@ -16,7 +16,7 @@ unit Aes.Tests;
 interface
 
 uses
-  blaise.testing, SysUtils, Security.Aes, CipherTest.Support;
+  blaise.testing, SysUtils, Security.Aes, CipherTest.Support, OpenSSL.Reference;
 
 type
   TAesTests = class(TTestCase)
@@ -241,7 +241,7 @@ var
   Key, Data, Name, Want: string;
   I, KeyLen: Int;
 begin
-  if not OpenSslAvailable() then
+  if not OsslCiphersAvailable() then
     Ignore('OpenSSL 3 libcrypto not found');
   R := TTestBytes.Create(77);
   for I := 0 to 47 do
@@ -252,10 +252,10 @@ begin
     Name := 'aes-' + IntToStr(KeyLen * 8) + '-ecb';
     Soft := TAes.Create(Key, aiSoftware);
     Auto := TAes.Create(Key);
-    Want := ToHex(OpenSslCipher(Name, Key, '', Data, False));
+    Want := ToHex(OsslCipher(Name, Key, '', Data, False));
     AssertEquals(Name + ' software', Want, ToHex(Soft.EncryptEcb(Data)));
     AssertEquals(Name + ' default', Want, ToHex(Auto.EncryptEcb(Data)));
-    Want := ToHex(OpenSslCipher(Name, Key, '', Data, True));
+    Want := ToHex(OsslCipher(Name, Key, '', Data, True));
     AssertEquals(Name + ' software decrypt', Want, ToHex(Soft.DecryptEcb(Data)));
     AssertEquals(Name + ' default decrypt', Want, ToHex(Auto.DecryptEcb(Data)));
   end;

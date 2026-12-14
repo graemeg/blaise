@@ -78,6 +78,11 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
   `Security.Kdf` for PBKDF2 and HKDF; `Security.Random` for key, salt and
   nonce bytes
 
+| DCPcrypt, `DCPrijndael`, LockBox
+| `Security.Aes` for the AES block cipher; `Security.Xts` for XTS-AES
+  (encrypting pages and sectors in place); `Security.Gcm` for AES-GCM
+  (authenticated encryption)
+
 | `CreateGUID`, `TGUID`
 | `UUID`: `TUuid.RandomUuid`, `TUuid.Parse`
 

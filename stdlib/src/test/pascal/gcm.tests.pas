@@ -16,7 +16,7 @@ unit Gcm.Tests;
 interface
 
 uses
-  blaise.testing, SysUtils, Security.Aes, Security.Gcm, CipherTest.Support;
+  blaise.testing, SysUtils, Security.Aes, Security.Gcm, CipherTest.Support, OpenSSL.Reference;
 
 type
   TGcmTests = class(TTestCase)
@@ -301,7 +301,7 @@ var
   I, KeyLen, IVLen: Int;
   Have: Boolean;
 begin
-  Have := OpenSslAvailable();
+  Have := OsslCiphersAvailable();
   R := TTestBytes.Create(380038);
   for I := 0 to 59 do
   begin
@@ -325,7 +325,7 @@ begin
     AssertEquals('round trip ' + IntToStr(I), ToHex(Plain), ToHex(P));
     if Have then
     begin
-      C := OpenSslGcmEncrypt(Key, IV, Aad, Plain, 16, T);
+      C := OsslGcmEncrypt(Key, IV, Aad, Plain, 16, T);
       AssertEquals('OpenSSL ciphertext ' + IntToStr(I), ToHex(C), ToHex(Want));
       AssertEquals('OpenSSL tag ' + IntToStr(I), ToHex(T), ToHex(WantTag));
     end;

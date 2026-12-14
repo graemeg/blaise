@@ -6,9 +6,9 @@
   See LICENSE file in the project root for full license terms.
 }
 
-{ OpenSSL.Reference - libcrypto's HMAC, PBKDF2 and HKDF, for the tests to
-  check the pure-Blaise Security.Crypto and Security.Kdf against on random
-  inputs.  Test code only: no stdlib unit may depend on OpenSSL.
+{ OpenSSL.Reference - libcrypto's HMAC, PBKDF2, HKDF and EVP ciphers, for
+  the tests to check the pure-Blaise Security.Crypto, Security.Kdf,
+  Security.Aes, Security.Xts and Security.Gcm against on random inputs.  Test code only: no stdlib unit may depend on OpenSSL.
 
   libcrypto is opened at run time (dlopen; LoadLibraryA on Windows) from the
   places Net.Tls.Provider looks, so a host without OpenSSL 3 still builds
@@ -33,6 +33,20 @@ function OsslPbkdf2(const ADigest, APassword, ASalt: string;
 { The HKDF EVP_KDF in extract-and-expand mode: ALength bytes.  An empty
   ASalt is not passed, so OpenSSL uses HashLen zeros. }
 function OsslHkdf(const ADigest, ASalt, AIkm, AInfo: string; ALength: Int): string;
+
+{ True once OpenSSLAvailable is and the EVP cipher routines are bound too. }
+function OsslCiphersAvailable: Boolean;
+
+{ The encryption (ADecrypt False) or decryption of AData with the EVP
+  cipher named ACipher ('aes-128-ecb', 'aes-256-xts', ...), key AKey and IV
+  AIV ('' for none), padding off. }
+function OsslCipher(const ACipher, AKey, AIV, AData: string;
+  ADecrypt: Boolean): string;
+
+{ AES-GCM encryption (the cipher picked by the key length): the
+  ciphertext, with the ATagLen-byte tag in ATag. }
+function OsslGcmEncrypt(const AKey, AIV, AAad, APlain: string;
+  ATagLen: Int; out ATag: string): string;
 
 implementation
 
@@ -92,6 +106,12 @@ type
   TFnKdfDerive = function(ACtx: Pointer; AOut: Pointer; AOutLen: UInt64;
     AParams: Pointer): Int64; cdecl;
   TProcPtr = procedure(APtr: Pointer); cdecl;
+  TFnNew = function(): Pointer; cdecl;
+  TFnCipherInit = function(ACtx, ACipher, AEngine, AKey, AIV: Pointer): Int64; cdecl;
+  TFnCipherUpdate = function(ACtx, AOut, AOutLen, AIn: Pointer; AInLen: Int32): Int64; cdecl;
+  TFnCipherFinal = function(ACtx, AOut, AOutLen: Pointer): Int64; cdecl;
+  TFnCipherCtrl = function(ACtx: Pointer; AType, AArg: Int32; APtr: Pointer): Int64; cdecl;
+  TFnCipherPadding = function(ACtx: Pointer; APad: Int32): Int64; cdecl;
 
   { struct ossl_param_st }
   TOsslParam = record
@@ -112,6 +132,19 @@ var
   r_EVP_KDF_derive: TFnKdfDerive;
   c_EVP_KDF_CTX_free: TProcPtr;
   c_EVP_KDF_free: TProcPtr;
+  { the library OpenSSLAvailable opened, for the cipher routines }
+  GHandle: Pointer;
+  GCiphersTried, GCiphersLoaded: Boolean;
+  c_EVP_CIPHER_CTX_new: TFnNew;
+  c_EVP_CIPHER_CTX_free: TProcPtr;
+  c_EVP_get_cipherbyname: TFnGetDigest;
+  r_EVP_EncryptInit_ex: TFnCipherInit;
+  r_EVP_DecryptInit_ex: TFnCipherInit;
+  r_EVP_EncryptUpdate: TFnCipherUpdate;
+  r_EVP_DecryptUpdate: TFnCipherUpdate;
+  r_EVP_EncryptFinal_ex: TFnCipherFinal;
+  r_EVP_CIPHER_CTX_ctrl: TFnCipherCtrl;
+  r_EVP_CIPHER_CTX_set_padding: TFnCipherPadding;
 
 function OpenLibrary(const AName: string): Pointer;
 begin
@@ -167,6 +200,7 @@ begin
       r_EVP_KDF_derive := TFnKdfDerive(P[5]);
       c_EVP_KDF_CTX_free := TProcPtr(P[6]);
       c_EVP_KDF_free := TProcPtr(P[7]);
+      GHandle := H;
       GLoaded := True;
       Break;
     end;
@@ -265,6 +299,140 @@ begin
     c_EVP_KDF_CTX_free(Ctx);
     c_EVP_KDF_free(Kdf);
   end;
+end;
+
+function OsslCiphersAvailable: Boolean;
+var
+  P: array[0..9] of Pointer;
+  K: Int;
+const
+  Names: array[0..9] of string = ('EVP_CIPHER_CTX_new', 'EVP_CIPHER_CTX_free',
+    'EVP_get_cipherbyname', 'EVP_EncryptInit_ex', 'EVP_DecryptInit_ex',
+    'EVP_EncryptUpdate', 'EVP_DecryptUpdate', 'EVP_EncryptFinal_ex',
+    'EVP_CIPHER_CTX_ctrl', 'EVP_CIPHER_CTX_set_padding');
+begin
+  if not GCiphersTried then
+  begin
+    GCiphersTried := True;
+    if not OpenSSLAvailable() then
+      Exit(False);
+    for K := 0 to High(Names) do
+    begin
+      P[K] := LibrarySymbol(GHandle, Names[K]);
+      if P[K] = nil then
+        Exit(False);
+    end;
+    c_EVP_CIPHER_CTX_new := TFnNew(P[0]);
+    c_EVP_CIPHER_CTX_free := TProcPtr(P[1]);
+    c_EVP_get_cipherbyname := TFnGetDigest(P[2]);
+    r_EVP_EncryptInit_ex := TFnCipherInit(P[3]);
+    r_EVP_DecryptInit_ex := TFnCipherInit(P[4]);
+    r_EVP_EncryptUpdate := TFnCipherUpdate(P[5]);
+    r_EVP_DecryptUpdate := TFnCipherUpdate(P[6]);
+    r_EVP_EncryptFinal_ex := TFnCipherFinal(P[7]);
+    r_EVP_CIPHER_CTX_ctrl := TFnCipherCtrl(P[8]);
+    r_EVP_CIPHER_CTX_set_padding := TFnCipherPadding(P[9]);
+    GCiphersLoaded := True;
+  end;
+  Result := GCiphersLoaded;
+end;
+
+{ A C int result of 1, the EVP success value. }
+function EvpOk(R: Int64): Boolean;
+begin
+  Result := (R and $FFFFFFFF) = 1;
+end;
+
+function Cipher(const AName: string): Pointer;
+begin
+  if not OsslCiphersAvailable() then
+    raise Exception.Create('OpenSSL ciphers are not loaded');
+  Result := c_EVP_get_cipherbyname(PChar(AName));
+  if Result = nil then
+    raise Exception.Create('OpenSSL has no cipher ' + AName);
+end;
+
+function OsslCipher(const ACipher, AKey, AIV, AData: string;
+  ADecrypt: Boolean): string;
+var
+  Ctx, Cip, IV: Pointer;
+  OutLen: Int32;
+begin
+  Cip := Cipher(ACipher);
+  Ctx := c_EVP_CIPHER_CTX_new();
+  IV := nil;
+  if Length(AIV) > 0 then
+    IV := Pointer(AIV);
+  SetLength(Result, Length(AData) + 32);
+  OutLen := 0;
+  try
+    if ADecrypt then
+    begin
+      if not EvpOk(r_EVP_DecryptInit_ex(Ctx, Cip, nil, Pointer(AKey), IV)) then
+        raise Exception.Create('EVP_DecryptInit_ex failed');
+      r_EVP_CIPHER_CTX_set_padding(Ctx, 0);
+      if not EvpOk(r_EVP_DecryptUpdate(Ctx, Pointer(Result), @OutLen,
+         DataPtr(AData), Int32(Length(AData)))) then
+        raise Exception.Create('EVP_DecryptUpdate failed');
+    end
+    else
+    begin
+      if not EvpOk(r_EVP_EncryptInit_ex(Ctx, Cip, nil, Pointer(AKey), IV)) then
+        raise Exception.Create('EVP_EncryptInit_ex failed');
+      r_EVP_CIPHER_CTX_set_padding(Ctx, 0);
+      if not EvpOk(r_EVP_EncryptUpdate(Ctx, Pointer(Result), @OutLen,
+         DataPtr(AData), Int32(Length(AData)))) then
+        raise Exception.Create('EVP_EncryptUpdate failed');
+    end;
+  finally
+    c_EVP_CIPHER_CTX_free(Ctx);
+  end;
+  Result := Copy(Result, 0, OutLen);
+end;
+
+function OsslGcmEncrypt(const AKey, AIV, AAad, APlain: string;
+  ATagLen: Int; out ATag: string): string;
+const
+  EVP_CTRL_GCM_SET_IVLEN = $9;
+  EVP_CTRL_GCM_GET_TAG = $10;
+var
+  Ctx, Cip: Pointer;
+  OutLen, Fin: Int32;
+  P: ^Byte;
+begin
+  Cip := Cipher('aes-' + IntToStr(Length(AKey) * 8) + '-gcm');
+  Ctx := c_EVP_CIPHER_CTX_new();
+  SetLength(Result, Length(APlain) + 16);
+  SetLength(ATag, ATagLen);
+  OutLen := 0;
+  Fin := 0;
+  try
+    if not EvpOk(r_EVP_EncryptInit_ex(Ctx, Cip, nil, nil, nil)) then
+      raise Exception.Create('EVP_EncryptInit_ex failed');
+    if not EvpOk(r_EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_SET_IVLEN,
+       Int32(Length(AIV)), nil)) then
+      raise Exception.Create('EVP_CTRL_GCM_SET_IVLEN failed');
+    if not EvpOk(r_EVP_EncryptInit_ex(Ctx, nil, nil, Pointer(AKey), Pointer(AIV))) then
+      raise Exception.Create('EVP_EncryptInit_ex (key) failed');
+    if Length(AAad) > 0 then
+      if not EvpOk(r_EVP_EncryptUpdate(Ctx, nil, @OutLen, Pointer(AAad),
+         Int32(Length(AAad)))) then
+        raise Exception.Create('EVP_EncryptUpdate (AAD) failed');
+    OutLen := 0;
+    if Length(APlain) > 0 then
+      if not EvpOk(r_EVP_EncryptUpdate(Ctx, Pointer(Result), @OutLen,
+         Pointer(APlain), Int32(Length(APlain)))) then
+        raise Exception.Create('EVP_EncryptUpdate failed');
+    P := Pointer(Result);
+    if not EvpOk(r_EVP_EncryptFinal_ex(Ctx, P + OutLen, @Fin)) then
+      raise Exception.Create('EVP_EncryptFinal_ex failed');
+    if not EvpOk(r_EVP_CIPHER_CTX_ctrl(Ctx, EVP_CTRL_GCM_GET_TAG,
+       Int32(ATagLen), Pointer(ATag))) then
+      raise Exception.Create('EVP_CTRL_GCM_GET_TAG failed');
+  finally
+    c_EVP_CIPHER_CTX_free(Ctx);
+  end;
+  Result := Copy(Result, 0, OutLen + Fin);
 end;
 
 end.
