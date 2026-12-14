@@ -55,6 +55,18 @@ type
     FUsedUnits:  TStringList; { unit names from every 'uses' clause, plus implicit
                                 'System'.  Consulted purely as a syntactic name list
                                 to recognise 'UnitName.Symbol' — no symbol lookup. }
+    { Names declared in the scopes enclosing the current point: parameters,
+      variables and constants of the routines and blocks being parsed, the
+      unit's or program's globals so far, and, inside a method, the members
+      of its type.  A declared name shadows a unit of the same name, as in
+      Delphi, so 'Name.Member' is then not unit-qualified
+      (BUG-20261214-local-named-system-resolves-as-unit).  A stack: a
+      routine or block truncates it back to its length on entry. }
+    FScopeNames: TStringList;
+    { Class and record types declared so far, by name, with their definition
+      (not owned), so a method implementation can declare its type's members
+      and those of ancestors declared in the same source. }
+    FTypeDefs:   TStringList;
     FLinkLibs:   TObjectList; { non-owning ref to the current TUnit/TProgram.LinkLibs;
                                 external 'lib' decls append a TLinkLibDecl here as they
                                 are parsed (any section). nil outside a unit/program. }
@@ -69,6 +81,12 @@ type
     procedure AddLinkLib(const ALibName: string; ALine, ACol: Int);
     function  IsUsedUnit(const AName: string): Boolean;
     function  IsUnitPrefix(const AName: string): Boolean;
+    { Scope tracking for unit-name shadowing: see FScopeNames. }
+    procedure DeclareName(const AName: string);
+    procedure DeclareNames(ANames: TStringList);
+    procedure DeclareMembersOf(const ATypeName: string);
+    procedure DeclareParams(AParams: TObjectList);
+    procedure PopScopeNames(AMark: Int);
     { Unbounded lookahead, exposed as scalar accessors (0 = FCurrent).  A
       TToken-returning peek is deliberately avoided — TToken carries a managed
       string, and returning it by value would create transient managed records
@@ -274,6 +292,10 @@ begin
   FUsedUnits  := TStringList.Create();
   { 'System' is implicitly used by every compilation unit. }
   FUsedUnits.Add('System');
+  FScopeNames := TStringList.Create();
+  FScopeNames.CaseSensitive := False;
+  FTypeDefs   := TStringList.Create();
+  FTypeDefs.CaseSensitive := False;
   FCurrent    := FLexer.Next();
   FLookahead  := FLexer.Next();
   FLookahead2 := FLexer.Next();
@@ -282,6 +304,8 @@ end;
 destructor TParser.Destroy;
 begin
   FUsedUnits.Free();
+  FScopeNames.Free();
+  FTypeDefs.Free();
   inherited Destroy();
 end;
 
@@ -525,6 +549,74 @@ begin
   Result := False;
 end;
 
+procedure TParser.DeclareName(const AName: string);
+begin
+  FScopeNames.Add(AName);
+end;
+
+procedure TParser.DeclareNames(ANames: TStringList);
+var
+  I: Int;
+begin
+  for I := 0 to ANames.Count - 1 do
+    FScopeNames.Add(ANames.Strings[I]);
+end;
+
+procedure TParser.DeclareMembersOf(const ATypeName: string);
+var
+  Name: string;
+  Idx, I, Depth: Int;
+  Def: TObject;
+  CD: TClassTypeDef;
+  RD: TRecordTypeDef;
+begin
+  Name := ATypeName;
+  Depth := 0;
+  while (Name <> '') and (Depth < 64) do
+  begin
+    Idx := FTypeDefs.IndexOf(Name);
+    if Idx < 0 then Exit;
+    Def := FTypeDefs.Objects[Idx];
+    Name := '';
+    if Def is TClassTypeDef then
+    begin
+      CD := TClassTypeDef(Def);
+      for I := 0 to CD.Fields.Count - 1 do
+        Self.DeclareNames(TFieldDecl(CD.Fields.Items[I]).Names);
+      for I := 0 to CD.Methods.Count - 1 do
+        Self.DeclareName(TMethodDecl(CD.Methods.Items[I]).Name);
+      for I := 0 to CD.Properties.Count - 1 do
+        Self.DeclareName(TPropertyDecl(CD.Properties.Items[I]).Name);
+      for I := 0 to CD.ConstDecls.Count - 1 do
+        Self.DeclareName(TConstDecl(CD.ConstDecls.Items[I]).Name);
+      Name := CD.ParentName;
+    end
+    else if Def is TRecordTypeDef then
+    begin
+      RD := TRecordTypeDef(Def);
+      for I := 0 to RD.Fields.Count - 1 do
+        Self.DeclareNames(TFieldDecl(RD.Fields.Items[I]).Names);
+      for I := 0 to RD.Methods.Count - 1 do
+        Self.DeclareName(TMethodDecl(RD.Methods.Items[I]).Name);
+    end;
+    Depth := Depth + 1;
+  end;
+end;
+
+procedure TParser.DeclareParams(AParams: TObjectList);
+var
+  I: Int;
+begin
+  for I := 0 to AParams.Count - 1 do
+    FScopeNames.Add(TMethodParam(AParams.Items[I]).ParamName);
+end;
+
+procedure TParser.PopScopeNames(AMark: Int);
+begin
+  while FScopeNames.Count > AMark do
+    FScopeNames.Delete(FScopeNames.Count - 1);
+end;
+
 { Recognise a unit-qualified reference 'Unit.Symbol' where Unit is the LONGEST
   dotted prefix (starting at AName) that exactly names a used unit and is
   followed by a trailing '.Symbol'.  The 'uses' name list bounds how far to
@@ -548,6 +640,9 @@ begin
   Result := False;
   AUnit  := '';
   BestUnit := '';
+  { A declared name shadows a unit of the same name: 'Name.Member' is then a
+    member of that variable, constant or field. }
+  if FScopeNames.IndexOf(AName) >= 0 then Exit;
   Cand := AName;
   Comps := 0;
   if IsUsedUnit(Cand) then
@@ -1208,7 +1303,10 @@ begin
 end;
 
 function TParser.ParseBlock: TBlock;
+var
+  Mark: Int;
 begin
+  Mark := FScopeNames.Count;
   Result := TBlock.Create();
   try
     Result.Line := FCurrent.Line;
@@ -1238,6 +1336,7 @@ begin
     Expect(tkBegin);
     ParseStmtList(Result);
     Expect(tkEnd);
+    Self.PopScopeNames(Mark);
   except
     Result.Free();
     raise;
@@ -1697,6 +1796,11 @@ begin
     end;
     Expect(tkSemicolon);
     AList.Add(TD);
+    if (TD.Def is TClassTypeDef) or (TD.Def is TRecordTypeDef) then
+      FTypeDefs.AddObject(TD.Name, TD.Def)
+    else if (TD.Def is TGenericTypeDef) and
+            (TGenericTypeDef(TD.Def).ClassDef <> nil) then
+      FTypeDefs.AddObject(TD.Name, TGenericTypeDef(TD.Def).ClassDef);
   except
     TD.Free();
     raise;
@@ -1979,6 +2083,7 @@ begin
     CD.Line := FCurrent.Line;
     CD.Col  := FCurrent.Col;
     CD.Name := FCurrent.Value;
+    Self.DeclareName(CD.Name);
     Advance();
     { Typed constant: const Name: TypeName = Value
       or:             const Name: array[IndexType] of ElemType = (v, ...) }
@@ -3630,10 +3735,12 @@ var
   TempConstraints:  TStringList;
   Constraint:       string;
   IsForward:        Boolean;   { 'forward;' directive seen — no body follows }
+  Mark:             Int;
 begin
   TempParams      := nil;
   TempConstraints := nil;
   IsForward       := False;
+  Mark := FScopeNames.Count;
   Result := TMethodDecl.Create();
   try
     Result.Line := FCurrent.Line;
@@ -3910,9 +4017,13 @@ begin
          (ACanHaveNestedProcs or SectionOpensBody())) or
         (ACanHaveNestedProcs and (Check(tkProcedure) or Check(tkFunction)))) then
     begin
+      { The body sees the parameters, and a method its type's members. }
+      Self.DeclareMembersOf(Result.OwnerTypeName);
+      Self.DeclareParams(Result.Params);
       Result.Body := ParseBlock();
       Expect(tkSemicolon);
     end;
+    Self.PopScopeNames(Mark);
   except
     Result.Free();
     raise;
@@ -4312,6 +4423,7 @@ begin
     end;
     Expect(tkSemicolon);
     ABlock.Decls.Add(Decl);
+    Self.DeclareNames(Decl.Names);
   except
     Decl.Free();
     raise;
@@ -4366,6 +4478,7 @@ begin
       [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
   end;
   VS.Decl.Names.Add(FCurrent.Value);
+  Self.DeclareName(FCurrent.Value);
   Advance();
   if not Check(tkColon) then
   begin
@@ -6938,6 +7051,7 @@ function TParser.ParseAnonMethodLiteral: TAnonMethodExpr;
 var
   IsFunc: Boolean;
   MD:     TMethodDecl;
+  Mark:   Int;
 begin
   Result := TAnonMethodExpr.Create();
   try
@@ -6998,7 +7112,10 @@ begin
         'Expected anonymous-method body (''begin'' or a local declaration ' +
         'section) at line %d col %d in %s',
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+    Mark := FScopeNames.Count;
+    Self.DeclareParams(MD.Params);
     MD.Body := ParseBlock();
+    Self.PopScopeNames(Mark);
   except
     Result.Free();
     raise;
@@ -7033,6 +7150,7 @@ end;
 
 function TParser.ParseArrowLambda: TAnonMethodExpr;
 var
+  Mark:     Int;
   MD:       TMethodDecl;
   Par:      TMethodParam;
   TypedAhead: Boolean;
@@ -7108,6 +7226,8 @@ begin
 
     Expect(tkArrow);
 
+    Mark := FScopeNames.Count;
+    Self.DeclareParams(MD.Params);
     if Check(tkBegin) or Check(tkVar) or Check(tkConst) or Check(tkType) then
       MD.Body := ParseBlock()
     else
@@ -7115,6 +7235,7 @@ begin
         type is known ('Result := expr' for function targets, a call
         statement for procedure targets). }
       Result.ArrowExpr := ParseExpr();
+    Self.PopScopeNames(Mark);
   except
     Result.Free();
     raise;

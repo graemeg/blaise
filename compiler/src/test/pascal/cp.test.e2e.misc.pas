@@ -177,6 +177,11 @@ type
       and declares a constant of the same name itself
       (BUG-20261214-default-param-caller-scope) }
     procedure TestRun_DefaultParam_ConstFromDeclaringUnit;
+    { a variable, parameter or field named like a used unit (System,
+      SysUtils) shadows the unit, as in Delphi, while the unit qualifier
+      still works where no such name is declared
+      (BUG-20261214-local-named-system-resolves-as-unit) }
+    procedure TestRun_DeclaredName_ShadowsUnit;
     { macOS: a program binding a C library (external 'z') links with the
       internal Mach-O linker and runs -- the library gets its own
       LC_LOAD_DYLIB and its imports its ordinal.  Every import used to be
@@ -1921,6 +1926,49 @@ begin
     CompileNativeCLI(SrcBad, False, '', BinFile, ToolOut) <> 0);
   AssertTrue('names the symbol: ' + ToolOut,
     (Pos('undefined symbol ''_kqeueu''', ToolOut) >= 0));
+end;
+
+procedure TE2EMiscTests.TestRun_DeclaredName_ShadowsUnit;
+const
+  Src =
+    '''
+        program P;
+        uses SysUtils;
+        type
+          TBox = class
+            N: Int;
+            function Count(): Int;
+          end;
+          TOwner = class
+            SysUtils: TBox;
+            function Run(): Int;
+          end;
+        function TBox.Count(): Int;
+        begin
+          Result := N
+        end;
+        function TOwner.Run(): Int;
+        begin
+          Result := SysUtils.Count()
+        end;
+        function Twice(System: TBox): Int;
+        begin
+          Result := 2 * System.Count()
+        end;
+        var
+          System: TBox;
+          O: TOwner;
+        begin
+          System := TBox.Create();
+          System.N := 7;
+          O := TOwner.Create();
+          O.SysUtils := System;
+          WriteLn(System.Count(), ' ', Twice(System), ' ', O.Run(), ' ',
+            SysUtils.IntToStr(5))
+        end.
+        ''';
+begin
+  AssertRunsOnAll(Src, '7 14 7 5' + LineEnding, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_DefaultParam_ConstFromDeclaringUnit;
