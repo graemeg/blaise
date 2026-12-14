@@ -1,7 +1,9 @@
 #!/bin/bash
 # freebsd-vm.sh — run freebsd-x86_64 cross-compiled binaries from a Mac, in a
-# local FreeBSD 14.x amd64 VM under QEMU (TCG emulation on Apple Silicon:
-# slow, but a local run instead of a freebsd-crosscheck CI round trip).
+# local FreeBSD amd64 VM under QEMU (TCG emulation on Apple Silicon: slow,
+# but a local run instead of a freebsd-crosscheck CI round trip).  Each
+# release is a VM of its own, in its own directory on its own ssh port, so
+# FREEBSD_RELEASE=15.2 and the default 14.5 can both be set up and run.
 #
 #   scripts/freebsd-vm.sh setup       download the official BASIC-CLOUDINIT
 #                                     image, generate an ssh key + NoCloud
@@ -26,7 +28,7 @@
 #                                     (the downloaded base image is kept)
 #
 # Everything large lives in $BLAISE_FREEBSD_VM_DIR (default
-# ~/.cache/blaise-freebsd-vm), never in the repo.  The base image is never
+# ~/.cache/blaise-freebsd-vm/<release>), never in the repo.  The base image is never
 # written to: the VM boots a qcow2 overlay on top of it, so `destroy` +
 # `setup` gives a fresh guest without another download.
 #
@@ -36,21 +38,22 @@
 # the image's default `freebsd` user (passwordless doas/sudo is not set up;
 # nothing here needs root).
 #
-# Environment: FREEBSD_RELEASE (default 14.3), BLAISE_FREEBSD_VM_DIR,
+# Environment: FREEBSD_RELEASE (default 14.5, what CI runs), BLAISE_FREEBSD_VM_DIR,
 #              BLAISE_FREEBSD_SSH_PORT (host port forwarded to guest 22,
-#              default 2223), BLAISE_FREEBSD_CPUS (default 4),
+#              default 22<major><minor>: 22145 for 14.5, 22152 for 15.2),
+#              BLAISE_FREEBSD_CPUS (default 4),
 #              BLAISE_FREEBSD_MEM (MiB, default 4096).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
-REL=${FREEBSD_RELEASE:-14.3}
-DIR=${BLAISE_FREEBSD_VM_DIR:-$HOME/.cache/blaise-freebsd-vm}
-PORT=${BLAISE_FREEBSD_SSH_PORT:-2223}
+REL=${FREEBSD_RELEASE:-14.5}
+DIR=${BLAISE_FREEBSD_VM_DIR:-$HOME/.cache/blaise-freebsd-vm/$REL}
+PORT=${BLAISE_FREEBSD_SSH_PORT:-22${REL%%.*}${REL#*.}}
 CPUS=${BLAISE_FREEBSD_CPUS:-4}
 MEM=${BLAISE_FREEBSD_MEM:-4096}
 SRC=compiler/src/main/pascal
-OUT=compiler/target/freebsd-vm
+OUT=compiler/target/freebsd-vm/$REL
 GUEST_USER=freebsd
 GUEST_DIR=/tmp/blaise-run
 

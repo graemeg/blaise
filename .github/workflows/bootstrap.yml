@@ -464,6 +464,16 @@ jobs:
   freebsd-crosscheck:
     needs: bootstrap
     runs-on: ubuntu-24.04   # pinned; ubuntu-latest moves to Ubuntu 26 from 2026-10-19
+    # One leg per supported release line: the newest 14.x and the newest
+    # 15.x.  The two diverge where it matters: FreeBSD 15's rtld protects a
+    # sub-page PT_GNU_RELRO that 14's left writable, which hid a lazily bound
+    # PLT GOT inside RELRO (BUG-20261214-freebsd15-relro-lazy-pltgot), and
+    # every dynamically linked program died with SIGBUS on 15 only.
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["14.5", "15.2"]
+    name: freebsd-crosscheck (${{ matrix.release }})
     # Fixture smoke fits in 30 min; the full in-VM suite (self-host x2 + 4262
     # tests under emulation) gets a bigger budget.
     timeout-minutes: 120
@@ -527,13 +537,12 @@ jobs:
 
       # Boot a FreeBSD VM and run the cross-compiled binaries there.  The
       # workspace is rsync-mounted into the VM, so target/* is available
-      # inside.  release pinned to a 14.x line: the struct-stat offsets in
-      # rtl.platform.layout.freebsd are verified against FreeBSD 14 (stable
-      # since FreeBSD 12).  Bump when 15.x is validated.
+      # inside.  The release comes from the matrix: the struct-stat offsets
+      # in rtl.platform.layout.freebsd hold on both (stable since FreeBSD 12).
       - name: Run FreeBSD checks under emulation
         uses: vmactions/freebsd-vm@v1
         with:
-          release: "14.2"
+          release: ${{ matrix.release }}
           usesh: true
           copyback: false
           envs: 'FREEBSD_FULL'
@@ -650,8 +659,10 @@ jobs:
       # VM step just proved the host-built cross-compile is byte-identical to
       # the in-VM self-hosted fixpoint binary (stage1 == stage2 == stage3), so
       # the host copy is the real thing.  Like the Linux artifact, pull-only.
+      # The binary is the same on every leg; the 14.5 leg publishes it, so
+      # the artifact name stays one per commit (Hexagram's CI fetches it).
       - name: Upload FreeBSD -pre binary artifact
-        if: success() && env.FREEBSD_FULL == '1'
+        if: success() && env.FREEBSD_FULL == '1' && matrix.release == '14.5'
         uses: actions/upload-artifact@v7
         with:
           name: blaise-pre-freebsd-${{ github.sha }}
