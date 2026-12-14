@@ -84,7 +84,8 @@ uses
   Aes.Tests,
   Xts.Tests,
   Gcm.Tests,
-  BigInt.Tests;
+  BigInt.Tests,
+  Rsa.Tests;
 
 implementation
 
