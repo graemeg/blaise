@@ -25,8 +25,8 @@ interface
 
 uses
   blaise.testing, SysUtils, Generics.Collections, Security.X509,
-  Security.X509.Trust, Security.X509.Verify, X509.Fixtures,
-  X509.TestVerifiers;
+  Security.X509.Trust, Security.X509.Verify, Security.X509.Signatures,
+  X509.Fixtures, X509.TestVerifiers;
 
 type
   TX509PathTests = class(TTestCase)
@@ -67,6 +67,34 @@ type
     procedure TestWrongIssuerKeyFails;
   end;
 
+  { The same chains through the production verifier,
+    Security.X509.Signatures' TCryptoSignatureVerifier: the pure-Blaise RSA,
+    ECDSA and Ed25519 primitives, so these run everywhere. }
+  TX509CryptoSignatureTests = class(TTestCase)
+  published
+    procedure TestRsaPkcs1Chains;
+    procedure TestRsaPssChains;
+    procedure TestEcdsaChains;
+    procedure TestEd25519Chain;
+    procedure TestCrossSignedPath;
+    procedure TestTamperedTbsFails;
+    procedure TestTamperedSignatureFails;
+    procedure TestWrongIssuerKeyFails;
+    { SHA-1 and unknown algorithms are scUnsupported, so the validator
+      reports vrUnsupportedSignatureAlgorithm. }
+    procedure TestSha1AndUnknownUnsupported;
+    { A key of the wrong type for the algorithm is scInvalid. }
+    procedure TestKeyOfWrongTypeInvalid;
+    { An RSA key below MinRsaBits is scUnsupported. }
+    procedure TestMinRsaBits;
+    { RSASSA-PSS parameters: a different MGF1 digest is scUnsupported, a
+      salt other than the one signed with scInvalid. }
+    procedure TestPssParameters;
+    { Every fixture signature with its issuer key: the same answer as
+      libcrypto (ignored without OpenSSL 3). }
+    procedure TestAgreesWithOpenSSL;
+  end;
+
   THostnameTests = class(TTestCase)
   published
     procedure TestExactNames;
@@ -78,6 +106,9 @@ type
   end;
 
 implementation
+
+type
+  TVerifierFactory = function: TSignatureVerifier;
 
 function Store(const ARoots: array of string): TTrustStore;
 var
@@ -403,46 +434,46 @@ begin
     Ignore('OpenSSL 3 libcrypto is not available');
 end;
 
-function Real: TSignatureVerifier;
+function OpenSSLReal: TSignatureVerifier;
 begin
   Result := TOpenSSLSignatureVerifier.Create();
 end;
 
-procedure TX509RealSignatureTests.TestRsaPkcs1Chains;
+procedure SharedTestRsaPkcs1Chains(T: TTestCase; Real: TVerifierFactory);
 begin
-  Expect(Self, 'SHA-256', vrOk, RunChain(Real(), PEM_LEAF_RSA, [PEM_INT_RSA], [PEM_ROOT_RSA],
+  Expect(T, 'SHA-256', vrOk, RunChain(Real(), PEM_LEAF_RSA, [PEM_INT_RSA], [PEM_ROOT_RSA],
     'www.example.com', FIXTURE_NOW));
-  Expect(Self, 'SHA-384', vrOk, RunChain(Real(), PEM_LEAF_RSA_SHA384, [PEM_INT_RSA], [PEM_ROOT_RSA],
+  Expect(T, 'SHA-384', vrOk, RunChain(Real(), PEM_LEAF_RSA_SHA384, [PEM_INT_RSA], [PEM_ROOT_RSA],
     'www.example.com', FIXTURE_NOW));
-  Expect(Self, 'SHA-512', vrOk, RunChain(Real(), PEM_LEAF_RSA_SHA512, [PEM_INT_RSA], [PEM_ROOT_RSA],
+  Expect(T, 'SHA-512', vrOk, RunChain(Real(), PEM_LEAF_RSA_SHA512, [PEM_INT_RSA], [PEM_ROOT_RSA],
     'www.example.com', FIXTURE_NOW));
 end;
 
-procedure TX509RealSignatureTests.TestRsaPssChains;
+procedure SharedTestRsaPssChains(T: TTestCase; Real: TVerifierFactory);
 begin
-  Expect(Self, 'PSS SHA-256 salt 32', vrOk, RunChain(Real(), PEM_LEAF_RSA_PSS, [PEM_INT_RSA],
+  Expect(T, 'PSS SHA-256 salt 32', vrOk, RunChain(Real(), PEM_LEAF_RSA_PSS, [PEM_INT_RSA],
     [PEM_ROOT_RSA], 'www.example.com', FIXTURE_NOW));
-  Expect(Self, 'PSS SHA-384 salt 48', vrOk, RunChain(Real(), PEM_LEAF_RSA_PSS384, [PEM_INT_RSA],
+  Expect(T, 'PSS SHA-384 salt 48', vrOk, RunChain(Real(), PEM_LEAF_RSA_PSS384, [PEM_INT_RSA],
     [PEM_ROOT_RSA], 'www.example.com', FIXTURE_NOW));
 end;
 
-procedure TX509RealSignatureTests.TestEcdsaChains;
+procedure SharedTestEcdsaChains(T: TTestCase; Real: TVerifierFactory);
 begin
-  Expect(Self, 'P-256 leaf, P-384 root', vrOk, RunChain(Real(), PEM_LEAF_P256, [PEM_INT_P256],
+  Expect(T, 'P-256 leaf, P-384 root', vrOk, RunChain(Real(), PEM_LEAF_P256, [PEM_INT_P256],
     [PEM_ROOT_P384], 'www.example.com', FIXTURE_NOW));
-  Expect(Self, 'P-384 leaf', vrOk, RunChain(Real(), PEM_LEAF_P384, [PEM_INT_P256],
+  Expect(T, 'P-384 leaf', vrOk, RunChain(Real(), PEM_LEAF_P384, [PEM_INT_P256],
     [PEM_ROOT_P384], 'www.example.com', FIXTURE_NOW));
 end;
 
-procedure TX509RealSignatureTests.TestEd25519Chain;
+procedure SharedTestEd25519Chain(T: TTestCase; Real: TVerifierFactory);
 begin
-  Expect(Self, 'Ed25519', vrOk, RunChain(Real(), PEM_LEAF_ED25519, [], [PEM_ROOT_ED25519],
+  Expect(T, 'Ed25519', vrOk, RunChain(Real(), PEM_LEAF_ED25519, [], [PEM_ROOT_ED25519],
     'www.example.com', FIXTURE_NOW));
 end;
 
-procedure TX509RealSignatureTests.TestCrossSignedPath;
+procedure SharedTestCrossSignedPath(T: TTestCase; Real: TVerifierFactory);
 begin
-  Expect(Self, 'root 2 via the cross certificate', vrOk, RunChain(Real(), PEM_LEAF_RSA,
+  Expect(T, 'root 2 via the cross certificate', vrOk, RunChain(Real(), PEM_LEAF_RSA,
     [PEM_INT_RSA, PEM_INT_RSA_CROSS], [PEM_ROOT2_RSA], 'www.example.com', FIXTURE_NOW));
 end;
 
@@ -461,7 +492,7 @@ begin
   Result := ParseCertificate(Der);
 end;
 
-procedure TX509RealSignatureTests.TestTamperedTbsFails;
+procedure SharedTestTamperedTbsFails(T: TTestCase; Real: TVerifierFactory);
 var
   V: TChainVerifier;
   C: TCertificate;
@@ -470,39 +501,249 @@ begin
   C := Cert(PEM_LEAF_P256);
   V := TChainVerifier.Create(Store([PEM_ROOT_P384]), Real());
   V.SetTime(FIXTURE_NOW);
-  Expect(Self, 'ECDSA', vrBadSignature, V.Verify(Tampered(PEM_LEAF_P256,
+  Expect(T, 'ECDSA', vrBadSignature, V.Verify(Tampered(PEM_LEAF_P256,
     Pos(C.PublicKey.EcPoint, C.RawDer) + 10), Certs([PEM_INT_P256]), 'www.example.com'));
   C := Cert(PEM_LEAF_RSA);
   V := TChainVerifier.Create(Store([PEM_ROOT_RSA]), Real());
   V.SetTime(FIXTURE_NOW);
-  Expect(Self, 'RSA', vrBadSignature, V.Verify(Tampered(PEM_LEAF_RSA,
+  Expect(T, 'RSA', vrBadSignature, V.Verify(Tampered(PEM_LEAF_RSA,
     Pos(C.PublicKey.RsaModulus, C.RawDer) + 100), Certs([PEM_INT_RSA]), 'www.example.com'));
 end;
 
-procedure TX509RealSignatureTests.TestTamperedSignatureFails;
+procedure SharedTestTamperedSignatureFails(T: TTestCase; Real: TVerifierFactory);
 var
   V: TChainVerifier;
 begin
   V := TChainVerifier.Create(Store([PEM_ROOT_ED25519]), Real());
   V.SetTime(FIXTURE_NOW);
-  Expect(Self, 'Ed25519', vrBadSignature, V.Verify(Tampered(PEM_LEAF_ED25519, -1), nil,
+  Expect(T, 'Ed25519', vrBadSignature, V.Verify(Tampered(PEM_LEAF_ED25519, -1), nil,
     'www.example.com'));
   V := TChainVerifier.Create(Store([PEM_ROOT_RSA]), Real());
   V.SetTime(FIXTURE_NOW);
-  Expect(Self, 'RSA-PSS', vrBadSignature, V.Verify(Tampered(PEM_LEAF_RSA_PSS, -1),
+  Expect(T, 'RSA-PSS', vrBadSignature, V.Verify(Tampered(PEM_LEAF_RSA_PSS, -1),
     Certs([PEM_INT_RSA]), 'www.example.com'));
+end;
+
+procedure SharedTestWrongIssuerKeyFails(T: TTestCase; Real: TVerifierFactory);
+begin
+  { int-rsa-impostor has int-rsa's name, a valid root signature, and
+    another key: the leaf's signature does not verify with it }
+  Expect(T, 'an issuer with the right name and the wrong key', vrBadSignature,
+    RunChain(Real(), PEM_LEAF_RSA, [PEM_INT_RSA_IMPOSTOR], [PEM_ROOT_RSA], 'www.example.com',
+    FIXTURE_NOW));
+  Expect(T, 'the real intermediate sent as well', vrOk,
+    RunChain(Real(), PEM_LEAF_RSA, [PEM_INT_RSA_IMPOSTOR, PEM_INT_RSA], [PEM_ROOT_RSA],
+    'www.example.com', FIXTURE_NOW));
+end;
+
+function CryptoReal: TSignatureVerifier;
+begin
+  Result := TCryptoSignatureVerifier.Create();
+end;
+
+procedure TX509RealSignatureTests.TestRsaPkcs1Chains;
+begin
+  SharedTestRsaPkcs1Chains(Self, @OpenSSLReal);
+end;
+
+procedure TX509RealSignatureTests.TestRsaPssChains;
+begin
+  SharedTestRsaPssChains(Self, @OpenSSLReal);
+end;
+
+procedure TX509RealSignatureTests.TestEcdsaChains;
+begin
+  SharedTestEcdsaChains(Self, @OpenSSLReal);
+end;
+
+procedure TX509RealSignatureTests.TestEd25519Chain;
+begin
+  SharedTestEd25519Chain(Self, @OpenSSLReal);
+end;
+
+procedure TX509RealSignatureTests.TestCrossSignedPath;
+begin
+  SharedTestCrossSignedPath(Self, @OpenSSLReal);
+end;
+
+procedure TX509RealSignatureTests.TestTamperedTbsFails;
+begin
+  SharedTestTamperedTbsFails(Self, @OpenSSLReal);
+end;
+
+procedure TX509RealSignatureTests.TestTamperedSignatureFails;
+begin
+  SharedTestTamperedSignatureFails(Self, @OpenSSLReal);
 end;
 
 procedure TX509RealSignatureTests.TestWrongIssuerKeyFails;
 begin
-  { int-rsa-impostor has int-rsa's name, a valid root signature, and
-    another key: the leaf's signature does not verify with it }
-  Expect(Self, 'an issuer with the right name and the wrong key', vrBadSignature,
-    RunChain(Real(), PEM_LEAF_RSA, [PEM_INT_RSA_IMPOSTOR], [PEM_ROOT_RSA], 'www.example.com',
-    FIXTURE_NOW));
-  Expect(Self, 'the real intermediate sent as well', vrOk,
-    RunChain(Real(), PEM_LEAF_RSA, [PEM_INT_RSA_IMPOSTOR, PEM_INT_RSA], [PEM_ROOT_RSA],
-    'www.example.com', FIXTURE_NOW));
+  SharedTestWrongIssuerKeyFails(Self, @OpenSSLReal);
+end;
+
+procedure TX509CryptoSignatureTests.TestRsaPkcs1Chains;
+begin
+  SharedTestRsaPkcs1Chains(Self, @CryptoReal);
+end;
+
+procedure TX509CryptoSignatureTests.TestRsaPssChains;
+begin
+  SharedTestRsaPssChains(Self, @CryptoReal);
+end;
+
+procedure TX509CryptoSignatureTests.TestEcdsaChains;
+begin
+  SharedTestEcdsaChains(Self, @CryptoReal);
+end;
+
+procedure TX509CryptoSignatureTests.TestEd25519Chain;
+begin
+  SharedTestEd25519Chain(Self, @CryptoReal);
+end;
+
+procedure TX509CryptoSignatureTests.TestCrossSignedPath;
+begin
+  SharedTestCrossSignedPath(Self, @CryptoReal);
+end;
+
+procedure TX509CryptoSignatureTests.TestTamperedTbsFails;
+begin
+  SharedTestTamperedTbsFails(Self, @CryptoReal);
+end;
+
+procedure TX509CryptoSignatureTests.TestTamperedSignatureFails;
+begin
+  SharedTestTamperedSignatureFails(Self, @CryptoReal);
+end;
+
+procedure TX509CryptoSignatureTests.TestWrongIssuerKeyFails;
+begin
+  SharedTestWrongIssuerKeyFails(Self, @CryptoReal);
+end;
+
+
+{ The issuer key and the child's signature algorithm, signed bytes and
+  signature, through the production verifier. }
+function CheckEdge(const AChild, AIssuer: string; AMinBits: Int): TSignatureCheck;
+var
+  C: TCertificate;
+begin
+  C := Cert(AChild);
+  Result := VerifySignature(C.SignatureAlgorithm, Cert(AIssuer).PublicKey, C.TbsDer,
+    C.SignatureValue, AMinBits);
+end;
+
+function CheckName(R: TSignatureCheck): string;
+begin
+  case R of
+    scValid: Result := 'valid';
+    scInvalid: Result := 'invalid';
+  else
+    Result := 'unsupported';
+  end;
+end;
+
+procedure TX509CryptoSignatureTests.TestSha1AndUnknownUnsupported;
+var
+  C: TCertificate;
+  Alg: TSignatureAlgorithmId;
+begin
+  AssertEquals('SHA-1', 'unsupported', CheckName(CheckEdge(PEM_LEAF_RSA_SHA1, PEM_INT_RSA, 2048)));
+  Expect(Self, 'SHA-1 in a chain', vrUnsupportedSignatureAlgorithm, RunChain(CryptoReal(),
+    PEM_LEAF_RSA_SHA1, [PEM_INT_RSA], [PEM_ROOT_RSA], 'www.example.com', FIXTURE_NOW));
+  C := Cert(PEM_LEAF_RSA);
+  Alg := C.SignatureAlgorithm;
+  Alg.Kind := saUnknown;
+  AssertEquals('unknown', 'unsupported', CheckName(VerifySignature(Alg,
+    Cert(PEM_INT_RSA).PublicKey, C.TbsDer, C.SignatureValue, 2048)));
+end;
+
+procedure TX509CryptoSignatureTests.TestKeyOfWrongTypeInvalid;
+begin
+  { leaf-p256 is signed by int-p256 (ECDSA); offer an RSA key instead }
+  AssertEquals('ECDSA with an RSA key', 'invalid',
+    CheckName(CheckEdge(PEM_LEAF_P256, PEM_INT_RSA, 2048)));
+  AssertEquals('RSA with an EC key', 'invalid',
+    CheckName(CheckEdge(PEM_LEAF_RSA, PEM_INT_P256, 2048)));
+  AssertEquals('Ed25519 with an RSA key', 'invalid',
+    CheckName(CheckEdge(PEM_LEAF_ED25519, PEM_INT_RSA, 2048)));
+  AssertEquals('ECDSA with the wrong EC key', 'invalid',
+    CheckName(CheckEdge(PEM_LEAF_P256, PEM_ROOT_P384, 2048)));
+end;
+
+procedure TX509CryptoSignatureTests.TestMinRsaBits;
+var
+  V: TCryptoSignatureVerifier;
+  C: TCertificate;
+begin
+  AssertEquals('2048-bit issuer', 'valid', CheckName(CheckEdge(PEM_LEAF_RSA, PEM_INT_RSA, 2048)));
+  AssertEquals('below a 4096-bit minimum', 'unsupported',
+    CheckName(CheckEdge(PEM_LEAF_RSA, PEM_INT_RSA, 4096)));
+  V := TCryptoSignatureVerifier.Create();
+  AssertEquals('default minimum', 2048, V.MinRsaBits);
+  V.MinRsaBits := 4096;
+  C := Cert(PEM_LEAF_RSA);
+  AssertEquals('through the verifier', 'unsupported', CheckName(V.Verify(C.SignatureAlgorithm,
+    Cert(PEM_INT_RSA).PublicKey, C.TbsDer, C.SignatureValue)));
+end;
+
+procedure TX509CryptoSignatureTests.TestPssParameters;
+var
+  C: TCertificate;
+  Alg: TSignatureAlgorithmId;
+  Key: TPublicKeyInfo;
+begin
+  C := Cert(PEM_LEAF_RSA_PSS);
+  Key := Cert(PEM_INT_RSA).PublicKey;
+  AssertEquals('as signed', 'valid', CheckName(VerifySignature(C.SignatureAlgorithm, Key,
+    C.TbsDer, C.SignatureValue, 2048)));
+  Alg := C.SignatureAlgorithm;
+  Alg.PssMgfHash := haSha512;
+  AssertEquals('MGF1 with another digest', 'unsupported', CheckName(VerifySignature(Alg, Key,
+    C.TbsDer, C.SignatureValue, 2048)));
+  Alg := C.SignatureAlgorithm;
+  Alg.PssSaltLength := Alg.PssSaltLength - 1;
+  AssertEquals('a shorter salt', 'invalid', CheckName(VerifySignature(Alg, Key,
+    C.TbsDer, C.SignatureValue, 2048)));
+end;
+
+procedure TX509CryptoSignatureTests.TestAgreesWithOpenSSL;
+const
+  Pairs: array[0..11] of array[0..1] of string = (
+    (PEM_LEAF_RSA, PEM_INT_RSA), (PEM_LEAF_RSA_SHA384, PEM_INT_RSA),
+    (PEM_LEAF_RSA_SHA512, PEM_INT_RSA), (PEM_LEAF_RSA_PSS, PEM_INT_RSA),
+    (PEM_LEAF_RSA_PSS384, PEM_INT_RSA), (PEM_LEAF_P256, PEM_INT_P256),
+    (PEM_LEAF_P384, PEM_INT_P256), (PEM_INT_P256, PEM_ROOT_P384),
+    (PEM_LEAF_ED25519, PEM_ROOT_ED25519), (PEM_INT_RSA, PEM_ROOT_RSA),
+    (PEM_LEAF_RSA, PEM_INT_RSA_IMPOSTOR), (PEM_INT_RSA_CROSS, PEM_ROOT2_RSA));
+var
+  I: Int;
+  C, Issuer: TCertificate;
+  Ours, Theirs: TSignatureCheck;
+  Ossl: TOpenSSLSignatureVerifier;
+  Sig: string;
+begin
+  if not OpenSSLVerifierAvailable() then
+  begin
+    Ignore('OpenSSL 3 libcrypto is not available');
+    Exit;
+  end;
+  Ossl := TOpenSSLSignatureVerifier.Create();
+  for I := 0 to High(Pairs) do
+  begin
+    C := Cert(Pairs[I][0]);
+    Issuer := Cert(Pairs[I][1]);
+    Ours := VerifySignature(C.SignatureAlgorithm, Issuer.PublicKey, C.TbsDer,
+      C.SignatureValue, 2048);
+    Theirs := Ossl.Verify(C.SignatureAlgorithm, Issuer.PublicKey, C.TbsDer, C.SignatureValue);
+    AssertEquals('pair ' + IntToStr(I), CheckName(Theirs), CheckName(Ours));
+    { and with the last signature byte changed }
+    Sig := C.SignatureValue;
+    Sig[Length(Sig) - 1] := Chr(Byte(Sig[Length(Sig) - 1]) xor $40);
+    Ours := VerifySignature(C.SignatureAlgorithm, Issuer.PublicKey, C.TbsDer, Sig, 2048);
+    Theirs := Ossl.Verify(C.SignatureAlgorithm, Issuer.PublicKey, C.TbsDer, Sig);
+    AssertEquals('tampered pair ' + IntToStr(I), CheckName(Theirs), CheckName(Ours));
+  end;
 end;
 
 { THostnameTests }
@@ -606,5 +847,6 @@ end;
 initialization
   RegisterTest(TX509PathTests);
   RegisterTest(TX509RealSignatureTests);
+  RegisterTest(TX509CryptoSignatureTests);
   RegisterTest(THostnameTests);
 end.
