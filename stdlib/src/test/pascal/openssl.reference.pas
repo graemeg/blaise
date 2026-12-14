@@ -16,7 +16,7 @@
   places Net.Tls.Provider looks, so a host without OpenSSL 3 still builds
   and runs the tests, which then skip: check OpenSSLAvailable first.
 
-  Digest names are OpenSSL's: 'SHA1', 'SHA256', 'SHA512'. }
+  Digest names are OpenSSL's: 'SHA1', 'SHA256', 'SHA384', 'SHA512'. }
 
 unit OpenSSL.Reference;
 
@@ -27,6 +27,9 @@ function OpenSSLAvailable: Boolean;
 
 { HMAC(EVP_get_digestbyname(ADigest), AKey, AData), raw bytes. }
 function OsslHmac(const ADigest, AKey, AData: string): string;
+
+{ EVP_Digest with EVP_get_digestbyname(ADigest): the raw digest of AData. }
+function OsslDigest(const ADigest, AData: string): string;
 
 { PKCS5_PBKDF2_HMAC: AKeyLength bytes. }
 function OsslPbkdf2(const ADigest, APassword, ASalt: string;
@@ -269,6 +272,36 @@ begin
   if c_HMAC(Digest(ADigest), DataPtr(AKey), Int32(Length(AKey)),
      DataPtr(AData), UInt64(Length(AData)), @Buf[0], @OutLen) = nil then
     raise Exception.Create('OpenSSL HMAC failed');
+  SetLength(Result, OutLen);
+  for I := 0 to Int(OutLen) - 1 do
+    Result[I] := Buf[I];
+end;
+
+type
+  TFnDigest = function(AData: Pointer; ACount: UInt64; AMd: Pointer;
+    ASize: Pointer; AType: Pointer; AImpl: Pointer): Int64; cdecl;
+
+var
+  r_EVP_Digest: TFnDigest;
+
+function OsslDigest(const ADigest, AData: string): string;
+var
+  Buf: array[0..63] of Byte;
+  OutLen: UInt32;
+  P: Pointer;
+  I: Int;
+begin
+  if r_EVP_Digest = nil then
+  begin
+    P := LibrarySymbol(GHandle, 'EVP_Digest');
+    if P = nil then
+      raise Exception.Create('OpenSSL has no EVP_Digest');
+    r_EVP_Digest := TFnDigest(P);
+  end;
+  OutLen := 0;
+  if (r_EVP_Digest(DataPtr(AData), UInt64(Length(AData)), @Buf[0], @OutLen,
+     Digest(ADigest), nil) and $FFFFFFFF) <> 1 then
+    raise Exception.Create('OpenSSL EVP_Digest failed');
   SetLength(Result, OutLen);
   for I := 0 to Int(OutLen) - 1 do
     Result[I] := Buf[I];

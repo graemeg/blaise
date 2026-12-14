@@ -57,6 +57,32 @@ type
     procedure TestDigest_WipeClearsBufferedBytes;
   end;
 
+  { SHA-384 (FIPS 180-4 section 6.5): SHA-512 with its own initial hash
+    value, truncated to 384 bits; and HMAC-SHA-384 through THmac. }
+  TSha384Tests = class(TTestCase)
+  published
+    { The NIST CSRC example values for SHA-384 (SHA384.pdf, "Examples with
+      Intermediate Values"): the one-block message "abc" and the two-block
+      896-bit message; the empty message and the 448-bit message as the
+      NIST CAVP SHA384ShortMsg.rsp / byte-oriented vectors give them. }
+    procedure TestSha384Hex_KnownVectors;
+    { Lengths either side of the 112-byte point where the 128-bit length no
+      longer fits in the last block, and of the block size. }
+    procedure TestSha384Hex_PaddingBoundaries;
+    { The "one million 'a'" vector (FIPS 180-2 appendix D.3), fed 1000
+      bytes at a time. }
+    procedure TestSha384_MillionAs;
+    { DigestSize 48, BlockSize 128, Finish returns 48 bytes. }
+    procedure TestSha384_Sizes;
+    { SHA-384 and SHA-512 share the compression function but are different
+      algorithms: neither may continue from the other's state. }
+    procedure TestSha384_AssignRejectsOtherAlgorithm;
+    { RFC 4231 section 4.2 to 4.8, test cases 1 to 7, for HMAC-SHA-384. }
+    procedure TestHmacSha384_Rfc4231;
+    { THmac over TSha384Digest equals the named HmacSha384. }
+    procedure TestHmacSha384_GenericMatchesNamed;
+  end;
+
 implementation
 
 procedure TCryptoTests.TestSha1Hex_KnownVectors;
@@ -660,8 +686,167 @@ begin
   D.Free();
 end;
 
+{ ------------------------------------------------------------------ }
+{ TSha384Tests                                                        }
+{ ------------------------------------------------------------------ }
+
+procedure TSha384Tests.TestSha384Hex_KnownVectors;
+begin
+  AssertEquals('empty',
+    '38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da' +
+    '274edebfe76f65fbd51ad2f14898b95b',
+    Sha384Hex(''));
+  AssertEquals('abc (one block)',
+    'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed' +
+    '8086072ba1e7cc2358baeca134c825a7',
+    Sha384Hex('abc'));
+  AssertEquals('448-bit message',
+    '3391fdddfc8dc7393707a65b1b4709397cf8b1d162af05abfe8f450de5f36bc6' +
+    'b0455a8520bc4e6f5fe95b1fe3c8452b',
+    Sha384Hex('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'));
+  AssertEquals('896-bit message (two blocks)',
+    '09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712' +
+    'fcc7c71a557e2db966c3e9fa91746039',
+    Sha384Hex('abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmn' +
+      'hijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu'));
+  AssertEquals('raw form', 48, Length(Sha384('abc')));
+end;
+
+procedure TSha384Tests.TestSha384Hex_PaddingBoundaries;
+begin
+  AssertEquals('111 bytes',
+    '3c37955051cb5c3026f94d551d5b5e2ac38d572ae4e07172085fed81f8466b8f' +
+    '90dc23a8ffcdea0b8d8e58e8fdacc80a', Sha384Hex(DupeString('a', 111)));
+  AssertEquals('112 bytes',
+    '187d4e07cb306103c69967bf544d0dfbe9042577599c73c330abc0cb64c61236' +
+    'd5ed565ee19119d8c31779a38f791fcd', Sha384Hex(DupeString('a', 112)));
+  AssertEquals('127 bytes',
+    '9bd06b1763c2cf7aef40e795dc65bc96d59c41b537f3ad72ebdefd485476b571' +
+    '7c1aeb37c327fe9c1831b12b9efd08ae', Sha384Hex(DupeString('a', 127)));
+  AssertEquals('128 bytes',
+    'edb12730a366098b3b2beac75a3bef1b0969b15c48e2163c23d96994f8d1bef7' +
+    '60c7e27f3c464d3829f56c0d53808b0b', Sha384Hex(DupeString('a', 128)));
+  AssertEquals('129 bytes',
+    '39b6f5a7b0e781dbc419f72e49b30eaac10f2c98c4403bc610da31067fd1b48f' +
+    '324138c8615d2b496d08d73d5e865326', Sha384Hex(DupeString('a', 129)));
+  AssertEquals('239 bytes',
+    'e247c35f4bc1aa38026f8880c8c97305545d00d3f859e00c57d1c1f0a176b3c6' +
+    'b749c4eb081f08bd0fba500969cd056a', Sha384Hex(DupeString('a', 239)));
+  AssertEquals('240 bytes',
+    '4d86957beab348a29180f02d02564ac1d32f5b4c217ece2b038f7c184f0cafc8' +
+    'c8e438eb82aa03796170e0a7ce8c0675', Sha384Hex(DupeString('a', 240)));
+end;
+
+procedure TSha384Tests.TestSha384_MillionAs;
+var
+  Chunk: string;
+  D: THashDigest;
+  I: Int;
+begin
+  Chunk := DupeString('a', 1000);
+  D := TSha384Digest.Create();
+  for I := 1 to 1000 do
+    D.Update(Chunk);
+  AssertEquals('million a',
+    '9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b' +
+    '07b8b3dc38ecc4ebae97ddd87f3d8985', D.FinishHex());
+  D.Free();
+end;
+
+procedure TSha384Tests.TestSha384_Sizes;
+var
+  D: THashDigest;
+begin
+  D := TSha384Digest.Create();
+  AssertEquals('digest size', 48, D.DigestSize());
+  AssertEquals('block size', 128, D.BlockSize());
+  AssertEquals('raw', 48, Length(D.Finish()));
+  D.Free();
+end;
+
+procedure TSha384Tests.TestSha384_AssignRejectsOtherAlgorithm;
+var
+  A, B: THashDigest;
+  Raised: Boolean;
+begin
+  A := TSha384Digest.Create();
+  B := TSha512Digest.Create();
+  Raised := False;
+  try
+    A.Assign(B);
+  except
+    on E: ECryptoError do
+      Raised := True;
+  end;
+  AssertTrue('SHA-512 state into SHA-384', Raised);
+  Raised := False;
+  try
+    B.Assign(A);
+  except
+    on E: ECryptoError do
+      Raised := True;
+  end;
+  AssertTrue('SHA-384 state into SHA-512', Raised);
+  { a SHA-384 continues from another SHA-384 }
+  B := TSha384Digest.Create();
+  B.Update('ab');
+  A.Assign(B);
+  A.Update('c');
+  AssertEquals('continues',
+    'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed' +
+    '8086072ba1e7cc2358baeca134c825a7', A.FinishHex());
+  A.Free();
+  B.Free();
+end;
+
+procedure TSha384Tests.TestHmacSha384_Rfc4231;
+begin
+  AssertEquals('case 1',
+    'afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59c' +
+    'faea9ea9076ede7f4af152e8b2fa9cb6',
+    HmacSha384Hex(DupeString(Chr($0B), 20), 'Hi There'));
+  AssertEquals('case 2',
+    'af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e' +
+    '8e2240ca5e69e2c78b3239ecfab21649',
+    HmacSha384Hex('Jefe', 'what do ya want for nothing?'));
+  AssertEquals('case 3',
+    '88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b' +
+    '2a5ab39dc13814b94e3ab6e101a34f27',
+    HmacSha384Hex(DupeString(Chr($AA), 20), DupeString(Chr($DD), 50)));
+  AssertEquals('case 4',
+    '3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e' +
+    '6801dd23c4a7d679ccf8a386c674cffb',
+    HmacSha384Hex(Unhex(RFC4231_KEY4), DupeString(Chr($CD), 50)));
+  AssertEquals('case 5 (truncated)', '3abf34c3503b2a23a46efc619baef897',
+    Copy(HmacSha384Hex(DupeString(Chr($0C), 20), 'Test With Truncation'), 0, 32));
+  AssertEquals('case 6',
+    '4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c6' +
+    '0c2ef6ab4030fe8296248df163f44952',
+    HmacSha384Hex(DupeString(Chr($AA), 131), RFC4231_DATA6));
+  AssertEquals('case 7',
+    '6617178e941f020d351e2f254e8fd32c602420feb0b8fb9adccebb82461e99c5' +
+    'a678cc31e799176d3860e6110c46523e',
+    HmacSha384Hex(DupeString(Chr($AA), 131), RFC4231_DATA7));
+end;
+
+procedure TSha384Tests.TestHmacSha384_GenericMatchesNamed;
+var
+  M: THmac;
+begin
+  AssertEquals('generic', HmacSha384Hex('key', 'The quick brown fox'),
+    HmacHex(TSha384Digest, 'key', 'The quick brown fox'));
+  M := THmac.Create(TSha384Digest, 'key');
+  AssertEquals('mac size', 48, M.MacSize());
+  M.Update('The quick ');
+  M.Update('brown fox');
+  AssertEquals('incremental', HmacSha384Hex('key', 'The quick brown fox'),
+    M.FinishHex());
+  M.Free();
+end;
+
 initialization
   RegisterTest(TCryptoTests);
   RegisterTest(THmacTests);
+  RegisterTest(TSha384Tests);
 
 end.

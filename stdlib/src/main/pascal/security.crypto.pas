@@ -10,7 +10,8 @@
 
   The home for hash/digest primitives (Java's java.security, .NET's
   System.Security.Cryptography).  SHA-1, SHA-256, SHA-512 and MD5 are
-  provided, one-shot over a string or incrementally through THashDigest,
+  provided, with SHA-384 (SHA-512 truncated, with its own initial value),
+  one-shot over a string or incrementally through THashDigest,
   and HMAC (RFC 2104) over any THashDigest, one-shot or incrementally
   through THmac.  Key derivation (PBKDF2, HKDF) is in Security.Kdf and
   random bytes for keys and nonces in Security.Random.
@@ -103,7 +104,7 @@ type
   end;
 
   { A digest algorithm, as THmac and the key-derivation routines take it:
-    TSha1Digest, TSha256Digest or TSha512Digest. }
+    TSha1Digest, TSha256Digest, TSha384Digest or TSha512Digest. }
   THashDigestClass = class of THashDigest;
 
   { SHA-1 (FIPS 180-4).  See the unit header: interop only. }
@@ -134,15 +135,26 @@ type
 
   { SHA-512 (FIPS 180-4). }
   TSha512Digest = class(THashDigest)
-  private
-    FH: array[0..7] of UInt64;
   protected
+    FH: array[0..7] of UInt64;
     procedure Compress; override;
     procedure InitState; override;
     function StateBytes: string; override;
   public
     function DigestSize: Int; override;
     procedure Assign(ASource: THashDigest); override;
+  end;
+
+  { SHA-384 (FIPS 180-4 section 6.5): the SHA-512 compression with its own
+    initial hash value (section 5.3.4), the digest being the leftmost 384
+    bits of the final state.  It is a distinct algorithm: Assign does not
+    take a SHA-512 state, nor SHA-512's a SHA-384 one. }
+  TSha384Digest = class(TSha512Digest)
+  protected
+    procedure InitState; override;
+    function StateBytes: string; override;
+  public
+    function DigestSize: Int; override;
   end;
 
 { Raw 20-byte SHA-1 digest of S (S treated as raw bytes), returned as a string
@@ -164,10 +176,17 @@ function Sha512(const AData: string): string;
 { SHA-512 digest as a 128-character lower-case hex string. }
 function Sha512Hex(const AData: string): string;
 
+{ Raw 48-byte SHA-384 digest of AData (treated as raw bytes). }
+function Sha384(const AData: string): string;
+
+{ SHA-384 digest as a 96-character lower-case hex string. }
+function Sha384Hex(const AData: string): string;
+
 { Hex digests of the file at APath, read in pieces rather than loaded whole.
   Raise EStreamError when the file cannot be opened. }
 function Sha1FileHex(const APath: string): string;
 function Sha256FileHex(const APath: string): string;
+function Sha384FileHex(const APath: string): string;
 function Sha512FileHex(const APath: string): string;
 
 { Raw 16-byte MD5 digest of AData (treated as raw bytes). }
@@ -237,6 +256,13 @@ function HmacSha512(const AKey, AData: string): string;
 
 { HMAC-SHA512 as a 128-character lower-case hex string. }
 function HmacSha512Hex(const AKey, AData: string): string;
+
+{ HMAC-SHA384 (RFC 2104 / RFC 4231).  Returns the raw 48-byte MAC.
+  Keys longer than 128 bytes (the SHA-384 block size) are hashed first. }
+function HmacSha384(const AKey, AData: string): string;
+
+{ HMAC-SHA384 as a 96-character lower-case hex string. }
+function HmacSha384Hex(const AKey, AData: string): string;
 
 { Timing-safe comparison.  XOR-accumulates all bytes up to the shorter
   length, then ORs in a length-mismatch flag.  Never short-circuits. }
@@ -744,10 +770,53 @@ end;
 
 procedure TSha512Digest.Assign(ASource: THashDigest);
 begin
-  if not (ASource is TSha512Digest) then
+  { TSha384Digest descends from TSha512Digest, so 'is' alone would let a
+    SHA-384 state continue as SHA-512 and the reverse }
+  if not (ASource is TSha512Digest)
+     or ((ASource is TSha384Digest) <> (Self is TSha384Digest)) then
+  begin
+    if Self is TSha384Digest then
+      raise ECryptoError.Create('TSha384Digest.Assign: the source is not a SHA-384 digest');
     raise ECryptoError.Create('TSha512Digest.Assign: the source is not a SHA-512 digest');
+  end;
   inherited Assign(ASource);
   Self.FH := TSha512Digest(ASource).FH;
+end;
+
+{ ------------------------------------------------------------------ }
+{ TSha384Digest                                                       }
+{ ------------------------------------------------------------------ }
+
+procedure TSha384Digest.InitState;
+begin
+  { FIPS 180-4 5.3.4: the first 64 bits of the fractional parts of the
+    square roots of the ninth through sixteenth primes }
+  Self.FBlockSize := 128;
+  Self.FLengthBytes := 16;
+  Self.FH[0] := $cbbb9d5dc1059ed8;
+  Self.FH[1] := $629a292a367cd507;
+  Self.FH[2] := $9159015a3070dd17;
+  Self.FH[3] := $152fecd8f70e5939;
+  Self.FH[4] := $67332667ffc00b31;
+  Self.FH[5] := $8eb44a8768581511;
+  Self.FH[6] := $db0c2e0d64f98fa7;
+  Self.FH[7] := $47b5481dbefa4fa4;
+end;
+
+function TSha384Digest.DigestSize: Int;
+begin
+  Result := 48;
+end;
+
+function TSha384Digest.StateBytes: string;
+var
+  I, J: Int;
+begin
+  { FIPS 180-4 6.5.2: the leftmost 384 bits, H0 to H5 }
+  SetLength(Result, 48);
+  for I := 0 to 5 do
+    for J := 0 to 7 do
+      Result[I * 8 + J] := Byte((Self.FH[I] shr ((7 - J) * 8)) and $FF);
 end;
 
 { ------------------------------------------------------------------ }
@@ -789,6 +858,21 @@ end;
 function Sha512Hex(const AData: string): string;
 begin
   Result := DigestToHex(Sha512(AData));
+end;
+
+function Sha384(const AData: string): string;
+begin
+  Result := DigestOf(TSha384Digest.Create(), AData);
+end;
+
+function Sha384Hex(const AData: string): string;
+begin
+  Result := DigestToHex(Sha384(AData));
+end;
+
+function Sha384FileHex(const APath: string): string;
+begin
+  Result := DigestFileHex(TSha384Digest.Create(), APath);
 end;
 
 function Sha1FileHex(const APath: string): string;
@@ -1068,6 +1152,16 @@ end;
 function HmacSha512Hex(const AKey, AData: string): string;
 begin
   Result := DigestToHex(HmacSha512(AKey, AData));
+end;
+
+function HmacSha384(const AKey, AData: string): string;
+begin
+  Result := Hmac(TSha384Digest, AKey, AData);
+end;
+
+function HmacSha384Hex(const AKey, AData: string): string;
+begin
+  Result := DigestToHex(HmacSha384(AKey, AData));
 end;
 
 function HmacSha256Hex(const AKey, AData: string): string;

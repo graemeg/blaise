@@ -28,6 +28,10 @@ type
     procedure TestHmac_MatchesOpenSSL;
     procedure TestPbkdf2_MatchesOpenSSL;
     procedure TestHkdf_MatchesOpenSSL;
+    { SHA-384 (and SHA-512, which shares its compression function) of
+      random messages, lengths around the 128-byte block, against
+      OpenSSL's EVP_Digest. }
+    procedure TestSha384_MatchesOpenSSL;
   end;
 
 implementation
@@ -66,15 +70,16 @@ begin
 end;
 
 const
-  OsslNames: array[0..2] of string = ('SHA1', 'SHA256', 'SHA512');
+  OsslNames: array[0..3] of string = ('SHA1', 'SHA256', 'SHA512', 'SHA384');
 
 function HashClass(AIndex: Int): THashDigestClass;
 begin
   case AIndex of
     0: Result := TSha1Digest;
     1: Result := TSha256Digest;
+    2: Result := TSha512Digest;
   else
-    Result := TSha512Digest;
+    Result := TSha384Digest;
   end;
 end;
 
@@ -96,7 +101,7 @@ begin
   R := TRandom.Create();
   for Round := 1 to 200 do
   begin
-    H := R.Next(3);
+    H := R.Next(4);
     Key := RandomBytes(R, RandomLength(R, 300));
     Data := RandomBytes(R, RandomLength(R, 1000));
     AssertEquals(Format('seed %d round %d %s key %d data %d',
@@ -122,7 +127,7 @@ begin
   R := TRandom.Create();
   for Round := 1 to 60 do
   begin
-    H := R.Next(3);
+    H := R.Next(4);
     Password := RandomBytes(R, RandomLength(R, 200));
     Salt := RandomBytes(R, R.Next(1, 64));
     Iterations := R.Next(1, 300);
@@ -154,7 +159,7 @@ begin
   R := TRandom.Create();
   for Round := 1 to 150 do
   begin
-    H := R.Next(3);
+    H := R.Next(4);
     Salt := RandomBytes(R, RandomLength(R, 200));
     Ikm := RandomBytes(R, R.Next(1, 200));
     Info := RandomBytes(R, R.Next(0, 100));
@@ -164,6 +169,33 @@ begin
        Length(Info), OkmLength]),
       OsslHkdf(OsslNames[H], Salt, Ikm, Info, OkmLength),
       Hkdf(HashClass(H), Salt, Ikm, Info, OkmLength));
+  end;
+end;
+
+procedure TCryptoOpenSSLTests.TestSha384_MatchesOpenSSL;
+var
+  R: TRandom;
+  Data: string;
+  Round: Int;
+begin
+  if not OpenSSLAvailable() then
+  begin
+    Ignore('OpenSSL libcrypto 3 not found');
+    Exit;
+  end;
+  AssertEquals('reference',
+    'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed' +
+    '8086072ba1e7cc2358baeca134c825a7', HexOf(OsslDigest('SHA384', 'abc')));
+  R := TRandom.Create();
+  for Round := 1 to 200 do
+  begin
+    Data := RandomBytes(R, RandomLength(R, 1000));
+    AssertEquals(Format('seed %d round %d SHA-384 data %d',
+      [Int64(R.Seed), Round, Length(Data)]),
+      HexOf(OsslDigest('SHA384', Data)), Sha384Hex(Data));
+    AssertEquals(Format('seed %d round %d SHA-512 data %d',
+      [Int64(R.Seed), Round, Length(Data)]),
+      HexOf(OsslDigest('SHA512', Data)), Sha512Hex(Data));
   end;
 end;
 
