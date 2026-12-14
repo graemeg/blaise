@@ -77,7 +77,8 @@ uses
   ClassicPascalTypes.Tests,
   SysUtils.Tests,
   Math.Tests,
-  Aes.Tests;
+  Aes.Tests,
+  Xts.Tests;
 
 implementation
 
