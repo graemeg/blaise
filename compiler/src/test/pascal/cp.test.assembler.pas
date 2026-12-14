@@ -22,6 +22,8 @@ type
   TAsmEncodingTests = class(TTestCase)
   private
     function ContainsBytes(const ABuf, APat: string): Boolean;
+    { Asserts that assembling the one line AAsm yields the bytes AHex. }
+    procedure AssertEnc(const AAsm, AHex: string);
   published
     procedure TestBareMemOperand_StoreViaReg;
     procedure TestBareMemOperand_LoadViaReg;
@@ -89,6 +91,14 @@ type
     procedure TestSse2_PxorAndPabsb;
     procedure TestVex_Vpxor2byte;
     procedure TestVex_Vpabsb3byte;
+    { AES-NI round instructions, register and memory sources, xmm8-15
+      needing REX; encodings from clang -target x86_64-apple-macos -c. }
+    procedure TestAesNi_Rounds;
+    { pclmulqdq $imm8, xmm, xmm (66 0F 3A 44 /r ib), the carry-less
+      multiply GHASH uses. }
+    procedure TestPclmulqdq;
+    { bswapq/bswapl, the general-register byte swap. }
+    procedure TestBswap;
     procedure TestVex_VextractI128;
     procedure TestSibWhitespaceTolerated;
   end;
@@ -402,6 +412,61 @@ begin
   AssertTrue('symbol foo missing', ContainsBytes(Obj, 'foo'));
   AssertTrue('bogus foo@PLT symbol present',
     not ContainsBytes(Obj, 'foo@PLT'));
+end;
+
+{ The bytes of a space-separated hex string such as '66 0f 38 dc c2'. }
+function HexBytes(const AHex: string): string;
+var
+  I: Int;
+begin
+  Result := '';
+  I := 0;
+  while I + 1 < Length(AHex) do
+  begin
+    if AHex[I] = ' ' then
+      I := I + 1
+    else
+    begin
+      Result := Result + Chr(StrToInt('$' + Copy(AHex, I, 2)));
+      I := I + 2;
+    end;
+  end;
+end;
+
+procedure TAsmEncodingTests.AssertEnc(const AAsm, AHex: string);
+begin
+  AssertTrue(AAsm + ' -> ' + AHex,
+    ContainsBytes(AssembleToBytes(AAsm + LineEnding), HexBytes(AHex)));
+end;
+
+procedure TAsmEncodingTests.TestAesNi_Rounds;
+
+begin
+  AssertEnc('aesenc %xmm2, %xmm0', '66 0f 38 dc c2');
+  AssertEnc('aesenc %xmm15, %xmm0', '66 41 0f 38 dc c7');
+  AssertEnc('aesenc %xmm1, %xmm9', '66 44 0f 38 dc c9');
+  AssertEnc('aesenclast %xmm11, %xmm0', '66 41 0f 38 dd c3');
+  AssertEnc('aesdec %xmm2, %xmm0', '66 0f 38 de c2');
+  AssertEnc('aesdeclast %xmm15, %xmm8', '66 45 0f 38 df c7');
+  AssertEnc('aesimc %xmm3, %xmm4', '66 0f 38 db e3');
+  AssertEnc('aesenc 16(%rdi), %xmm0', '66 0f 38 dc 47 10');
+end;
+
+procedure TAsmEncodingTests.TestPclmulqdq;
+
+begin
+  AssertEnc('pclmulqdq $0x00, %xmm4, %xmm2', '66 0f 3a 44 d4 00');
+  AssertEnc('pclmulqdq $0x11, %xmm13, %xmm2', '66 41 0f 3a 44 d5 11');
+  AssertEnc('pclmulqdq $0x10, %xmm4, %xmm10', '66 44 0f 3a 44 d4 10');
+end;
+
+procedure TAsmEncodingTests.TestBswap;
+
+begin
+  AssertEnc('bswapq %rax', '48 0f c8');
+  AssertEnc('bswapq %r11', '49 0f cb');
+  AssertEnc('bswapl %ecx', '0f c9');
+  AssertEnc('bswapl %r9d', '41 0f c9');
 end;
 
 procedure TAsmEncodingTests.TestSse2_PxorAndPabsb;

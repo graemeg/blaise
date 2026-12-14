@@ -1485,6 +1485,20 @@ begin
     Exit;
   end;
 
+  { ---- bswapq/bswapl %reg ---- [REX.W/REX.B] 0F C8+r: byte-swap a general
+    register (the big-endian loads of GHASH). }
+  if (Mnem = 'bswapq') or (Mnem = 'bswapl') then
+  begin
+    if (Op1.Kind <> opReg) or Op1.IsXmm or (Op2.Kind <> opNone) then
+      raise EAssembler.Create(Mnem + ': takes one general register');
+    if (Mnem = 'bswapq') or (Op1.Reg >= 8) then
+      CBEmit(CB, MakeRex(Mnem = 'bswapq', False, False, Op1.Reg >= 8));
+    CBEmit(CB, $0F);
+    CBEmit(CB, $C8 + (Op1.Reg and 7));
+    Result := CB.Data;
+    Exit;
+  end;
+
   { ---- rdtsc ---- 0F 31; rdtscp ---- 0F 01 F9 (GH #218) }
   if Mnem = 'rdtsc' then
   begin
@@ -1979,9 +1993,28 @@ begin
      or (Mnem = 'cvttsd2si') or (Mnem = 'cvttss2si')
      or (Mnem = 'pxor') or (Mnem = 'movdqa') or (Mnem = 'movdqu')
      or (Mnem = 'paddb') or (Mnem = 'pcmpgtb') or (Mnem = 'pcmpeqb')
-     or (Mnem = 'psadbw') or (Mnem = 'pabsb') then
+     or (Mnem = 'psadbw') or (Mnem = 'pabsb')
+     or (Mnem = 'aesenc') or (Mnem = 'aesenclast')
+     or (Mnem = 'aesdec') or (Mnem = 'aesdeclast') or (Mnem = 'aesimc') then
   begin
     Result := EncodeSSE(CB, ACtx, Mnem, Op1, Op2);
+    Exit;
+  end;
+
+  { ---- pclmulqdq $imm8, xmm, xmm  (66 0F 3A 44 /r ib) ----
+    Carry-less multiply of one 64-bit half of each operand (imm8 bit 0
+    picks the destination's, bit 4 the source's) into a 128-bit product. }
+  if Mnem = 'pclmulqdq' then
+  begin
+    if (Op1.Kind = opImm) and (Op2.Kind = opReg) and Op2.IsXmm
+       and (Op3.Kind = opReg) and Op3.IsXmm then
+    begin
+      EmitSSERegReg(CB, $66, False, $3A, $44, Op2.Reg, Op3.Reg);
+      CBEmit(CB, Int32(Op1.Imm) and $FF);
+    end
+    else
+      raise EAssembler.Create('pclmulqdq: unsupported operands');
+    Result := CB.Data;
     Exit;
   end;
 
@@ -2770,6 +2803,12 @@ begin
   else if AMnem = 'psadbw'  then begin Prefix := $66; Opcode1 := $F6; end
   { 3-byte 0F 38 map. }
   else if AMnem = 'pabsb'   then begin Prefix := $66; Opcode1 := $38; Opcode2 := $1C; end
+  { AES-NI: one AES round (66 0F 38 DC..DF) and InvMixColumns (66 0F 38 DB) }
+  else if AMnem = 'aesimc'     then begin Prefix := $66; Opcode1 := $38; Opcode2 := $DB; end
+  else if AMnem = 'aesenc'     then begin Prefix := $66; Opcode1 := $38; Opcode2 := $DC; end
+  else if AMnem = 'aesenclast' then begin Prefix := $66; Opcode1 := $38; Opcode2 := $DD; end
+  else if AMnem = 'aesdec'     then begin Prefix := $66; Opcode1 := $38; Opcode2 := $DE; end
+  else if AMnem = 'aesdeclast' then begin Prefix := $66; Opcode1 := $38; Opcode2 := $DF; end
   else
     raise EAssembler.Create('SSE: unhandled mnemonic: ' + AMnem);
 

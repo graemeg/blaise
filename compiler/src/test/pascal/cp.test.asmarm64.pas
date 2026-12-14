@@ -41,6 +41,24 @@ type
     procedure TestCrc32;
     { A CRC operand of the wrong width is an error, not a wrong instruction. }
     procedure TestCrc32_WrongRegisterWidth_Raises;
+    { The AES instructions (FEAT_AES) on vN.16b operands; encodings taken
+      from the system assembler (clang -c, objdump). }
+    procedure TestAesRounds;
+    { pmull/pmull2 (FEAT_PMULL), the 64x64 -> 128 carry-less multiply. }
+    procedure TestPmull;
+    { Vector eor/and/orr on all 128 bits. }
+    procedure TestVectorLogic;
+    { The 64-bit element moves umov (mov xD, vN.d[i]) and ins
+      (mov vD.d[i], xN). }
+    procedure TestVectorElementMoves;
+    { ldr/str of a 128-bit q register: scaled, unscaled, pre- and
+      post-indexed. }
+    procedure TestQRegisterLoadStore;
+    { rev, the general-register byte swap. }
+    procedure TestRev;
+    { A vector operand of the wrong arrangement or kind is an error, not a
+      wrong instruction. }
+    procedure TestVectorOperands_WrongShape_Raises;
     procedure TestLogicAndShifts;
     { Logical (bitmask) immediates: every element size 2..64, rotated runs,
       both register widths -- encodings taken from the system assembler. }
@@ -227,6 +245,71 @@ begin
   AssertAsmRaises('crc32b w0, w1, x2');
   AssertAsmRaises('crc32w x0, w1, w2');
   AssertAsmRaises('crc32x w0, x1, x2');
+end;
+
+procedure TArm64AsmTests.TestAesRounds;
+begin
+  AssertWord('aese v0.16b, v16.16b', Int32($4E284A00));
+  AssertWord('aesd v1.16b, v31.16b', Int32($4E285BE1));
+  AssertWord('aesmc v0.16b, v0.16b', Int32($4E286800));
+  AssertWord('aesimc v2.16b, v3.16b', Int32($4E287862));
+end;
+
+procedure TArm64AsmTests.TestPmull;
+begin
+  AssertWord('pmull v2.1q, v0.1d, v16.1d', Int32($0EF0E002));
+  AssertWord('pmull2 v3.1q, v1.2d, v17.2d', Int32($4EF1E023));
+end;
+
+procedure TArm64AsmTests.TestVectorLogic;
+begin
+  AssertWord('eor v0.16b, v0.16b, v30.16b', Int32($6E3E1C00));
+  AssertWord('eor v31.16b, v1.16b, v2.16b', Int32($6E221C3F));
+  AssertWord('and v1.16b, v2.16b, v3.16b', Int32($4E231C41));
+  AssertWord('orr v1.16b, v2.16b, v3.16b', Int32($4EA31C41));
+  { the scalar forms are unchanged }
+  AssertWord('eor x0, x1, x2', Int32($CA020020));
+end;
+
+procedure TArm64AsmTests.TestVectorElementMoves;
+begin
+  AssertWord('mov x8, v2.d[0]', Int32($4E083C48));
+  AssertWord('mov x9, v2.d[1]', Int32($4E183C49));
+  AssertWord('umov x10, v31.d[1]', Int32($4E183FEA));
+  AssertWord('mov v4.d[1], x5', Int32($4E181CA4));
+  AssertWord('ins v4.d[0], x30', Int32($4E081FC4));
+end;
+
+procedure TArm64AsmTests.TestQRegisterLoadStore;
+begin
+  AssertWord('ldr q16, [x0]', Int32($3DC00010));
+  AssertWord('ldr q30, [x0, #224]', Int32($3DC0381E));
+  AssertWord('str q1, [x3, #16]', Int32($3D800461));
+  AssertWord('ldr q0, [x2], #16', Int32($3CC10440));
+  AssertWord('str q0, [x3], #16', Int32($3C810460));
+  AssertWord('ldr q5, [x1, #-16]!', Int32($3CDF0C25));
+  { a negative offset takes the unscaled ldur form }
+  AssertWord('ldr q5, [x1, #-16]', Int32($3CDF0025));
+end;
+
+procedure TArm64AsmTests.TestRev;
+begin
+  AssertWord('rev x6, x6', Int32($DAC00CC6));
+  AssertWord('rev x7, x30', Int32($DAC00FC7));
+  AssertWord('rev w1, w2', Int32($5AC00841));
+end;
+
+procedure TArm64AsmTests.TestVectorOperands_WrongShape_Raises;
+begin
+  AssertAsmRaises('aese v0.2d, v1.16b');
+  AssertAsmRaises('aesmc v0.16b, x1');
+  AssertAsmRaises('pmull v2.1q, v0.2d, v1.2d');
+  AssertAsmRaises('pmull2 v2.1q, v0.1d, v1.1d');
+  AssertAsmRaises('eor v0.16b, v1.16b, x2');
+  AssertAsmRaises('mov x0, v1.d[2]');
+  AssertAsmRaises('mov w0, v1.d[0]');
+  AssertAsmRaises('rev x0, w1');
+  AssertAsmRaises('ldrb q0, [x1]');
 end;
 
 procedure TArm64AsmTests.TestLogicAndShifts;

@@ -71,6 +71,10 @@ type
     SymRef:   TSymRef;
     MemSym:   string;    { mem: [xN, sym@PAGEOFF] }
     MemSymRef: TSymRef;
+    IsQ:      Boolean;   { a 128-bit SIMD&FP register qN (ldr/str) }
+    IsVec:    Boolean;   { a vector register vN.<T> or element vN.<T>[i] }
+    VArr:     string;    { vector arrangement: '16b', '1d', '2d', '1q', 'd' }
+    VLane:    Int32;     { element index of vN.<T>[i], else -1 }
   end;
 
   TLineKind = (alBlank, alLabel, alDirective, alInstr);
@@ -319,6 +323,64 @@ begin
   end;
 end;
 
+{ A SIMD&FP operand the scalar parser does not know: a 128-bit register
+  qN (as ldr/str take it), a vector vN.<T> (v3.16b, v0.1d, v1.2d, v2.1q) or
+  a vector element vN.<T>[i] (v2.d[1]).  Fills AOp and returns True on a
+  match; leaves AOp untouched otherwise. }
+function TryParseVecReg(const S: string; var AOp: TA64Op): Boolean;
+var
+  P, Q, N, Lane: Int;
+  Arr: string;
+begin
+  Result := False;
+  if Length(S) < 2 then Exit;
+  if StrAt(S, 0) = Ord('q') then
+  begin
+    N := StrToIntDef(Copy(S, 1, Length(S) - 1), -1);
+    if (N < 0) or (N > 31) then Exit;
+    AOp.Kind := okReg;
+    AOp.Reg := N;
+    AOp.Is64 := True;
+    AOp.IsFP := True;
+    AOp.IsQ := True;
+    Result := True;
+    Exit;
+  end;
+  if StrAt(S, 0) <> Ord('v') then Exit;
+  P := Pos('.', S);
+  if P < 2 then Exit;
+  N := StrToIntDef(Copy(S, 1, P - 1), -1);
+  if (N < 0) or (N > 31) then Exit;
+  Arr := Copy(S, P + 1, Length(S) - P - 1);
+  Lane := -1;
+  Q := Pos('[', Arr);
+  if Q >= 0 then
+  begin
+    if StrAt(Arr, Length(Arr) - 1) <> Ord(']') then Exit;
+    Lane := StrToIntDef(Copy(Arr, Q + 1, Length(Arr) - Q - 2), -1);
+    if Lane < 0 then Exit;
+    Arr := Copy(Arr, 0, Q);
+  end;
+  if (Arr <> '16b') and (Arr <> '8b') and (Arr <> '1d') and (Arr <> '2d')
+     and (Arr <> '1q') and (Arr <> 'd') then
+    Exit;
+  AOp.Kind := okReg;
+  AOp.Reg := N;
+  AOp.Is64 := True;
+  AOp.IsFP := True;
+  AOp.IsVec := True;
+  AOp.VArr := Arr;
+  AOp.VLane := Lane;
+  Result := True;
+end;
+
+{ True when AOp is the vector register vN.<AArr> (no element index). }
+function IsVecArr(const AOp: TA64Op; const AArr: string): Boolean;
+begin
+  Result := (AOp.Kind = okReg) and AOp.IsVec and (AOp.VLane < 0)
+    and (AOp.VArr = AArr);
+end;
+
 function ParseOperand(const S: string): TA64Op;
 var
   R: Int32;
@@ -333,8 +395,15 @@ begin
   Result.PreIdx := False;
   Result.PostIdx := False;
   Result.MemImm := 0;
+  Result.IsQ := False;
+  Result.IsVec := False;
+  Result.VArr := '';
+  Result.VLane := -1;
   if S = '' then Exit;
   C0 := StrAt(S, 0);
+
+  if TryParseVecReg(LowerS(S), Result) then
+    Exit;
 
   if TryParseReg(LowerS(S), R, Is64, IsFP, IsSP) then
   begin
@@ -1203,10 +1272,104 @@ procedure TArm64Assembler.EncodeInstr;
     WidthM1: Int32;
     LN, LImmR, LImmS: Int32;
     HashPos: Int;
+    Arr: string;
   begin
     { zero-operand }
     if FL.Mnemonic = 'nop' then begin EmitW(Int32($D503201F)); Exit; end;
     if FL.Mnemonic = 'ret' then begin EmitW(Int32($D65F03C0)); Exit; end;
+
+    { The cryptographic extension (FEAT_AES): aese and aesd are one AES
+      round's AddRoundKey, (Inv)ShiftRows and (Inv)SubBytes; aesmc and
+      aesimc are (Inv)MixColumns.  Both operands are vN.16b. }
+    if (FL.Mnemonic = 'aese') or (FL.Mnemonic = 'aesd')
+       or (FL.Mnemonic = 'aesmc') or (FL.Mnemonic = 'aesimc') then
+    begin
+      NeedOps(2);
+      if not IsVecArr(FA[0], '16b') or not IsVecArr(FA[1], '16b') then
+        LineError(FL.Mnemonic + ' takes two vN.16b registers');
+      if FL.Mnemonic = 'aese' then Wd := Int32($4E284800)
+      else if FL.Mnemonic = 'aesd' then Wd := Int32($4E285800)
+      else if FL.Mnemonic = 'aesmc' then Wd := Int32($4E286800)
+      else Wd := Int32($4E287800);
+      EmitW(Wd or (FA[1].Reg shl 5) or FA[0].Reg);
+      Exit;
+    end;
+
+    { Polynomial (carry-less) multiply long, FEAT_PMULL: pmull multiplies
+      the low 64-bit elements (vD.1q, vN.1d, vM.1d), pmull2 the high ones
+      (vD.1q, vN.2d, vM.2d), into a 128-bit product. }
+    if (FL.Mnemonic = 'pmull') or (FL.Mnemonic = 'pmull2') then
+    begin
+      NeedOps(3);
+      if FL.Mnemonic = 'pmull' then
+      begin
+        Arr := '1d';
+        Wd := Int32($0EE0E000);
+      end
+      else
+      begin
+        Arr := '2d';
+        Wd := Int32($4EE0E000);
+      end;
+      if not IsVecArr(FA[0], '1q') or not IsVecArr(FA[1], Arr)
+         or not IsVecArr(FA[2], Arr) then
+        LineError(FL.Mnemonic + ' takes vD.1q, vN.' + Arr + ', vM.' + Arr);
+      EmitW(Wd or (FA[2].Reg shl 16) or (FA[1].Reg shl 5) or FA[0].Reg);
+      Exit;
+    end;
+
+    { Vector bitwise logic on all 128 bits: and/orr/eor vD.16b, vN.16b, vM.16b. }
+    if ((FL.Mnemonic = 'eor') or (FL.Mnemonic = 'and') or (FL.Mnemonic = 'orr'))
+       and (FNOps > 0) and FA[0].IsVec then
+    begin
+      NeedOps(3);
+      if not IsVecArr(FA[0], '16b') or not IsVecArr(FA[1], '16b')
+         or not IsVecArr(FA[2], '16b') then
+        LineError(FL.Mnemonic + ' takes three vN.16b registers');
+      if FL.Mnemonic = 'eor' then Wd := Int32($6E201C00)
+      else if FL.Mnemonic = 'and' then Wd := Int32($4E201C00)
+      else Wd := Int32($4EA01C00);
+      EmitW(Wd or (FA[2].Reg shl 16) or (FA[1].Reg shl 5) or FA[0].Reg);
+      Exit;
+    end;
+
+    { The 64-bit element moves between a general register and a vector:
+      umov (alias mov) xD, vN.d[i] and ins (alias mov) vD.d[i], xN. }
+    if ((FL.Mnemonic = 'mov') or (FL.Mnemonic = 'umov') or (FL.Mnemonic = 'ins'))
+       and (FNOps = 2) and (FA[0].IsVec or FA[1].IsVec) then
+    begin
+      if FA[1].IsVec and (FL.Mnemonic <> 'ins') then
+      begin
+        if (FA[1].VArr <> 'd') or (FA[1].VLane < 0) or (FA[1].VLane > 1)
+           or FA[0].IsVec or FA[0].IsFP or not FA[0].Is64 then
+          LineError(FL.Mnemonic + ' takes xD, vN.d[0] or vN.d[1]');
+        EmitW(Int32($4E083C00) or (FA[1].VLane shl 20) or (FA[1].Reg shl 5)
+          or FA[0].Reg);
+        Exit;
+      end;
+      if FA[0].IsVec and (FL.Mnemonic <> 'umov') then
+      begin
+        if (FA[0].VArr <> 'd') or (FA[0].VLane < 0) or (FA[0].VLane > 1)
+           or FA[1].IsVec or FA[1].IsFP or not FA[1].Is64 then
+          LineError(FL.Mnemonic + ' takes vD.d[0] or vD.d[1], xN');
+        EmitW(Int32($4E081C00) or (FA[0].VLane shl 20) or (FA[1].Reg shl 5)
+          or FA[0].Reg);
+        Exit;
+      end;
+      LineError(FL.Mnemonic + ': unsupported vector operands');
+    end;
+
+    { rev: reverse the bytes of a general register (byte-swap). }
+    if FL.Mnemonic = 'rev' then
+    begin
+      NeedOps(2);
+      if (FA[0].Kind <> okReg) or (FA[1].Kind <> okReg) or FA[0].IsFP
+         or FA[1].IsFP or (FA[0].Is64 <> FA[1].Is64) then
+        LineError('rev takes two general registers of one width');
+      if FA[0].Is64 then Wd := Int32($DAC00C00) else Wd := Int32($5AC00800);
+      EmitW(Wd or (FA[1].Reg shl 5) or FA[0].Reg);
+      Exit;
+    end;
 
     if FL.Mnemonic = 'brk' then
     begin
@@ -1530,6 +1693,33 @@ procedure TArm64Assembler.EncodeInstr;
       NeedOps(2);
       if FA[1].Kind <> okMem then
         LineError('memory operand expected');
+      { the 128-bit SIMD&FP register qN: size 00 with opc 11 (load) or 10
+        (store); the scaled offset counts 16-byte units }
+      if FA[0].IsQ then
+      begin
+        if (FL.Mnemonic <> 'ldr') and (FL.Mnemonic <> 'str')
+           and (FL.Mnemonic <> 'ldur') and (FL.Mnemonic <> 'stur') then
+          LineError(FL.Mnemonic + ' does not take a q register');
+        if FA[1].MemSymRef <> srNone then
+          LineError('a q register load or store takes no symbol offset');
+        if StrAt(FL.Mnemonic, 0) = Ord('l') then Opc := 3 else Opc := 2;
+        if FA[1].PreIdx or FA[1].PostIdx then
+          EmitW(EncodeLdStPrePost(0, True, Opc, FA[1].PreIdx, FA[0].Reg,
+            FA[1].Base, FA[1].MemImm))
+        else if (FL.Mnemonic = 'ldur') or (FL.Mnemonic = 'stur')
+                or (FA[1].MemImm < 0) or ((FA[1].MemImm mod 16) <> 0) then
+          EmitW(EncLdStUnscaled(0, True, Opc, FA[0].Reg, FA[1].Base,
+            FA[1].MemImm))
+        else
+        begin
+          if FA[1].MemImm div 16 > 4095 then
+            LineError('load-store offset out of range');
+          EmitW(Int32($3D000000) or (Opc shl 22)
+            or (Int32(FA[1].MemImm div 16) shl 10) or (FA[1].Base shl 5)
+            or FA[0].Reg);
+        end;
+        Exit;
+      end;
       { pre/post-index single-register forms ([sp, #-16]! / [sp], #16) —
         the backend's 16-byte stack brackets. }
       if FA[1].PreIdx or FA[1].PostIdx then
