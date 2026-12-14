@@ -135,6 +135,9 @@ type
     { An alert from the server is raised and nothing is sent back; a dead
       engine keeps raising. }
     procedure TestReceivedAlert;
+    { The RSA floor starts at 2048 bits and may be raised, but lowering
+      it is refused except through the test-only entry point. }
+    procedure TestOptions_RsaFloorNotLowerable;
   end;
 
 implementation
@@ -286,7 +289,7 @@ begin
   Result.TestX25519PrivateKey := UnHex(S3_CLIENT_PRIVATE);
   Result.HostName := 'server';
   Result.VerifyPeer := False;
-  Result.MinRsaBits := 1024;
+  Result.LowerRsaFloorForTestsOnly(1024);
 end;
 
 function TTls13ClientTests.TestOptions: TTls13ClientOptions;
@@ -1258,6 +1261,28 @@ begin
   E.TakeCiphertext();
   AssertEquals('a malformed alert', TLS_ALERT_DECODE_ERROR,
     Self.AlertFrom(E, TlsPlaintextRecords(TLS_CT_ALERT, Chr(2) + Chr(40) + Chr(0))));
+end;
+
+procedure TTls13ClientTests.TestOptions_RsaFloorNotLowerable;
+var
+  O: TTls13ClientOptions;
+  Refused: Boolean;
+begin
+  O := TTls13ClientOptions.Create();
+  AssertEquals('the default floor', 2048, O.MinRsaBits);
+  Refused := False;
+  try
+    O.MinRsaBits := 1024;
+  except
+    on X: ERangeError do
+      Refused := True;
+  end;
+  AssertTrue('lowering the floor is refused', Refused);
+  AssertEquals('the floor is unchanged', 2048, O.MinRsaBits);
+  O.MinRsaBits := 3072;
+  AssertEquals('raising the floor', 3072, O.MinRsaBits);
+  O.LowerRsaFloorForTestsOnly(1024);
+  AssertEquals('the test-only entry point', 1024, O.MinRsaBits);
 end;
 
 initialization

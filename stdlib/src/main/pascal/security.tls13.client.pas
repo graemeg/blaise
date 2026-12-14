@@ -63,8 +63,9 @@
   ClientHello with given bytes (TestClientHello) whose offer is read back
   from them: RFC 8448's traces carry extensions this client never sends,
   so they replay through that hook rather than by bending the production
-  ClientHello.  MinRsaBits lowers the RSA modulus floor for tests that use
-  RFC 8448's 1024-bit certificate. }
+  ClientHello.  The RSA modulus floor (MinRsaBits) can only be raised;
+  LowerRsaFloorForTestsOnly lowers it for the tests that use RFC 8448's
+  1024-bit certificate. }
 
 unit Security.Tls13.Client;
 
@@ -89,6 +90,9 @@ type
     hsWaitFinished, hsConnected);
 
   TTls13ClientOptions = class
+  private
+    FMinRsaBits: Int;
+    procedure SetMinRsaBits(AValue: Int);
   public
     { The server's name: sent as SNI (unless an IP literal) and checked
       against the certificate. }
@@ -103,9 +107,6 @@ type
     TrustStore: TTrustStore;
     { Unix seconds (UTC) to validate the chain at; 0 uses the clock. }
     VerifyTime: Int64;
-    { Smallest RSA modulus accepted, in bits (2048).  Lower it only in
-      tests. }
-    MinRsaBits: Int;
     { Test hooks: fixed client random (32 bytes), legacy_session_id (with
       TestSessionIdSet, so it may be empty), x25519 private key (32 bytes),
       and the whole ClientHello message. }
@@ -117,6 +118,13 @@ type
     constructor Create;
     procedure AddAlpn(const AProtocol: string);
     procedure SetTestSessionId(const AId: string);
+    { Test hook: sets the RSA floor below RSA_MIN_MODULUS_BITS, for RFC
+      8448's 1024-bit certificate.  Never call it outside a test. }
+    procedure LowerRsaFloorForTestsOnly(ABits: Int);
+    { Smallest RSA modulus accepted, in bits: RSA_MIN_MODULUS_BITS (2048)
+      unless raised.  Setting a value below RSA_MIN_MODULUS_BITS raises
+      ERangeError: a caller can tighten the floor, never weaken it. }
+    property MinRsaBits: Int read FMinRsaBits write SetMinRsaBits;
   end;
 
   TTls13ClientEngine = class
@@ -419,7 +427,20 @@ begin
   inherited Create();
   Alpn := TList<string>.Create();
   VerifyPeer := True;
-  MinRsaBits := RSA_MIN_MODULUS_BITS;
+  FMinRsaBits := RSA_MIN_MODULUS_BITS;
+end;
+
+procedure TTls13ClientOptions.SetMinRsaBits(AValue: Int);
+begin
+  if AValue < RSA_MIN_MODULUS_BITS then
+    raise ERangeError.Create('TLS: the RSA floor cannot be lowered below ' +
+      IntToStr(RSA_MIN_MODULUS_BITS) + ' bits');
+  FMinRsaBits := AValue;
+end;
+
+procedure TTls13ClientOptions.LowerRsaFloorForTestsOnly(ABits: Int);
+begin
+  FMinRsaBits := ABits;
 end;
 
 procedure TTls13ClientOptions.AddAlpn(const AProtocol: string);
