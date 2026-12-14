@@ -45,6 +45,10 @@ type
       TArr(Raw) of an anonymous array -- assigned, passed as an open array,
       iterated and subscripted.  arm64 refused it ("this call form ('TArr')"). }
     procedure TestRun_StaticArrayValueCast;
+    { String array constants whose elements name string constants, at
+      unit level, in a routine and in a class: each element is the
+      constant's value, not its name. }
+    procedure TestRun_StringArrayConst_NamedElements;
     { by-value static-array and record params (x86-64 keeps a pointer to
       the callee's copy in the slot: element writes, @A[I], Inc(A[I]) and
       A := B took the slot's own address and wrote over the frame) and
@@ -437,6 +441,46 @@ begin
   AssertEquals('exit 0', 0, RCode);
   AssertEquals('b' + LineEnding + '9' + LineEnding + 'x' + LineEnding + 'y',
     Trim(Output));
+end;
+
+procedure TE2EStaticArrayTests.TestRun_StringArrayConst_NamedElements;
+const
+  Src = '''
+    program P;
+    const
+      A1 = 'ab' + 'cd';
+      B1 = 'ef';
+      Top: array[0..2] of string = (A1, 'B1', B1);
+    type
+      TC = class
+      public
+        const Names: array[0..1] of string = (B1, 'z');
+      end;
+    procedure Local;
+    const
+      L1 = 'local';
+      Arr: array[0..1] of string = (L1, A1);
+    begin
+      WriteLn(Arr[0], ' ', Arr[1]);
+    end;
+    var
+      I: Int;
+    begin
+      for I := 0 to 2 do
+        WriteLn(Top[I], ' ', Length(Top[I]));
+      Local();
+      WriteLn(TC.Names[0], TC.Names[1]);
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Fail('<toolchain-missing>'); Exit end;
+  AssertTrue('compile+run', CompileAndRun(Src, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('abcd 4' + LineEnding + 'B1 2' + LineEnding + 'ef 2' + LineEnding
+    + 'local abcd' + LineEnding + 'efz', Trim(Output));
 end;
 
 procedure TE2EStaticArrayTests.TestRun_AnonymousDecl_ReadWrite;

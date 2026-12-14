@@ -2273,10 +2273,11 @@ begin
   end
   else if Check(tkIdent) then
   begin
-    { named constant or boolean literal }
+    { named constant or boolean literal; marked, so a string element type
+      can tell it from a string literal of the same spelling }
     FirstOperand := FCurrent.Value;
     FirstIsIdent := True;
-    CD.ArrayElements.Add(FirstOperand);
+    CD.ArrayElements.AddObject(FirstOperand, TObject(1));
     Advance();
   end
   else

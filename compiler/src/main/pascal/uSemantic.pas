@@ -642,6 +642,7 @@ type
                                ALine, ACol: Int);
     function  ResolveArrayBound(const ABoundText: string): Int;
     function  ResolveSubrangeSetType(const ASubrange: string): TSetTypeDesc;
+    procedure ResolveStringConstArrayElems(ACD: TConstDecl; AElemType: TTypeDesc);
     function  ResolveConstArrayElem(const AElem: string; AElemType: TTypeDesc;
                                     ALine, ACol: Int): string;
     procedure AnalyseTypeDecls(ABlock: TBlock);
@@ -10477,6 +10478,37 @@ begin
   end;
 end;
 
+procedure TSemanticAnalyser.ResolveStringConstArrayElems(ACD: TConstDecl;
+  AElemType: TTypeDesc);
+{ Replace each bare-identifier element of a string array const with the value
+  of the string constant it names.  The parser keeps elements as raw text and
+  marks identifiers (Objects[i] <> nil), since without the mark an element B1
+  and a literal 'B1' are the same text; unresolved, the name itself was
+  emitted as the element's value. }
+var
+  J:   Int;
+  Sym: TSymbol;
+begin
+  if (AElemType = nil) or (AElemType.Kind <> tyString) or
+     (ACD.ArrayElements = nil) then
+    Exit;
+  for J := 0 to ACD.ArrayElements.Count - 1 do
+    if ACD.ArrayElements.Objects[J] <> nil then
+    begin
+      Sym := FTable.Lookup(ACD.ArrayElements[J]);
+      if (Sym = nil) or (Sym.Kind <> skConstant) or (Sym.TypeDesc = nil) or
+         (Sym.TypeDesc.Kind <> tyString) or (Sym.ConstArray <> nil) then
+        SemanticError(Format(
+          'Array const ''%s'' element ''%s'' is not a string constant',
+          [ACD.Name, ACD.ArrayElements[J]]), ACD.Line, ACD.Col)
+      else
+      begin
+        ACD.ArrayElements.Put(J, Sym.ConstString);
+        ACD.ArrayElements.Objects[J] := nil;
+      end;
+    end;
+end;
+
 function TSemanticAnalyser.ResolveConstArrayElem(const AElem: string;
   AElemType: TTypeDesc; ALine, ACol: Int): string;
 { Resolve one array-const element to the numeric string codegen needs.  The
@@ -11296,6 +11328,7 @@ begin
         CD.ArrayElements.Put(J,
           Self.ResolveConstArrayElem(CD.ArrayElements[J], ElemTD,
                                      CD.Line, CD.Col));
+    Self.ResolveStringConstArrayElems(CD, ElemTD);
     CD.IsExportedConst := AIsInterface;
     if CD.ResolvedEmitName = '' then
       CD.ResolvedEmitName := Self.NewArrayConstLabel(CD.Name, AIsInterface);
@@ -12662,6 +12695,9 @@ begin
               ArrTD := FTable.NewStaticArrayType(ElemTD, ELo, EHi);
             end;
           end;
+          if ArrTD is TStaticArrayTypeDesc then
+            Self.ResolveStringConstArrayElems(CD,
+              TStaticArrayTypeDesc(ArrTD).ElementType);
           Sym := TSymbol.Create(TD.Name + '.' + CD.Name, skConstant, ArrTD);
           Sym.IsGlobal := True;
           Sym.Visibility := CD.Visibility;

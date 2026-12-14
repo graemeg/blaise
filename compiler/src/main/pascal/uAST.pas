@@ -856,7 +856,9 @@ type
     IsArrayConst:   Boolean;
     ArrayIndexType: string;   { enum type name used as index, e.g. 'TWeather' }
     ArrayElemType:  string;   { element type name, e.g. 'string', 'Integer' }
-    ArrayElements:  TStringList; { ordered list of raw element values (strings or int literals) }
+    ArrayElements:  TStringList; { ordered list of raw element values (strings or int literals);
+                                   Objects[i] <> nil marks a bare identifier
+                                   (a named constant), which semantic resolves }
     ArrayIsRangeIndexed: Boolean; { True when index is Low..High integer range }
     ArrayLowBound:  Int;
     ArrayHighBound: Int;
@@ -3322,7 +3324,8 @@ begin
   begin
     Result.ArrayElements := TStringList.Create();
     for I := 0 to ASrc.ArrayElements.Count - 1 do
-      Result.ArrayElements.Add(ASrc.ArrayElements.Strings[I]);
+      Result.ArrayElements.AddObject(ASrc.ArrayElements.Strings[I],
+        ASrc.ArrayElements.Objects[I]);
   end;
   if ASrc.IntExprTokens <> nil then
   begin

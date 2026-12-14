@@ -103,6 +103,13 @@ type
     procedure TestArrayConst_StringElements_Parses;
     procedure TestArrayConst_IntElements_Parses;
     procedure TestArrayConst_WrongElementCount_Error;
+    { A named string constant as an element of a string array constant
+      was stored as its NAME ('B1' for B1): the parser keeps elements as
+      raw text, and only numeric, Boolean and enum element types resolved
+      identifiers.  A string literal spelled like a constant stays itself,
+      and an identifier that is not a string constant is an error. }
+    procedure TestArrayConst_StringElements_NamedConstResolved;
+    procedure TestArrayConst_StringElements_NonStringConst_Error;
 
     { Range-indexed array constants: array[Low..High] of T = (...) }
     procedure TestArrayConst_RangeIndexed_Parses;
@@ -379,6 +386,84 @@ begin
   AssertNotNull('unit parsed', U);
   AssertEquals('one const decl', 1, U.IntfBlock.ConstDecls.Count);
   U.Free();
+end;
+
+function ArrayConstElements(AProg: TProgram; const AName: string): string;
+var
+  I, J: Int;
+  CD: TConstDecl;
+begin
+  for I := 0 to AProg.Block.ConstDecls.Count - 1 do
+  begin
+    CD := TConstDecl(AProg.Block.ConstDecls.Items[I]);
+    if SameText(CD.Name, AName) then
+    begin
+      Result := '';
+      for J := 0 to CD.ArrayElements.Count - 1 do
+        Result := Result + '[' + CD.ArrayElements[J] + ']';
+      Exit;
+    end;
+  end;
+  raise Exception.Create('no constant ' + AName);
+end;
+
+procedure TConstTests.TestArrayConst_StringElements_NamedConstResolved;
+var
+  L:  TLexer;
+  P:  TParser;
+  Pr: TProgram;
+  SA: TSemanticAnalyser;
+begin
+  L  := TLexer.Create(
+    '''
+    program P;
+    const
+      B1 = 'ef';
+      A1 = 'ab' + 'cd';
+      Arr: array[0..3] of string = (B1, 'B1', A1, 'x');
+    begin end.
+    ''');
+  P  := TParser.Create(L);
+  Pr := P.Parse();
+  SA := TSemanticAnalyser.Create();
+  try
+    SA.Analyse(Pr);
+    AssertEquals('elements', '[ef][B1][abcd][x]', ArrayConstElements(Pr, 'Arr'));
+  finally
+    SA.Free(); Pr.Free(); P.Free(); L.Free();
+  end;
+end;
+
+procedure TConstTests.TestArrayConst_StringElements_NonStringConst_Error;
+var
+  L:  TLexer;
+  P:  TParser;
+  Pr: TProgram;
+  SA: TSemanticAnalyser;
+  GotError: Boolean;
+begin
+  GotError := False;
+  L  := TLexer.Create(
+    '''
+    program P;
+    const
+      N = 7;
+      Arr: array[0..1] of string = (N, 'x');
+    begin end.
+    ''');
+  P  := TParser.Create(L);
+  Pr := P.Parse();
+  SA := TSemanticAnalyser.Create();
+  try
+    try
+      SA.Analyse(Pr);
+    except
+      on E: ESemanticError do GotError := True;
+    end;
+  finally
+    SA.Free(); Pr.Free(); P.Free(); L.Free();
+  end;
+  AssertTrue('an integer constant in a string array is an error', GotError);
 end;
 
 procedure TConstTests.TestArrayConst_IntElements_Parses;
