@@ -37,6 +37,7 @@ uses
   Kdf.Tests,
   SaslPrep.Tests,
   Scram.Tests,
+  Scram.Postgres.Tests,
   Crypto.OpenSSL.Tests,
   SecureRandom.Tests,
   Sync.Atomics.Tests,
