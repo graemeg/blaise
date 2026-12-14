@@ -39,6 +39,7 @@ type
   published
     procedure TestPool_BasicRunToCompletion;
     procedure TestPool_MultiBatchThreadReuse;
+    procedure TestPool_WorkSpreadsAcrossWorkers;
     procedure TestPool_WorkStealingAndChannels;
     procedure TestPool_TaskGroupUnderPool;
     procedure TestPool_CancellationUnderPool;
@@ -49,7 +50,7 @@ type
 implementation
 
 uses
-  runtime.atomic;
+  runtime.atomic, Sync.Atomics;
 
 { RTL / libc probes. }
 function _MemArenaCount: Int32; external name '_MemArenaCount';
@@ -61,7 +62,7 @@ function _MemAbandonedArenaCount: Int32;
 function pthread_self: Int64; external name 'pthread_self';
 
 var
-  GPoolCounter: Int;
+  GPoolCounter: TAtomicInt64;
   GPoolSum: Int;
   GPoolFinallyRan: Int;
   GPoolCancelObserved: Int;
@@ -71,7 +72,7 @@ var
 procedure PoolTally(Arg: Pointer);
 begin
   FiberYield();
-  _AtomicAddInt32(@GPoolCounter, 1);
+  GPoolCounter.FetchAdd(1);
   _AtomicAddInt32(@GPoolSum, Int32(Arg));
 end;
 
@@ -81,7 +82,7 @@ const
 var
   I, ExpectedSum: Int;
 begin
-  GPoolCounter := 0;
+  GPoolCounter.Store(0);
   GPoolSum := 0;
   ExpectedSum := 0;
   AssertTrue('pool not active before start', not FiberPoolIsActive());
@@ -93,7 +94,7 @@ begin
     ExpectedSum := ExpectedSum + I;
   end;
   FiberPoolRun();
-  AssertEquals('every fiber ran exactly once', K, GPoolCounter);
+  AssertEquals('every fiber ran exactly once', K, GPoolCounter.Load());
   AssertEquals('argument identity preserved', ExpectedSum, GPoolSum);
   FiberPoolShutdown();
   AssertTrue('pool inactive after shutdown', not FiberPoolIsActive());
@@ -109,18 +110,25 @@ end;
 var
   GTidSlots: array[0..63] of Int64;
   GTidCount: Int;
-  GTidLock: Int64;              { 0 = free, 1 = held (spinlock word) }
+  GTidLock: TAtomicInt32;       { 0 = free, 1 = held (spinlock word) }
 
+{ Acquire on taking the lock and release on freeing it, so the slot and
+  count writes made under the lock are visible to its next holder.  (The
+  lock used to be freed by a plain store followed by an atomic add, which
+  orders nothing before the store: on arm64 the next holder could see the
+  lock free but a stale count.) }
 procedure TidLockAcquire;
+var
+  Expected: Int32;
 begin
-  while not _AtomicCASPtr(@GTidLock, Pointer(0), Pointer(1)) do
-    ;                           { spin — contention is tiny }
+  Expected := 0;
+  while not GTidLock.CompareExchange(Expected, 1, moAcquire, moRelaxed) do
+    Expected := 0;              { spin — contention is tiny }
 end;
 
 procedure TidLockRelease;
 begin
-  GTidLock := 0;
-  _AtomicAddInt32(@GPoolCounter, 0);   { fence the release }
+  GTidLock.Store(0, moRelease);
 end;
 
 procedure RecordTidWorker(Arg: Pointer);
@@ -144,7 +152,7 @@ begin
     GTidCount := GTidCount + 1;
   end;
   TidLockRelease();
-  _AtomicAddInt32(@GPoolCounter, 1);
+  GPoolCounter.FetchAdd(1);
 end;
 
 function DistinctTids: Int;
@@ -161,8 +169,8 @@ var
   AfterBatch1: Int;
 begin
   GTidCount := 0;
-  GTidLock := 0;
-  GPoolCounter := 0;
+  GTidLock.Store(0);
+  GPoolCounter.Store(0);
   FiberPoolStart(4);
   AfterBatch1 := 0;
   for B := 0 to BATCHES - 1 do
@@ -176,7 +184,7 @@ begin
   FiberPoolShutdown();
 
   AssertEquals('all fibers across all batches completed',
-    BATCHES * PER, GPoolCounter);
+    BATCHES * PER, GPoolCounter.Load());
   { Peer-thread REUSE, bounded by the worker count.  Two earlier spellings of
     this assertion were both really claims about OS scheduling rather than
     about the pool's contract:
@@ -197,13 +205,55 @@ begin
     not by a subset headcount: 900 fibres retiring on at most 4 threads can
     only happen through reuse.  AfterBatch1 is therefore asserted only against
     the bound it must always respect — batch 1 on its own may not exceed the
-    worker count either. }
+    worker count either.  That the work really spreads to the peers is
+    TestPool_WorkSpreadsAcrossWorkers's job: asserting it here, as 'at least
+    two distinct threads over all batches', failed about one run in ten
+    under load, when one worker drained everything before the kernel
+    scheduled a peer (BUG-20261214-pool-reuse-scheduling-assert). }
   AssertTrue('batch 1 alone never exceeded the worker count',
     (AfterBatch1 >= 1) and (AfterBatch1 <= 4));
-  AssertTrue('threads reused across all batches (>= 2 distinct total)',
-    DistinctTids() >= 2);
   AssertTrue('never more distinct threads than workers (no churn beyond pool)',
     DistinctTids() <= 4);
+end;
+
+{ --- work spreads to the peer threads ---------------------------------------- }
+
+{ Two fibres meet at a two-party barrier.  A fibre that spins does not yield,
+  so it holds its worker thread: the barrier can only complete when the two
+  fibres run on two DIFFERENT threads at once, which needs a peer to take one
+  of them while the other spins.  Unlike counting distinct threads after the
+  run, this does not depend on how the kernel schedules the peers.  Each
+  waits at most BARRIER_LIMIT_NS, so a pool that never hands work to a peer
+  fails the test instead of hanging it. }
+const
+  BARRIER_LIMIT_NS = 10000000000;   { 10 s }
+var
+  GBarrierArrived: TAtomicInt32;
+  GBarrierMet: TAtomicInt32;
+
+procedure BarrierWorker(Arg: Pointer);
+var
+  Deadline: Int64;
+begin
+  GBarrierArrived.FetchAdd(1, moAcqRel);
+  Deadline := MonotonicNowNs() + BARRIER_LIMIT_NS;
+  while (GBarrierArrived.Load(moAcquire) < 2) and (MonotonicNowNs() < Deadline) do
+    ;
+  if GBarrierArrived.Load(moAcquire) >= 2 then
+    GBarrierMet.FetchAdd(1, moRelaxed);
+end;
+
+procedure TPoolTests.TestPool_WorkSpreadsAcrossWorkers;
+begin
+  GBarrierArrived.Store(0);
+  GBarrierMet.Store(0);
+  FiberPoolStart(4);
+  SpawnFiber(@BarrierWorker, nil);
+  SpawnFiber(@BarrierWorker, nil);
+  FiberPoolRun();
+  FiberPoolShutdown();
+  AssertEquals('both fibres met at the barrier, so they ran on two threads at once',
+    2, GBarrierMet.Load());
 end;
 
 { --- work stealing + channels under the pool ------------------------------- }
@@ -231,7 +281,7 @@ begin
   V := L[0];
   L.Free();
   GPoolChannel.Send(V);
-  _AtomicAddInt32(@GPoolCounter, 1);
+  GPoolCounter.FetchAdd(1);
 end;
 
 procedure ChanDrainWorker(Arg: Pointer);
@@ -260,15 +310,15 @@ begin
   FiberPoolStart(4);
 
   { Batch 1: imbalance -> stealing. }
-  GPoolCounter := 0;
+  GPoolCounter.Store(0);
   GPoolSum := 0;
   SpawnFiber(@BurstSpawnPool, nil);
   FiberPoolRun();
-  AssertEquals('all 800 stolen children completed', 800, GPoolCounter);
+  AssertEquals('all 800 stolen children completed', 800, GPoolCounter.Load());
   AssertEquals('all children carried arg 1', 800, GPoolSum);
 
   { Batch 2 on the SAME pool: channel hand-off under contention. }
-  GPoolCounter := 0;
+  GPoolCounter.Store(0);
   GPoolChSum := 0;
   GPoolChannel := TChannel<Int>.Create(256);
   SpawnFiber(@ChanDrainWorker, Pointer(NCH));
@@ -276,7 +326,7 @@ begin
     SpawnFiber(@ChanSendWorker, Pointer(1));
   FiberPoolRun();
   GPoolChannel.Free();
-  AssertEquals('every channel producer completed', NCH, GPoolCounter);
+  AssertEquals('every channel producer completed', NCH, GPoolCounter.Load());
   AssertEquals('every value reached the drain', NCH, GPoolChSum);
 
   FiberPoolShutdown();
@@ -287,7 +337,7 @@ end;
 procedure TgChild(Arg: Pointer);
 begin
   FiberYield();
-  _AtomicAddInt32(@GPoolCounter, 1);
+  GPoolCounter.FetchAdd(1);
 end;
 
 procedure TgDriver(Arg: Pointer);
@@ -308,13 +358,13 @@ end;
 
 procedure TPoolTests.TestPool_TaskGroupUnderPool;
 begin
-  GPoolCounter := 0;
+  GPoolCounter.Store(0);
   GPoolFinallyRan := 0;
   FiberPoolStart(4);
   SpawnFiber(@TgDriver, nil);
   FiberPoolRun();
   FiberPoolShutdown();
-  AssertEquals('every task-group child ran', 200, GPoolCounter);
+  AssertEquals('every task-group child ran', 200, GPoolCounter.Load());
   AssertEquals('the group driver completed its Wait', 1, GPoolFinallyRan);
 end;
 
@@ -342,7 +392,7 @@ end;
 procedure PoolSleepTally(Arg: Pointer);
 begin
   FiberSleep(Int32(Arg));
-  _AtomicAddInt32(@GPoolCounter, 1);
+  GPoolCounter.FetchAdd(1);
 end;
 
 procedure TPoolTests.TestPool_CancellationUnderPool;
@@ -353,13 +403,13 @@ begin
   FiberPoolStart(4);
 
   { Timers batch. }
-  GPoolCounter := 0;
+  GPoolCounter.Store(0);
   Started := MonotonicNowNs();
   for I := 0 to 19 do
     SpawnFiber(@PoolSleepTally, Pointer(5));
   FiberPoolRun();
   Elapsed := MonotonicNowNs() - Started;
-  AssertEquals('every sleeping fiber woke', 20, GPoolCounter);
+  AssertEquals('every sleeping fiber woke', 20, GPoolCounter.Load());
   AssertTrue('timers fired in parallel', Elapsed < Int64(1000000000));
 
   { Cancellation batch on the SAME pool. }
@@ -392,7 +442,7 @@ begin
   V := L[0];
   L.Free();                   { may be freed on a different worker }
   GPoolChannel.Send(V);
-  _AtomicAddInt32(@GPoolCounter, 1);
+  GPoolCounter.FetchAdd(1);
 end;
 
 procedure PlateauDrain(Arg: Pointer);
@@ -437,14 +487,14 @@ begin
   Last := 0;
   for R := 0 to ROUNDS - 1 do
   begin
-    GPoolCounter := 0;
+    GPoolCounter.Store(0);
     GPoolChannel := TChannel<Int>.Create(256);
     SpawnFiber(@PlateauDrain, Pointer(PER));
     for I := 0 to PER - 1 do
       SpawnFiber(@PlateauWorker, Pointer(1));
     FiberPoolRun();
     GPoolChannel.Free();
-    AssertEquals('round completed all fibers', PER, GPoolCounter);
+    AssertEquals('round completed all fibers', PER, GPoolCounter.Load());
 
     { The pool's real invariant: NO arena is abandoned, because no thread
       exits between batches.  (The per-call model abandons per thread exit.) }
@@ -479,7 +529,7 @@ var
   I, ExpectedSum: Int;
 begin
   { The classic create-run-teardown-per-call path must be unchanged. }
-  GPoolCounter := 0;
+  GPoolCounter.Store(0);
   GPoolSum := 0;
   ExpectedSum := 0;
   for I := 1 to K do
@@ -490,7 +540,7 @@ begin
   AssertTrue('no pool active for the per-call path',
     not FiberPoolIsActive());
   RunSchedulerMC(4);
-  AssertEquals('per-call path ran every fiber', K, GPoolCounter);
+  AssertEquals('per-call path ran every fiber', K, GPoolCounter.Load());
   AssertEquals('per-call path preserved identity', ExpectedSum, GPoolSum);
   AssertTrue('per-call path left no pool active',
     not FiberPoolIsActive());
