@@ -37,6 +37,7 @@ uses
   Kdf.Tests,
   Crypto.OpenSSL.Tests,
   SecureRandom.Tests,
+  Sync.Atomics.Tests,
   Compression.Tests,
   Gzip.Tests,
   Zip.Tests,
