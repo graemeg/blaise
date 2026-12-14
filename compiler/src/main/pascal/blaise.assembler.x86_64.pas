@@ -1522,6 +1522,56 @@ begin
     Exit;
   end;
 
+  { ---- crc32b / crc32w / crc32l / crc32q src, %reg (SSE4.2 CRC-32C) ----
+    F2 [REX] 0F 38 F0 /r for a byte source, F1 /r for a 16-, 32- or 64-bit
+    one; crc32w adds the 66 operand-size prefix ahead of F2.  The suffix
+    names the SOURCE width; the destination is a 32-bit register, or a
+    64-bit one (REX.W) for crc32q and, as GAS allows, crc32b. }
+  if (Mnem = 'crc32b') or (Mnem = 'crc32w') or (Mnem = 'crc32l') or
+     (Mnem = 'crc32q') then
+  begin
+    if (Op2.Kind <> opReg) or Op2.IsXmm or
+       not ((Op2.RegW = 32) or (Op2.RegW = 64)) then
+      raise EAssembler.Create(Mnem + ': the destination must be a 32- or ' +
+        '64-bit general register');
+    if ((Mnem = 'crc32q') and (Op2.RegW <> 64)) or
+       (((Mnem = 'crc32w') or (Mnem = 'crc32l')) and (Op2.RegW <> 32)) then
+      raise EAssembler.Create(Mnem + ': the destination must be a 64-bit ' +
+        'register for crc32q and a 32-bit one for crc32w and crc32l');
+    if Op1.Kind = opReg then
+    begin
+      if Op1.IsXmm or
+         ((Mnem = 'crc32b') and (Op1.RegW <> 8)) or
+         ((Mnem = 'crc32w') and (Op1.RegW <> 16)) or
+         ((Mnem = 'crc32l') and (Op1.RegW <> 32)) or
+         ((Mnem = 'crc32q') and (Op1.RegW <> 64)) then
+        raise EAssembler.Create(Mnem + ': the source register width ' +
+          'does not match the suffix');
+    end
+    else if not IsMemLike(Op1) then
+      raise EAssembler.Create(Mnem + ': the source must be a register or ' +
+        'memory operand');
+    if Mnem = 'crc32w' then
+      CBEmit(CB, $66);
+    CBEmit(CB, $F2);
+    if Op1.Kind = opReg then
+      EmitRexIfNeeded(CB, Op2.RegW = 64, Op2.Reg, Op1.Reg,
+        (Mnem = 'crc32b') and NeedsRex8(Op1.Reg, 8))
+    else
+      EmitRexForMem(CB, Op2.RegW = 64, Op2.Reg, Op1, False);
+    CBEmit(CB, $0F); CBEmit(CB, $38);
+    if Mnem = 'crc32b' then
+      CBEmit(CB, $F0)
+    else
+      CBEmit(CB, $F1);
+    if Op1.Kind = opReg then
+      CBEmit(CB, MakeModRM(3, Op2.Reg, Op1.Reg))
+    else
+      EncodeMemOperand(CB, ACtx, Op1, Op2.Reg and 7);
+    Result := CB.Data;
+    Exit;
+  end;
+
   { ---- leave ---- }
   if Mnem = 'leave' then
   begin

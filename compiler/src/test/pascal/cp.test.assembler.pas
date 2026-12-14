@@ -82,6 +82,10 @@ type
       byte for byte what GNU as emits }
     procedure TestRdrandRdtsc_AndCarryAliases;
     procedure TestCallPltStripsSuffix;
+    { SSE4.2 crc32b/w/l/q (CRC-32C): F2 0F 38 F0 for a byte source, F1 for
+      the wider ones, REX.W for a 64-bit destination, 66 for crc32w --
+      byte for byte what GNU as and clang emit }
+    procedure TestCrc32_Sse42;
     procedure TestSse2_PxorAndPabsb;
     procedure TestVex_Vpxor2byte;
     procedure TestVex_Vpabsb3byte;
@@ -170,6 +174,8 @@ type
     procedure TestInlineAsm_AddsTwoArgs;
     { GH #218: rdtsc / rdrand / setc in an asm body assemble and run }
     procedure TestInlineAsm_RdtscRdrand;
+    { SSE4.2 crc32b/crc32q in an asm body compute the CRC-32C check value }
+    procedure TestInlineAsm_Crc32c;
     { --debug-opdf appends the OPDF section to the SAME assembly text the
       internal assembler consumes.  A string constant whose value contains a
       double-quote or newline used to break the recConstant `.ascii "<val>"`
@@ -353,6 +359,35 @@ begin
   Has('setnc %dl', [$0F, $93, $C2]);
   Has('jc .L1' + LineEnding + '.L1:', [$0F, $82, 0, 0, 0, 0]);
   Has('jnc .L1' + LineEnding + '.L1:', [$0F, $83, 0, 0, 0, 0]);
+end;
+
+procedure TAsmEncodingTests.TestCrc32_Sse42;
+
+  procedure Has(const AAsm: string; const ABytes: array of Int32);
+  var
+    Obj, Want: string;
+    I: Int;
+  begin
+    Obj := AssembleToBytes(AAsm + LineEnding);
+    Want := '';
+    for I := 0 to High(ABytes) do
+      Want := Want + Chr(ABytes[I]);
+    AssertTrue(AAsm + ': bytes missing', ContainsBytes(Obj, Want));
+  end;
+
+begin
+  Has('crc32b %cl, %eax', [$F2, $0F, $38, $F0, $C1]);
+  Has('crc32b %r9b, %eax', [$F2, $41, $0F, $38, $F0, $C1]);
+  Has('crc32b %sil, %eax', [$F2, $40, $0F, $38, $F0, $C6]);
+  Has('crc32b (%rsi), %eax', [$F2, $0F, $38, $F0, $06]);
+  Has('crc32b %cl, %rax', [$F2, $48, $0F, $38, $F0, $C1]);
+  Has('crc32w %cx, %eax', [$66, $F2, $0F, $38, $F1, $C1]);
+  Has('crc32l %ecx, %eax', [$F2, $0F, $38, $F1, $C1]);
+  Has('crc32l (%rsi,%rdx), %r10d', [$F2, $44, $0F, $38, $F1, $14, $16]);
+  Has('crc32q %rcx, %rax', [$F2, $48, $0F, $38, $F1, $C1]);
+  Has('crc32q (%rsi), %rax', [$F2, $48, $0F, $38, $F1, $06]);
+  Has('crc32q 8(%r11), %r8', [$F2, $4D, $0F, $38, $F1, $43, $08]);
+  Has('crc32l %r12d, %eax', [$F2, $41, $0F, $38, $F1, $C4]);
 end;
 
 procedure TAsmEncodingTests.TestCallPltStripsSuffix;
@@ -1745,6 +1780,44 @@ begin
   end;
   AssertEquals(0, EC);
   AssertEquals('True True' + LineEnding, Out_);
+end;
+
+procedure TInternalAsmE2ETests.TestInlineAsm_Crc32c;
+var
+  Out_: string;
+  EC: Int;
+begin
+  if (HostTarget().CPU <> cpuX86_64) or (HostTarget().OS = osWindows) then
+  begin
+    Ignore('System V x86-64 inline asm needs a Linux or FreeBSD x86-64 host');
+    Exit;
+  end;
+  { CRC-32C of '123456789' is $E3069283 (the catalogue check value): one
+    crc32q over the first eight bytes, one crc32b over the ninth.  Every
+    x86-64 CPU a test host runs on has SSE4.2. }
+  if not CompileAndRun(
+    'program test_crc32c;' + LineEnding +
+    'function Crc(P: Pointer): UInt32; assembler; nostackframe;' + LineEnding +
+    'asm' + LineEnding +
+    '    movl $0xFFFFFFFF, %eax' + LineEnding +
+    '    crc32q (%rdi), %rax' + LineEnding +
+    '    movzbl 8(%rdi), %ecx' + LineEnding +
+    '    crc32b %cl, %eax' + LineEnding +
+    '    notl %eax' + LineEnding +
+    '    ret' + LineEnding +
+    'end;' + LineEnding +
+    'var S: string;' + LineEnding +
+    'begin' + LineEnding +
+    '  S := ''123456789'';' + LineEnding +
+    '  WriteLn(Crc(Pointer(S)))' + LineEnding +
+    'end.',
+    Out_, EC) then
+  begin
+    Ignore('<toolchain-missing>');
+    Exit;
+  end;
+  AssertEquals(0, EC);
+  AssertEquals('3808858755' + LineEnding, Out_);
 end;
 
 procedure TInternalAsmE2ETests.TestInlineAsm_ReturnsValue;
