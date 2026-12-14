@@ -10,8 +10,14 @@
 
   The home for hash/digest primitives (Java's java.security, .NET's
   System.Security.Cryptography).  SHA-1, SHA-256, SHA-512 and MD5 are
-  provided, one-shot over a string or incrementally through THashDigest;
-  further digests and HMAC belong here.
+  provided, one-shot over a string or incrementally through THashDigest,
+  and HMAC (RFC 2104) over any THashDigest, one-shot or incrementally
+  through THmac.  Key derivation (PBKDF2, HKDF) is in Security.Kdf and
+  random bytes for keys and nonces in Security.Random.
+
+  Key material is not left behind: a THashDigest zeroes its buffered block
+  when it is wiped or freed, and a THmac wipes its padded keys and hash
+  states when it is freed.
 
   NB: SHA-1 is not collision-resistant and must not be used for new security
   decisions.  It remains required for interop where a protocol mandates it
@@ -32,9 +38,14 @@ unit Security.Crypto;
 interface
 
 uses
-  Streams;
+  SysUtils, Streams;
 
 type
+  { Raised for a misuse of a cryptographic routine: a digest state copied
+    from a different algorithm, a key length or iteration count out of
+    range. }
+  ECryptoError = class(Exception);
+
   { THashDigest - an incremental message digest (Java's MessageDigest, Go's
     hash.Hash).  Feed the message with any number of Update calls, then
     Finish returns the raw digest and resets the object for a new message:
@@ -58,6 +69,8 @@ type
     function StateBytes: string; virtual; abstract;
   public
     constructor Create;
+    { Wipes the buffered block before the object goes. }
+    destructor Destroy; override;
     { Appends AData (treated as raw bytes) to the message. }
     procedure Update(const AData: string);
     { Appends ACount bytes starting at ABuf to the message. }
@@ -73,9 +86,25 @@ type
     function FinishHex: string;
     { Discards the message so far. }
     procedure Reset;
+    { Reset, and zeroes the buffered block too, which Reset leaves holding
+      the last bytes of the message: use it when the message was secret,
+      such as an HMAC key.  Destroy does it. }
+    procedure Wipe;
+    { Makes this digest continue from exactly where ASource stands: the
+      same algorithm state, buffered bytes and length.  Raises ECryptoError
+      when ASource is a different algorithm.  HMAC uses it to start each
+      message from the keyed state without hashing the key again. }
+    procedure Assign(ASource: THashDigest); virtual;
     { Length in bytes of the raw digest. }
     function DigestSize: Int; virtual; abstract;
+    { Length in bytes of the block the algorithm compresses: 64 for SHA-1
+      and SHA-256, 128 for SHA-512.  HMAC pads its key to this length. }
+    function BlockSize: Int;
   end;
+
+  { A digest algorithm, as THmac and the key-derivation routines take it:
+    TSha1Digest, TSha256Digest or TSha512Digest. }
+  THashDigestClass = class of THashDigest;
 
   { SHA-1 (FIPS 180-4).  See the unit header: interop only. }
   TSha1Digest = class(THashDigest)
@@ -87,6 +116,7 @@ type
     function StateBytes: string; override;
   public
     function DigestSize: Int; override;
+    procedure Assign(ASource: THashDigest); override;
   end;
 
   { SHA-256 (FIPS 180-4). }
@@ -99,6 +129,7 @@ type
     function StateBytes: string; override;
   public
     function DigestSize: Int; override;
+    procedure Assign(ASource: THashDigest); override;
   end;
 
   { SHA-512 (FIPS 180-4). }
@@ -111,6 +142,7 @@ type
     function StateBytes: string; override;
   public
     function DigestSize: Int; override;
+    procedure Assign(ASource: THashDigest); override;
   end;
 
 { Raw 20-byte SHA-1 digest of S (S treated as raw bytes), returned as a string
@@ -144,12 +176,67 @@ function Md5(const AData: string): string;
 { MD5 digest as a 32-character lower-case hex string. }
 function Md5Hex(const AData: string): string;
 
+type
+  { THmac - an incremental HMAC (RFC 2104) over any THashDigest, keyed once
+    and reusable: Finish returns the MAC of the message so far and starts a
+    new message under the same key.
+
+      M := THmac.Create(TSha256Digest, Key);
+      M.Update(Header);
+      M.Update(Body);
+      Tag := M.Finish();               // = HmacSha256(Key, Header + Body)
+
+    A key longer than the algorithm's block is hashed first, as RFC 2104
+    says.  The key is padded and absorbed once, at Create; each message
+    then starts from a copy of that keyed state.  Destroy wipes the padded
+    key and every keyed state.  Compare tags with ConstantTimeEqual. }
+  THmac = class
+  private
+    FInnerStart: THashDigest;   { state after absorbing key xor ipad }
+    FOuterStart: THashDigest;   { state after absorbing key xor opad }
+    FInner: THashDigest;        { the message so far }
+    FOuter: THashDigest;        { scratch for the outer hash }
+  public
+    { Keys an HMAC over the digest algorithm AHash with AKey (raw bytes,
+      any length). }
+    constructor Create(AHash: THashDigestClass; const AKey: string);
+    { Wipes the padded key and the keyed hash states. }
+    destructor Destroy; override;
+    { Appends AData (raw bytes) to the message. }
+    procedure Update(const AData: string);
+    { Appends ACount bytes at ABuf to the message. }
+    procedure UpdateBuf(ABuf: Pointer; ACount: Int);
+    { The raw MAC of the message so far; then starts a new message under
+      the same key. }
+    function Finish: string;
+    { Finish as a lower-case hex string. }
+    function FinishHex: string;
+    { Discards the message so far, keeping the key. }
+    procedure Reset;
+    { Length in bytes of the MAC: the digest size of the algorithm. }
+    function MacSize: Int;
+  end;
+
+{ HMAC (RFC 2104) of AData under AKey with the digest algorithm AHash, as
+  raw bytes: Hmac(TSha512Digest, Key, Data). }
+function Hmac(AHash: THashDigestClass; const AKey, AData: string): string;
+
+{ Hmac as a lower-case hex string. }
+function HmacHex(AHash: THashDigestClass; const AKey, AData: string): string;
+
 { HMAC-SHA256 (RFC 2104 / RFC 4231).  Returns raw 32-byte MAC.
   Keys longer than 64 bytes (SHA-256 block size) are hashed first. }
 function HmacSha256(const AKey, AData: string): string;
 
 { HMAC-SHA256 as a 64-character lower-case hex string. }
 function HmacSha256Hex(const AKey, AData: string): string;
+
+{ HMAC-SHA512 (RFC 2104 / RFC 4231).  Returns the raw 64-byte MAC.
+  Keys longer than 128 bytes (the SHA-512 block size) are hashed first. }
+function HmacSha512(const AKey, AData: string): string;
+
+{ HMAC-SHA512 as a 128-character lower-case hex string. }
+function HmacSha512Hex(const AKey, AData: string): string;
 
 { Timing-safe comparison.  XOR-accumulates all bytes up to the shorter
   length, then ORs in a length-mismatch flag.  Never short-circuits. }
@@ -206,6 +293,33 @@ begin
   Self.FBlockLen := 0;
   Self.FTotal := 0;
   Self.InitState();
+end;
+
+destructor THashDigest.Destroy;
+begin
+  Self.Wipe();
+  inherited Destroy();
+end;
+
+procedure THashDigest.Wipe;
+begin
+  FillByte(Self.FBlock, SizeOf(Self.FBlock), 0);
+  { InitState overwrites every word of the chaining state }
+  Self.Reset();
+end;
+
+function THashDigest.BlockSize: Int;
+begin
+  Result := Self.FBlockSize;
+end;
+
+procedure THashDigest.Assign(ASource: THashDigest);
+begin
+  Self.FBlock := ASource.FBlock;
+  Self.FBlockLen := ASource.FBlockLen;
+  Self.FBlockSize := ASource.FBlockSize;
+  Self.FLengthBytes := ASource.FLengthBytes;
+  Self.FTotal := ASource.FTotal;
 end;
 
 procedure THashDigest.Update(const AData: string);
@@ -303,12 +417,14 @@ begin
   Result := DigestToHex(Self.Finish());
 end;
 
-procedure AppendBE32(SB: TStringBuilder; V: UInt32);
+{ Writes V big-endian into S at AOffset.  The digest is built in place in
+  its result string, so no other buffer is left holding a copy. }
+procedure PutBE32(var S: string; AOffset: Int; V: UInt32);
 begin
-  SB.AppendByte((V shr 24) and $FF);
-  SB.AppendByte((V shr 16) and $FF);
-  SB.AppendByte((V shr 8) and $FF);
-  SB.AppendByte(V and $FF);
+  S[AOffset] := Byte((V shr 24) and $FF);
+  S[AOffset + 1] := Byte((V shr 16) and $FF);
+  S[AOffset + 2] := Byte((V shr 8) and $FF);
+  S[AOffset + 3] := Byte(V and $FF);
 end;
 
 { ------------------------------------------------------------------ }
@@ -388,14 +504,19 @@ end;
 
 function TSha1Digest.StateBytes: string;
 var
-  SB: TStringBuilder;
   I: Int;
 begin
-  SB := TStringBuilder.Create();
+  SetLength(Result, 20);
   for I := 0 to 4 do
-    AppendBE32(SB, Self.FH[I]);
-  Result := SB.ToString();
-  SB.Free();
+    PutBE32(Result, I * 4, Self.FH[I]);
+end;
+
+procedure TSha1Digest.Assign(ASource: THashDigest);
+begin
+  if not (ASource is TSha1Digest) then
+    raise ECryptoError.Create('TSha1Digest.Assign: the source is not a SHA-1 digest');
+  inherited Assign(ASource);
+  Self.FH := TSha1Digest(ASource).FH;
 end;
 
 { ------------------------------------------------------------------ }
@@ -493,14 +614,19 @@ end;
 
 function TSha256Digest.StateBytes: string;
 var
-  SB: TStringBuilder;
   I: Int;
 begin
-  SB := TStringBuilder.Create();
+  SetLength(Result, 32);
   for I := 0 to 7 do
-    AppendBE32(SB, Self.FH[I]);
-  Result := SB.ToString();
-  SB.Free();
+    PutBE32(Result, I * 4, Self.FH[I]);
+end;
+
+procedure TSha256Digest.Assign(ASource: THashDigest);
+begin
+  if not (ASource is TSha256Digest) then
+    raise ECryptoError.Create('TSha256Digest.Assign: the source is not a SHA-256 digest');
+  inherited Assign(ASource);
+  Self.FH := TSha256Digest(ASource).FH;
 end;
 
 { ------------------------------------------------------------------ }
@@ -608,15 +734,20 @@ end;
 
 function TSha512Digest.StateBytes: string;
 var
-  SB: TStringBuilder;
   I, J: Int;
 begin
-  SB := TStringBuilder.Create();
+  SetLength(Result, 64);
   for I := 0 to 7 do
-    for J := 7 downto 0 do
-      SB.AppendByte(Byte((Self.FH[I] shr (J * 8)) and $FF));
-  Result := SB.ToString();
-  SB.Free();
+    for J := 0 to 7 do
+      Result[I * 8 + J] := Byte((Self.FH[I] shr ((7 - J) * 8)) and $FF);
+end;
+
+procedure TSha512Digest.Assign(ASource: THashDigest);
+begin
+  if not (ASource is TSha512Digest) then
+    raise ECryptoError.Create('TSha512Digest.Assign: the source is not a SHA-512 digest');
+  inherited Assign(ASource);
+  Self.FH := TSha512Digest(ASource).FH;
 end;
 
 { ------------------------------------------------------------------ }
@@ -811,43 +942,132 @@ begin
   Result := DigestToHex(Md5(AData));
 end;
 
-function HmacSha256(const AKey, AData: string): string;
-const
-  BLOCK_SIZE = 64; { SHA-256 block size; SHA-512 uses 128 }
+{ ------------------------------------------------------------------ }
+{ THmac                                                               }
+{ ------------------------------------------------------------------ }
+
+constructor THmac.Create(AHash: THashDigestClass; const AKey: string);
 var
+  Pad: array[0..127] of Byte;
+  KeyHash: THashDigest;
   KeyBlock: string;
-  IPad, OPad: TStringBuilder;
-  I: Int;
-  InnerHash: string;
+  Block, I: Int;
 begin
-  if Length(AKey) > BLOCK_SIZE then
-    KeyBlock := Sha256(AKey)
+  inherited Create();
+  Self.FInnerStart := AHash.Create();
+  Self.FOuterStart := AHash.Create();
+  Self.FInner := AHash.Create();
+  Self.FOuter := AHash.Create();
+  Block := Self.FInnerStart.BlockSize();
+  { RFC 2104 section 2: a key longer than the block is replaced by its
+    hash; the key is then padded with zeros to the block.  Only the key's
+    length, which is not secret, decides anything here. }
+  if Length(AKey) > Block then
+  begin
+    KeyHash := AHash.Create();
+    KeyHash.Update(AKey);
+    KeyBlock := KeyHash.Finish();
+    KeyHash.Wipe();
+  end
   else
     KeyBlock := AKey;
-
-  IPad := TStringBuilder.Create();
-  OPad := TStringBuilder.Create();
-  for I := 0 to BLOCK_SIZE - 1 do
+  FillByte(Pad, SizeOf(Pad), 0);
+  for I := 0 to Length(KeyBlock) - 1 do
+    Pad[I] := Byte(KeyBlock[I]);
+  if Length(AKey) > Block then
   begin
-    if I < Length(KeyBlock) then
-    begin
-      IPad.AppendByte(Byte(KeyBlock[I]) xor $36);
-      OPad.AppendByte(Byte(KeyBlock[I]) xor $5C);
-    end
-    else
-    begin
-      IPad.AppendByte($36);
-      OPad.AppendByte($5C);
-    end;
+    { the hashed key is this routine's own copy: zero it }
+    for I := 0 to Length(KeyBlock) - 1 do
+      KeyBlock[I] := 0;
   end;
+  for I := 0 to Block - 1 do
+    Pad[I] := Pad[I] xor $36;
+  Self.FInnerStart.UpdateBuf(@Pad[0], Block);
+  { (K xor ipad) xor ($36 xor $5C) = K xor opad }
+  for I := 0 to Block - 1 do
+    Pad[I] := Pad[I] xor ($36 xor $5C);
+  Self.FOuterStart.UpdateBuf(@Pad[0], Block);
+  FillByte(Pad, SizeOf(Pad), 0);
+  Self.FInner.Assign(Self.FInnerStart);
+end;
 
-  IPad.Append(AData);
-  InnerHash := Sha256(IPad.ToString());
-  IPad.Free();
+destructor THmac.Destroy;
+begin
+  Self.FInnerStart.Wipe();
+  Self.FOuterStart.Wipe();
+  Self.FInner.Wipe();
+  Self.FOuter.Wipe();
+  inherited Destroy();
+end;
 
-  OPad.Append(InnerHash);
-  Result := Sha256(OPad.ToString());
-  OPad.Free();
+procedure THmac.Update(const AData: string);
+begin
+  Self.FInner.Update(AData);
+end;
+
+procedure THmac.UpdateBuf(ABuf: Pointer; ACount: Int);
+begin
+  Self.FInner.UpdateBuf(ABuf, ACount);
+end;
+
+function THmac.Finish: string;
+var
+  InnerHash: string;
+  I: Int;
+begin
+  { RFC 2104: H(K xor opad, H(K xor ipad, text)) }
+  InnerHash := Self.FInner.Finish();
+  Self.FOuter.Assign(Self.FOuterStart);
+  Self.FOuter.Update(InnerHash);
+  Result := Self.FOuter.Finish();
+  for I := 0 to Length(InnerHash) - 1 do
+    InnerHash[I] := 0;
+  Self.FInner.Assign(Self.FInnerStart);
+end;
+
+function THmac.FinishHex: string;
+begin
+  Result := DigestToHex(Self.Finish());
+end;
+
+procedure THmac.Reset;
+begin
+  Self.FInner.Assign(Self.FInnerStart);
+end;
+
+function THmac.MacSize: Int;
+begin
+  Result := Self.FInner.DigestSize();
+end;
+
+function Hmac(AHash: THashDigestClass; const AKey, AData: string): string;
+var
+  M: THmac;
+begin
+  M := THmac.Create(AHash, AKey);
+  M.Update(AData);
+  Result := M.Finish();
+  M.Free();
+end;
+
+function HmacHex(AHash: THashDigestClass; const AKey, AData: string): string;
+begin
+  Result := DigestToHex(Hmac(AHash, AKey, AData));
+end;
+
+function HmacSha256(const AKey, AData: string): string;
+begin
+  Result := Hmac(TSha256Digest, AKey, AData);
+end;
+
+function HmacSha512(const AKey, AData: string): string;
+begin
+  Result := Hmac(TSha512Digest, AKey, AData);
+end;
+
+function HmacSha512Hex(const AKey, AData: string): string;
+begin
+  Result := DigestToHex(HmacSha512(AKey, AData));
 end;
 
 function HmacSha256Hex(const AKey, AData: string): string;
