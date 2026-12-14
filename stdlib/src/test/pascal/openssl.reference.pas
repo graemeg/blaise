@@ -6,9 +6,11 @@
   See LICENSE file in the project root for full license terms.
 }
 
-{ OpenSSL.Reference - libcrypto's HMAC, PBKDF2, HKDF and EVP ciphers, for
-  the tests to check the pure-Blaise Security.Crypto, Security.Kdf,
-  Security.Aes, Security.Xts and Security.Gcm against on random inputs.  Test code only: no stdlib unit may depend on OpenSSL.
+{ OpenSSL.Reference - libcrypto's HMAC, PBKDF2, HKDF, EVP ciphers, BN
+  arithmetic and EVP_PKEY signing, for the tests to check the pure-Blaise
+  Security.Crypto, Security.Kdf, Security.Aes, Security.Xts, Security.Gcm,
+  Security.BigInt, Security.Rsa, Security.Ed25519 and Security.Ecdsa
+  against on random inputs.  Test code only: no stdlib unit may depend on OpenSSL.
 
   libcrypto is opened at run time (dlopen; LoadLibraryA on Windows) from the
   places Net.Tls.Provider looks, so a host without OpenSSL 3 still builds
@@ -47,6 +49,35 @@ function OsslCipher(const ACipher, AKey, AIV, AData: string;
   ciphertext, with the ATagLen-byte tag in ATag. }
 function OsslGcmEncrypt(const AKey, AIV, AAad, APlain: string;
   ATagLen: Int; out ATag: string): string;
+
+{ True once OpenSSLAvailable is and the BN and EVP_PKEY routines below are
+  bound too. }
+function OsslPkeyAvailable: Boolean;
+
+{ Big-endian unsigned arithmetic through BN: ABase^AExp mod AMod, A * B mod
+  AMod, A^-1 mod AMod and A mod AMod, each as Length(AMod) bytes. }
+function OsslModExp(const ABase, AExp, AMod: string): string;
+function OsslModMul(const A, B, AMod: string): string;
+function OsslModInverse(const A, AMod: string): string;
+function OsslMod(const A, AMod: string): string;
+
+{ A fresh key pair (an EVP_PKEY): AType 'RSA' with AParam the modulus bits
+  ('2048'), 'EC' with AParam the group ('P-256', 'P-384'), or 'ED25519'
+  with AParam ''.  Free it with OsslFreeKey. }
+function OsslGenerateKey(const AType, AParam: string): Pointer;
+procedure OsslFreeKey(AKey: Pointer);
+
+{ The public half of a key: an RSA modulus and exponent (big-endian), an EC
+  point as SEC1 uncompressed bytes, or the raw 32-byte Ed25519 key. }
+procedure OsslRsaPublicKey(AKey: Pointer; out AModulus, AExponent: string);
+function OsslEcPublicKey(AKey: Pointer): string;
+function OsslRawPublicKey(AKey: Pointer): string;
+
+{ EVP_DigestSign of AMessage with AKey and the digest ADigest ('' for
+  Ed25519).  APss selects RSA-PSS with ASaltLen bytes of salt (OpenSSL's -1
+  is the digest length); ECDSA signatures come back DER-encoded. }
+function OsslSign(AKey: Pointer; const ADigest, AMessage: string;
+  APss: Boolean; ASaltLen: Int): string;
 
 implementation
 
@@ -433,6 +464,323 @@ begin
     c_EVP_CIPHER_CTX_free(Ctx);
   end;
   Result := Copy(Result, 0, OutLen + Fin);
+end;
+
+
+{ ---- BN and EVP_PKEY ---------------------------------------------------- }
+
+type
+  TFnBinToBn = function(AData: Pointer; ALen: Int32; ARet: Pointer): Pointer; cdecl;
+  TFnBnToBinPad = function(ABn, AOut: Pointer; ALen: Int32): Int64; cdecl;
+  TFnBnModExp = function(R, A, P, M, ACtx: Pointer): Int64; cdecl;
+  TFnBnModInv = function(R, A, M, ACtx: Pointer): Pointer; cdecl;
+  TFnBnNnMod = function(R, A, M, ACtx: Pointer): Int64; cdecl;
+  TFnBnNumBits = function(ABn: Pointer): Int64; cdecl;
+  TFnPkeyCtxFromName = function(ALibCtx: Pointer; AName, AProps: PChar): Pointer; cdecl;
+  TFnPtrInt = function(APtr: Pointer): Int64; cdecl;
+  TFnCtxSetInt = function(ACtx: Pointer; AValue: Int32): Int64; cdecl;
+  TFnCtxSetStr = function(ACtx: Pointer; AValue: PChar): Int64; cdecl;
+  TFnPkeyGenerate = function(ACtx: Pointer; AOut: Pointer): Int64; cdecl;
+  TFnGetBnParam = function(AKey: Pointer; AName: PChar; AOut: Pointer): Int64; cdecl;
+  TFnGetOctetParam = function(AKey: Pointer; AName: PChar; ABuf: Pointer;
+    ALen: UInt64; AOutLen: Pointer): Int64; cdecl;
+  TFnRawPub = function(AKey, ABuf, ALen: Pointer): Int64; cdecl;
+  TFnDigestSignInit = function(AMdCtx, APctx, AMd, AEngine, AKey: Pointer): Int64; cdecl;
+  TFnDigestSign = function(AMdCtx, ASig, ASigLen, ATbs: Pointer; ATbsLen: UInt64): Int64; cdecl;
+
+var
+  GPkeyTried, GPkeyLoaded: Boolean;
+  c_BN_new: TFnNew;
+  c_BN_free: TProcPtr;
+  c_BN_bin2bn: TFnBinToBn;
+  r_BN_bn2binpad: TFnBnToBinPad;
+  c_BN_CTX_new: TFnNew;
+  c_BN_CTX_free: TProcPtr;
+  r_BN_mod_exp: TFnBnModExp;
+  r_BN_mod_mul: TFnBnModExp;
+  c_BN_mod_inverse: TFnBnModInv;
+  r_BN_nnmod: TFnBnNnMod;
+  r_BN_num_bits: TFnBnNumBits;
+  c_EVP_PKEY_CTX_new_from_name: TFnPkeyCtxFromName;
+  c_EVP_PKEY_CTX_free: TProcPtr;
+  r_EVP_PKEY_keygen_init: TFnPtrInt;
+  r_EVP_PKEY_CTX_set_rsa_keygen_bits: TFnCtxSetInt;
+  r_EVP_PKEY_CTX_set_group_name: TFnCtxSetStr;
+  r_EVP_PKEY_generate: TFnPkeyGenerate;
+  c_EVP_PKEY_free: TProcPtr;
+  r_EVP_PKEY_get_bn_param: TFnGetBnParam;
+  r_EVP_PKEY_get_octet_string_param: TFnGetOctetParam;
+  r_EVP_PKEY_get_raw_public_key: TFnRawPub;
+  c_EVP_MD_CTX_new: TFnNew;
+  c_EVP_MD_CTX_free: TProcPtr;
+  r_EVP_DigestSignInit: TFnDigestSignInit;
+  r_EVP_DigestSign: TFnDigestSign;
+  r_EVP_PKEY_CTX_set_rsa_padding: TFnCtxSetInt;
+  r_EVP_PKEY_CTX_set_rsa_pss_saltlen: TFnCtxSetInt;
+
+function OsslPkeyAvailable: Boolean;
+var
+  P: array[0..27] of Pointer;
+  K: Int;
+const
+  Names: array[0..27] of string = ('BN_new', 'BN_free', 'BN_bin2bn',
+    'BN_bn2binpad', 'BN_CTX_new', 'BN_CTX_free', 'BN_mod_exp', 'BN_mod_mul',
+    'BN_mod_inverse', 'BN_nnmod', 'BN_num_bits', 'EVP_PKEY_CTX_new_from_name',
+    'EVP_PKEY_CTX_free', 'EVP_PKEY_keygen_init',
+    'EVP_PKEY_CTX_set_rsa_keygen_bits', 'EVP_PKEY_CTX_set_group_name',
+    'EVP_PKEY_generate', 'EVP_PKEY_free', 'EVP_PKEY_get_bn_param',
+    'EVP_PKEY_get_octet_string_param', 'EVP_PKEY_get_raw_public_key',
+    'EVP_MD_CTX_new', 'EVP_MD_CTX_free', 'EVP_DigestSignInit',
+    'EVP_DigestSign', 'EVP_PKEY_CTX_set_rsa_padding',
+    'EVP_PKEY_CTX_set_rsa_pss_saltlen', 'EVP_get_digestbyname');
+begin
+  if not GPkeyTried then
+  begin
+    GPkeyTried := True;
+    if not OpenSSLAvailable() then
+      Exit(False);
+    for K := 0 to High(Names) do
+    begin
+      P[K] := LibrarySymbol(GHandle, Names[K]);
+      if P[K] = nil then
+        Exit(False);
+    end;
+    c_BN_new := TFnNew(P[0]);
+    c_BN_free := TProcPtr(P[1]);
+    c_BN_bin2bn := TFnBinToBn(P[2]);
+    r_BN_bn2binpad := TFnBnToBinPad(P[3]);
+    c_BN_CTX_new := TFnNew(P[4]);
+    c_BN_CTX_free := TProcPtr(P[5]);
+    r_BN_mod_exp := TFnBnModExp(P[6]);
+    r_BN_mod_mul := TFnBnModExp(P[7]);
+    c_BN_mod_inverse := TFnBnModInv(P[8]);
+    r_BN_nnmod := TFnBnNnMod(P[9]);
+    r_BN_num_bits := TFnBnNumBits(P[10]);
+    c_EVP_PKEY_CTX_new_from_name := TFnPkeyCtxFromName(P[11]);
+    c_EVP_PKEY_CTX_free := TProcPtr(P[12]);
+    r_EVP_PKEY_keygen_init := TFnPtrInt(P[13]);
+    r_EVP_PKEY_CTX_set_rsa_keygen_bits := TFnCtxSetInt(P[14]);
+    r_EVP_PKEY_CTX_set_group_name := TFnCtxSetStr(P[15]);
+    r_EVP_PKEY_generate := TFnPkeyGenerate(P[16]);
+    c_EVP_PKEY_free := TProcPtr(P[17]);
+    r_EVP_PKEY_get_bn_param := TFnGetBnParam(P[18]);
+    r_EVP_PKEY_get_octet_string_param := TFnGetOctetParam(P[19]);
+    r_EVP_PKEY_get_raw_public_key := TFnRawPub(P[20]);
+    c_EVP_MD_CTX_new := TFnNew(P[21]);
+    c_EVP_MD_CTX_free := TProcPtr(P[22]);
+    r_EVP_DigestSignInit := TFnDigestSignInit(P[23]);
+    r_EVP_DigestSign := TFnDigestSign(P[24]);
+    r_EVP_PKEY_CTX_set_rsa_padding := TFnCtxSetInt(P[25]);
+    r_EVP_PKEY_CTX_set_rsa_pss_saltlen := TFnCtxSetInt(P[26]);
+    GPkeyLoaded := True;
+  end;
+  Result := GPkeyLoaded;
+end;
+
+function NeedPkey: Boolean;
+begin
+  if not OsslPkeyAvailable() then
+    raise Exception.Create('OpenSSL BN and EVP_PKEY routines are not loaded');
+  Result := True;
+end;
+
+function Bn(const ABytes: string): Pointer;
+begin
+  Result := c_BN_bin2bn(DataPtr(ABytes), Int32(Length(ABytes)), nil);
+  if Result = nil then
+    raise Exception.Create('BN_bin2bn failed');
+end;
+
+function BnBytes(ABn: Pointer; ALen: Int): string;
+begin
+  SetLength(Result, ALen);
+  if (r_BN_bn2binpad(ABn, Pointer(Result), Int32(ALen)) and $FFFFFFFF) <> Int64(ALen) then
+    raise Exception.Create('BN_bn2binpad failed');
+end;
+
+{ AOp 0 = mod_exp, 1 = mod_mul, 2 = nnmod }
+function BnOp(AOp: Int; const A, B, AMod: string): string;
+var
+  X, Y, M, R, Ctx: Pointer;
+  Rc: Int64;
+begin
+  NeedPkey();
+  X := Bn(A);
+  Y := Bn(B);
+  M := Bn(AMod);
+  R := c_BN_new();
+  Ctx := c_BN_CTX_new();
+  try
+    if AOp = 0 then
+      Rc := r_BN_mod_exp(R, X, Y, M, Ctx)
+    else if AOp = 1 then
+      Rc := r_BN_mod_mul(R, X, Y, M, Ctx)
+    else
+      Rc := r_BN_nnmod(R, X, M, Ctx);
+    if not EvpOk(Rc) then
+      raise Exception.Create('BN operation failed');
+    Result := BnBytes(R, Length(AMod));
+  finally
+    c_BN_free(X);
+    c_BN_free(Y);
+    c_BN_free(M);
+    c_BN_free(R);
+    c_BN_CTX_free(Ctx);
+  end;
+end;
+
+function OsslModExp(const ABase, AExp, AMod: string): string;
+begin
+  Result := BnOp(0, ABase, AExp, AMod);
+end;
+
+function OsslModMul(const A, B, AMod: string): string;
+begin
+  Result := BnOp(1, A, B, AMod);
+end;
+
+function OsslMod(const A, AMod: string): string;
+begin
+  Result := BnOp(2, A, '', AMod);
+end;
+
+function OsslModInverse(const A, AMod: string): string;
+var
+  X, M, R, Ctx: Pointer;
+begin
+  NeedPkey();
+  X := Bn(A);
+  M := Bn(AMod);
+  Ctx := c_BN_CTX_new();
+  R := c_BN_mod_inverse(nil, X, M, Ctx);
+  try
+    if R = nil then
+      raise Exception.Create('BN_mod_inverse failed');
+    Result := BnBytes(R, Length(AMod));
+  finally
+    c_BN_free(X);
+    c_BN_free(M);
+    if R <> nil then
+      c_BN_free(R);
+    c_BN_CTX_free(Ctx);
+  end;
+end;
+
+function OsslGenerateKey(const AType, AParam: string): Pointer;
+var
+  Ctx, Key: Pointer;
+begin
+  NeedPkey();
+  Key := nil;
+  Ctx := c_EVP_PKEY_CTX_new_from_name(nil, PChar(AType), nil);
+  if Ctx = nil then
+    raise Exception.Create('EVP_PKEY_CTX_new_from_name ' + AType + ' failed');
+  try
+    if not EvpOk(r_EVP_PKEY_keygen_init(Ctx)) then
+      raise Exception.Create('EVP_PKEY_keygen_init failed');
+    if AType = 'RSA' then
+    begin
+      if not EvpOk(r_EVP_PKEY_CTX_set_rsa_keygen_bits(Ctx, Int32(StrToInt(AParam)))) then
+        raise Exception.Create('EVP_PKEY_CTX_set_rsa_keygen_bits failed');
+    end
+    else if AType = 'EC' then
+    begin
+      if not EvpOk(r_EVP_PKEY_CTX_set_group_name(Ctx, PChar(AParam))) then
+        raise Exception.Create('EVP_PKEY_CTX_set_group_name failed');
+    end;
+    if not EvpOk(r_EVP_PKEY_generate(Ctx, @Key)) then
+      raise Exception.Create('EVP_PKEY_generate failed');
+  finally
+    c_EVP_PKEY_CTX_free(Ctx);
+  end;
+  Result := Key;
+end;
+
+procedure OsslFreeKey(AKey: Pointer);
+begin
+  if AKey <> nil then
+    c_EVP_PKEY_free(AKey);
+end;
+
+function BnParam(AKey: Pointer; const AName: string): string;
+var
+  B: Pointer;
+begin
+  B := nil;
+  if not EvpOk(r_EVP_PKEY_get_bn_param(AKey, PChar(AName), @B)) then
+    raise Exception.Create('EVP_PKEY_get_bn_param ' + AName + ' failed');
+  try
+    Result := BnBytes(B, Int((r_BN_num_bits(B) and $FFFFFFFF) + 7) div 8);
+  finally
+    c_BN_free(B);
+  end;
+end;
+
+procedure OsslRsaPublicKey(AKey: Pointer; out AModulus, AExponent: string);
+begin
+  AModulus := BnParam(AKey, 'n');
+  AExponent := BnParam(AKey, 'e');
+end;
+
+function OsslEcPublicKey(AKey: Pointer): string;
+var
+  Len: UInt64;
+begin
+  Len := 0;
+  SetLength(Result, 200);
+  if not EvpOk(r_EVP_PKEY_get_octet_string_param(AKey, PChar('encoded-pub-key'),
+     Pointer(Result), 200, @Len)) then
+    raise Exception.Create('EVP_PKEY_get_octet_string_param failed');
+  Result := Copy(Result, 0, Int(Len));
+end;
+
+function OsslRawPublicKey(AKey: Pointer): string;
+var
+  Len: UInt64;
+begin
+  Len := 64;
+  SetLength(Result, 64);
+  if not EvpOk(r_EVP_PKEY_get_raw_public_key(AKey, Pointer(Result), @Len)) then
+    raise Exception.Create('EVP_PKEY_get_raw_public_key failed');
+  Result := Copy(Result, 0, Int(Len));
+end;
+
+function OsslSign(AKey: Pointer; const ADigest, AMessage: string;
+  APss: Boolean; ASaltLen: Int): string;
+const
+  RSA_PKCS1_PSS_PADDING = 6;
+var
+  MdCtx, PCtx, Md: Pointer;
+  Len: UInt64;
+begin
+  NeedPkey();
+  Md := nil;
+  if Length(ADigest) > 0 then
+    Md := Digest(ADigest);
+  MdCtx := c_EVP_MD_CTX_new();
+  PCtx := nil;
+  try
+    if not EvpOk(r_EVP_DigestSignInit(MdCtx, @PCtx, Md, nil, AKey)) then
+      raise Exception.Create('EVP_DigestSignInit failed');
+    if APss then
+    begin
+      if not EvpOk(r_EVP_PKEY_CTX_set_rsa_padding(PCtx, RSA_PKCS1_PSS_PADDING)) then
+        raise Exception.Create('EVP_PKEY_CTX_set_rsa_padding failed');
+      if not EvpOk(r_EVP_PKEY_CTX_set_rsa_pss_saltlen(PCtx, Int32(ASaltLen))) then
+        raise Exception.Create('EVP_PKEY_CTX_set_rsa_pss_saltlen failed');
+    end;
+    Len := 0;
+    if not EvpOk(r_EVP_DigestSign(MdCtx, nil, @Len, DataPtr(AMessage),
+       UInt64(Length(AMessage)))) then
+      raise Exception.Create('EVP_DigestSign (length) failed');
+    SetLength(Result, Int(Len));
+    if not EvpOk(r_EVP_DigestSign(MdCtx, Pointer(Result), @Len, DataPtr(AMessage),
+       UInt64(Length(AMessage)))) then
+      raise Exception.Create('EVP_DigestSign failed');
+    Result := Copy(Result, 0, Int(Len));
+  finally
+    c_EVP_MD_CTX_free(MdCtx);
+  end;
 end;
 
 end.

@@ -83,7 +83,8 @@ uses
   Math.Tests,
   Aes.Tests,
   Xts.Tests,
-  Gcm.Tests;
+  Gcm.Tests,
+  BigInt.Tests;
 
 implementation
 
