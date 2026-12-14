@@ -100,6 +100,11 @@ type
       for the qualified callee ("'Twice' is not a function"), and a local
       procedural variable was called in the unit routine's place. }
     procedure TestRun_QualifiedReference_PastSameNamedLocal;
+    { A parameter or local variable named like a used unit hides the unit
+      name in its routine (FPC and Delphi): ux.GV there is the local
+      record's field.  It was taken for the unit qualifier, so the routine
+      silently read and wrote the unit's global GV. }
+    procedure TestRun_LocalNamedLikeUnit_HidesTheUnitName;
     { A unit's private routine is not ambiguous with a same-named routine
       exported by a unit it does not use, even when that unit was compiled
       first in the same build ("Ambiguous overload of 'JoinPath'"). }
@@ -871,6 +876,51 @@ begin
   AssertEquals('cold', '1177' + LE + '3' + LE + '9' + LE, Output);
   AssertTrue('warm: ' + Output, CompileAndRunInScratch(DrvSrc, Output, RCode));
   AssertEquals('warm', '1177' + LE + '3' + LE + '9' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_LocalNamedLikeUnit_HidesTheUnitName;
+const
+  UxSrc = '''
+    unit ux;
+    interface
+    type
+      TR = record
+        GV: Int;
+      end;
+    var
+      GV: Int;
+    implementation
+    end.
+    ''';
+  DrvSrc = '''
+    program P;
+    uses ux;
+    function ByParam(ux: TR): Int;
+    begin
+      ux.GV := ux.GV + 1;
+      Result := ux.GV;
+    end;
+    function ByLocal(): Int;
+    var
+      ux: TR;
+    begin
+      ux.GV := 20;
+      Result := ux.GV;
+    end;
+    var
+      R: TR;
+    begin
+      ux.GV := 5;
+      R.GV := 10;
+      WriteLn(ByParam(R), ' ', ByLocal(), ' ', ux.GV, ' ', GV);
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+link+run: ' + Output,
+    CompileAndRunWithUnit('ux', UxSrc, DrvSrc, Output, RCode));
+  AssertEquals('11 20 5 5' + LE, Output);
 end;
 
 procedure TE2EUsesChainTests.TestRun_GenericPropertyOfUnitRecord_FromUnitCache;

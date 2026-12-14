@@ -602,6 +602,8 @@ begin
         Self.DeclareNames(TFieldDecl(RD.Fields.Items[I]).Names);
       for I := 0 to RD.Methods.Count - 1 do
         Self.DeclareName(TMethodDecl(RD.Methods.Items[I]).Name);
+      for I := 0 to RD.ConstDecls.Count - 1 do
+        Self.DeclareName(TConstDecl(RD.ConstDecls.Items[I]).Name);
     end;
     Depth := Depth + 1;
   end;
@@ -1829,7 +1831,9 @@ begin
       FTypeDefs.AddObject(TD.Name, TD.Def)
     else if (TD.Def is TGenericTypeDef) and
             (TGenericTypeDef(TD.Def).ClassDef <> nil) then
-      FTypeDefs.AddObject(TD.Name, TGenericTypeDef(TD.Def).ClassDef);
+      FTypeDefs.AddObject(TD.Name, TGenericTypeDef(TD.Def).ClassDef)
+    else if TD.Def is TGenericRecordDef then
+      FTypeDefs.AddObject(TD.Name, TGenericRecordDef(TD.Def).RecordDef);
   except
     TD.Free();
     raise;
@@ -6357,6 +6361,7 @@ var
   Name1: string;
   H:     TExceptHandlerClause;
   Stmt:  TASTStmt;
+  Mark:  Int;
 begin
   { consume 'on' }
   Expect(tkIdent);  { value is 'on' — caller already checked }
@@ -6388,6 +6393,10 @@ begin
     end;
     Expect(tkDo);
     H.Body := TCompoundStmt.Create();
+    { the handler variable is a local of the handler body }
+    Mark := FScopeNames.Count;
+    if H.VarName <> '' then
+      Self.DeclareName(H.VarName);
     { Handler body is a single statement (Delphi/FPC standard) }
     if Check(tkBegin) then
     begin
@@ -6402,6 +6411,7 @@ begin
       if Stmt <> nil then
         H.Body.Stmts.Add(Stmt);
     end;
+    Self.PopScopeNames(Mark);
     Result := H;
   except
     H.Free();

@@ -143,6 +143,11 @@ type
     procedure TestDeclaredName_ShadowsUnit_Field;
     procedure TestDeclaredName_ShadowsUnit_LambdaParam;
     procedure TestDeclaredName_ShadowEndsWithScope;
+    { A parameter, local variable or handler variable named like a used
+      unit hides the unit name inside its routine, as in FPC and Delphi:
+      'ux.GV := 1' there writes the local record's field.  It was taken for
+      the unit qualifier and silently wrote the unit's global GV. }
+    procedure TestLocalNamedLikeUnit_IsNotAQualifier;
     procedure TestRecordChainArrayIndexAssign_ParsesAsFieldAssign;
     { BUG-20261106-three-call-chain-stmt: three or more chained calls with
       arguments as a statement, after a variable (N.A(x).B(y).C(z);) and
@@ -512,6 +517,72 @@ begin
       Prog.Block.Stmts.Items[0] is TProcCall);
     AssertEquals('unit kept', 'System',
       TProcCall(Prog.Block.Stmts.Items[0]).QualifierUnit);
+  finally
+    Prog.Free();
+  end;
+end;
+
+procedure TParserTests.TestLocalNamedLikeUnit_IsNotAQualifier;
+var
+  Prog: TProgram;
+  Body: TBlock;
+  Nested: TMethodDecl;
+begin
+  Prog := ParseSource('''
+    program P;
+    uses ux;
+    procedure ByParam(ux: TR);
+    begin
+      ux.GV := 1
+    end;
+    procedure ByLocal();
+    var
+      ux: TR;
+      procedure Inner();
+      begin
+        ux.GV := 2
+      end;
+    begin
+      ux.GV := 3;
+      try
+      except
+        on ux: Exception do ux.GV := 4
+      end
+    end;
+    procedure ByHandler();
+    begin
+      try
+      except
+        on ux: Exception do ux.GV := 5
+      end;
+      ux.GV := 6
+    end;
+    begin
+      ux.GV := 7
+    end.
+    ''');
+  try
+    Body := TMethodDecl(Prog.Block.ProcDecls.Items[0]).Body;
+    AssertTrue('a parameter hides the unit name',
+      Body.Stmts.Items[0] is TFieldAssignment);
+    Body := TMethodDecl(Prog.Block.ProcDecls.Items[1]).Body;
+    AssertTrue('a local variable hides the unit name',
+      Body.Stmts.Items[0] is TFieldAssignment);
+    Nested := TMethodDecl(Body.ProcDecls.Items[0]);
+    AssertTrue('in a nested routine too',
+      Nested.Body.Stmts.Items[0] is TFieldAssignment);
+    Body := TMethodDecl(Prog.Block.ProcDecls.Items[2]).Body;
+    AssertTrue('a handler variable hides the unit name',
+      TExceptHandlerClause(TTryExceptStmt(Body.Stmts.Items[0]).Handlers.Items[0])
+        .Body.Stmts.Items[0] is TFieldAssignment);
+    AssertTrue('the handler variable hides it only in its handler',
+      Body.Stmts.Items[1] is TAssignment);
+    AssertEquals('after the handler the unit qualifies again', 'ux',
+      TAssignment(Body.Stmts.Items[1]).QualifierUnit);
+    AssertTrue('outside the routines the unit qualifies again',
+      Prog.Block.Stmts.Items[0] is TAssignment);
+    AssertEquals('the unit qualifier', 'ux',
+      TAssignment(Prog.Block.Stmts.Items[0]).QualifierUnit);
   finally
     Prog.Free();
   end;
