@@ -78,7 +78,8 @@ uses
   SysUtils.Tests,
   Math.Tests,
   Aes.Tests,
-  Xts.Tests;
+  Xts.Tests,
+  Gcm.Tests;
 
 implementation
 
