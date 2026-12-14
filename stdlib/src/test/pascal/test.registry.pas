@@ -86,7 +86,8 @@ uses
   Gcm.Tests,
   BigInt.Tests,
   Rsa.Tests,
-  Ed25519.Tests;
+  Ed25519.Tests,
+  Ecdsa.Tests;
 
 implementation
 
