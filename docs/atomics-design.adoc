@@ -1,0 +1,454 @@
+= Sync.Atomics: Atomic Operations with C11 Memory Ordering
+:toc:
+:toclevels: 2
+
+== Status
+
+Implemented on branch `feature/atomics`.  Unit `Sync.Atomics`
+(`stdlib/src/main/pascal/sync.atomics.pas`), with the internal assembler
+encodings it needs, its tests, and the migration of the stdlib's fiber runtime
+(`async.deque`, `async.fibers`, `async.io`) onto it.
+
+== Motivation
+
+`runtime.atomic` provides `_AtomicAddInt32`, `_AtomicSubInt32`,
+`_AtomicAddInt64`, `_AtomicCASPtr` and `_AtomicXchgPtr`.  They serve ARC
+reference counting and the allocator well, but as a general facility they
+fall short:
+
+* They are RTL-internal names, undocumented for application code.
+* Every operation is a full barrier.  There is no way to state that an
+  operation needs only acquire, only release, or no ordering at all, so code
+  cannot document the ordering it relies on, and on arm64 it pays for
+  ordering it does not need.
+* There is no atomic load or store, so code reads a shared word with
+  `_AtomicAddInt64(@X, 0)` (the work-stealing deque and the fiber scheduler
+  both did), and writes it with a plain store followed by a dummy atomic add
+  as a fence.
+* There are no fetch-and, fetch-or or fetch-xor operations, no 32-bit unsigned
+  forms, and no standalone fences.
+
+blaise-db (buffer pool pins, latches, a lock manager, write-ahead-log group
+commit) needs a documented atomics API with explicit memory orders, correct on
+every target.
+
+== Decisions
+
+=== Routines, not compiler intrinsics
+
+The operations are ordinary stdlib routines: small `assembler; nostackframe`
+routines, one per operation, width and order, called from record methods.
+There is no language change, so no ADR and no grammar change.
+
+The consequences:
+
+* *Correctness against compiler reordering is structural.*  A call is opaque
+  to the compiler: it cannot keep a value in a register across an atomic
+  operation, nor move a memory access across one.  Intrinsics would need the
+  optimiser and both back ends to learn these rules, and every future
+  optimisation would have to honour them.
+* *Cost.*  The call and the order dispatch cost roughly 1 to 2.5 ns per
+  operation on Apple silicon, uncontended (measurement below).  A contended
+  cache line costs tens to hundreds of nanoseconds, so for the shared,
+  contended words atomics exist for, the overhead is small.  For hot,
+  uncontended loads in a tight loop it is a tenfold slowdown over a bare
+  `LDAR`, and intrinsics would be the remedy if a profile ever shows it.
+
+The tests guard the property intrinsics would have to preserve
+(`TE2ESyncAtomicsTests.TestAsm_SpinLoop_LoadStaysInsideTheLoop_BothIsas` and
+`TestRun_SpinOnAcquireLoad_SeesTheStore`), so a later move to intrinsics has a
+ready-made safety net.
+
+==== Measurement
+
+Apple M-series, macOS arm64, single thread, uncontended, 10^8^ iterations per
+row, compiled by the stage-2 compiler; two runs, the range is given.  The
+"bare" rows are loops written in assembler, so they measure the instruction
+alone (throughput, not latency).
+
+[cols="3,1",options="header"]
+|===
+| Operation | ns per operation
+| Plain `Int64` increment (loop baseline)   | 0.5 to 0.6
+| Bare `ldadd` (relaxed), no call           | 1.5 to 1.7
+| Bare `ldaddal`, no call                   | 1.5 to 1.6
+| Bare `ldar`, no call                      | 0.2 to 0.3
+| Call to an `ldaddal` routine, no dispatch | 1.6 to 1.8
+| `TAtomicInt64.FetchAdd(1, moRelaxed)`     | 2.4 to 2.5
+| `TAtomicInt64.FetchAdd(1, moAcqRel)`      | 2.7 to 3.0
+| `TAtomicInt64.FetchAdd(1)` (seq_cst)      | 2.9 to 3.0
+| `TAtomicInt64.Load(moAcquire)`            | 2.5 to 2.6
+| `TAtomicInt64.Load(moRelaxed)`            | 2.1 to 2.3
+| `TAtomicInt32.Store(V, moRelease)`        | 2.3 to 2.4
+| `TAtomicInt32.Store(V)` (seq_cst)         | 2.7 to 2.8
+| `AtomicFence(moSeqCst)`                   | 2.1 to 2.3
+|===
+
+A read-modify-write through the API costs about 1 to 1.5 ns more than the
+bare instruction; a load about 2 ns more.  The figures include the alignment
+check (below).
+
+=== Shape: typed atomic records
+
+Following C++ `std::atomic<T>` and Rust's `AtomicI32` and friends, each atomic
+is a record wrapping one private, naturally aligned field:
+
+* `TAtomicInt32`, `TAtomicUInt32`, `TAtomicInt64`, `TAtomicUInt64`,
+  `TAtomicPointer`.
+
+The private field means the only way to touch the value is through an
+operation that states its order; a plain read or write of the shared word
+does not compile.  Records rather than classes: no allocation, no ARC, and
+the atomic sits inline in its owner (a class field, a global, an array
+element), so an array of atomics is contiguous.
+
+The memory order is an enumeration,
+`TMemoryOrder = (moRelaxed, moAcquire, moRelease, moAcqRel, moSeqCst)`, with
+the C11 meanings.  `memory_order_consume` is omitted: no production compiler
+implements it as anything but acquire.
+
+=== API
+
+Every operation is a method, and every order parameter defaults to
+`moSeqCst`:
+
+[source,pascal]
+----
+function Load(AOrder: TMemoryOrder = moSeqCst): T;
+procedure Store(AValue: T; AOrder: TMemoryOrder = moSeqCst);
+function Exchange(AValue: T; AOrder: TMemoryOrder = moSeqCst): T;
+function CompareExchange(var AExpected: T; ADesired: T;
+  ASuccess, AFailure: TMemoryOrder): Boolean; overload;
+function CompareExchange(var AExpected: T; ADesired: T;
+  AOrder: TMemoryOrder = moSeqCst): Boolean; overload;
+function FetchAdd(ADelta: T; AOrder: TMemoryOrder = moSeqCst): T;
+function FetchSub(ADelta: T; AOrder: TMemoryOrder = moSeqCst): T;
+function FetchAnd(AMask: T; AOrder: TMemoryOrder = moSeqCst): T;
+function FetchOr(AMask: T; AOrder: TMemoryOrder = moSeqCst): T;
+function FetchXor(AMask: T; AOrder: TMemoryOrder = moSeqCst): T;
+
+procedure AtomicFence(AOrder: TMemoryOrder = moSeqCst);
+procedure AtomicSignalFence(AOrder: TMemoryOrder = moSeqCst);
+----
+
+* `CompareExchange` is the C11 strong compare-and-exchange: it returns whether
+  it succeeded, and on failure writes the value it observed into `AExpected`,
+  so a retry loop needs no separate load.  On success `AExpected` is left
+  equal to the value that was replaced.  Neither ISA's instruction fails
+  spuriously, so there is no separate weak form.
+* The one-order overload derives the failure order as C++ does: `moAcqRel`
+  fails with `moAcquire`, `moRelease` with `moRelaxed`, every other order with
+  itself.  Without it, `CompareExchange(E, D, moRelease)` would pair a release
+  success with a default seq_cst failure, which is invalid.
+* The `Fetch*` operations return the previous value.  Additions wrap.
+* For `TAtomicPointer`, `FetchAdd` and `FetchSub` take an `Int64` byte offset
+  (not a count of pointed-to elements), and `FetchAnd`, `FetchOr` and
+  `FetchXor` take a `UInt64` mask over the address bits, for tagged pointers
+  whose low bits are free because of alignment.
+* `AtomicSignalFence` emits no instruction.  It is a call to an empty routine,
+  which the compiler cannot move memory accesses across: it orders accesses
+  only against a signal handler on the same thread.
+
+The approved usage:
+
+[source,pascal]
+----
+var
+  Pins: TAtomicInt32;
+  Head: TAtomicPointer;
+  Old: Pointer;
+...
+Pins.FetchAdd(1, moAcqRel);
+if Pins.Load(moAcquire) = 0 then ...
+Old := Head.Load(moRelaxed);
+while not Head.CompareExchange(Old, New, moRelease, moRelaxed) do ;
+AtomicFence(moSeqCst);
+----
+
+=== Accepted orders per operation
+
+As C11 (ISO/IEC 9899:2018, 7.17.7):
+
+[cols="2,3",options="header"]
+|===
+| Operation | Accepted orders
+| `Load` | `moRelaxed`, `moAcquire`, `moSeqCst`
+| `Store` | `moRelaxed`, `moRelease`, `moSeqCst`
+| `Exchange`, `FetchAdd`, `FetchSub`, `FetchAnd`, `FetchOr`, `FetchXor` | every order
+| `CompareExchange`, success | every order
+| `CompareExchange`, failure | `moRelaxed`, `moAcquire` or `moSeqCst`, and no stronger than the success order: `moAcquire` needs a success order of `moAcquire`, `moAcqRel` or `moSeqCst`; `moSeqCst` needs `moSeqCst`
+| `AtomicFence`, `AtomicSignalFence` | every order (`moRelaxed` is a no-op)
+|===
+
+C++17 dropped the rule that the failure order may not be stronger than the
+success order; Blaise keeps the C11 rule, as specified.  Relaxing it later is
+compatible.
+
+=== Invalid orders raise `EInvalidMemoryOrder`
+
+C11 makes an unaccepted order undefined behaviour.  Blaise raises
+`EInvalidMemoryOrder` (a subclass of `EAtomicError`), and the operation has no
+effect.  The message names the operation and the order, for example
+`Load does not accept the memory order moAcqRel`.
+
+The alternative was to strengthen silently (a release load becomes seq_cst).
+It was rejected because:
+
+* An unaccepted order is almost always a mistake: `Load(moRelease)` means a
+  store was intended, or the order was copied from a neighbouring line.
+  Strengthening hides the mistake; raising finds it the first time the line
+  runs.
+* A program that depended on silent strengthening would change meaning when
+  ported to C, C++ or Rust, where the same call is undefined or rejected.
+* The check costs nothing on the valid path: it is the `else` arm of the
+  `case` that chooses the routine.
+
+The raise lives in a separate routine, so the operations themselves hold no
+string temporaries and need no exception frame.
+
+=== Alignment
+
+Every operation needs its field naturally aligned: 4 bytes for the 32-bit
+types, 8 for the others.  Variables, class fields and fields of ordinary
+records are aligned already.  A field of a `packed` record, or a record
+reached through a pointer at an arbitrary address, may not be.  A misaligned
+LSE or acquire/release access faults on arm64; on x86-64 a misaligned locked
+instruction that crosses a cache line becomes a split lock, which locks the
+bus, and which recent Linux and Windows kernels may trap.
+
+Each operation therefore checks `UInt(@FValue) and (SizeOf(T) - 1)` and raises
+`EMisalignedAtomic` instead.  The check is an `and` and a branch, included in
+the measurements above.
+
+=== Copying is not atomic
+
+Assigning one atomic record to another (`A := B`), passing one by value, or
+returning one from a function copies the field with an ordinary load and
+store.  The copy is not an atomic operation and carries no ordering.  Read
+with `Load`, write with `Store`.
+
+An atomic must be shared through its address: a global, a class field, an
+array element, or a `var` parameter.  A method called on a copy (a by-value
+parameter, a record read through a property getter) changes only the copy.
+The language offers no way to forbid copying a record, so this is documented
+in the unit interface rather than enforced.
+
+== Lowering
+
+Each method selects a routine with a `case` on the order; the routine is a few
+instructions of inline assembler.  On arm64 the read-modify-writes are the
+ARMv8.1 LSE instructions, which every Apple silicon core implements; a
+load/store-exclusive fallback can be added if a pre-LSE arm64 target is ever
+supported.  The argument registers are the internal convention: System V on
+x86-64 (also for Blaise-to-Blaise calls on Windows, where Win64 is used only
+at foreign boundaries; see `docs/windows-x86_64-backend-design.adoc`) and
+AAPCS64 on arm64.
+
+=== arm64
+
+[cols="2,1,1,1,1,1",options="header"]
+|===
+| Operation | relaxed | acquire | release | acq_rel | seq_cst
+| `Load` | `LDR` | `LDAR` | (raises) | (raises) | `LDAR`
+| `Store` | `STR` | (raises) | `STLR` | (raises) | `STLR`
+| `Exchange` | `SWP` | `SWPA` | `SWPL` | `SWPAL` | `SWPAL`
+| `FetchAdd` | `LDADD` | `LDADDA` | `LDADDL` | `LDADDAL` | `LDADDAL`
+| `FetchSub` | `NEG`, `LDADD` | `NEG`, `LDADDA` | `NEG`, `LDADDL` | `NEG`, `LDADDAL` | `NEG`, `LDADDAL`
+| `FetchAnd` | `MVN`, `LDCLR` | `MVN`, `LDCLRA` | `MVN`, `LDCLRL` | `MVN`, `LDCLRAL` | `MVN`, `LDCLRAL`
+| `FetchOr` | `LDSET` | `LDSETA` | `LDSETL` | `LDSETAL` | `LDSETAL`
+| `FetchXor` | `LDEOR` | `LDEORA` | `LDEORL` | `LDEORAL` | `LDEORAL`
+| `CompareExchange` (by success order) | `CAS` | `CASA` | `CASL` | `CASAL` | `CASAL`
+| `AtomicFence` | none | `DMB ISHLD` | `DMB ISH` | `DMB ISH` | `DMB ISH`
+|===
+
+Notes:
+
+* The 32-bit types use the `w`-register forms.
+* `LDAR` serves acquire and seq_cst loads, `STLR` release and seq_cst stores.
+  ARMv8 `LDAR` and `STLR` are RCsc: a `STLR` followed by an `LDAR` is not
+  reordered, which is exactly what seq_cst needs between them.  `LDAPR`
+  (RCpc, ARMv8.3) would suffice for acquire loads and can be cheaper, but it
+  is not ordered after an earlier `STLR`, so a seq_cst load must not use it;
+  a later change could use it for `moAcquire` alone.
+* `CompareExchange` uses the instruction for the success order.  Since the
+  failure order may not be stronger than the success order, the success
+  order's instruction always covers the failure order.
+* A release fence must order earlier loads as well as stores against later
+  stores, so it is `DMB ISH`, not `DMB ISHST`.
+
+=== x86-64
+
+[cols="2,1,1,1,1,1",options="header"]
+|===
+| Operation | relaxed | acquire | release | acq_rel | seq_cst
+| `Load` | `MOV` | `MOV` | (raises) | (raises) | `MOV`
+| `Store` | `MOV` | (raises) | `MOV` | (raises) | `XCHG`
+| `Exchange` 4+| `XCHG` (implicitly locked) |
+| `FetchAdd` 4+| `LOCK XADD` |
+| `FetchSub` 4+| `NEG`, `LOCK XADD` |
+| `FetchAnd`, `FetchOr`, `FetchXor` 4+| `MOV` then a `LOCK CMPXCHG` loop (returns the previous value) |
+| `CompareExchange` 4+| `LOCK CMPXCHG` |
+| `AtomicFence` | none | none (call only) | none (call only) | none (call only) | `MFENCE`
+|===
+
+x86-64 is TSO: plain loads already have acquire semantics and plain stores
+release semantics, and every locked instruction is a full barrier.  Only a
+seq_cst store (`XCHG`) and a seq_cst fence (`MFENCE`) need more; the
+non-seq_cst fences need only the compiler barrier the call provides.
+
+(The x86-64 variants of one operation share an identical body; they exist so
+that both ISAs dispatch through the same routine names.)
+
+=== Internal assembler
+
+The internal arm64 assembler encoded only the AL forms of the LSE
+instructions (what `runtime.atomic` uses).  It now decodes every
+`LDADD`/`LDCLR`/`LDEOR`/`LDSET`/`SWP`/`CAS` mnemonic with its ordering suffix
+in both widths, `LDAR`, `STLR`, and `DMB` with the `SY`, `ST`, `LD`, `ISH`,
+`ISHST` and `ISHLD` options.  The x86-64 assembler gained `MFENCE`, `LFENCE`
+and `SFENCE`.  Every encoding was checked against `clang -c` and `objdump`.
+
+== Tests
+
+[cols="2,3",options="header"]
+|===
+| Test | Guards
+| `TArm64AsmTests.TestLseAtomics_EveryOrderingSuffix`, `TestLoadAcquireStoreRelease`, `TestDmbBarriers`; `TAsmEncodingTests.TestFences_0FAE`, `TestLockCmpxchgl_AndXchgl` | encodings, byte for byte
+| `TInternalAsmE2ETests.TestInlineAsm_Arm64AtomicOrderings_Run`, `TestInlineAsm_X86FencesAndLocked32_Run` | the encodings run and compute the right results
+| `TE2ESyncAtomicsTests.TestAsm_Arm64_EveryOperationAndOrder`, `TestAsm_X86_64_EveryOperationAndOrder` | every routine (operation, width, order) holds the instruction of the tables above, from `--emit-asm` on both ISAs
+| `TE2ESyncAtomicsTests.TestAsm_MethodsCallTheirOwnRoutines_BothIsas` | each method of each type calls exactly its own operation's routines
+| `TE2ESyncAtomicsTests.TestAsm_SpinLoop_LoadStaysInsideTheLoop_BothIsas`, `TestRun_SpinOnAcquireLoad_SeesTheStore`, `TestRun_ReleaseAcquire_PublishesPlainData` | no caching or motion across an atomic operation; would catch inlining that broke it
+| `TE2ESyncAtomicsTests.TestCrossBuild_EveryX86Target` | Linux, FreeBSD and Windows x86-64 builds through the internal assembler and linker
+| `TAtomicsValueTests` (stdlib) | every type and operation, boundary values (Low/High, wraparound, a `UInt64` above `High(Int64)`, upper-half-only differences for 64-bit CAS), each under every accepted order
+| `TAtomicsOrderTests` (stdlib) | rejected orders and CAS pairs (with no effect), the messages, misalignment
+| `TAtomicsStressTests` (stdlib) | counters across 8 threads, a versioned CAS stack under push/pop churn, concurrent `TAtomicPointer` pushes, message passing
+|===
+
+The assembly assertions are in the compiler's e2e suite because the
+in-process `GenAsm` harness cannot resolve a unit's own `uses` (Sync.Atomics
+needs SysUtils), and the stdlib suite has no reliable way to locate the
+compiler binary; the e2e harness already drives `compiler/target/blaise` with
+the stdlib on its unit path.
+
+=== The CAS stack and ABA
+
+The stress stack pushes and pops node *indices*.  Its head is one
+`TAtomicUInt64` packing a 32-bit version (upper half) with the top index plus
+one (lower half, 0 = empty).  Every successful CAS bumps the version, so a
+thread whose CAS was delayed across another thread's pop and re-push of the
+same node fails it instead of installing a stale next link.  ABA would need
+the version to wrap (2^32^ successful operations) between one thread's load
+and its CAS.  Between its pop and its push a node belongs to one thread,
+which writes its id into the node and checks it again later, so a node handed
+to two threads at once is counted.
+
+=== Negative control: message passing with relaxed orders
+
+The message-passing litmus test (`RunMessagePassing` in
+`sync.atomics.tests.pas`) writes eight plain words, each on its own 128-byte
+line, then publishes a round number in a flag on a separate line; the reader
+loads the flag, then checks that no word is older.  Ten runs of 2 000 000
+writer rounds each on macOS arm64:
+
+[cols="2,1,1",options="header"]
+|===
+| Flag orders (store / load) | Stale reader passes | Reader passes
+| relaxed / relaxed | 5 350 301 | 25 947 123
+| release / relaxed | 36 015 | 111 551 649
+| relaxed / acquire | 12 879 | 17 219 868
+| release / acquire | 0 | 79 498 273
+| seq_cst / seq_cst | 0 | 81 765 361
+|===
+
+Relaxed orders produce violations at about 20 per cent of reader passes, and
+weakening either side alone still produces them, so the committed test (which
+asserts zero with release/acquire and seq_cst) has teeth on arm64.  x86-64's
+TSO cannot show the violation.
+
+=== Stress runs
+
+Consecutive runs of the final branch (the deque and fiber migrations
+included), every one passing:
+
+[cols="2,1,1",options="header"]
+|===
+| Suite | macOS arm64 | Linux x86-64 (OrbStack, under Rosetta)
+| `TAtomicsStressTests` | 200 | 100
+| `TDequeConcurrentTests` | 300 | 100
+| `TSchedulerMcTests` | 300 | 100
+| `TTaskGroupTests` | 300 | 100
+| `TAsyncStressTests` | 100 | 30
+| `TPoolTests` | 100 | 60
+|===
+
+Before the rebase the same suites passed 300 (`TAtomicsStressTests`), 500
+(`TDequeConcurrentTests`, `TSchedulerMcTests`, `TTaskGroupTests`) and 150
+(`TAsyncStressTests`, `TPoolTests`) consecutive runs on arm64.
+
+`TPoolTests.TestPool_MultiBatchThreadReuse` failed 3 of 30 x86-64 runs while
+the arm64 loops loaded every core; master's code fails it at the same rate
+under the same load (3 of 30), and the branch passes 60 of 60 without the
+load.  Its assertion that at least two threads ran fibres is a claim about OS
+scheduling, the kind the test's own comment retired twice before.
+
+== Migration of the work-stealing deque
+
+`async.deque` (the Chase-Lev deque behind the multicore fiber scheduler)
+read its indices with `_AtomicAddInt64(@X, 0)`, wrote them with plain stores,
+and published grown buffers with `_AtomicXchgPtr`.  It now follows Le, Pop,
+Cohen and Zappa Nardelli, "Correct and Efficient Work-Stealing for Weak Memory
+Models" (PPoPP 2013), Figure 1, with `top`, `bottom`, the buffer pointer and
+every slot as atomics:
+
+[cols="1,3",options="header"]
+|===
+| Operation | Accesses and orders
+| push (`PushBottom`) | load `bottom` relaxed; load `top` acquire; load buffer relaxed; grow if `b - t > size - 1`; store slot relaxed; `AtomicFence(moRelease)`; store `bottom := b + 1` relaxed
+| take (`PopBottom`) | `b := bottom - 1` (relaxed load); load buffer relaxed; store `bottom := b` relaxed; `AtomicFence(moSeqCst)`; load `top` relaxed; if `t <= b`, load slot relaxed, and if `t = b` CAS `top` from `t` to `t + 1` (seq_cst, failure relaxed) and store `bottom := b + 1` relaxed; else store `bottom := b + 1` relaxed
+| steal (`Steal`) | load `top` acquire; `AtomicFence(moSeqCst)`; load `bottom` acquire; if `t < b`, load buffer (consume in the paper, acquire here), load slot relaxed, CAS `top` from `t` to `t + 1` (seq_cst, failure relaxed)
+| resize (`Grow`) | copy the live window with relaxed slot loads and stores; publish the new buffer with a release store (the paper does not list resize; the release store is what its consume load of the buffer pairs with)
+|===
+
+The deque's indices are signed `Int64`, so `bottom - 1` on an empty deque is
+-1, not a wrapped unsigned value.  Retired buffers stay chained to the new one
+until the deque is destroyed, so a thief that loaded the old buffer reads
+valid memory, and its CAS on `top` decides whether the slot it read is still
+the item.
+
+The orders were taken from the published C11 version of Figure 1; the PDF
+available while writing this note could not be text-extracted, so a reviewer
+should compare the table above with the figure once more.
+
+=== The fiber scheduler and async I/O
+
+`async.fibers` and `async.io` are stdlib units, so their `_Atomic*` uses moved
+to Sync.Atomics too:
+
+* `TFiberTask.ParkState`, the live-fibre count, the batch-stop and shutdown
+  flags, the cancel generation and the reactor-poller flag became
+  `TAtomicInt64`; each worker's futex word became `TAtomicInt32` (its address,
+  the record's, is still the futex address).
+* Every former atomic read-modify-write is the same operation, seq_cst.
+  Every former plain access to these words is now a seq_cst `Load` or
+  `Store`, which is at least as strong as before, so the protocols are
+  unchanged.  A plain store followed by a dummy atomic add (the old way to
+  publish) is now a single seq_cst store, and the dummy add used as a fence
+  in `WakeWorker` is `AtomicFence(moSeqCst)`.
+* Three of the flags were 64-bit `Int` variables updated through the 32-bit
+  `_AtomicAddInt32`, which touched only their low half; they are now updated
+  with 64-bit operations.
+* The resolver job's `Done` flag is a release store read with acquire loads.
+
+The RTL itself (ARC, the allocator) keeps `runtime.atomic`: the RTL cannot
+depend on the stdlib.  `runtime.atomic`'s behaviour is unchanged.
+
+== Open points
+
+* `LDAPR` for `moAcquire` loads on arm64 targets that implement ARMv8.3.
+* Intrinsics, if a profile shows the 1 to 2.5 ns call overhead matters for
+  uncontended loads.
+* Weak compare-and-exchange is unnecessary while neither ISA's instruction
+  fails spuriously; a load/store-exclusive arm64 fallback would make it
+  meaningful.
+* 8- and 16-bit atomic types, and a 128-bit compare-and-exchange
+  (`CMPXCHG16B`, `CASP`) for double-width tagged pointers, are not provided.
