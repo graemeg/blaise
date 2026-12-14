@@ -17,8 +17,15 @@ unit async.deque;
 // per-worker run queues.
 //
 // The classic reference is Chase & Lev, "Dynamic Circular Work-Stealing
-// Deque" (SPAA 2005), with the memory-ordering corrections from Le et al.,
-// "Correct and Efficient Work-Stealing for Weak Memory Models" (PPoPP 2013).
+// Deque" (SPAA 2005).  The memory orders are exactly those of Le, Pop,
+// Cohen and Zappa Nardelli, "Correct and Efficient Work-Stealing for Weak
+// Memory Models" (PPoPP 2013), Figure 1, expressed with Sync.Atomics: every
+// shared word (top, bottom, the buffer pointer and each slot) is an atomic,
+// and each access carries the order the paper proves sufficient.  Their
+// `consume` load of the buffer in steal is an acquire here, as C11
+// compilers implement it.  The paper does not list resize; the new buffer is
+// published with a release store, which the thief's acquire load of the
+// buffer pairs with.
 //
 //   * `top`    — the index thieves steal from (monotonically increasing).
 //   * `bottom` — the index the owner pushes to / pops from.
@@ -36,9 +43,12 @@ unit async.deque;
 //
 // NATIVE BACKEND ONLY (transitively): it is only ever driven under N worker
 // OS threads, and the whole fiber runtime is native-only.  The deque itself
-// uses no inline asm — the atomics live in runtime.atomic.
+// uses no inline asm — the atomics live in Sync.Atomics.
 
 interface
+
+uses
+  Sync.Atomics;
 
 type
   { A growable circular buffer of Pointer slots.  Capacity is always a power
@@ -50,7 +60,7 @@ type
   TDequeBuf = record
     Cap: Int64;         { number of slots (power of two) }
     Mask: Int64;        { Cap - 1 }
-    Slots: Pointer;     { ^array of Pointer, Cap entries }
+    Slots: Pointer;     { ^array of TAtomicPointer, Cap entries }
     OldBuf: PDequeBuf;  { previous buffer, retired on growth }
   end;
 
@@ -58,9 +68,9 @@ type
     bottom end (PushBottom/PopBottom); any thread may Steal from the top. }
   TWorkStealDeque = class
   private
-    FTop: Int64;        { steal index — CAS target (8-byte aligned field) }
-    FBottom: Int64;     { push/pop index — owner only }
-    FBuf: PDequeBuf;    { current circular buffer }
+    FTop: TAtomicInt64;     { steal index — CAS target }
+    FBottom: TAtomicInt64;  { push/pop index — written by the owner only }
+    FBuf: TAtomicPointer;   { current circular buffer (PDequeBuf) }
     procedure Grow;
   public
     constructor Create(AInitCap: Int64 = 64);
@@ -83,11 +93,8 @@ type
 
 implementation
 
-uses
-  runtime.atomic;
-
 type
-  PPointer = ^Pointer;
+  PAtomicPointer = ^TAtomicPointer;
 
 function AllocBuf(ACap: Int64): PDequeBuf;
 begin
@@ -106,16 +113,16 @@ begin
   C := 2;
   while C < AInitCap do
     C := C * 2;
-  Self.FBuf := AllocBuf(C);
-  Self.FTop := 0;
-  Self.FBottom := 0;
+  Self.FBuf.Store(AllocBuf(C), moRelaxed);
+  Self.FTop.Store(0, moRelaxed);
+  Self.FBottom.Store(0, moRelaxed);
 end;
 
 destructor TWorkStealDeque.Destroy;
 var
   B, N: PDequeBuf;
 begin
-  B := Self.FBuf;
+  B := PDequeBuf(Self.FBuf.Load(moRelaxed));
   while B <> nil do
   begin
     N := B^.OldBuf;
@@ -126,20 +133,9 @@ begin
   inherited Destroy();
 end;
 
-function BufGet(ABuf: PDequeBuf; AIdx: Int64): Pointer;
-var
-  Slot: PPointer;
+function Slot(ABuf: PDequeBuf; AIdx: Int64): PAtomicPointer;
 begin
-  Slot := PPointer(ABuf^.Slots + (AIdx and ABuf^.Mask) * SizeOf(Pointer));
-  Result := Slot^;
-end;
-
-procedure BufPut(ABuf: PDequeBuf; AIdx: Int64; AItem: Pointer);
-var
-  Slot: PPointer;
-begin
-  Slot := PPointer(ABuf^.Slots + (AIdx and ABuf^.Mask) * SizeOf(Pointer));
-  Slot^ := AItem;
+  Result := PAtomicPointer(ABuf^.Slots + (AIdx and ABuf^.Mask) * SizeOf(Pointer));
 end;
 
 procedure TWorkStealDeque.Grow;
@@ -147,102 +143,104 @@ var
   OldB, NewB: PDequeBuf;
   T, B, I: Int64;
 begin
-  OldB := Self.FBuf;
+  OldB := PDequeBuf(Self.FBuf.Load(moRelaxed));
   NewB := AllocBuf(OldB^.Cap * 2);
   { Copy the live window [top, bottom) across, preserving absolute indices so
     thieves' in-flight top values still address the right slot. }
-  T := Self.FTop;
-  B := Self.FBottom;
+  T := Self.FTop.Load(moAcquire);
+  B := Self.FBottom.Load(moRelaxed);
   I := T;
   while I < B do
   begin
-    BufPut(NewB, I, BufGet(OldB, I));
+    Slot(NewB, I)^.Store(Slot(OldB, I)^.Load(moRelaxed), moRelaxed);
     I := I + 1;
   end;
   NewB^.OldBuf := OldB;
-  { Publish the new buffer.  The owner is the only writer of FBuf; a thief that
-    read the old buffer before this store still sees a valid (retired) buffer,
-    and its Steal will fail the top-CAS if the owner has moved on.
-    The publish must be a RELEASE: the copied slots (and NewB's own Cap /
-    Mask / Slots) have to be visible before the pointer is.  A plain store let
-    a weakly ordered CPU (arm64) show a thief the new buffer ahead of its
-    contents, so it read a stale slot, won the top-CAS and lost the task.
-    The atomic exchange is a full barrier on both ISAs (x86 xchg, arm64
-    swpal); the thief's dependent load through FBuf then sees the copies. }
-  _AtomicXchgPtr(@Self.FBuf, NewB);
+  { Publish the new buffer with a RELEASE store: the copied slots, and NewB's
+    own Cap / Mask / Slots, must be visible to a thief before the pointer is
+    (it loads the pointer with acquire).  The old buffer stays valid, chained
+    to the new one, for a thief that loaded it before this store; its CAS on
+    top decides whether what it read there is still the item. }
+  Self.FBuf.Store(NewB, moRelease);
 end;
 
+{ Le et al., Figure 1, push. }
 procedure TWorkStealDeque.PushBottom(AItem: Pointer);
 var
-  B, T, Size: Int64;
+  B, T: Int64;
+  A: PDequeBuf;
 begin
-  B := Self.FBottom;
-  T := Self.FTop;
-  Size := B - T;
-  if Size >= Self.FBuf^.Cap then
+  B := Self.FBottom.Load(moRelaxed);
+  T := Self.FTop.Load(moAcquire);
+  A := PDequeBuf(Self.FBuf.Load(moRelaxed));
+  if B - T > A^.Cap - 1 then
+  begin
     Self.Grow();
-  BufPut(Self.FBuf, B, AItem);
-  { Publish the item BEFORE the bottom bump so a thief that observes the new
-    bottom also observes the slot content.  A full barrier via the atomic
-    add (release is all that is strictly needed). }
-  _AtomicAddInt64(@Self.FBottom, 1);
+    A := PDequeBuf(Self.FBuf.Load(moRelaxed));
+  end;
+  Slot(A, B)^.Store(AItem, moRelaxed);
+  { the slot's store must be visible before the new bottom is }
+  AtomicFence(moRelease);
+  Self.FBottom.Store(B + 1, moRelaxed);
 end;
 
+{ Le et al., Figure 1, take. }
 function TWorkStealDeque.PopBottom: Pointer;
 var
   B, T: Int64;
+  A: PDequeBuf;
   Item: Pointer;
 begin
-  B := Self.FBottom - 1;
-  Self.FBottom := B;
-  { Full barrier: the bottom store must be visible before we read top, else a
-    thief could steal the same element we are about to claim (Chase-Lev needs
-    a StoreLoad fence here). }
-  _AtomicAddInt64(@Self.FBottom, 0);
-  T := Self.FTop;
-  if T > B then
+  B := Self.FBottom.Load(moRelaxed) - 1;
+  A := PDequeBuf(Self.FBuf.Load(moRelaxed));
+  Self.FBottom.Store(B, moRelaxed);
+  { the store of bottom must be ordered before the load of top (a
+    store-load ordering only a seq_cst fence gives): with it, a thief that
+    reads the old bottom has its CAS on top ordered against ours }
+  AtomicFence(moSeqCst);
+  T := Self.FTop.Load(moRelaxed);
+  if T <= B then
   begin
-    { Empty.  Restore bottom to top (canonical empty state). }
-    Self.FBottom := T;
-    Exit(nil);
+    { non-empty }
+    Item := Slot(A, B)^.Load(moRelaxed);
+    if T = B then
+    begin
+      { the last item: race the thieves for it with the same CAS on top
+        that Steal uses }
+      if not Self.FTop.CompareExchange(T, T + 1, moSeqCst, moRelaxed) then
+        Item := nil;
+      Self.FBottom.Store(B + 1, moRelaxed);
+    end;
+  end
+  else
+  begin
+    { empty: restore bottom }
+    Item := nil;
+    Self.FBottom.Store(B + 1, moRelaxed);
   end;
-  Item := BufGet(Self.FBuf, B);
-  if T < B then
-    { More than one element: no thief can contend for the bottom one. }
-    Exit(Item);
-  { Exactly one element (T = B): race with a thief.  Try to claim it by
-    bumping top ourselves; whoever wins the CAS gets it. }
-  if not _AtomicCASPtr(@Self.FTop, Pointer(T), Pointer(T + 1)) then
-    Item := nil;         { a thief won the race }
-  { Either way top is now T+1; reset bottom to the canonical empty state. }
-  Self.FBottom := T + 1;
   Result := Item;
 end;
 
+{ Le et al., Figure 1, steal. }
 function TWorkStealDeque.Steal: Pointer;
 var
   T, B: Int64;
-  Buf: PDequeBuf;
+  A: PDequeBuf;
   Item: Pointer;
 begin
-  T := Self.FTop;
-  { Acquire ordering: read top before bottom (paired with PushBottom's release
-    on FBottom).  The atomic read of FBottom is a full barrier, and B must be
-    the value IT returned: a separate plain re-read could observe a newer
-    bottom than the one the barrier synchronised with, leaving the slot and
-    FBuf reads below unordered against the owner's writes for that index. }
-  B := _AtomicAddInt64(@Self.FBottom, 0);
+  T := Self.FTop.Load(moAcquire);
+  { orders the load of top before the load of bottom, pairing with the
+    owner's fence in PopBottom }
+  AtomicFence(moSeqCst);
+  B := Self.FBottom.Load(moAcquire);
   if T >= B then
     Exit(nil);           { empty }
-  { Read the item from the CURRENT buffer.  If the owner grew the buffer, the
-    old buffer is still valid (chained, not freed), and the copied window
-    preserves absolute indices, so reading either buffer at index T is safe.
-    Re-read FBuf after establishing T < B. }
-  Buf := Self.FBuf;
-  Item := BufGet(Buf, T);
-  { Try to claim slot T by advancing top.  On success the item is ours; on
-    failure another thief or the owner took it — return nil, caller retries. }
-  if not _AtomicCASPtr(@Self.FTop, Pointer(T), Pointer(T + 1)) then
+  { consume in the paper; acquire pairs with Grow's release store }
+  A := PDequeBuf(Self.FBuf.Load(moAcquire));
+  Item := Slot(A, T)^.Load(moRelaxed);
+  { Claim slot T by advancing top.  On failure another thief or the owner
+    took it: return nil, and the caller retries or moves on. }
+  if not Self.FTop.CompareExchange(T, T + 1, moSeqCst, moRelaxed) then
     Exit(nil);
   Result := Item;
 end;
@@ -251,8 +249,8 @@ function TWorkStealDeque.ApproxCount: Int64;
 var
   B, T: Int64;
 begin
-  B := Self.FBottom;
-  T := Self.FTop;
+  B := Self.FBottom.Load(moRelaxed);
+  T := Self.FTop.Load(moRelaxed);
   Result := B - T;
   if Result < 0 then
     Result := 0;
