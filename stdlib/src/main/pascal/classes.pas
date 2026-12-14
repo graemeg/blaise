@@ -1522,10 +1522,12 @@ end;
 
 procedure TThread.WaitFor;
 begin
-  if Self.FHandle = 0 then
-    Exit;
+  { Checked before the handle: the thread can be running before Start has
+    stored the handle pthread_create returned. }
   if CurrentThreadObj = Pointer(Self) then
     raise Exception.Create('TThread.WaitFor called from the thread itself');
+  if Self.FHandle = 0 then
+    Exit;
   pthread_join(Self.FHandle, nil);
   Self.FHandle := 0
 end;
