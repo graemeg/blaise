@@ -89,7 +89,8 @@ uses
   Ed25519.Tests,
   Ecdsa.Tests,
   Tls13.KeySchedule.Tests,
-  ChaCha.Tests;
+  ChaCha.Tests,
+  X25519.Tests;
 
 implementation
 

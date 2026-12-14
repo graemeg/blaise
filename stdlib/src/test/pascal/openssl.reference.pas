@@ -6,11 +6,13 @@
   See LICENSE file in the project root for full license terms.
 }
 
-{ OpenSSL.Reference - libcrypto's HMAC, PBKDF2, HKDF, EVP ciphers, BN
-  arithmetic and EVP_PKEY signing, for the tests to check the pure-Blaise
-  Security.Crypto, Security.Kdf, Security.Aes, Security.Xts, Security.Gcm,
-  Security.BigInt, Security.Rsa, Security.Ed25519 and Security.Ecdsa
-  against on random inputs.  Test code only: no stdlib unit may depend on OpenSSL.
+{ OpenSSL.Reference - libcrypto's digests, HMAC, PBKDF2, HKDF, TLS 1.3 KDF,
+  EVP ciphers and MACs, X25519, BN arithmetic and EVP_PKEY signing, for the
+  tests to check the pure-Blaise Security.Crypto, Security.Kdf, Security.Aes,
+  Security.Xts, Security.Gcm, Security.ChaCha, Security.Tls13.KeySchedule,
+  Security.X25519, Security.BigInt, Security.Rsa, Security.Ed25519 and
+  Security.Ecdsa against on random inputs.
+  Test code only: no stdlib unit may depend on OpenSSL.
 
   libcrypto is opened at run time (dlopen; LoadLibraryA on Windows) from the
   places Net.Tls.Provider looks, so a host without OpenSSL 3 still builds
@@ -93,6 +95,18 @@ function OsslSign(AKey: Pointer; const ADigest, AMessage: string;
   ATag. }
 function OsslAeadEncrypt(const ACipher, AKey, AIV, AAad, APlain: string;
   ATagLen: Int; out ATag: string): string;
+
+{ True once OpenSSLAvailable is and the EVP_PKEY routines for X25519 are
+  bound too. }
+function OsslX25519Available: Boolean;
+
+{ The X25519 public key of the 32-byte private key APrivate
+  (EVP_PKEY_new_raw_private_key, EVP_PKEY_get_raw_public_key). }
+function OsslX25519PublicKey(const APrivate: string): string;
+
+{ The X25519 shared secret of APrivate and the peer's APeerPublic
+  (EVP_PKEY_derive); OpenSSL refuses an all-zero result. }
+function OsslX25519Derive(const APrivate, APeerPublic: string): string;
 
 { True once OpenSSLAvailable is and the EVP_MAC routines are bound too. }
 function OsslMacAvailable: Boolean;
@@ -634,6 +648,112 @@ begin
   SetLength(Result, OutLen);
   for I := 0 to Int(OutLen) - 1 do
     Result[I] := Buf[I];
+end;
+
+const
+  NID_X25519 = 1034;
+
+type
+  TFnNewRawKey = function(AType: Int32; AEngine, AKey: Pointer; ALen: UInt64): Pointer; cdecl;
+  TFnGetRawKey = function(APkey, AOut, ALen: Pointer): Int64; cdecl;
+  TFnPkeyCtxNew = function(APkey, AEngine: Pointer): Pointer; cdecl;
+  TFnPkeyCtx = function(ACtx: Pointer): Int64; cdecl;
+  TFnPkeySetPeer = function(ACtx, APeer: Pointer): Int64; cdecl;
+  TFnPkeyDerive = function(ACtx, AOut, ALen: Pointer): Int64; cdecl;
+
+var
+  GX25519Tried, GX25519Loaded: Boolean;
+  c_x_EVP_PKEY_new_raw_private_key: TFnNewRawKey;
+  c_x_EVP_PKEY_new_raw_public_key: TFnNewRawKey;
+  r_x_EVP_PKEY_get_raw_public_key: TFnGetRawKey;
+  c_x_EVP_PKEY_CTX_new: TFnPkeyCtxNew;
+  r_x_EVP_PKEY_derive_init: TFnPkeyCtx;
+  r_x_EVP_PKEY_derive_set_peer: TFnPkeySetPeer;
+  r_x_EVP_PKEY_derive: TFnPkeyDerive;
+  c_x_EVP_PKEY_CTX_free: TProcPtr;
+  c_x_EVP_PKEY_free: TProcPtr;
+
+function OsslX25519Available: Boolean;
+var
+  P: array[0..8] of Pointer;
+  K: Int;
+const
+  Names: array[0..8] of string = ('EVP_PKEY_new_raw_private_key',
+    'EVP_PKEY_new_raw_public_key', 'EVP_PKEY_get_raw_public_key',
+    'EVP_PKEY_CTX_new', 'EVP_PKEY_derive_init', 'EVP_PKEY_derive_set_peer',
+    'EVP_PKEY_derive', 'EVP_PKEY_CTX_free', 'EVP_PKEY_free');
+begin
+  if not GX25519Tried then
+  begin
+    GX25519Tried := True;
+    if not OpenSSLAvailable() then
+      Exit(False);
+    for K := 0 to High(Names) do
+    begin
+      P[K] := LibrarySymbol(GHandle, Names[K]);
+      if P[K] = nil then
+        Exit(False);
+    end;
+    c_x_EVP_PKEY_new_raw_private_key := TFnNewRawKey(P[0]);
+    c_x_EVP_PKEY_new_raw_public_key := TFnNewRawKey(P[1]);
+    r_x_EVP_PKEY_get_raw_public_key := TFnGetRawKey(P[2]);
+    c_x_EVP_PKEY_CTX_new := TFnPkeyCtxNew(P[3]);
+    r_x_EVP_PKEY_derive_init := TFnPkeyCtx(P[4]);
+    r_x_EVP_PKEY_derive_set_peer := TFnPkeySetPeer(P[5]);
+    r_x_EVP_PKEY_derive := TFnPkeyDerive(P[6]);
+    c_x_EVP_PKEY_CTX_free := TProcPtr(P[7]);
+    c_x_EVP_PKEY_free := TProcPtr(P[8]);
+    GX25519Loaded := True;
+  end;
+  Result := GX25519Loaded;
+end;
+
+function OsslX25519PublicKey(const APrivate: string): string;
+var
+  Key: Pointer;
+  Len: UInt64;
+begin
+  if not OsslX25519Available() then
+    raise Exception.Create('OpenSSL EVP_PKEY is not loaded');
+  Key := c_x_EVP_PKEY_new_raw_private_key(NID_X25519, nil, Pointer(APrivate), 32);
+  if Key = nil then
+    raise Exception.Create('EVP_PKEY_new_raw_private_key failed');
+  try
+    SetLength(Result, 32);
+    Len := 32;
+    if not EvpOk(r_x_EVP_PKEY_get_raw_public_key(Key, Pointer(Result), @Len)) then
+      raise Exception.Create('EVP_PKEY_get_raw_public_key failed');
+  finally
+    c_x_EVP_PKEY_free(Key);
+  end;
+end;
+
+function OsslX25519Derive(const APrivate, APeerPublic: string): string;
+var
+  Key, Peer, Ctx: Pointer;
+  Len: UInt64;
+begin
+  if not OsslX25519Available() then
+    raise Exception.Create('OpenSSL EVP_PKEY is not loaded');
+  Key := c_x_EVP_PKEY_new_raw_private_key(NID_X25519, nil, Pointer(APrivate), 32);
+  Peer := c_x_EVP_PKEY_new_raw_public_key(NID_X25519, nil, Pointer(APeerPublic), 32);
+  if (Key = nil) or (Peer = nil) then
+    raise Exception.Create('EVP_PKEY_new_raw_*_key failed');
+  Ctx := c_x_EVP_PKEY_CTX_new(Key, nil);
+  try
+    if not EvpOk(r_x_EVP_PKEY_derive_init(Ctx)) then
+      raise Exception.Create('EVP_PKEY_derive_init failed');
+    if not EvpOk(r_x_EVP_PKEY_derive_set_peer(Ctx, Peer)) then
+      raise Exception.Create('EVP_PKEY_derive_set_peer failed');
+    SetLength(Result, 32);
+    Len := 32;
+    if not EvpOk(r_x_EVP_PKEY_derive(Ctx, Pointer(Result), @Len)) then
+      raise Exception.Create('EVP_PKEY_derive failed');
+  finally
+    c_x_EVP_PKEY_CTX_free(Ctx);
+    c_x_EVP_PKEY_free(Peer);
+    c_x_EVP_PKEY_free(Key);
+  end;
 end;
 
 { ---- BN and EVP_PKEY ---------------------------------------------------- }
