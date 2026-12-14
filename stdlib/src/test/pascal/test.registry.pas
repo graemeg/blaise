@@ -87,7 +87,8 @@ uses
   BigInt.Tests,
   Rsa.Tests,
   Ed25519.Tests,
-  Ecdsa.Tests;
+  Ecdsa.Tests,
+  Tls13.KeySchedule.Tests;
 
 implementation
 

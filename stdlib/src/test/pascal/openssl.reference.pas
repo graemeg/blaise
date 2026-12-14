@@ -39,6 +39,12 @@ function OsslPbkdf2(const ADigest, APassword, ASalt: string;
   ASalt is not passed, so OpenSSL uses HashLen zeros. }
 function OsslHkdf(const ADigest, ASalt, AIkm, AInfo: string; ALength: Int): string;
 
+{ The TLS13-KDF EVP_KDF in EXPAND_ONLY mode: HKDF-Expand-Label (RFC 8446
+  section 7.1) of ASecret with the label 'tls13 ' + ALabel and the context
+  AContext, ALength bytes. }
+function OsslTls13ExpandLabel(const ADigest, ASecret, ALabel, AContext: string;
+  ALength: Int): string;
+
 { True once OpenSSLAvailable is and the EVP cipher routines are bound too. }
 function OsslCiphersAvailable: Boolean;
 
@@ -359,6 +365,39 @@ begin
     if (r_EVP_KDF_derive(Ctx, Pointer(Result), UInt64(ALength), @Params[0])
        and $FFFFFFFF) <> 1 then
       raise Exception.Create('OpenSSL EVP_KDF_derive (HKDF) failed');
+  finally
+    c_EVP_KDF_CTX_free(Ctx);
+    c_EVP_KDF_free(Kdf);
+  end;
+end;
+
+function OsslTls13ExpandLabel(const ADigest, ASecret, ALabel, AContext: string;
+  ALength: Int): string;
+var
+  Params: array[0..6] of TOsslParam;
+  Kdf, Ctx: Pointer;
+  Md, Mode, Prefix: string;
+begin
+  Md := ADigest;
+  Mode := 'EXPAND_ONLY';
+  Prefix := 'tls13 ';
+  SetParam(Params[0], PChar('mode'), OSSL_PARAM_UTF8_STRING, PChar(Mode), Length(Mode));
+  SetParam(Params[1], PChar('digest'), OSSL_PARAM_UTF8_STRING, PChar(Md), Length(Md));
+  SetParam(Params[2], PChar('key'), OSSL_PARAM_OCTET_STRING, DataPtr(ASecret), Length(ASecret));
+  SetParam(Params[3], PChar('prefix'), OSSL_PARAM_OCTET_STRING, Pointer(Prefix), Length(Prefix));
+  SetParam(Params[4], PChar('label'), OSSL_PARAM_OCTET_STRING, DataPtr(ALabel), Length(ALabel));
+  SetParam(Params[5], PChar('data'), OSSL_PARAM_OCTET_STRING, DataPtr(AContext), Length(AContext));
+  SetParam(Params[6], nil, 0, nil, 0);
+  Params[6].ReturnSize := 0;
+  Kdf := c_EVP_KDF_fetch(nil, PChar('TLS13-KDF'), nil);
+  if Kdf = nil then
+    raise Exception.Create('OpenSSL has no TLS13-KDF');
+  Ctx := c_EVP_KDF_CTX_new(Kdf);
+  try
+    SetLength(Result, ALength);
+    if (r_EVP_KDF_derive(Ctx, Pointer(Result), UInt64(ALength), @Params[0])
+       and $FFFFFFFF) <> 1 then
+      raise Exception.Create('OpenSSL EVP_KDF_derive (TLS13-KDF) failed');
   finally
     c_EVP_KDF_CTX_free(Ctx);
     c_EVP_KDF_free(Kdf);
