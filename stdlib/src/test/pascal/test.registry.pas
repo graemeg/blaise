@@ -98,7 +98,8 @@ uses
   Tls13.Client.Interop.Tests,
   NetTls.Blaise.Tests,
   ChaCha.Tests,
-  X25519.Tests;
+  X25519.Tests,
+  PrivateKey.Tests;
 
 implementation
 
