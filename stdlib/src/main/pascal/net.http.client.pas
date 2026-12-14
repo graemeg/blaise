@@ -547,6 +547,7 @@ var
   Lines: TList<string>;
   StatusLine, Line, Name, Val, LName: string;
   I, Sp1, Sp2, Colon: Int;
+  Http10: Boolean;
 begin
   Lines := SplitLinesCRLF(ARawHead);
   if Lines.Count = 0 then
@@ -568,7 +569,10 @@ begin
       AResp.Status := ParseDecimalDef(Copy(StatusLine, Sp1 + 1, Length(StatusLine) - Sp1 - 1), 0);
   end;
 
-  AResp.KeepAlive := True;    { HTTP/1.1 default }
+  { HTTP/1.1 persists by default; HTTP/1.0 only when it says keep-alive
+    (RFC 9112 9.3) }
+  Http10 := StartsStr('HTTP/1.0', StatusLine);
+  AResp.KeepAlive := not Http10;
   for I := 1 to Lines.Count - 1 do
   begin
     Line := Lines.Get(I);
@@ -583,8 +587,12 @@ begin
     if not AResp.Headers.ContainsKey(LName) then
       AResp.Headers.Add(LName, Val);
     if LName = 'connection' then
+    begin
       if ContainsStr(AsciiLower(Val), 'close') then
-        AResp.KeepAlive := False;
+        AResp.KeepAlive := False
+      else if Http10 and ContainsStr(AsciiLower(Val), 'keep-alive') then
+        AResp.KeepAlive := True;
+    end;
   end;
   Lines.Free();
 end;

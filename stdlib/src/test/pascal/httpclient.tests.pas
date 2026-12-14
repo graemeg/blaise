@@ -55,6 +55,9 @@ type
     procedure TestClientSharedAcrossThreads;
     procedure TestClientGetByName;
     procedure TestClientReadTimeout;
+    { an HTTP/1.0 response is not persistent unless it says keep-alive
+      (RFC 9112 9.3), so a body without a length runs to the close }
+    procedure TestParseResponse_Http10NotPersistent;
   end;
 
   { Echoes the request path in the body. }
@@ -710,6 +713,21 @@ begin
     (GTimeoutMs >= 250) and (GTimeoutMs < 5000));
   ResetScheduler();
   Close(L);
+end;
+
+procedure THttpClientTests.TestParseResponse_Http10NotPersistent;
+var
+  R: THttpClientResponse;
+begin
+  R := ParseResponse('HTTP/1.0 200 ok'#13#10'Content-type: text/plain'#13#10#13#10'body');
+  AssertEquals('status', 200, R.Status);
+  AssertFalse('HTTP/1.0 closes by default', R.KeepAlive);
+  R := ParseResponse('HTTP/1.0 200 OK'#13#10'Connection: Keep-Alive'#13#10#13#10);
+  AssertTrue('HTTP/1.0 asking to keep alive', R.KeepAlive);
+  R := ParseResponse('HTTP/1.1 200 OK'#13#10'Content-Length: 0'#13#10#13#10);
+  AssertTrue('HTTP/1.1 persists by default', R.KeepAlive);
+  R := ParseResponse('HTTP/1.1 200 OK'#13#10'Connection: close'#13#10#13#10);
+  AssertFalse('HTTP/1.1 with close', R.KeepAlive);
 end;
 
 initialization
