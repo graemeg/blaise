@@ -61,8 +61,8 @@ type
     { RFC 8448 section 7 (compatibility mode): the change_cipher_spec
       after the ServerHello, and the client's dropped. }
     procedure TestRfc8448_Section7_Server;
-    { The Blaise client against the server: each suite with an RSA and
-      an Ed25519 key, the chain verified, data both ways. }
+    { The Blaise client against the server: each suite with an RSA, a
+      P-256 and an Ed25519 key, the chain verified, data both ways. }
     procedure TestEngineMatrix;
     { The client's suite order decides unless PreferServerCiphers. }
     procedure TestSuitePreference;
@@ -98,6 +98,10 @@ const
   RSA_KEY_PEM = {$EMBEDSTR '../resources/privatekey/rsa-pkcs8.pem'};
   ED25519_CERT_PEM = {$EMBEDSTR '../resources/privatekey/ed25519-cert.pem'};
   ED25519_KEY_PEM = {$EMBEDSTR '../resources/privatekey/ed25519-pkcs8.pem'};
+  P256_CERT_PEM = {$EMBEDSTR '../resources/privatekey/p256-cert.pem'};
+  P256_KEY_PEM = {$EMBEDSTR '../resources/privatekey/p256-pkcs8.pem'};
+  P384_CERT_PEM = {$EMBEDSTR '../resources/privatekey/p384-cert.pem'};
+  P384_KEY_PEM = {$EMBEDSTR '../resources/privatekey/p384-pkcs8.pem'};
 
   { a fixed client x25519 private key for hand-built ClientHellos }
   CLIENT_PRIVATE = '77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a';
@@ -633,15 +637,17 @@ const
   Suites: array[0..2] of Int = (TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384,
     TLS_CHACHA20_POLY1305_SHA256);
 var
-  Rsa, Ed: TTls13ServerCredentials;
+  Rsa, Ed, Ec: TTls13ServerCredentials;
   I: Int;
 begin
   Rsa := Self.RsaCredentials();
   Ed := Self.Ed25519Credentials();
+  Ec := Creds(P256_CERT_PEM, P256_KEY_PEM);
   for I := 0 to 2 do
   begin
     CheckMatrix(Rsa, Suites[I], 'RSA ' + IntToHex(Suites[I], 4));
     CheckMatrix(Ed, Suites[I], 'Ed25519 ' + IntToHex(Suites[I], 4));
+    CheckMatrix(Ec, Suites[I], 'P-256 ' + IntToHex(Suites[I], 4));
   end;
 end;
 
@@ -1102,6 +1108,20 @@ begin
   AssertFalse('Ed25519 without ed25519', Ed.SelectScheme(SchemeList([TLS_SIG_RSA_PSS_RSAE_SHA256]),
     Scheme));
   AssertEquals('leaf', 'localhost', Ed.Leaf.Subject.CommonName());
+  Rsa := Creds(P256_CERT_PEM, P256_KEY_PEM);
+  AssertTrue('P-256', Rsa.SelectScheme(SchemeList([TLS_SIG_ED25519,
+    TLS_SIG_ECDSA_SECP384R1_SHA384, TLS_SIG_ECDSA_SECP256R1_SHA256]), Scheme));
+  AssertEquals('P-256 scheme', TLS_SIG_ECDSA_SECP256R1_SHA256, Scheme);
+  AssertFalse('P-256 needs its scheme', Rsa.SelectScheme(SchemeList([TLS_SIG_ECDSA_SECP384R1_SHA384]),
+    Scheme));
+  Rsa := Creds(P384_CERT_PEM, P384_KEY_PEM);
+  AssertTrue('P-384', Rsa.SelectScheme(SchemeList([TLS_SIG_ECDSA_SECP256R1_SHA256,
+    TLS_SIG_ECDSA_SECP384R1_SHA384]), Scheme));
+  AssertEquals('P-384 scheme', TLS_SIG_ECDSA_SECP384R1_SHA384, Scheme);
+  AssertTrue('P-256 key, P-384 certificate', CredsError(ParsePemCertificates(P384_CERT_PEM),
+    ParsePrivateKeyPem(P256_KEY_PEM)) <> '');
+  AssertTrue('P-256 key, RSA certificate', CredsError(ParsePemCertificates(RSA_CERT_PEM),
+    ParsePrivateKeyPem(P256_KEY_PEM)) <> '');
 
   { files }
   Dir := ExcludeTrailingPathDelimiter(GetTempDir());

@@ -1955,6 +1955,17 @@ S4::
   tested by driving the server with hand-built ClientHellos; the
   transcript after an HRR is proven against OpenSSL in S6.
 
+S5::
+  `TEcdsaPrivateKey` lives in `Security.Ecdsa`.  The ladder is
+  double-and-add-always over the order's byte width with a masked point
+  select, rather than a Montgomery ladder; both are constant time over the
+  complete formulas.  The RFC 6979 vectors (A.2.5, A.2.6) are the
+  known-answer tests; the CAVP SigGen fixed-`k` hook was not added, since
+  the RFC 6979 vectors already fix `k` and check `r` and `s`.  The
+  credentials accept P-256 and P-384 keys; the Blaise client offers only
+  `ecdsa_secp256r1_sha256`, so P-384 server keys are exercised against
+  OpenSSL in S6.
+
 [#server-questions]
 === Risks and open questions
 

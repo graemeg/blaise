@@ -22,7 +22,8 @@
   shares, handshake_failure for no common suite, group or signature
   scheme, no_application_protocol for no ALPN overlap) and chooses the
   suite (the client's order unless PreferServerCiphers), x25519, the
-  signature scheme the key allows and the ALPN protocol (the server's
+  signature scheme the key allows (RSA-PSS for an RSA key, ECDSA for a
+  P-256 or P-384 key, ed25519) and the ALPN protocol (the server's
   order).  A client that lists x25519 but sent no x25519 share gets one
   HelloRetryRequest (no cookie) and the transcript restarts with
   message_hash (4.4.1).  Then the whole flight goes out at once:
@@ -58,7 +59,7 @@ interface
 
 uses
   SysUtils, Generics.Collections, Security.Crypto, Security.X509, Security.X25519,
-  Security.Rsa, Security.Ed25519, Security.PrivateKey, Security.Tls13.Record,
+  Security.Rsa, Security.Ed25519, Security.Ecdsa, Security.PrivateKey, Security.Tls13.Record,
   Security.Tls13.Handshake, Security.Tls13.Engine;
 
 const
@@ -76,6 +77,7 @@ type
     FAlgorithm: TPublicKeyAlgorithm;
     FRsa: TRsaPrivateKey;
     FEd25519: TEd25519PrivateKey;
+    FEcdsa: TEcdsaPrivateKey;
     function GetLeaf: TCertificate;
     procedure CheckPairwise;
   public
@@ -94,8 +96,9 @@ type
     static function LoadFromFiles(const ACertPemPath, AKeyPemPath: string;
       AMinRsaBits: Int = RSA_MIN_MODULUS_BITS): TTls13ServerCredentials;
     { The scheme this key signs CertificateVerify with, the first of the
-      key's candidates (RSA: rsa_pss_rsae_sha256, _sha384, _sha512;
-      Ed25519: ed25519) that AOffered lists; False when none is. }
+      key's candidates (RSA: rsa_pss_rsae_sha256, _sha384, _sha512; P-256:
+      ecdsa_secp256r1_sha256; P-384: ecdsa_secp384r1_sha384; Ed25519:
+      ed25519) that AOffered lists; False when none is. }
     function SelectScheme(AOffered: TList<Int>; out AScheme: Int): Boolean;
     { The signature of AContent under AScheme.  ATestSalt fixes the
       RSA-PSS salt for known-answer tests; empty draws a random one. }
@@ -235,6 +238,27 @@ begin
           raise EPrivateKeyError.Create('TLS server: the private key does not match the certificate');
         end;
       end;
+    pkEc:
+      begin
+        if (LeafKey.Algorithm <> pkEc) or (LeafKey.Curve <> AKey.Curve) then
+          raise EPrivateKeyError.Create('TLS server: an EC key with a certificate for another curve');
+        try
+          if AKey.Curve = ecP256 then
+            FEcdsa := TEcdsaPrivateKey.Create(EcCurveP256(), AKey.EcPrivateKey, AKey.EcPublicPoint)
+          else if AKey.Curve = ecP384 then
+            FEcdsa := TEcdsaPrivateKey.Create(EcCurveP384(), AKey.EcPrivateKey, AKey.EcPublicPoint)
+          else
+            raise EPrivateKeyError.Create('TLS server: only P-256 and P-384 EC keys are supported');
+        except
+          on E: ECryptoError do
+            raise EPrivateKeyError.Create('TLS server: ' + E.Message);
+        end;
+        if FEcdsa.PublicPoint <> LeafKey.EcPoint then
+        begin
+          Self.Wipe();
+          raise EPrivateKeyError.Create('TLS server: the private key does not match the certificate');
+        end;
+      end;
   else
     raise EPrivateKeyError.Create('TLS server: this private key type is not supported');
   end;
@@ -253,6 +277,8 @@ begin
     FRsa.Wipe();
   if FEd25519 <> nil then
     FEd25519.Wipe();
+  if FEcdsa <> nil then
+    FEcdsa.Wipe();
 end;
 
 function TTls13ServerCredentials.GetLeaf: TCertificate;
@@ -267,6 +293,7 @@ const
 var
   Sig: string;
   Pub: TRsaPublicKey;
+  EcPub: TEcdsaPublicKey;
   Ok: Boolean;
 begin
   Ok := False;
@@ -279,7 +306,13 @@ begin
     Pub.Free();
   end
   else if FEd25519 <> nil then
-    Ok := Ed25519Verify(Self.Leaf.PublicKey.Ed25519Key, PROBE, FEd25519.Sign(PROBE));
+    Ok := Ed25519Verify(Self.Leaf.PublicKey.Ed25519Key, PROBE, FEd25519.Sign(PROBE))
+  else if FEcdsa <> nil then
+  begin
+    EcPub := TEcdsaPublicKey.Create(FEcdsa.Curve, Self.Leaf.PublicKey.EcPoint);
+    Ok := EcPub.Verify(PROBE, FEcdsa.Sign(PROBE, TSha256Digest), TSha256Digest);
+    EcPub.Free();
+  end;
   if not Ok then
   begin
     Self.Wipe();
@@ -333,13 +366,17 @@ begin
       end;
   end
   else if FEd25519 <> nil then
+    AScheme := TLS_SIG_ED25519
+  else if FEcdsa <> nil then
   begin
-    if AOffered.IndexOf(TLS_SIG_ED25519) >= 0 then
-    begin
-      AScheme := TLS_SIG_ED25519;
-      Exit(True);
-    end;
+    if FEcdsa.Curve = EcCurveP256() then
+      AScheme := TLS_SIG_ECDSA_SECP256R1_SHA256
+    else
+      AScheme := TLS_SIG_ECDSA_SECP384R1_SHA384;
   end;
+  Result := (AScheme <> 0) and (AOffered.IndexOf(AScheme) >= 0);
+  if not Result then
+    AScheme := 0;
 end;
 
 function TTls13ServerCredentials.Sign(AScheme: Int; const AContent: string;
@@ -368,6 +405,15 @@ begin
         if FEd25519 = nil then
           raise ECryptoError.Create('TLS server: ed25519 without an Ed25519 key');
         Result := FEd25519.Sign(AContent);
+      end;
+    TLS_SIG_ECDSA_SECP256R1_SHA256, TLS_SIG_ECDSA_SECP384R1_SHA384:
+      begin
+        if FEcdsa = nil then
+          raise ECryptoError.Create('TLS server: an ECDSA scheme without an EC key');
+        if AScheme = TLS_SIG_ECDSA_SECP256R1_SHA256 then
+          Result := FEcdsa.Sign(AContent, TSha256Digest)
+        else
+          Result := FEcdsa.Sign(AContent, TSha384Digest);
       end;
   else
     raise ECryptoError.Create('TLS server: signature scheme ' + IntToHex(AScheme, 4) +
