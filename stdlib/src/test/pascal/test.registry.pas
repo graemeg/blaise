@@ -93,6 +93,7 @@ uses
   Ed25519.Tests,
   Ecdsa.Tests,
   Tls13.KeySchedule.Tests,
+  Tls13.Record.Tests,
   ChaCha.Tests,
   X25519.Tests;
 
