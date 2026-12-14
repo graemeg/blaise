@@ -58,6 +58,11 @@ type
     { an HTTP/1.0 response is not persistent unless it says keep-alive
       (RFC 9112 9.3), so a body without a length runs to the close }
     procedure TestParseResponse_Http10NotPersistent;
+    { an HTTP/1.1 response with neither a length nor chunked framing runs
+      to the close (RFC 9112 6.3 rule 8) even though it does not say
+      Connection: close, and its connection is not pooled
+      (BUG-20261214-http-client-close-delimited-body) }
+    procedure TestClientCloseDelimitedBody;
   end;
 
   { Echoes the request path in the body. }
@@ -713,6 +718,90 @@ begin
     (GTimeoutMs >= 250) and (GTimeoutMs < 5000));
   ResetScheduler();
   Close(L);
+end;
+
+{ --- a close-delimited HTTP/1.1 body: no length, no chunking --- }
+
+var
+  GCloseListenPort: Int;
+  GCloseServer: TTcpServer;
+  GCloseSecond: string;
+
+type
+  { Answers every request with a body that only the close delimits. }
+  TCloseDelimitedHandler = class(IConnHandler)
+    procedure Handle(AConn: TTcpConn);
+  end;
+
+procedure TCloseDelimitedHandler.Handle(AConn: TTcpConn);
+var
+  Line: string;
+begin
+  while AConn.ReadLine(Line) do
+    if Line = '' then
+      Break;
+  AConn.Write('HTTP/1.1 200 OK'#13#10 +
+    'Content-Type: text/plain'#13#10 +
+    #13#10 +
+    'hello, until the close');
+  AConn.Close();
+end;
+
+procedure CloseServerFiber(AArg: Pointer);
+var
+  H: IConnHandler;
+begin
+  H := TCloseDelimitedHandler.Create();
+  GCloseServer.Serve(H);
+end;
+
+procedure CloseClientFiber(AArg: Pointer);
+var
+  Cli: THttpClient;
+  Resp: THttpClientResponse;
+begin
+  FiberSleep(3);
+  Cli := THttpClient.Create();
+  Resp := Cli.Get('http://127.0.0.1:' + IntToStr(GCloseListenPort) + '/a');
+  if Resp <> nil then
+  begin
+    GStatus := Resp.Status;
+    GResult := Resp.Body;
+    Resp.Free();
+  end;
+  { a second request must not get the first, closed connection back from
+    the pool }
+  Resp := Cli.Get('http://127.0.0.1:' + IntToStr(GCloseListenPort) + '/b');
+  if Resp <> nil then
+  begin
+    GCloseSecond := Resp.Body;
+    Resp.Free();
+  end;
+  Cli.Free();
+  GCloseServer.Stop();
+end;
+
+procedure THttpClientTests.TestClientCloseDelimitedBody;
+const
+  PORT = 29438;
+begin
+  GCloseListenPort := PORT;
+  GCloseServer := TTcpServer.Create(UInt16(PORT));
+  AssertTrue('server start', GCloseServer.Start());
+  GResult := '';
+  GStatus := 0;
+  GCloseSecond := '';
+
+  SpawnFiber(@CloseServerFiber, nil);
+  SpawnFiber(@CloseClientFiber, nil);
+  RunScheduler();
+
+  AssertEquals('status', 200, GStatus);
+  AssertEquals('body read to the close', 'hello, until the close', GResult);
+  AssertEquals('second request on a fresh connection', 'hello, until the close',
+    GCloseSecond);
+  ResetScheduler();
+  GCloseServer.Free();
 end;
 
 procedure THttpClientTests.TestParseResponse_Http10NotPersistent;

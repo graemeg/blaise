@@ -903,8 +903,15 @@ begin
   Resp := ParseResponse(Head + #13#10#13#10);
   Resp.Body := '';
 
+  { Message body length, RFC 9112 section 6.3, in its order: a response
+    to HEAD, and a 1xx, 204 or 304 response, has no body whatever its
+    headers say; then chunked framing; then Content-Length; otherwise
+    the body runs to the close, and the connection cannot be reused. }
   Te := AsciiLower(Resp.Header('transfer-encoding'));
-  if ContainsStr(Te, 'chunked') then
+  if (AMethod = 'HEAD') or (Resp.Status < 200) or (Resp.Status = 204) or
+    (Resp.Status = 304) then
+    Resp.Body := ''
+  else if ContainsStr(Te, 'chunked') then
     Resp.Body := ReadBodyChunked(Conn)
   else if Resp.HasHeader('content-length') then
   begin
@@ -912,12 +919,11 @@ begin
     if ContentLen > 0 then
       Resp.Body := Conn.ReadFull(ContentLen);
   end
-  else if (AMethod = 'HEAD') or (Resp.Status = 204) or (Resp.Status = 304) then
-    Resp.Body := ''
-  else if not Resp.KeepAlive then
-    Resp.Body := ReadBodyToEof(Conn)
   else
-    Resp.Body := '';
+  begin
+    Resp.Body := ReadBodyToEof(Conn);
+    Resp.KeepAlive := False;
+  end;
 
   if Resp.KeepAlive and (not Conn.IsClosed()) then
     Self.ReturnConn(Key, Conn)
