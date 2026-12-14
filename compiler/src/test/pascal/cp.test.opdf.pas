@@ -23,10 +23,20 @@ type
     { Compiles AProgSrc together with the unit AUnitSrc for ATarget with
       OPDF enabled, and returns the linker symbols the OPDF section
       references (.quad <sym>) that the generated assembly never defines,
-      one per line ('' = all resolve). }
+      one per line ('' = all resolve).  AUnitMode emits the unit's own
+      section (CreateForUnit), as the driver does for a unit compiled to an
+      object of its own; otherwise the program's whole-program section. }
     function UnitOPDFUndefinedSyms(const AUnitSrc, AProgSrc,
-      ATarget: string): string;
+      ATarget: string; AUnitMode: Boolean = False): string;
   published
+    { BUG-20261214-opdf-unit-global-bare-symbol.  A unit compiled on its own
+      with --debug-opdf describes its module variables with the symbols the
+      backend stores them under: owner-prefixed (My_Dotted_GCount) on x86-64
+      as on arm64.  x86-64 named the bare variable, which nothing defines;
+      the link turned it into a libc import that lazy binding never touched,
+      and binding at load time (full RELRO) refused to start the program. }
+    procedure TestOPDF_UnitMode_ModuleVars_SymbolsDefined_X86_64;
+    procedure TestOPDF_UnitMode_ModuleVars_SymbolsDefined_Arm64;
     procedure TestOPDF_SectionDeclaration;
     procedure TestOPDF_HeaderMagic;
     procedure TestOPDF_HeaderVersion;
@@ -1284,7 +1294,7 @@ begin
 end;
 
 function TOPDFTests.UnitOPDFUndefinedSyms(const AUnitSrc, AProgSrc,
-  ATarget: string): string;
+  ATarget: string; AUnitMode: Boolean): string;
 var
   U: TUnit;
   Pr: TProgram;
@@ -1330,7 +1340,10 @@ begin
       CG.AppendUnit(U);
       CG.AppendProgram(Pr);
       AsmText := CG.GetOutput();
-      E := TOPDFEmitter.Create(Pr, 'p.pas');
+      if AUnitMode then
+        E := TOPDFEmitter.CreateForUnit(U, Pr.SymbolTable, 'u.pas')
+      else
+        E := TOPDFEmitter.Create(Pr, 'p.pas');
       try
         if Tgt.CPU = cpuArm64 then
           E.TargetArch := 4;
@@ -1421,6 +1434,35 @@ const
     end.
     ''';
 
+  ModuleVarsUnitSrc =
+    '''
+    unit My.Vars;
+    interface
+    var
+      GCount: Int32;
+      GRef: IInterface;
+    function Bump(): Int32;
+    implementation
+    var
+      GHidden: Int32;
+    function Bump(): Int32;
+    begin
+      GHidden := GHidden + 1;
+      GCount := GHidden;
+      Result := GCount;
+    end;
+    end.
+    ''';
+
+  ModuleVarsProgSrc =
+    '''
+    program P;
+    uses My.Vars;
+    begin
+      WriteLn(Bump());
+    end.
+    ''';
+
   GenericInstProgSrc =
     '''
     program P;
@@ -1466,6 +1508,20 @@ procedure TOPDFTests.TestOPDF_Unit_DottedUnitClass_SymbolsDefined_Arm64;
 begin
   AssertEquals('OPDF references only defined symbols', '',
     UnitOPDFUndefinedSyms(DottedUnitSrc, DottedProgSrc, TargetArm64));
+end;
+
+procedure TOPDFTests.TestOPDF_UnitMode_ModuleVars_SymbolsDefined_X86_64;
+begin
+  AssertEquals('unit OPDF references only defined symbols', '',
+    UnitOPDFUndefinedSyms(ModuleVarsUnitSrc, ModuleVarsProgSrc, TargetX86_64,
+      True));
+end;
+
+procedure TOPDFTests.TestOPDF_UnitMode_ModuleVars_SymbolsDefined_Arm64;
+begin
+  AssertEquals('unit OPDF references only defined symbols', '',
+    UnitOPDFUndefinedSyms(ModuleVarsUnitSrc, ModuleVarsProgSrc, TargetArm64,
+      True));
 end;
 
 initialization

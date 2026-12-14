@@ -717,26 +717,29 @@ begin
 end;
 
 { The storage symbol of a global (or class) variable, as the backend names it.
-  x86-64: the bare name (an interface global's object half is Name_obj).
-  arm64: '_g_' + the owner-prefixed name on every OS (TArm64Backend.GlobalSym
-  and EmitGlobalsSection) -- never DarwinSym'd; an interface global's object
-  half is the '_g_' symbol itself, its itab half '<sym>_itab' follows it. }
+  A unit's module variable carries its owner's prefix on both CPUs
+  (MangleUnitPrefix: empty for the program and the unmangled RTL units).
+  x86-64: the prefixed name (TX86_64Backend.GlobalSymName); an interface
+  global's object half is <sym>_obj.  arm64: '_g_' + the prefixed name on
+  every OS (TArm64Backend.GlobalSym and EmitGlobalsSection) -- never
+  DarwinSym'd; an interface global's object half is the '_g_' symbol itself,
+  its itab half '<sym>_itab' follows it. }
 function TOPDFEmitter.GlobalVarSym(const AVarName: string; AType: TTypeDesc;
   AIsClassVar: Boolean): string;
+var
+  Prefix: string;
 begin
+  Prefix := '';
+  if (not AIsClassVar) and (FUnit <> nil) then
+    Prefix := MangleUnitPrefix(FUnit.Name);
   if FTargetArch = 4 then
-  begin
-    if (not AIsClassVar) and (FUnit <> nil) then
-      Result := '_g_' + MangleUnitPrefix(FUnit.Name) + AVarName
-    else
-      Result := '_g_' + AVarName;
-  end
+    Result := '_g_' + Prefix + AVarName
   else if (AType <> nil) and (AType.Kind = tyInterface) then
-    { Interface globals are two labels, Name_obj + Name_itab -- there is no
-      bare Name symbol.  Point the record at the object-pointer half. }
-    Result := AVarName + '_obj'
+    { Interface globals are two labels, <sym>_obj + <sym>_itab -- there is
+      no bare symbol.  Point the record at the object-pointer half. }
+    Result := Prefix + AVarName + '_obj'
   else
-    Result := AVarName;
+    Result := Prefix + AVarName;
 end;
 
 procedure TOPDFEmitter.EmitGlobalVar(const AVarName: string; AType: TTypeDesc;
