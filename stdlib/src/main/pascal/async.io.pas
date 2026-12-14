@@ -92,7 +92,7 @@ function ResolveHostFiber(const AHost: string; APort: UInt16): TResolvedAddrs;
 implementation
 
 uses
-  SysUtils, async.fibers, async.reactor, async.sync, runtime.atomic;
+  SysUtils, async.fibers, async.reactor, async.sync, Sync.Atomics;
 
 { WouldBlock/Interrupted/FdExhausted are the P3 errno abstraction
   (runtime.errno.*), swapped per build profile at link time. }
@@ -431,7 +431,7 @@ type
     Port: UInt16;
     Addrs: TResolvedAddrs;
     WriteFd: Int;
-    Done: Int32;                  { set atomically once the helper is finished }
+    Done: TAtomicInt32;           { set once the helper is finished }
     constructor Create(const AHost: string; APort: UInt16; AWriteFd: Int);
   end;
 
@@ -440,7 +440,7 @@ begin
   Host := AHost;
   Port := APort;
   WriteFd := AWriteFd;
-  Done := 0;
+  Done.Store(0);
 end;
 
 procedure ResolveThreadEntry(Arg: Pointer);
@@ -453,7 +453,7 @@ begin
   B := 1;
   c_write(Job.WriteFd, @B, 1);    { wakes the parked fiber; Addrs is final }
   CloseSocket(Job.WriteFd);
-  _AtomicAddInt32(@Job.Done, 1);
+  Job.Done.Store(1, moRelease);
 end;
 
 function ResolveHostFiber(const AHost: string; APort: UInt16): TResolvedAddrs;
@@ -486,7 +486,7 @@ begin
   { The helper has written (or is about to) and then closes its end; only then
     is it safe to drop ours, or its write would hit a closed pipe. }
   if Cancelled then
-    while Job.Done = 0 do
+    while Job.Done.Load(moAcquire) = 0 do
       WaitFd(-1, False, 5);
   CloseSocket(Fds[0]);
   if Cancelled then
