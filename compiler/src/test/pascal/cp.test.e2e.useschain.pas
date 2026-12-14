@@ -105,6 +105,9 @@ type
       record's field.  It was taken for the unit qualifier, so the routine
       silently read and wrote the unit's global GV. }
     procedure TestRun_LocalNamedLikeUnit_HidesTheUnitName;
+    { In a method whose class has a field GV, ug.GV := 50 writes the unit's
+      variable, as ug.GV reads it.  The write went to the field. }
+    procedure TestRun_QualifiedAssignment_PastSameNamedField;
     { A unit's private routine is not ambiguous with a same-named routine
       exported by a unit it does not use, even when that unit was compiled
       first in the same build ("Ambiguous overload of 'JoinPath'"). }
@@ -921,6 +924,43 @@ begin
   AssertTrue('compile+link+run: ' + Output,
     CompileAndRunWithUnit('ux', UxSrc, DrvSrc, Output, RCode));
   AssertEquals('11 20 5 5' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_QualifiedAssignment_PastSameNamedField;
+const
+  UgSrc = '''
+    unit ug;
+    interface
+    var
+      GV: Int;
+    implementation
+    end.
+    ''';
+  DrvSrc = '''
+    program P;
+    uses ug;
+    type
+      TC = class
+        GV: Int;
+        procedure Run();
+      end;
+    procedure TC.Run();
+    begin
+      GV := 1;
+      ug.GV := 50;
+      WriteLn(GV, ' ', ug.GV);
+    end;
+    begin
+      TC.Create().Run();
+      WriteLn(GV);
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+link+run: ' + Output,
+    CompileAndRunWithUnit('ug', UgSrc, DrvSrc, Output, RCode));
+  AssertEquals('1 50' + LE + '50' + LE, Output);
 end;
 
 procedure TE2EUsesChainTests.TestRun_GenericPropertyOfUnitRecord_FromUnitCache;

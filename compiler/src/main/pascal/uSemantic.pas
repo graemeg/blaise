@@ -19518,8 +19518,9 @@ begin
     priority of the expression read path (see TIdentExpr handling): try the
     class field when there is no local/param match (VarSym=nil) OR when the
     only match found is not a local: a global variable, or a routine such
-    as the built-in Pos (SelfMemberShadows). }
-  if Self.SelfMemberShadows(VarSym) then
+    as the built-in Pos (SelfMemberShadows).  A unit-qualified target
+    names the unit's variable, whatever member shares its name. }
+  if (AAssign.QualifierUnit = '') and Self.SelfMemberShadows(VarSym) then
   begin
     FldInfo := FCurrentClass.FindField(AAssign.Name);
     if FldInfo <> nil then

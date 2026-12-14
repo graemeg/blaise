@@ -167,6 +167,9 @@ type
       is not a function"), and a local procedural variable was called in
       the routine's place }
     procedure TestCodegen_QualifiedCall_PastSameNamedLocal;
+    { a unit-qualified assignment in a method writes the unit's variable
+      past a field of the same name; it wrote the field }
+    procedure TestCodegen_QualifiedAssignment_PastSameNamedField;
   end;
 
 implementation
@@ -257,6 +260,43 @@ begin
   AssertTrue('x86-64 qualified proc', Pos(#9'callq UA_Bump' + #10, X) >= 0);
   AssertTrue('arm64 qualified call', Pos(#9'bl _UA_Twice' + #10, A) >= 0);
   AssertTrue('arm64 qualified proc', Pos(#9'bl _UA_Bump' + #10, A) >= 0);
+end;
+
+procedure TOverloadTests.TestCodegen_QualifiedAssignment_PastSameNamedField;
+const
+  USrc = '''
+    unit ug;
+    interface
+    var
+      GV: Int;
+    implementation
+    end.
+    ''';
+  PSrc = '''
+    program P;
+    uses ug;
+    type
+      TC = class
+        GV: Int;
+        procedure Run();
+      end;
+    procedure TC.Run();
+    begin
+      ug.GV := 50
+    end;
+    begin
+      TC.Create().Run()
+    end.
+    ''';
+var
+  X, A: string;
+begin
+  X := GenAsmWithUnit(USrc, PSrc, TargetX86_64);
+  A := GenAsmWithUnit(USrc, PSrc, TargetArm64);
+  AssertTrue('x86-64 stores to the unit variable',
+    Pos(#9'movq %rax, ug_GV(%rip)' + #10, X) >= 0);
+  AssertTrue('arm64 stores to the unit variable',
+    Pos(#9'str x0, [x9, _g_ug_GV@PAGEOFF]' + #10, A) >= 0);
 end;
 
 { ------------------------------------------------------------------ }
