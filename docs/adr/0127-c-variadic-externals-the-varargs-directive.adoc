@@ -49,9 +49,13 @@ Rules:
   and sets `%al` to the vector-register count before every call, which is
   precisely the varargs contract; anonymous arguments continue the same
   register sequence as named ones on this ABI, so no extra work is needed.
-* The AArch64 (Apple) backend rejects varargs calls with extras for now:
-  Apple's ABI passes ALL anonymous arguments on the stack, unlike Linux
-  AAPCS64.  Support requires a dedicated lowering there.
+* The AArch64 backend (macOS arm64, its only target today) follows Apple's
+  variadic ABI: the named arguments go in registers as usual, and every
+  anonymous argument goes on the stack in its own 8-byte slot after the C
+  default promotions, as clang does (`TArm64Backend.StackArgSize`).  Fixed
+  stack parameters are still packed to their natural size.  An ELF arm64
+  target would need the AAPCS64 rule instead, where anonymous arguments
+  continue the register sequence.
 
 == Alternatives rejected
 
