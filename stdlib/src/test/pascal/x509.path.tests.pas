@@ -112,6 +112,8 @@ end;
 { TX509PathTests }
 
 procedure TX509PathTests.TestValidChainsOfEveryKeyType;
+var
+  V: TChainVerifier;
 begin
   Expect(Self, 'RSA', vrOk, RunChain(Fake(), PEM_LEAF_RSA, [PEM_INT_RSA], [PEM_ROOT_RSA],
     'www.example.com', FIXTURE_NOW));
@@ -121,8 +123,17 @@ begin
     'www.example.com', FIXTURE_NOW));
   Expect(Self, 'Ed25519', vrOk, RunChain(Fake(), PEM_LEAF_ED25519, [], [PEM_ROOT_ED25519],
     'example.com', FIXTURE_NOW));
-  Expect(Self, 'no host name given', vrOk, RunChain(Fake(), PEM_LEAF_RSA, [PEM_INT_RSA],
-    [PEM_ROOT_RSA], '', FIXTURE_NOW));
+  { a forgotten host name must not turn the hostname check off: any valid
+    certificate for any site would then be accepted }
+  Expect(Self, 'no host name given', vrInvalidHostname, RunChain(Fake(), PEM_LEAF_RSA,
+    [PEM_INT_RSA], [PEM_ROOT_RSA], '', FIXTURE_NOW));
+  V := TChainVerifier.Create(Store([PEM_ROOT_RSA]), Fake());
+  V.SetTime(FIXTURE_NOW);
+  V.VerifyHostname := False;
+  Expect(Self, 'hostname check turned off explicitly', vrOk,
+    V.Verify(Cert(PEM_LEAF_RSA), Certs([PEM_INT_RSA]), ''));
+  Expect(Self, 'a host name given is still ignored when turned off', vrOk,
+    V.Verify(Cert(PEM_LEAF_RSA), Certs([PEM_INT_RSA]), 'www.example.org'));
 end;
 
 procedure TX509PathTests.TestValidatedChainIsLeafToAnchor;

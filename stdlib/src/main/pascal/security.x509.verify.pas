@@ -59,8 +59,9 @@
       a constraint of another form (rfc822Name, URI, ...) fails a
       certificate that has a name of that form, which this validator
       cannot evaluate;
-    * the host name (vrHostnameMismatch, vrInvalidHostname), when one is
-      given.
+    * the host name (vrHostnameMismatch, vrInvalidHostname); an empty one
+      is vrInvalidHostname, never a reason to skip the check, unless the
+      caller turns the check off with VerifyHostname := False.
 
   Hostname matching.  An IP address (IPv4 dotted quad, or IPv6, brackets
   allowed) matches only an iPAddress entry, octet for octet.  Anything else
@@ -132,6 +133,11 @@ type
     MaxSignatureChecks: Int;
     { Smallest RSA modulus accepted on the path, in bits. }
     MinRsaBits: Int;
+    { Check the host name against the leaf (default True).  An empty host
+      name is then vrInvalidHostname, so forgetting to pass one cannot
+      accept any valid certificate for any site; set this False only to
+      validate a chain whose name is checked some other way. }
+    VerifyHostname: Boolean;
     { Require serverAuth where extKeyUsage is present (default True). }
     RequireServerAuth: Boolean;
 
@@ -141,7 +147,7 @@ type
     procedure UseSystemClock;
     { Validates ALeaf with the certificates the peer sent (any order,
       extras allowed; nil for none) against the trust store, and AHostName
-      against the leaf unless it is ''. }
+      against the leaf unless VerifyHostname is False. }
     function Verify(ALeaf: TCertificate; AIntermediates: TList<TCertificate>;
       const AHostName: string): TVerifyResult;
     { The same with the peer's list as sent, leaf first. }
@@ -602,6 +608,7 @@ begin
   MaxSignatureChecks := 100;
   MinRsaBits := 2048;
   RequireServerAuth := True;
+  Self.VerifyHostname := True;
   FFixedTime := False;
 end;
 
@@ -899,7 +906,7 @@ begin
         ' (issuer "' + Path[Path.Count - 1].Issuer.ToString() + '") leads to a trust anchor';
     Exit(FResult);
   end;
-  if AHostName <> '' then
+  if Self.VerifyHostname then
   begin
     H := CheckHostname(ALeaf, AHostName);
     if H <> vrOk then
