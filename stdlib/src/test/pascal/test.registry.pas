@@ -85,7 +85,8 @@ uses
   Xts.Tests,
   Gcm.Tests,
   BigInt.Tests,
-  Rsa.Tests;
+  Rsa.Tests,
+  Ed25519.Tests;
 
 implementation
 
