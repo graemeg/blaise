@@ -24,7 +24,9 @@
   A self-signed server certificate (CN/SAN = 127.0.0.1) is generated in SetUp via
   the openssl CLI into the scratch dir; the proof trusts it via THttpClient's
   TrustCaFile (verify ON — real verification), and also proves the verify-FAILURE
-  path (untrusted -> rejected) and the InsecureSkipVerify opt-out.  The suite
+  path (untrusted -> rejected) and the InsecureSkipVerify opt-out.  The proof runs
+  twice: OpenSSL on both ends, then with the client on Net.Tls.Blaise, the
+  pure-Blaise TLS provider (the program's 'blaise' argument).  The suite
   skips cleanly when the compiler binary, the C toolchain, or openssl is absent. }
 
 unit Cp.Test.E2E.HttpsClient;
@@ -43,10 +45,20 @@ type
     function ToolPresent(const AExe: string; const AArg: string): Boolean;
     function GenerateCert: Boolean;
     function BuildHttpsProgram(out ABuildLog: string): Boolean;
+    { Builds the proof program and runs it with the cert, the key and
+      AProviderArg ('' for OpenSSL on both sides, 'blaise' for the
+      pure-Blaise client), its stdout in AOutput; False when the test was
+      ignored. }
+    function RunProof(const AProviderArg: string; out AOutput: string): Boolean;
+    { Asserts the proof program's transcript. }
+    procedure CheckTranscript(const Output: string);
   protected
     procedure SetUp; override;
   published
     procedure TestHttpsLoopback_DecryptedBodyAndVerify;
+    { the same proof with the client on Net.Tls.Blaise, the pure-Blaise
+      TLS provider, against the OpenSSL server }
+    procedure TestHttpsLoopback_BlaiseClient;
   end;
 
 implementation
@@ -172,12 +184,14 @@ begin
   SetUpScratch('compiler/target/test-e2e-https');
 end;
 
-procedure TeHttpsClientE2ETests.TestHttpsLoopback_DecryptedBodyAndVerify;
+function TeHttpsClientE2ETests.RunProof(const AProviderArg: string; out AOutput: string): Boolean;
 var
   P: TProcess;
   BuildLog, Output, Chunk: string;
   Built: Boolean;
 begin
+  Result := False;
+  AOutput := '';
   if not ToolPresent('cc', '--version') then begin Ignore('cc unavailable'); Exit; end;
   if not ToolPresent('openssl', 'version') then begin Ignore('openssl unavailable'); Exit; end;
   { macOS ships the openssl CLI but no linkable libssl }
@@ -200,17 +214,24 @@ begin
     P.Executable := FBin;
     P.Parameters.Add(FCert);
     P.Parameters.Add(FKey);
+    if AProviderArg <> '' then
+      P.Parameters.Add(AProviderArg);
     P.Execute();
     repeat
       Chunk := P.ReadOutput();
       Output := Output + Chunk;
     until (Chunk = '') and not P.Running;
     P.WaitOnExit();
-    AssertEquals('https loopback exit code', 0, P.ExitCode);
+    AssertEquals('https loopback exit code (' + AProviderArg + '): ' + Output, 0, P.ExitCode);
   finally
     P.Free();
   end;
+  AOutput := Output;
+  Result := True;
+end;
 
+procedure TeHttpsClientE2ETests.CheckTranscript(const Output: string);
+begin
   { httpsloopback.pas prints a fixed transcript proving: a real TLS handshake +
     decrypted 200 body under verify=True with a pinned CA; a LOUD verify-failure
     (untrusted -> rejected); the insecure opt-out; keep-alive pool reuse; and an
@@ -225,6 +246,22 @@ begin
   AssertTrue('http->https redirect status', Pos('REDIRECT-STATUS:200', Output) >= 0);
   AssertTrue('http->https redirect body', Pos('REDIRECT-BODY:hello-https', Output) >= 0);
   AssertTrue('overall OK', Pos('OK' + LE, Output) >= 0);
+end;
+
+procedure TeHttpsClientE2ETests.TestHttpsLoopback_DecryptedBodyAndVerify;
+var
+  Output: string;
+begin
+  if Self.RunProof('', Output) then
+    Self.CheckTranscript(Output);
+end;
+
+procedure TeHttpsClientE2ETests.TestHttpsLoopback_BlaiseClient;
+var
+  Output: string;
+begin
+  if Self.RunProof('blaise', Output) then
+    Self.CheckTranscript(Output);
 end;
 
 initialization

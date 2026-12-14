@@ -77,6 +77,17 @@ type
     procedure TestVerificationFailures;
   end;
 
+{ The OpenSSL 3 command-line tool, '' when there is none (probed once). }
+function OpenSsl3Tool: string;
+
+{ A fresh test PKI in a new temporary directory, returned: ca.pem/ca.key
+  (an RSA CA) and the leaves rsa, ec and ed25519 (.pem/.key) for localhost
+  and 127.0.0.1.  Needs OpenSsl3Tool. }
+function MakePki: string;
+
+{ Removes a directory MakePki made. }
+procedure RemovePki(const ADir: string);
+
 implementation
 
 const
@@ -197,18 +208,23 @@ begin
   RemoveDir(ADir);
 end;
 
-{ TTls13ClientInteropTests }
-
-{ Finds the openssl tool (once) and makes this test's PKI; False, with
-  the test ignored, when there is no OpenSSL 3. }
-function TTls13ClientInteropTests.NeedOpenSsl: Boolean;
+function OpenSsl3Tool: string;
 begin
   if not GProbed then
   begin
     GProbed := True;
     GOpenSsl := FindOpenSsl();
   end;
-  if GOpenSsl = '' then
+  Result := GOpenSsl;
+end;
+
+{ TTls13ClientInteropTests }
+
+{ Finds the openssl tool (once) and makes this test's PKI; False, with
+  the test ignored, when there is no OpenSSL 3. }
+function TTls13ClientInteropTests.NeedOpenSsl: Boolean;
+begin
+  if OpenSsl3Tool() = '' then
   begin
     Self.Ignore('no OpenSSL 3 command-line tool found');
     Exit(False);

@@ -96,6 +96,7 @@ uses
   Tls13.Record.Tests,
   Tls13.Client.Tests,
   Tls13.Client.Interop.Tests,
+  NetTls.Blaise.Tests,
   ChaCha.Tests,
   X25519.Tests;
 

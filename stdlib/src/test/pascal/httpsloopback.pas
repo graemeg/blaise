@@ -39,12 +39,13 @@
   On failure prints FAIL:<reason> and exits non-zero.
 
   MUST be built with `--backend native --linker external`.
-  Args: <cert> <key>. }
+  Args: <cert> <key> [blaise].  With 'blaise' the client side is the
+  pure-Blaise TLS provider (Net.Tls.Blaise) and the server stays OpenSSL. }
 
 program HttpsLoopback;
 
 uses
-  SysUtils, async.fibers, Net.Tcp, Net.Tls, Net.Tls.Provider,
+  SysUtils, async.fibers, Net.Tcp, Net.Tls, Net.Tls.Provider, Net.Tls.Blaise,
   Net.Http.Client, Net.Http.Client.Tls;
 
 const
@@ -250,7 +251,10 @@ begin
   GRedirStatus := 0;
   GRedirBody := '';
 
-  InstallOpenSSLProvider();
+  if (ParamCount() >= 3) and (ParamStr(3) = 'blaise') then
+    GTlsProvider := TBlaiseTlsProvider.CreateWithServerProvider(TOpenSSLProvider.Create())
+  else
+    InstallOpenSSLProvider();
   if GTlsProvider = nil then
   begin
     WriteLn('FAIL:no-provider');

@@ -22,7 +22,9 @@
   The program source is the committed proof program
   stdlib/src/test/pascal/tlsloopback.pas.  The self-signed server certificate is
   generated in SetUp via the openssl CLI into the scratch dir, so nothing secret
-  is committed.  The suite skips cleanly when the compiler binary, the C
+  is committed.  The proof runs twice: OpenSSL on both ends, then with the client
+  on Net.Tls.Blaise, the pure-Blaise TLS provider (the program's 'blaise'
+  argument).  The suite skips cleanly when the compiler binary, the C
   toolchain, or the openssl CLI is unavailable. }
 
 unit Cp.Test.E2E.Tls;
@@ -41,10 +43,20 @@ type
     function ToolPresent(const AExe: string; const AArg: string): Boolean;
     function GenerateCert: Boolean;
     function BuildTlsProgram(out ABuildLog: string): Boolean;
+    { Builds the proof program and runs it with the cert, the key and
+      AProviderArg ('' for OpenSSL on both sides, 'blaise' for the
+      pure-Blaise client), its stdout in AOutput; False when the test was
+      ignored. }
+    function RunProof(const AProviderArg: string; out AOutput: string): Boolean;
+    { Asserts the proof program's transcript. }
+    procedure CheckTranscript(const Output: string);
   protected
     procedure SetUp; override;
   published
     procedure TestTlsLoopbackEcho_DecryptedBody;
+    { the same proof with the client on Net.Tls.Blaise, the pure-Blaise
+      TLS provider, against the OpenSSL server }
+    procedure TestTlsLoopbackEcho_BlaiseClient;
   end;
 
 implementation
@@ -170,12 +182,14 @@ begin
   SetUpScratch('compiler/target/test-e2e-tls');
 end;
 
-procedure TeTlsE2ETests.TestTlsLoopbackEcho_DecryptedBody;
+function TeTlsE2ETests.RunProof(const AProviderArg: string; out AOutput: string): Boolean;
 var
   P: TProcess;
   BuildLog, Output, Chunk: string;
   Built: Boolean;
 begin
+  Result := False;
+  AOutput := '';
   if not ToolPresent('cc', '--version') then begin Ignore('cc unavailable'); Exit; end;
   if not ToolPresent('openssl', 'version') then begin Ignore('openssl unavailable'); Exit; end;
   { macOS ships the openssl CLI but no linkable libssl }
@@ -198,17 +212,24 @@ begin
     P.Executable := FBin;
     P.Parameters.Add(FCert);
     P.Parameters.Add(FKey);
+    if AProviderArg <> '' then
+      P.Parameters.Add(AProviderArg);
     P.Execute();
     repeat
       Chunk := P.ReadOutput();
       Output := Output + Chunk;
     until (Chunk = '') and not P.Running;
     P.WaitOnExit();
-    AssertEquals('TLS loopback exit code', 0, P.ExitCode);
+    AssertEquals('TLS loopback exit code (' + AProviderArg + '): ' + Output, 0, P.ExitCode);
   finally
     P.Free();
   end;
+  AOutput := Output;
+  Result := True;
+end;
 
+procedure TeTlsE2ETests.CheckTranscript(const Output: string);
+begin
   { tlsloopback.pas prints a fixed transcript proving a real handshake +
     encrypted round-trip on both ends. }
   AssertTrue('server handshake completed', Pos('HS-SERVER-OK', Output) >= 0);
@@ -218,6 +239,22 @@ begin
   AssertTrue('client decrypted server echo',
     Pos('CLIENT-GOT:srv:hello-tls', Output) >= 0);
   AssertTrue('overall OK', Pos('OK' + LE, Output) >= 0);
+end;
+
+procedure TeTlsE2ETests.TestTlsLoopbackEcho_DecryptedBody;
+var
+  Output: string;
+begin
+  if Self.RunProof('', Output) then
+    Self.CheckTranscript(Output);
+end;
+
+procedure TeTlsE2ETests.TestTlsLoopbackEcho_BlaiseClient;
+var
+  Output: string;
+begin
+  if Self.RunProof('blaise', Output) then
+    Self.CheckTranscript(Output);
 end;
 
 initialization

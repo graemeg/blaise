@@ -23,15 +23,18 @@
   On any failure it prints FAIL:<reason> and exits non-zero.
 
   MUST be built with `--backend native --linker external` (Net.Tls.Provider
-  binds libssl/libcrypto).  Cert/key paths are the two command-line arguments. }
+  binds libssl/libcrypto).  Cert/key paths are the two command-line arguments;
+  a third, 'blaise', makes the client the pure-Blaise TLS provider
+  (Net.Tls.Blaise) against the OpenSSL server. }
 
 program TlsLoopback;
 
 uses
-  SysUtils, async.fibers, Net.Tcp, Net.Tls.Provider;
+  SysUtils, async.fibers, Net.Tcp, Net.Tls.Provider, Net.Tls.Blaise;
 
 var
   GProvider: TOpenSSLProvider;
+  GClientProvider: TTlsProvider;  { OpenSSL, or Net.Tls.Blaise with 'blaise' }
   GServer: TTcpServer;
   GPort: UInt16;
   GCertPath: string;
@@ -98,7 +101,7 @@ begin
     GServer.Stop();
     Exit;
   end;
-  Ctx := GProvider.CreateClientContext(False);    { self-signed: verify off }
+  Ctx := GClientProvider.CreateClientContext(False);    { self-signed: verify off }
   try
     Tls := Ctx.NewConn(Conn.Fd, 'localhost');
     try
@@ -135,6 +138,10 @@ begin
   GClientHsOk := False;
 
   GProvider := TOpenSSLProvider.Create();
+  if (ParamCount() >= 3) and (ParamStr(3) = 'blaise') then
+    GClientProvider := TBlaiseTlsProvider.Create()
+  else
+    GClientProvider := GProvider;
   GServer := TTcpServer.Create(GPort);
   if not GServer.Start() then
   begin
