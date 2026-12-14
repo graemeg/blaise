@@ -76,7 +76,8 @@ uses
   IOWatch.Tests,
   ClassicPascalTypes.Tests,
   SysUtils.Tests,
-  Math.Tests;
+  Math.Tests,
+  Aes.Tests;
 
 implementation
 
