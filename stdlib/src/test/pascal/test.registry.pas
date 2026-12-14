@@ -94,6 +94,8 @@ uses
   Ecdsa.Tests,
   Tls13.KeySchedule.Tests,
   Tls13.Record.Tests,
+  Tls13.Client.Tests,
+  Tls13.Client.Interop.Tests,
   ChaCha.Tests,
   X25519.Tests;
 
