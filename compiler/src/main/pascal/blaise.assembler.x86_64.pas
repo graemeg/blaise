@@ -1469,6 +1469,18 @@ begin
     Exit;
   end;
 
+  { ---- mfence / lfence / sfence ---- 0F AE F0 / E8 / F8 (Sync.Atomics'
+    seq_cst fence is mfence) }
+  if (Mnem = 'mfence') or (Mnem = 'lfence') or (Mnem = 'sfence') then
+  begin
+    CBEmit(CB, $0F); CBEmit(CB, $AE);
+    if Mnem = 'mfence' then CBEmit(CB, $F0)
+    else if Mnem = 'lfence' then CBEmit(CB, $E8)
+    else CBEmit(CB, $F8);
+    Result := CB.Data;
+    Exit;
+  end;
+
   { ---- syscall ---- 0F 05 }
   if Mnem = 'syscall' then
   begin

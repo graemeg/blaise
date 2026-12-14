@@ -1262,6 +1262,62 @@ procedure TArm64Assembler.HandleDirective;
     LineError('unknown directive: ' + FL.Mnemonic);
   end;
 
+{ The 32-bit encoding of an LSE atomic mnemonic (ldadd, ldclr, ldeor,
+  ldset, swp, cas, each with an optional a, l or al ordering suffix), or 0 when
+  AMnem is not one.  The caller sets bit 30 for the 64-bit form. }
+function LseAtomicBase(const AMnem: string): Int32;
+var
+  Stem, Suffix: string;
+  Base, AcqBit, RelBit: Int32;
+  N: Int;
+begin
+  Result := 0;
+  if Copy(AMnem, 0, 3) = 'cas' then
+  begin
+    Stem := 'cas';
+    Base := Int32($88A07C00);
+    AcqBit := Int32($00400000);
+    RelBit := Int32($00008000);
+  end
+  else if Copy(AMnem, 0, 3) = 'swp' then
+  begin
+    Stem := 'swp';
+    Base := Int32($B8208000);
+    AcqBit := Int32($00800000);
+    RelBit := Int32($00400000);
+  end
+  else
+  begin
+    Stem := Copy(AMnem, 0, 5);
+    if Stem = 'ldadd' then Base := Int32($B8200000)
+    else if Stem = 'ldclr' then Base := Int32($B8201000)
+    else if Stem = 'ldeor' then Base := Int32($B8202000)
+    else if Stem = 'ldset' then Base := Int32($B8203000)
+    else Exit;
+    AcqBit := Int32($00800000);
+    RelBit := Int32($00400000);
+  end;
+  N := Length(Stem);
+  Suffix := Copy(AMnem, N, Length(AMnem) - N);
+  if Suffix = '' then Result := Base
+  else if Suffix = 'a' then Result := Base or AcqBit
+  else if Suffix = 'l' then Result := Base or RelBit
+  else if Suffix = 'al' then Result := Base or AcqBit or RelBit;
+end;
+
+{ The CRm value of a DMB option, or -1 for one this assembler does not
+  accept. }
+function DmbOption(const AOpt: string): Int32;
+begin
+  if AOpt = 'sy' then Result := 15
+  else if AOpt = 'st' then Result := 14
+  else if AOpt = 'ld' then Result := 13
+  else if AOpt = 'ish' then Result := 11
+  else if AOpt = 'ishst' then Result := 10
+  else if AOpt = 'ishld' then Result := 9
+  else Result := -1;
+end;
+
 procedure TArm64Assembler.EncodeInstr;
   var
     Delta: Int;
@@ -1799,30 +1855,50 @@ procedure TArm64Assembler.EncodeInstr;
       Exit;
     end;
 
-    { LSE atomics (acquire+release variants) — runtime.atomic.arm64.
-      LDADDAL Rs, Rt, [Xn]: Rt := [Xn]; [Xn] += Rs (atomic fetch-add).
-      SWPAL   Rs, Rt, [Xn]: Rt := [Xn]; [Xn] := Rs (atomic exchange).
-      CASAL   Rs, Rt, [Xn]: if [Xn] = Rs then [Xn] := Rt; Rs := old. }
-    if (FL.Mnemonic = 'ldaddal') or (FL.Mnemonic = 'swpal')
-       or (FL.Mnemonic = 'casal') then
+    { LSE atomics (ARMv8.1), in every ordering suffix: none (relaxed), A
+      (acquire), L (release), AL (acquire+release).  runtime.atomic uses the
+      AL forms; Sync.Atomics uses all four.
+      LDADD Rs, Rt, [Xn]: Rt := [Xn]; [Xn] += Rs (atomic fetch-add); LDCLR
+      (and-not), LDEOR (xor) and LDSET (or) likewise.
+      SWP   Rs, Rt, [Xn]: Rt := [Xn]; [Xn] := Rs (atomic exchange).
+      CAS   Rs, Rt, [Xn]: if [Xn] = Rs then [Xn] := Rt; Rs := old. }
+    Wd := LseAtomicBase(FL.Mnemonic);
+    if Wd <> 0 then
     begin
       NeedOps(3);
       if FA[2].Kind <> okMem then
         LineError('memory operand expected');
       if FA[2].MemImm <> 0 then
         LineError('LSE atomics take a plain [Xn] operand');
-      if FL.Mnemonic = 'casal' then
-      begin
-        if FA[0].Is64 then Wd := Int32($C8E0FC00)
-        else Wd := Int32($88E0FC00);
-      end
-      else
-      begin
-        if FA[0].Is64 then Wd := Int32($F8E00000)
-        else Wd := Int32($B8E00000);
-        if FL.Mnemonic = 'swpal' then Wd := Wd or $8000;
-      end;
+      if FA[0].Is64 <> FA[1].Is64 then
+        LineError('LSE atomic registers must be the same width');
+      if FA[0].Is64 then Wd := Wd or $40000000;
       EmitW(Wd or (FA[0].Reg shl 16) or (FA[2].Base shl 5) or FA[1].Reg);
+      Exit;
+    end;
+
+    { LDAR Rt, [Xn] (load-acquire) and STLR Rt, [Xn] (store-release). }
+    if (FL.Mnemonic = 'ldar') or (FL.Mnemonic = 'stlr') then
+    begin
+      NeedOps(2);
+      if FA[1].Kind <> okMem then
+        LineError('memory operand expected');
+      if FA[1].MemImm <> 0 then
+        LineError(FL.Mnemonic + ' takes a plain [Xn] operand');
+      if FL.Mnemonic = 'ldar' then Wd := Int32($88DFFC00)
+      else Wd := Int32($889FFC00);
+      if FA[0].Is64 then Wd := Wd or $40000000;
+      EmitW(Wd or (FA[1].Base shl 5) or FA[0].Reg);
+      Exit;
+    end;
+
+    { DMB <option>: the option is CRm (bits 11:8). }
+    if FL.Mnemonic = 'dmb' then
+    begin
+      Wd := DmbOption(TrimS(FL.Args));
+      if Wd < 0 then
+        LineError('unsupported dmb option: ' + TrimS(FL.Args));
+      EmitW(Int32($D50330BF) or (Wd shl 8));
       Exit;
     end;
 
