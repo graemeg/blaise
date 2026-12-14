@@ -47,6 +47,10 @@ function OsslHkdf(const ADigest, ASalt, AIkm, AInfo: string; ALength: Int): stri
 function OsslTls13ExpandLabel(const ADigest, ASecret, ALabel, AContext: string;
   ALength: Int): string;
 
+{ The address of libcrypto's AName once OpenSSLAvailable is True; nil when
+  it does not export it.  For test units that bind further routines. }
+function OsslSymbol(const AName: string): Pointer;
+
 { True once OpenSSLAvailable is and the EVP cipher routines are bound too. }
 function OsslCiphersAvailable: Boolean;
 
@@ -428,6 +432,13 @@ begin
     c_EVP_KDF_CTX_free(Ctx);
     c_EVP_KDF_free(Kdf);
   end;
+end;
+
+function OsslSymbol(const AName: string): Pointer;
+begin
+  Result := nil;
+  if OpenSSLAvailable() then
+    Result := LibrarySymbol(GHandle, AName);
 end;
 
 function OsslCiphersAvailable: Boolean;

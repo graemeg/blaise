@@ -36,6 +36,7 @@ const
   PEM_INT_PATHLEN0 = {$EMBEDSTR '../resources/x509/int-pathlen0.pem'};
   PEM_INT_RSA = {$EMBEDSTR '../resources/x509/int-rsa.pem'};
   PEM_INT_RSA_CROSS = {$EMBEDSTR '../resources/x509/int-rsa-cross.pem'};
+  PEM_INT_RSA_IMPOSTOR = {$EMBEDSTR '../resources/x509/int-rsa-impostor.pem'};
   PEM_INT_RSA_EXPIRED = {$EMBEDSTR '../resources/x509/int-rsa-expired.pem'};
   PEM_INT_UNKNOWNCRIT = {$EMBEDSTR '../resources/x509/int-unknowncrit.pem'};
   PEM_LEAF_CLIENTAUTH = {$EMBEDSTR '../resources/x509/leaf-clientauth.pem'};

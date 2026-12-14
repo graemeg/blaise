@@ -40,6 +40,7 @@ uses
   Scram.Postgres.Tests,
   Asn1.Tests,
   X509.Tests,
+  X509.Path.Tests,
   Crypto.OpenSSL.Tests,
   SecureRandom.Tests,
   Sync.Atomics.Tests,
