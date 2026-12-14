@@ -39,6 +39,7 @@ uses
   Scram.Tests,
   Scram.Postgres.Tests,
   Asn1.Tests,
+  X509.Tests,
   Crypto.OpenSSL.Tests,
   SecureRandom.Tests,
   Sync.Atomics.Tests,
