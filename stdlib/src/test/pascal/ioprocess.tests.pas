@@ -36,6 +36,12 @@ type
     procedure TestTerminate;
     procedure TestLargeOutputOnBothPipes;
     procedure TestReadTimesOut;
+    { a grandchild that redirects its own stdio away must not hold the
+      child's pipes open: the child-side pipe ends were left open in the
+      child after dup2, so every descendant inherited them and ReadToEnd
+      waited until the last one exited (pg_ctl start never returned while
+      the postmaster it launched ran) }
+    procedure TestGrandchildDoesNotHoldThePipes;
     procedure TestRunHelper;
     { TSubprocess.Environment and the SysUtils environment listing }
     procedure TestEnvironmentReplacesTheParents;
@@ -216,6 +222,36 @@ begin
   AssertEquals(2000 * 101, Length(LF(Out_)));
   AssertEquals(2000 * 101, Length(LF(Err)));
   AssertEquals(0, P.WaitForExit());
+end;
+
+procedure TIOProcessTests.TestGrandchildDoesNotHoldThePipes;
+var
+  P: TSubprocess;
+  Out_, Err, All: string;
+  AtEof, TimedOut: Boolean;
+begin
+  if OnWindows() then
+  begin
+    Ignore('POSIX descriptor inheritance');
+    Exit;
+  end;
+  P := TSubprocess.Create('/bin/sh');
+  P.Args.Add('-c');
+  P.Args.Add('sleep 6 </dev/null >/dev/null 2>&1 & echo started');
+  P.Start();
+  All := '';
+  AtEof := False;
+  TimedOut := False;
+  while not AtEof and not TimedOut do
+    if not P.Read(3000, Out_, Err) then
+      AtEof := True
+    else if (Out_ = '') and (Err = '') then
+      TimedOut := True
+    else
+      All := All + Out_;
+  AssertEquals('output', 'started' + #10, All);
+  AssertTrue('end of file while the grandchild still runs', AtEof);
+  AssertEquals('exit code', 0, P.WaitForExit());
 end;
 
 procedure TIOProcessTests.TestReadTimesOut;

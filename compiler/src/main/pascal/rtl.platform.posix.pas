@@ -1688,6 +1688,11 @@ begin
   libc_dup2(AStdin, 0);
   libc_dup2(AStdout, 1);
   libc_dup2(AStderr, 2);
+  { dup2 onto the descriptor itself (a pipe end that is already 0, 1 or 2,
+    when the parent had closed its own) leaves close-on-exec set }
+  libc_fcntl(0, SPAWN_F_SETFD, 0);
+  libc_fcntl(1, SPAWN_F_SETFD, 0);
+  libc_fcntl(2, SPAWN_F_SETFD, 0);
   R := 0;
   if ACwd <> nil then
     R := libc_chdir(ACwd);
@@ -1729,10 +1734,15 @@ begin
 end;
 
 { Pipes holds the read and write ends of the child's stdin, stdout, stderr
-  and the status pipe, in that order.  The parent's ends, and both ends of
-  the status pipe, are close-on-exec: a stdin write end leaked into another
-  child would keep this one from ever seeing the end of its input, and
-  end-of-file on the status pipe is how the parent learns exec succeeded. }
+  and the status pipe, in that order.  Every pipe descriptor is
+  close-on-exec: a stdin write end leaked into another child would keep
+  this one from ever seeing the end of its input; end-of-file on the status
+  pipe is how the parent learns exec succeeded; and the child's own ends
+  reach the program only as the 0, 1 and 2 that dup2 makes (which clears
+  the flag), since a copy left at its original number would be inherited by
+  every descendant and hold the parent's pipes open until the last of them
+  exits, even one that redirected its stdio (a daemon such as the
+  PostgreSQL postmaster pg_ctl starts). }
 function TRtlPlatformPosix.ProcSpawn(const AExe, AArgs, AEnv, ACwd: string;
   AUseEnv: Int32; AFds, AChild: Pointer): Int32;
 var
@@ -1758,11 +1768,8 @@ begin
     end;
     Opened := Opened + 1;
   end;
-  libc_fcntl(Pipes[1], SPAWN_F_SETFD, SPAWN_FD_CLOEXEC);
-  libc_fcntl(Pipes[2], SPAWN_F_SETFD, SPAWN_FD_CLOEXEC);
-  libc_fcntl(Pipes[4], SPAWN_F_SETFD, SPAWN_FD_CLOEXEC);
-  libc_fcntl(Pipes[6], SPAWN_F_SETFD, SPAWN_FD_CLOEXEC);
-  libc_fcntl(Pipes[7], SPAWN_F_SETFD, SPAWN_FD_CLOEXEC);
+  for I := 0 to 7 do
+    libc_fcntl(Pipes[I], SPAWN_F_SETFD, SPAWN_FD_CLOEXEC);
 
   ExeP := StrData(Pointer(AExe));
   ExeLen := StrLen(Pointer(AExe));
