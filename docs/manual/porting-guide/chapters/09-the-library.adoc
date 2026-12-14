@@ -76,7 +76,9 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
 | `Security.Crypto`: `Md5`, `Sha1`, `Sha256`, `Sha512`, `HmacSha256`,
   `HmacSha512` and `Hmac` over any digest, each with a `...Hex` form;
   `Security.Kdf` for PBKDF2 and HKDF; `Security.Random` for key, salt and
-  nonce bytes
+  nonce bytes; `Security.Scram` for SCRAM-SHA-256 client and server
+  exchanges and PostgreSQL's SCRAM secrets; `Security.SaslPrep` for
+  SASLprep
 
 | DCPcrypt, `DCPrijndael`, LockBox
 | `Security.Aes` for the AES block cipher; `Security.Xts` for XTS-AES

@@ -36,6 +36,7 @@ uses
   Crypto.Tests,
   Kdf.Tests,
   SaslPrep.Tests,
+  Scram.Tests,
   Crypto.OpenSSL.Tests,
   SecureRandom.Tests,
   Sync.Atomics.Tests,
