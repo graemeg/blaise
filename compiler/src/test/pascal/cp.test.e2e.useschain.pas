@@ -108,6 +108,23 @@ type
     { In a method whose class has a field GV, ug.GV := 50 writes the unit's
       variable, as ug.GV reads it.  The write went to the field. }
     procedure TestRun_QualifiedAssignment_PastSameNamedField;
+    { A unit qualifies its own declarations with its own name (ADR-0117):
+      routines and overloads, constants (in an interface constant too),
+      variables, types (in signatures, is and as), enum members, a private
+      routine and constant, an inline body and a generic method body, and in
+      a method a routine past a field, a method and a local of its name;
+      cold and from the unit cache.  It failed with "Undeclared identifier
+      'uw'" (BUG-20261214-own-unit-qualifier). }
+    procedure TestRun_UnitQualifiesItsOwnNames_ColdAndWarm;
+    { The same through a dotted unit name, A.B.C.Twice. }
+    procedure TestRun_DottedUnitQualifiesItsOwnNames;
+    { A program qualifies its own global, constant and routine with its own
+      name, also in a method whose field and method share the routine's
+      name. }
+    procedure TestRun_ProgramQualifiesItsOwnNames;
+    { a type named like the module it is declared in, in a routine or in a
+      unit's interface, is the type and not the module }
+    procedure TestRun_TypeNamedLikeTheModule_HidesItsName;
     { A unit's private routine is not ambiguous with a same-named routine
       exported by a unit it does not use, even when that unit was compiled
       first in the same build ("Ambiguous overload of 'JoinPath'"). }
@@ -961,6 +978,231 @@ begin
   AssertTrue('compile+link+run: ' + Output,
     CompileAndRunWithUnit('ug', UgSrc, DrvSrc, Output, RCode));
   AssertEquals('1 50' + LE + '50' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_UnitQualifiesItsOwnNames_ColdAndWarm;
+const
+  UwSrc = '''
+    unit uw;
+    interface
+    type
+      TColour = (cRed, cGreen, cBlue);
+      TBase = class
+      end;
+      TThing = class(TBase)
+      public
+        Describe: string;
+        constructor Create();
+        function Run(X: Int): Int;
+        function Twice(X: Int): Int;
+        static function Make(): uw.TThing;
+      end;
+      TBox<T> = class
+        Base: Int;
+        function Get(): Int;
+      end;
+    const
+      K = 5;
+      K2 = uw.K + 1;
+    var
+      GV: Int;
+      GC: uw.TColour;
+    function Twice(X: Int): Int; overload;
+    function Twice(const S: string): string; overload;
+    function Describe(X: Int): string;
+    function Base(): Int;
+    function Inl(X: Int): Int; inline;
+    function Pub(X: Int): Int;
+    implementation
+    const
+      Hidden = 30;
+    function Helper(X: Int): Int; begin Result := X + uw.Hidden; end;
+    function Inl(X: Int): Int; begin Result := X + uw.K; end;
+    function Pub(X: Int): Int; begin Result := uw.Helper(X); end;
+    function Base(): Int; begin Result := 40; end;
+    function TBox<T>.Get(): Int; begin Result := uw.Base() + Base; end;
+    constructor TThing.Create(); begin Describe := 'field'; end;
+    static function TThing.Make(): uw.TThing; begin Result := uw.TThing.Create(); end;
+    function Twice(X: Int): Int; begin Result := X * 2; end;
+    function Twice(const S: string): string; begin Result := S + S; end;
+    function Describe(X: Int): string; begin Result := 'routine' + IntToStr(X); end;
+    function TThing.Twice(X: Int): Int; begin Result := -1; end;
+    function TThing.Run(X: Int): Int;
+    var
+      B: TBase;
+      T: TThing;
+      GV: Int;
+    begin
+      B := Self;
+      GV := 1000;
+      T := B as uw.TThing;
+      if (B is uw.TThing) and (T = Self) then
+        Result := uw.Twice(X) + Length(uw.Twice('ab')) + uw.K2 + uw.GV +
+          Ord(uw.GC) + Ord(uw.TColour.cBlue) + GV
+      else
+        Result := 0;
+      WriteLn(uw.Describe(X), ' ', Describe);
+    end;
+    end.
+    ''';
+  DrvSrc = '''
+    program P;
+    uses uw;
+    var
+      B: TBox<Int>;
+    begin
+      uw.GV := 100;
+      GC := cGreen;
+      WriteLn(TThing.Make().Run(3));
+      B := TBox<Int>.Create();
+      B.Base := 2;
+      WriteLn(B.Get(), ' ', Inl(1), ' ', Pub(2));
+    end.
+    ''';
+  Expected = 'routine3 field' + LE + '1119' + LE + '42 6 32' + LE;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnit('uw', UwSrc, DrvSrc, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(DrvSrc, Output, RCode));
+  AssertEquals('warm', Expected, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_DottedUnitQualifiesItsOwnNames;
+const
+  UnitSrc = '''
+    unit A.B.C;
+    interface
+    type
+      TRec = record
+        Twice: Int;
+      end;
+    const
+      Z = 1;
+    function Twice(X: Int): Int;
+    function Quad(X: Int): Int;
+    function Loc(X: Int): Int;
+    implementation
+    function Twice(X: Int): Int; begin Result := X * 2; end;
+    function Quad(X: Int): Int; begin Result := A.B.C.Twice(A.B.C.Twice(X)); end;
+    function Loc(X: Int): Int;
+    var
+      Twice: Int;
+      Z: Int;
+      R: a.b.c.TRec;
+    begin
+      Twice := 100;
+      Z := 50;
+      R.Twice := 1000;
+      Result := A.B.C.Twice(X) + Twice + a.b.c.Z + Z + R.Twice;
+    end;
+    end.
+    ''';
+  DrvSrc = '''
+    program P;
+    uses A.B.C;
+    begin
+      WriteLn(Quad(3), ' ', Loc(3), ' ', A.B.C.Twice(4));
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+link+run: ' + Output,
+    CompileAndRunWithUnit('A.B.C', UnitSrc, DrvSrc, Output, RCode));
+  AssertEquals('12 1157 8' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_TypeNamedLikeTheModule_HidesItsName;
+const
+  UnitA = '''
+    unit tynamed;
+    interface
+    type
+      tynamed = class
+        static function Bar(): Int;
+      end;
+    function Via(): Int;
+    implementation
+    static function tynamed.Bar(): Int; begin Result := 3 end;
+    function Via(): Int; begin Result := tynamed.Bar() end;
+    end.
+    ''';
+  UnitB = '''
+    unit tyother;
+    interface
+    implementation
+    end.
+    ''';
+  Prog = '''
+    program Tyhide;
+    uses tynamed, tyother;
+    var V: Int;
+    procedure Local();
+    type
+      Tyhide = record
+        X: Int;
+        const K = 4;
+      end;
+    begin
+      WriteLn(Tyhide.K)
+    end;
+    begin
+      Tyhide.V := 5;
+      WriteLn(Via());
+      Tyhide.Local();
+      WriteLn(Tyhide.V)
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compiles: ' + Output,
+    CompileAndRunWithUnits(UnitA, UnitB, Prog, Output, RCode));
+  AssertEquals('output', '3' + LE + '4' + LE + '5' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_ProgramQualifiesItsOwnNames;
+const
+  Src = '''
+    program Prg;
+    type
+      TC = class
+        Total: Int;
+        function Bump(X: Int): Int;
+        function Run(): Int;
+      end;
+    const
+      K = 7;
+    var
+      Total: Int;
+    function Bump(X: Int): Int;
+    begin
+      Result := X + Prg.K;
+    end;
+    function TC.Bump(X: Int): Int;
+    begin
+      Result := -X;
+    end;
+    function TC.Run(): Int;
+    begin
+      Total := 1;
+      Prg.Total := Prg.Total + 10;
+      Result := Prg.Bump(Total) + Bump(Total) + Prg.Total;
+    end;
+    begin
+      prg.Total := 5;
+      WriteLn(TC.Create().Run(), ' ', Total, ' ', PRG.Bump(0));
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+link+run: ' + Output,
+    CompileAndRunNative(Src, Output, RCode));
+  AssertEquals('22 15 7' + LE, Output);
 end;
 
 procedure TE2EUsesChainTests.TestRun_GenericPropertyOfUnitRecord_FromUnitCache;

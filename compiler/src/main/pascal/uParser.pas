@@ -53,10 +53,11 @@ type
     FAhead:      array of TToken;  { tokens beyond FLookahead2 (FIFO), filled on
                                      demand by PeekTok for unbounded lookahead }
     FUsedUnits:  TStringList; { unit names from every 'uses' clause, plus implicit
-                                'System'.  Consulted purely as a syntactic name list
-                                to recognise 'UnitName.Symbol' — no symbol lookup. }
+                                'System' and the module's own name.  Consulted
+                                purely as a syntactic name list to recognise
+                                'UnitName.Symbol' — no symbol lookup. }
     { Names declared in the scopes enclosing the current point: parameters,
-      variables and constants of the routines and blocks being parsed, the
+      variables, constants and types of the routines and blocks being parsed, the
       unit's or program's globals so far, and, inside a method, the members
       of its type.  A declared name shadows a unit of the same name, as in
       Delphi, so 'Name.Member' is then not unit-qualified
@@ -1266,6 +1267,9 @@ begin
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     Result.Name := FCurrent.Value;
     Advance();
+    { The program's own name qualifies its own declarations (P.Total), as a
+      used unit's name qualifies that unit's (ADR-0117). }
+    FUsedUnits.Add(Result.Name);
 
     Expect(tkSemicolon);
 
@@ -1827,6 +1831,7 @@ begin
     end;
     Expect(tkSemicolon);
     AList.Add(TD);
+    Self.DeclareName(TD.Name);
     if (TD.Def is TClassTypeDef) or (TD.Def is TRecordTypeDef) then
       FTypeDefs.AddObject(TD.Name, TD.Def)
     else if (TD.Def is TGenericTypeDef) and
@@ -6819,6 +6824,10 @@ begin
       Result.Name := Result.Name + '.' + FCurrent.Value;
       Advance();
     end;
+    { The unit's own name qualifies its own declarations (u1.F, A.B.C.Twice):
+      the only way for a method to reach a unit routine that one of its
+      class's members shadows (ADR-0117). }
+    FUsedUnits.Add(Result.Name);
     Expect(tkSemicolon);
 
     { Interface section }

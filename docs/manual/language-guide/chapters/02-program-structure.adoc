@@ -129,7 +129,9 @@ the code that uses it.
 A program may declare a name that a used unit also exports.  A bare name
 means the _nearest_ declaration: the program's or unit's own first, then
 the units in its `uses` clause, the last-listed first.  The unit's name
-reaches its own declaration whatever hides it (ADR-0116, ADR-0117):
+reaches its own declaration whatever hides it, and a program's or unit's
+own name reaches its own declarations in the same way (ADR-0116,
+ADR-0117):
 
 [source,blaise,indent=0]
 ----
@@ -140,6 +142,12 @@ include::../examples/02-structure/qualified.pas[tag=body]
 ----
 include::../examples/02-structure/qualified.out[]
 ----
+
+The own name matters inside a method: in a unit `Hosts` whose class has
+a field `Check`, a method calls the unit's routine `Check` as
+`Hosts.Check(H)`, as the bare `Check` is the field.  A local variable, parameter or
+member named like a unit hides the unit's name inside its routine, so
+there `Shapes.Area` means the variable's field.
 
 Types can be qualified in the same way: `BaseTypes.TPoint`.  Names are
 not case-sensitive: `writeln`, `WriteLn` and `WRITELN` are the same

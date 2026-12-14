@@ -20,6 +20,15 @@ name.  A unit-qualified call, `StrUtils.PadRight(S, 10)` or `ura.Say(2)`,
 reaches the named unit's routine whatever shadows it.  Routines marked
 `overload` on both sides still form one overload set, as before.
 
+A program's or unit's own name is a valid qualifier too: `u1.F(X)` inside
+unit `u1`, `A.B.C.Twice(X)` inside unit `A.B.C`, `P.Total` inside program
+`P`, for every kind of declaration and in either section.  It is the only
+way for a method to reach a routine of its unit that a field, method or
+local of the same name shadows, as FPC and Delphi allow.  The other way
+round, a local, parameter or member named like a module hides that
+module's name inside its routine, so `u1.X` there is the local's `X`
+(ADR-0101 lets inner scopes shadow a module name).
+
 ----
 program Report;
 uses StrUtils;

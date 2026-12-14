@@ -76,6 +76,13 @@ type
     procedure TestModuleName_RedeclaredAsProc_RaisesError;
     procedure TestModuleName_LocalShadow_OK;
     procedure TestModuleName_NotUsableAsExpression_RaisesError;
+    { The program's own name qualifies its own declarations (ADR-0117) --
+      constant, variable, type, enum member, routine and overload -- and a
+      qualified call reaches the routine past a method, field or local of
+      its name; the bare name is still no value, and a name the program
+      does not declare is still an error
+      (BUG-20261214-own-unit-qualifier) }
+    procedure TestModuleName_QualifiesOwnDeclarations;
     { A program named after a routine hides it, as in FPC; the error says
       so instead of calling the routine (UpCase, IntToStr) undeclared }
     procedure TestModuleName_HidesSameNamedRoutine_SaysWhy;
@@ -365,6 +372,81 @@ begin
   { The module name is reserved but is not a value — using it in an
     expression resolves to nothing. }
   AnalyseExpectError('program P; var x: Int; begin x := P; end.');
+end;
+
+procedure TSemanticTests.TestModuleName_QualifiesOwnDeclarations;
+const
+  Src = '''
+    program P;
+    type
+      TColour = (cRed, cGreen);
+      TBase = class
+      end;
+      TC = class(TBase)
+        Check: Int;
+        function F(X: Int): Int;
+        function Run(): Int;
+      end;
+    const
+      K = 5;
+    var
+      N: Int;
+      G: P.TColour;
+    function F(X: Int): Int; overload;
+    begin
+      Result := X + 1
+    end;
+    function F(const S: string): Int; overload;
+    begin
+      Result := Length(S)
+    end;
+    function Check(const S: string): Int;
+    begin
+      Result := Length(S) * 3
+    end;
+    function TC.F(X: Int): Int;
+    begin
+      Result := -1
+    end;
+    function TC.Run(): Int;
+    var
+      B: TBase;
+      K: Int;
+    begin
+      B := Self;
+      K := 100;
+      if B is P.TC then
+        Result := P.F(1) + P.F('ab') + P.Check('xy') + P.K + K + Ord(P.TColour.cGreen)
+      else
+        Result := 0
+    end;
+    begin
+      P.N := P.K;
+      P.G := P.cGreen;
+      WriteLn(TC.Create().Run() + P.N)
+    end.
+    ''';
+var
+  Msg: string;
+begin
+  Analyse(Src).Free();
+  { F(Int) is inlined on x86-64; F(string) and Check take a string, so
+    every ISA calls them }
+  AssertEquals('TC.Run calls the program''s F(string)', '',
+    AsmMissing(Src, #9'callq F_D_S' + #10, #9'bl _F_D_S' + #10));
+  AssertEquals('and its Check, not the field', '',
+    AsmMissing(Src, #9'callq Check' + #10, #9'bl _Check' + #10));
+  AssertTrue('x86-64 never calls the method TC.F',
+    Pos(#9'callq TC_F' + #10, GenAsm(Src, TargetX86_64)) < 0);
+  AssertTrue('arm64 never calls the method TC.F',
+    Pos(#9'bl _TC_F' + #10, GenAsm(Src, TargetArm64)) < 0);
+  Msg := cp.test.harness.SemanticError(
+    'program P; var x: Int; begin x := P.y end.');
+  AssertTrue('an undeclared qualified name: ' + Msg,
+    Pos('''y''', Msg) >= 0);
+  Msg := cp.test.harness.SemanticError(
+    'program P; var x: Int; begin P := 1 end.');
+  AssertTrue('the bare name is still no variable: ' + Msg, Msg <> '');
 end;
 
 procedure TSemanticTests.TestModuleName_HidesSameNamedRoutine_SaysWhy;

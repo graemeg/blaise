@@ -148,6 +148,11 @@ type
       'ux.GV := 1' there writes the local record's field.  It was taken for
       the unit qualifier and silently wrote the unit's global GV. }
     procedure TestLocalNamedLikeUnit_IsNotAQualifier;
+    { A module's own name qualifies its own declarations (ADR-0117), the
+      program's (P.N) as a unit's (u1.F, A.B.C.Twice); a member of the
+      method's type of that name still hides it, as a local does
+      (BUG-20261214-own-unit-qualifier: "Undeclared identifier 'u1'"). }
+    procedure TestOwnModuleName_Qualifies;
     procedure TestRecordChainArrayIndexAssign_ParsesAsFieldAssign;
     { BUG-20261106-three-call-chain-stmt: three or more chained calls with
       arguments as a statement, after a variable (N.A(x).B(y).C(z);) and
@@ -585,6 +590,77 @@ begin
       TAssignment(Prog.Block.Stmts.Items[0]).QualifierUnit);
   finally
     Prog.Free();
+  end;
+end;
+
+procedure TParserTests.TestOwnModuleName_Qualifies;
+var
+  Prog: TProgram;
+  U: TUnit;
+  L: TLexer;
+  P: TParser;
+  Body: TBlock;
+  Assign: TAssignment;
+begin
+  Prog := ParseSource('''
+    program Prg;
+    type
+      TC = class
+        Prg: TR;
+        procedure M();
+      end;
+    var
+      N: Int;
+    procedure TC.M();
+    begin
+      Prg.N := 1
+    end;
+    begin
+      prg.N := Prg.N + 1
+    end.
+    ''');
+  try
+    AssertTrue('the program name qualifies its global',
+      Prog.Block.Stmts.Items[0] is TAssignment);
+    Assign := TAssignment(Prog.Block.Stmts.Items[0]);
+    AssertEquals('qualifier', 'prg', Assign.QualifierUnit);
+    AssertTrue('in an expression too', Assign.Expr is TBinaryExpr);
+    AssertEquals('expression qualifier', 'Prg',
+      TIdentExpr(TBinaryExpr(Assign.Expr).Left).QualifierUnit);
+    Body := TMethodDecl(Prog.Block.ProcDecls.Items[0]).Body;
+    AssertTrue('a field of the method''s class hides the program name',
+      Body.Stmts.Items[0] is TFieldAssignment);
+  finally
+    Prog.Free();
+  end;
+  L := TLexer.Create('''
+    unit A.B.C;
+    interface
+    function Twice(X: Int): Int;
+    implementation
+    function Twice(X: Int): Int;
+    begin
+      Result := A.B.C.Twice(X)
+    end;
+    end.
+    ''');
+  P := TParser.Create(L);
+  try
+    U := P.ParseUnit();
+    try
+      Body := TMethodDecl(U.ImplBlock.ProcDecls.Items[0]).Body;
+      Assign := TAssignment(Body.Stmts.Items[0]);
+      AssertTrue('the dotted unit name qualifies its routine',
+        Assign.Expr is TFuncCallExpr);
+      AssertEquals('dotted qualifier', 'A.B.C',
+        TFuncCallExpr(Assign.Expr).QualifierUnit);
+      AssertEquals('routine', 'Twice', TFuncCallExpr(Assign.Expr).Name);
+    finally
+      U.Free();
+    end;
+  finally
+    P.Free();
+    L.Free();
   end;
 end;
 

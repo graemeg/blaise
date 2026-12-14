@@ -15,5 +15,6 @@ end;
 begin
   WriteLn('[', PadRight('ab', 5), ']');            // the nearest: this program's
   WriteLn('[', StrUtils.PadRight('ab', 5), ']');   // StrUtils' own
+  WriteLn('[', Qualified.PadRight('ab', 5), ']');  // this program's, by name
 end.
 // end::body[]

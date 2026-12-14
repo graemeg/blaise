@@ -1009,7 +1009,10 @@ TypeName
  * and the qualifier may itself be dotted (System.SysUtils.TFormatSettings).
  * The parser reads the full dotted path; a type is always named by its FINAL
  * component, with the leading components naming a unit already brought in by
- * the uses clause.  See language-rationale.adoc "Qualified type names". *)
+ * the uses clause, or the compilation's own (program or unit) name.  The
+ * same qualifier may precede a routine, constant or variable (Unit.Name),
+ * unless a local, parameter or member of that name hides the unit name.
+ * See ADR-0116 and ADR-0117. *)
 QualIdent
     = IDENT { DOT IDENT }
     ;

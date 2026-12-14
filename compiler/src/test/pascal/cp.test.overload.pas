@@ -170,6 +170,10 @@ type
     { a unit-qualified assignment in a method writes the unit's variable
       past a field of the same name; it wrote the field }
     procedure TestCodegen_QualifiedAssignment_PastSameNamedField;
+    { a unit qualifies its own routines with its own name, so a method
+      reaches the unit's routine past a field and a method of the same name
+      (BUG-20261214-own-unit-qualifier: "Undeclared identifier 'UA'") }
+    procedure TestCodegen_UnitQualifiesOwnRoutine_PastMembers;
   end;
 
 implementation
@@ -297,6 +301,58 @@ begin
     Pos(#9'movq %rax, ug_GV(%rip)' + #10, X) >= 0);
   AssertTrue('arm64 stores to the unit variable',
     Pos(#9'str x0, [x9, _g_ug_GV@PAGEOFF]' + #10, A) >= 0);
+end;
+
+procedure TOverloadTests.TestCodegen_UnitQualifiesOwnRoutine_PastMembers;
+const
+  USrc = '''
+    unit UA;
+    interface
+    type
+      TV = class
+        CheckHost: Boolean;
+        function Twice(const S: string): string;
+        function Run(const S: string): string;
+      end;
+    function Twice(const S: string): string;
+    function CheckHost(const S: string): string;
+    implementation
+    function Twice(const S: string): string; begin Result := S + S end;
+    function CheckHost(const S: string): string; begin Result := S + '?' end;
+    function TV.Twice(const S: string): string; begin Result := '' end;
+    function TV.Run(const S: string): string;
+    begin
+      if CheckHost then
+        Result := UA.CheckHost(S)
+      else
+        Result := ua.Twice(S)
+    end;
+    end.
+    ''';
+  PSrc = '''
+    program P;
+    uses UA;
+    begin
+      WriteLn(TV.Create().Run('a'))
+    end.
+    ''';
+var
+  X, A: string;
+begin
+  X := GenAsmWithUnit(USrc, PSrc, TargetX86_64);
+  A := GenAsmWithUnit(USrc, PSrc, TargetArm64);
+  AssertTrue('x86-64 the unit routine past a field',
+    Pos(#9'callq UA_CheckHost' + #10, X) >= 0);
+  AssertTrue('x86-64 the unit routine past a method',
+    Pos(#9'callq UA_Twice' + #10, X) >= 0);
+  AssertTrue('arm64 the unit routine past a field',
+    Pos(#9'bl _UA_CheckHost' + #10, A) >= 0);
+  AssertTrue('arm64 the unit routine past a method',
+    Pos(#9'bl _UA_Twice' + #10, A) >= 0);
+  AssertTrue('x86-64 never calls the method TV.Twice',
+    Pos(#9'callq TV_Twice' + #10, X) < 0);
+  AssertTrue('arm64 never calls the method TV.Twice',
+    Pos(#9'bl _TV_Twice' + #10, A) < 0);
 end;
 
 { ------------------------------------------------------------------ }
