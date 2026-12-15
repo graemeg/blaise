@@ -1535,6 +1535,11 @@ type
     { How many enums declare a member of this name.  >1 means a bare,
       context-free reference is ambiguous and must be qualified. }
     function EnumMemberCandidateCount(const AName: string): Int;
+    { True when ARef's enum is visible from the unit being analysed, so its
+      members are candidates for a bare member name.  FEnumMemberIndex holds
+      every enum the compilation has loaded, but, as for any other name, a
+      unit the current one does not use contributes none (GH #248). }
+    function EnumRefVisible(ARef: TEnumMemberRef): Boolean;
 
     { Comma-separated names of every enum that declares a member AName, in
       declaration order — used to spell out an ambiguity in diagnostics. }
@@ -2436,9 +2441,14 @@ begin
   begin
     if not SameText(FEnumMemberIndex.Strings[I], AName) then Continue;
     Ref := TEnumMemberRef(FEnumMemberIndex.Objects[I]);
-    { Context hit: an enum the caller asked for wins outright. }
+    { Context hit: an enum the caller asked for wins outright, even from a
+      unit this one does not use -- the expected type names it, as in
+      F(rmHalfUp) for a parameter of an enum declared by a unit F's unit
+      uses. }
     if (WantEnum <> nil) and (Ref.EnumDesc = WantEnum) then
       Exit(Ref);
+    { Without that, only enums visible from here are candidates. }
+    if not Self.EnumRefVisible(Ref) then Continue;
     Inc(Count);
     { Track the latest-declared candidate for the context-free fallback. }
     if (Best = nil) or (Ref.Order > Best.Order) then
@@ -2519,13 +2529,27 @@ begin
   end;
 end;
 
+function TSemanticAnalyser.EnumRefVisible(ARef: TEnumMemberRef): Boolean;
+var
+  U: string;
+begin
+  U := ARef.EnumDesc.OwningUnit;
+  { A builtin or program-scope enum, a unit the uses chains do not know (the
+    RTL), or a generic body, which may name any type through its arguments
+    (as in TSymbolTable.LookupCore), is not judged. }
+  Result := (U = '') or (FGenericViews.Count > 0) or
+    (FTable.SuppressVisibility > 0) or (FUnitChains.IndexOf(U) < 0) or
+    Self.IsUnitVisible(U);
+end;
+
 function TSemanticAnalyser.EnumMemberCandidateCount(const AName: string): Int;
 var
   I: Int;
 begin
   Result := 0;
   for I := 0 to FEnumMemberIndex.Count - 1 do
-    if SameText(FEnumMemberIndex.Strings[I], AName) then
+    if SameText(FEnumMemberIndex.Strings[I], AName) and
+       Self.EnumRefVisible(TEnumMemberRef(FEnumMemberIndex.Objects[I])) then
       Inc(Result);
 end;
 
@@ -2536,7 +2560,8 @@ var
 begin
   Result := '';
   for I := 0 to FEnumMemberIndex.Count - 1 do
-    if SameText(FEnumMemberIndex.Strings[I], AName) then
+    if SameText(FEnumMemberIndex.Strings[I], AName) and
+       Self.EnumRefVisible(TEnumMemberRef(FEnumMemberIndex.Objects[I])) then
     begin
       Ref := TEnumMemberRef(FEnumMemberIndex.Objects[I]);
       if Result <> '' then
@@ -2652,8 +2677,10 @@ begin
   if TIdentExpr(AArg).IsConstant then Exit;
   { A real symbol of that name always wins. }
   if FTable.Lookup(TIdentExpr(AArg).Name) <> nil then Exit;
-  { Only worth steering when the name is a known enum member. }
-  Result := EnumMemberCandidateCount(TIdentExpr(AArg).Name) > 0;
+  { Only worth steering when the name is a member of some loaded enum --
+    any, not only the visible ones: the parameter type, not this unit's
+    uses, then says which enum is meant. }
+  Result := FEnumMemberIndex.IndexOf(TIdentExpr(AArg).Name) >= 0;
 end;
 
 procedure TSemanticAnalyser.HintBareEnumArgs(const AName: string;
@@ -17590,6 +17617,22 @@ begin
   begin
     ACall.ImplicitBaseInfo :=
       FCurrentClass.FindField(ACall.ObjectName);
+    { Prop.M(args) with Prop a property of Self (its own or inherited), not
+      a field: the receiver-expression path, which reads the property as
+      an expression reads it (BUG-20261215-property-receiver-call-stmt:
+      "Undeclared variable 'Prop'"). }
+    if (ACall.ImplicitBaseInfo = nil) and
+       (FCurrentClass.FindProperty(ACall.ObjectName) <> nil) then
+    begin
+      RecvIdent := TIdentExpr.Create();
+      RecvIdent.Line := ACall.Line;
+      RecvIdent.Col := ACall.Col;
+      RecvIdent.Name := ACall.ObjectName;
+      ACall.ObjExpr := RecvIdent;
+      ACall.ObjectName := '';
+      Self.AnalyseMethodCall(ACall);
+      Exit;
+    end;
     if (ACall.ImplicitBaseInfo <> nil) and
        (ACall.ImplicitBaseInfo.TypeDesc.Kind = tyMetaClass) then
     begin

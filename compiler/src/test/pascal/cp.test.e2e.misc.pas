@@ -107,6 +107,16 @@ type
       Self.P()^.X := V, Obj.P()^.A.M(), Obj.P()^ := R, after a call chain
       and a function result (BUG-20261215-deref-call-stmt). }
     procedure TestRun_DerefOfCallStmt;
+    { A program's own enum member is not made ambiguous by a same-named
+      member of an enum in a unit it does not use, loaded only through
+      another unit's implementation uses
+      (BUG-20261215-enum-member-unit-leak). }
+    procedure TestRun_EnumMember_UnusedUnitDoesNotLeak;
+    { A statement calling a method of a property of Self, unqualified:
+      Model.Clear() in the declaring class and in a descendant, through a
+      field and through a getter (BUG-20261215-property-receiver-call-stmt:
+      "Undeclared variable 'Model'"). }
+    procedure TestRun_PropertyReceiverCallStmt;
 
     { Constants }
     procedure TestRun_Const_IntegerConst;
@@ -1227,6 +1237,54 @@ begin
   AssertEquals('chained read of zero-initialised field', '0' + LE, Output);
 end;
 
+procedure TE2EMiscTests.TestRun_EnumMember_UnusedUnitDoesNotLeak;
+const
+  BaseSrc =
+    '''
+        unit EnumLkA;
+        interface
+        type
+          TKindA = (kNone, kFile);
+        implementation
+        end.
+        ''';
+  MidSrc =
+    '''
+        unit EnumLkMid;
+        interface
+        function MidKind(): Int;
+        implementation
+        uses EnumLkA;
+        function MidKind(): Int;
+        begin
+          Result := Ord(kFile)
+        end;
+        end.
+        ''';
+  ProgSrc =
+    '''
+        program P;
+        uses EnumLkMid;
+        type
+          TKindB = (kFail, kNone);
+        var
+          K: TKindB;
+        begin
+          K := kFail;
+          WriteLn(MidKind(), ' ', K = kNone, ' ', Ord(kNone))
+        end.
+        ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compiles and runs: ' + Output,
+    CompileAndRunWithUnits(BaseSrc, MidSrc, ProgSrc, Output, RCode));
+  AssertEquals('kNone is the program''s own member', '1 False 1' + LineEnding,
+    Output);
+end;
+
 procedure TE2EMiscTests.TestRun_DerefOfCallStmt;
 const
   Src = '''
@@ -1293,6 +1351,73 @@ const
   ''';
 begin
   AssertRunsOnAll(Src, '7 42 2 9 11 5 6' + LineEnding, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_PropertyReceiverCallStmt;
+const
+  Src = '''
+    program prc;
+    type
+      TModel = class
+      public
+        N: Int;
+        procedure Add(AValue: Int);
+        function Twice(): Int;
+      end;
+      TBase = class
+      private
+        FModel: TModel;
+        FOther: TModel;
+        function GetOther(): TModel;
+      public
+        constructor Create();
+        procedure Bump();
+        property Model: TModel read FModel;
+        property Other: TModel read GetOther;
+      end;
+      TSub = class(TBase)
+      public
+        procedure Bump2();
+      end;
+    procedure TModel.Add(AValue: Int);
+    begin
+      N := N + AValue;
+    end;
+    function TModel.Twice(): Int;
+    begin
+      Result := N * 2;
+    end;
+    constructor TBase.Create();
+    begin
+      FModel := TModel.Create();
+      FOther := TModel.Create();
+    end;
+    function TBase.GetOther(): TModel;
+    begin
+      Result := FOther;
+    end;
+    procedure TBase.Bump();
+    begin
+      Model.Add(1);
+      Other.Add(10);
+    end;
+    procedure TSub.Bump2();
+    begin
+      Model.Add(100);
+      Other.Add(1000);
+      Model.Twice();
+    end;
+    var
+      S: TSub;
+    begin
+      S := TSub.Create();
+      S.Bump();
+      S.Bump2();
+      WriteLn(S.Model.N, ' ', S.Other.N);
+    end.
+  ''';
+begin
+  AssertRunsOnAll(Src, '101 1010' + LineEnding, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_ThreeCallChainStmt;
