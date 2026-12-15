@@ -59,6 +59,17 @@ type
     procedure TestRun_OverflowFloat_9Double_IntfDispatch;
     procedure TestRun_OverflowFloat_InterspersedInt_Method;
     procedure TestRun_OverflowFloat_InterspersedInt_IntfDispatch;
+    { A float argument before an integer or record one, at the call paths
+      that loaded every slot into an integer register: x86-64 passed the
+      float in %rsi or %rdx and the next argument one register late
+      (BUG-20261215-x86-float-arg-integer-slot).  An implicit-Self call
+      returning a float (Hexagram's Git log crashed on Linux), and calls
+      returning an interface: implicit-Self, static and through an
+      instance. }
+    procedure TestRun_FloatArg_ImplicitSelfFloatResult;
+    procedure TestRun_FloatArg_ImplicitSelfIntfResult;
+    procedure TestRun_FloatArg_StaticIntfResult;
+    procedure TestRun_FloatArg_InstanceIntfResult;
   end;
 
 implementation
@@ -376,6 +387,128 @@ begin
   AssertRunsOnAll(SrcInterspersedIntf, '300' + LE, 0)
 end;
 
+const
+  { The four call paths of BUG-20261215-x86-float-arg-integer-slot share
+    these declarations; each program makes one call through one path. }
+  FloatArgDecls =
+    '''
+    type
+      TPair = record
+        Left, Top: Float32;
+      end;
+      IBox = interface
+        function Value(): Int;
+      end;
+      TBox = class(TObject, IBox)
+      public
+        FV: Int;
+        function Value(): Int;
+      end;
+      TMaker = class
+      public
+        function Shift(X: Float32; const R: TPair): Float32;
+        function Make(X: Float64; N: Int): IBox;
+        static function MakeStatic(X: Float64; N: Int): IBox;
+        function Run(const R: TPair): Int;
+      end;
+    function TBox.Value(): Int;
+    begin
+      Result := FV
+    end;
+    function TMaker.Shift(X: Float32; const R: TPair): Float32;
+    begin
+      Result := X + R.Top
+    end;
+    function TMaker.Make(X: Float64; N: Int): IBox;
+    var
+      B: TBox;
+    begin
+      B := TBox.Create();
+      B.FV := Trunc(X * 10) + N;
+      Result := B
+    end;
+    static function TMaker.MakeStatic(X: Float64; N: Int): IBox;
+    var
+      B: TBox;
+    begin
+      B := TBox.Create();
+      B.FV := Trunc(X * 10) * N;
+      Result := B
+    end;
+    ''';
+
+  SrcFloatArgImplicitSelfFloat =
+    'program P;' + LE + FloatArgDecls + LE +
+    '''
+    function TMaker.Run(const R: TPair): Int;
+    var
+      X: Float32;
+    begin
+      X := R.Left + 8;
+      Result := Trunc(Shift(X, R))
+    end;
+    var
+      M: TMaker;
+      R: TPair;
+    begin
+      M := TMaker.Create();
+      R.Left := 10;
+      R.Top := 20;
+      WriteLn(M.Run(R))
+    end.
+    ''';
+
+  SrcFloatArgImplicitSelfIntf =
+    'program P;' + LE + FloatArgDecls + LE +
+    '''
+    function TMaker.Run(const R: TPair): Int;
+    var
+      I: IBox;
+    begin
+      I := Make(2.5, 3);
+      Result := I.Value()
+    end;
+    var
+      M: TMaker;
+      R: TPair;
+    begin
+      M := TMaker.Create();
+      WriteLn(M.Run(R))
+    end.
+    ''';
+
+  SrcFloatArgStaticIntf =
+    'program P;' + LE + FloatArgDecls + LE +
+    '''
+    function TMaker.Run(const R: TPair): Int;
+    begin
+      Result := 0
+    end;
+    var
+      I: IBox;
+    begin
+      I := TMaker.MakeStatic(1.5, 4);
+      WriteLn(I.Value())
+    end.
+    ''';
+
+  SrcFloatArgInstanceIntf =
+    'program P;' + LE + FloatArgDecls + LE +
+    '''
+    function TMaker.Run(const R: TPair): Int;
+    begin
+      Result := 0
+    end;
+    var
+      M: TMaker;
+      I: IBox;
+    begin
+      M := TMaker.Create();
+      I := M.Make(3.5, 2);
+      WriteLn(I.Value())
+    end.
+    ''';
+
 procedure TE2ECallAlignTests.TestRun_OddPinnedArg_ThreadSpawnInSubtree;
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
@@ -398,6 +531,30 @@ procedure TE2ECallAlignTests.TestRun_OverflowArgs_OddPinned_ThreadSpawn;
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRTLRunsOnAll(SrcOverflowArgs, '36' + LE, 0)
+end;
+
+procedure TE2ECallAlignTests.TestRun_FloatArg_ImplicitSelfFloatResult;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(SrcFloatArgImplicitSelfFloat, '38' + LE, 0)
+end;
+
+procedure TE2ECallAlignTests.TestRun_FloatArg_ImplicitSelfIntfResult;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(SrcFloatArgImplicitSelfIntf, '28' + LE, 0)
+end;
+
+procedure TE2ECallAlignTests.TestRun_FloatArg_StaticIntfResult;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(SrcFloatArgStaticIntf, '60' + LE, 0)
+end;
+
+procedure TE2ECallAlignTests.TestRun_FloatArg_InstanceIntfResult;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(SrcFloatArgInstanceIntf, '37' + LE, 0)
 end;
 
 initialization

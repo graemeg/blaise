@@ -37,6 +37,9 @@ type
       other functions' code. }
     function FuncRegion(const AAsm, AName: string): string;
     function CountOccurrences(const ANeedle, AHaystack: string): Int;
+    { The argument loads of the call to ACallee in AAsm: from the float
+      argument's push (movsd %xmm0, 0(%rsp)) up to the callq. }
+    function CallArgLoads(const AAsm, ACallee: string): string;
   published
     procedure TestCallee_ConstStringParam_NoEntryExitPair;
     procedure TestCallee_ValueStringParam_KeepsEntryExitPair;
@@ -79,6 +82,16 @@ type
       argument registers spills the overflow to the stack (it used to abort
       codegen).  Asserts the slot-block overflow shape and the dispatch. }
     procedure TestImplicitSelfCall_RegisterOverflow_Spills;
+    { A float argument before an integer or record one goes to %xmm0 and the
+      next argument takes the first free integer register, at the call paths
+      that loaded every slot into an integer register
+      (BUG-20261215-x86-float-arg-integer-slot): an implicit-Self call
+      returning a float, and calls returning an interface (implicit-Self,
+      static, through an instance). }
+    procedure TestFloatArg_ImplicitSelfFloatResult_InXmm;
+    procedure TestFloatArg_ImplicitSelfIntfResult_InXmm;
+    procedure TestFloatArg_StaticIntfResult_InXmm;
+    procedure TestFloatArg_InstanceIntfResult_InXmm;
   end;
 
 implementation
@@ -852,6 +865,135 @@ begin
     Pos('movq %rax, 0(%rsp)', Region) >= 0);
   AssertTrue('arg registers filled through %r9',
     (Pos('%r8', Region) >= 0) and (Pos('%r9', Region) >= 0));
+end;
+
+const
+  { BUG-20261215-x86-float-arg-integer-slot: one call through each path. }
+  FloatArgDecls = '''
+      program P;
+      type
+        TPair = record
+          Left, Top: Float32;
+        end;
+        IBox = interface
+          function Value(): Int;
+        end;
+        TBox = class(TObject, IBox)
+        public
+          FV: Int;
+          function Value(): Int;
+        end;
+        TMaker = class
+        public
+          function Shift(X: Float32; const R: TPair): Float32;
+          function Make(X: Float64; N: Int): IBox;
+          static function MakeStatic(X: Float64; N: Int): IBox;
+          function Run(const R: TPair): Int;
+        end;
+      function TBox.Value(): Int; begin Result := FV end;
+      function TMaker.Shift(X: Float32; const R: TPair): Float32; begin Result := X + R.Top end;
+      function TMaker.Make(X: Float64; N: Int): IBox; begin Result := nil end;
+      static function TMaker.MakeStatic(X: Float64; N: Int): IBox; begin Result := nil end;
+      ''';
+
+function TNativeConstArgTests.CallArgLoads(const AAsm, ACallee: string): string;
+var
+  CallP, StartP, P: Int;
+begin
+  CallP := Pos(#9'callq ' + ACallee + #10, AAsm);
+  AssertTrue('call to ' + ACallee + ' present', CallP >= 0);
+  StartP := -1;
+  P := Pos('movsd %xmm0, 0(%rsp)', AAsm);
+  while (P >= 0) and (P < CallP) do
+  begin
+    StartP := P;
+    P := StrPos('movsd %xmm0, 0(%rsp)', StrCopyTail(AAsm, P + 1));
+    if P >= 0 then
+      P := P + StartP + 1;
+  end;
+  AssertTrue('the float argument is pushed before the call', StartP >= 0);
+  Result := StrCopyFrom(AAsm, StartP, CallP - StartP);
+end;
+
+procedure TNativeConstArgTests.TestFloatArg_ImplicitSelfFloatResult_InXmm;
+const
+  Src = FloatArgDecls + '''
+      function TMaker.Run(const R: TPair): Int;
+      var X: Float32;
+      begin
+        X := R.Left + 8;
+        Result := Trunc(Shift(X, R))
+      end;
+      begin
+      end.
+      ''';
+var
+  Loads: string;
+begin
+  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'TMaker_Run'), 'TMaker_Shift');
+  AssertTrue('X in %xmm0: ' + Loads, Pos('movsd 0(%rsp), %xmm0', Loads) >= 0);
+  AssertTrue('R in %rsi, after Self: ' + Loads, Pos('popq %rsi', Loads) >= 0);
+  AssertTrue('nothing in %rdx: ' + Loads, Pos('%rdx', Loads) < 0);
+end;
+
+procedure TNativeConstArgTests.TestFloatArg_ImplicitSelfIntfResult_InXmm;
+const
+  Src = FloatArgDecls + '''
+      function TMaker.Run(const R: TPair): Int;
+      var I: IBox;
+      begin
+        I := Make(2.5, 3);
+        Result := I.Value()
+      end;
+      begin
+      end.
+      ''';
+var
+  Loads: string;
+begin
+  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'TMaker_Run'), 'TMaker_Make');
+  AssertTrue('X in %xmm0: ' + Loads, Pos('movsd 0(%rsp), %xmm0', Loads) >= 0);
+  AssertTrue('N in %rdx, after the result buffer and Self: ' + Loads, Pos('%rdx', Loads) >= 0);
+  AssertTrue('nothing in %rcx: ' + Loads, Pos('%rcx', Loads) < 0);
+end;
+
+procedure TNativeConstArgTests.TestFloatArg_StaticIntfResult_InXmm;
+const
+  Src = FloatArgDecls + '''
+      function TMaker.Run(const R: TPair): Int; begin Result := 0 end;
+      var I: IBox;
+      begin
+        I := TMaker.MakeStatic(1.5, 4)
+      end.
+      ''';
+var
+  Loads: string;
+begin
+  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'main'), 'TMaker_MakeStatic');
+  AssertTrue('X in %xmm0: ' + Loads, Pos('movsd 0(%rsp), %xmm0', Loads) >= 0);
+  AssertTrue('N in %rsi, after the result buffer: ' + Loads, Pos('%rsi', Loads) >= 0);
+  AssertTrue('nothing in %rdx: ' + Loads, Pos('%rdx', Loads) < 0);
+end;
+
+procedure TNativeConstArgTests.TestFloatArg_InstanceIntfResult_InXmm;
+const
+  Src = FloatArgDecls + '''
+      function TMaker.Run(const R: TPair): Int; begin Result := 0 end;
+      var
+        M: TMaker;
+        I: IBox;
+      begin
+        M := TMaker.Create();
+        I := M.Make(3.5, 2)
+      end.
+      ''';
+var
+  Loads: string;
+begin
+  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'main'), 'TMaker_Make');
+  AssertTrue('X in %xmm0: ' + Loads, Pos('movsd 0(%rsp), %xmm0', Loads) >= 0);
+  AssertTrue('N in %rdx, after the result buffer and Self: ' + Loads, Pos('%rdx', Loads) >= 0);
+  AssertTrue('nothing in %rcx: ' + Loads, Pos('%rcx', Loads) < 0);
 end;
 
 initialization

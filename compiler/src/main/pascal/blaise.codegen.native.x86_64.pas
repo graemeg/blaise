@@ -1669,6 +1669,13 @@ type
       the call. }
     function EmitIntfRegArgs(ASlotClasses: TList<Int>;
                              ABase: Int): Int;
+    { EmitIntfRegArgs for a call to a method or routine with declared
+      params: the pushed slots classed by AParams and AArgs
+      (BuildArgSlotClasses), so a float argument reaches %xmm0.. and the
+      next integer one the next integer register.  The sret and float-result
+      call emitters loaded every slot into an integer register
+      (BUG-20261215-x86-float-arg-integer-slot). }
+    function EmitMethodRegArgs(AParams, AArgs: TObjectList; ABase: Int): Int;
     { Pop already-pushed method-call arg slots (slot 0 pushed first, on top is
       the last slot) into the System V argument registers, routing float-family
       params to %xmm0.. and everything else to the integer registers starting
@@ -9680,7 +9687,7 @@ begin
       Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand('Self')]));
       { Self + args can exceed the six integer registers: EmitSretRegArgs
         spills the overflow and returns the bytes to reclaim post-call. }
-      CleanBytes := Self.EmitSretRegArgs(Self.CountArgSlots(MD.Params), 1);
+      CleanBytes := Self.EmitMethodRegArgs(MD.Params, FC.Args, 1);
       Self.Emit(#9'movq %r10, %rdi');
       { a virtual method dispatches through the vtable (Self may be a
         more-derived instance), exactly as the integer-context call does; a
@@ -14877,6 +14884,20 @@ begin
     Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [K * 8]));
   end;
   Result := DstOff + ASlots * 8;
+end;
+
+function TX86_64Backend.EmitMethodRegArgs(AParams, AArgs: TObjectList;
+  ABase: Int): Int;
+var
+  SlotClasses: TList<Int>;
+begin
+  SlotClasses := TList<Int>.Create();
+  try
+    Self.BuildArgSlotClasses(AParams, AArgs, SlotClasses);
+    Result := Self.EmitIntfRegArgs(SlotClasses, ABase);
+  finally
+    SlotClasses.Free();
+  end;
 end;
 
 function TX86_64Backend.EmitIntfRegArgs(ASlotClasses: TList<Int>;
@@ -27593,7 +27614,7 @@ begin
     end;
     Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand('Self')]));
     { Consume args (base 2: %rdi = sret buffer, %rsi = Self); spill overflow. }
-    OverflowBytes := Self.EmitSretRegArgs(Self.CountArgSlots(MD.Params), 2);
+    OverflowBytes := Self.EmitMethodRegArgs(MD.Params, ACall.Args, 2);
     Self.Emit(#9'movq %r10, %rsi');
     Self.Emit(#9'movq %rsp, %rdi');
     if OverflowBytes > 0 then
@@ -27885,7 +27906,6 @@ var
   Sym: string;
   Arg: TASTExpr;
   Par: TMethodParam;
-  UserSlots: Int;
   HD: TList<Int>;
   HK: TList<Int>;
   HTotal: Int;
@@ -27910,7 +27930,6 @@ begin
   begin
     Sym := MethodEmitNameNative(MD,
              TRecordTypeDesc(ACall.ResolvedClassType).Name, ACall.Name);
-    UserSlots := Self.CountArgSlots(MD.Params);
     HD := TList<Int>.Create();
     HK := TList<Int>.Create();
     HTotal := Self.EmitArgHoist(MD.Params, nil, True, '', ACall.Args, HD, HK, nil);
@@ -27940,7 +27959,7 @@ begin
       end;
     end;
     { Base 1: %rdi = sret buffer, user args from %rsi; no Self register. }
-    OverflowBytes := Self.EmitSretRegArgs(UserSlots, 1);
+    OverflowBytes := Self.EmitMethodRegArgs(MD.Params, ACall.Args, 1);
     Self.Emit(#9'movq %rsp, %rdi');
     if OverflowBytes > 0 then
       Self.Emit(Format(#9'addq $%d, %%rdi', [OverflowBytes]));
@@ -27954,9 +27973,8 @@ begin
     Exit;
   end;
 
-  UserSlots := Self.CountArgSlots(MD.Params);
   { %rdi = sret buffer, %rsi = Self leave four integer arg registers; further
-    slots spill to the stack via EmitSretRegArgs (ABase = 2). }
+    slots spill to the stack via EmitMethodRegArgs (ABase = 2). }
   { Hoist region BELOW the sret buffer — same layout rationale as
     EmitIntfSretCall. }
   HD := TList<Int>.Create();
@@ -28020,7 +28038,7 @@ begin
     Self.EmitHoldRecvReg('%r10');
   { Consume args into registers (shifted by 2: %rdi = sret buffer,
     %rsi = receiver); slots beyond the 4 remaining registers spill. }
-  OverflowBytes := Self.EmitSretRegArgs(UserSlots, 2);
+  OverflowBytes := Self.EmitMethodRegArgs(MD.Params, ACall.Args, 2);
   Self.Emit(#9'movq %r10, %rsi');
   Self.Emit(#9'movq %rsp, %rdi');
   if OverflowBytes > 0 then
