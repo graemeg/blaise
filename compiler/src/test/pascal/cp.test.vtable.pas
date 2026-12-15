@@ -38,6 +38,9 @@ type
     procedure TestSemantic_SubtypeAssign_OK;
     procedure TestSemantic_VirtualMethod_HasSlot;
     procedure TestSemantic_OverrideMethod_InheritsSlot;
+    { 'reintroduce; virtual;' opens a new slot, and an override below it
+      inherits that slot, not the hidden ancestor's }
+    procedure TestSemantic_ReintroducedVirtual_NewSlot;
 
     { ------------------------------------------------------------------ }
     { Code generation — vtable data                                        }
@@ -286,6 +289,49 @@ begin
   MBase  := TMethodDecl(CBase.Methods[0]);
   MDeriv := TMethodDecl(CDeriv.Methods[0]);
   AssertEquals('override inherits same slot', MBase.VTableSlot, MDeriv.VTableSlot);
+  Prog.Free();
+  P.Free();
+  L.Free();
+end;
+
+procedure TVTableTests.TestSemantic_ReintroducedVirtual_NewSlot;
+const
+  Src =
+    '''
+        program Prg;
+        type
+          TBase = class
+            function Tag(): string; virtual; begin Result := 'B' end;
+          end;
+          TC = class(TBase)
+            function Tag(): string; reintroduce; virtual; begin Result := 'C' end;
+          end;
+          TD = class(TC)
+            function Tag(): string; override; begin Result := 'D' end;
+          end;
+        begin end.
+        ''';
+var
+  Prog: TProgram;
+  L:    TLexer;
+  P:    TParser;
+  A:    TSemanticAnalyser;
+  SB, SC, SD: Int;
+begin
+  L    := TLexer.Create(Src);
+  P    := TParser.Create(L);
+  Prog := P.Parse();
+  A    := TSemanticAnalyser.Create();
+  try
+    A.Analyse(Prog);
+  finally
+    A.Free();
+  end;
+  SB := TMethodDecl(TClassTypeDef(TTypeDecl(Prog.Block.TypeDecls[0]).Def).Methods[0]).VTableSlot;
+  SC := TMethodDecl(TClassTypeDef(TTypeDecl(Prog.Block.TypeDecls[1]).Def).Methods[0]).VTableSlot;
+  SD := TMethodDecl(TClassTypeDef(TTypeDecl(Prog.Block.TypeDecls[2]).Def).Methods[0]).VTableSlot;
+  AssertTrue('the reintroduced method takes a new slot', SC <> SB);
+  AssertEquals('the override fills the reintroduced slot', SC, SD);
   Prog.Free();
   P.Free();
   L.Free();

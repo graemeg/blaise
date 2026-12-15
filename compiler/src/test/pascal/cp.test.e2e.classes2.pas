@@ -287,6 +287,13 @@ type
       arm64 re-resolved the cast's name in the program's table, found
       nothing, and stopped with an internal error }
     procedure TestRun_CastThroughImplSectionAlias;
+    { a method declared 'reintroduce; virtual;' takes a NEW slot that hides
+      the ancestor's: a call through the descendant's type reaches it, an
+      override below it fills that slot, and a call through the ancestor's
+      type keeps the ancestor's slot.  Both resolved the name to the
+      ancestor's slot, so the reintroduced method was unreachable and the
+      override replaced the ancestor's method instead }
+    procedure TestRun_ReintroducedVirtual_TakesNewSlot;
   end;
 
 implementation
@@ -4401,6 +4408,43 @@ begin
     CompileAndRunWithUnit('CastU', UnitSrc, Src, Outp, Rc));
   AssertEquals('exit code', 0, Rc);
   AssertEquals('stdout', 'True 4464' + LineEnding, Outp);
+end;
+
+procedure TE2EClasses2Tests.TestRun_ReintroducedVirtual_TakesNewSlot;
+const
+  Src =
+    '''
+    program Reint;
+    type
+      TBase = class
+        function Tag(): string; virtual;
+      end;
+      TC = class(TBase)
+        function Tag(): string; reintroduce; virtual;
+      end;
+      TD = class(TC)
+        function Tag(): string; override;
+      end;
+    function TBase.Tag(): string; begin Result := 'Base'; end;
+    function TC.Tag(): string; begin Result := 'C'; end;
+    function TD.Tag(): string; begin Result := 'D'; end;
+    var
+      B: TBase;
+      C: TC;
+    begin
+      C := TC.Create();
+      Write(C.Tag(), ' ');
+      C := TD.Create();
+      Write(C.Tag(), ' ');
+      B := TD.Create();
+      Write(B.Tag(), ' ');
+      B := TC.Create();
+      WriteLn(B.Tag());
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src, 'C D Base Base' + LineEnding, 0);
 end;
 
 initialization

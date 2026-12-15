@@ -1426,6 +1426,11 @@ begin
     Result := TVTableEntry(FVTable.Items[ASlot]);
 end;
 
+{ The NEWEST slot of that name: a method declared 'reintroduce; virtual;'
+  appends a slot that hides the ancestor's, and from this class down the name
+  means the new one (an override fills it, a call through this type reaches
+  it).  The ancestor's slot stays reachable through the ancestor's own
+  descriptor, which never sees the newer entry. }
 function TRecordTypeDesc.FindVTableSlot(const AMethodName: string): Int;
 var
   I: Int;
@@ -1433,7 +1438,7 @@ var
 begin
   Result := -1;
   if FVTable = nil then Exit;
-  for I := 0 to FVTable.Count - 1 do
+  for I := FVTable.Count - 1 downto 0 do
   begin
     E := TVTableEntry(FVTable.Items[I]);
     if SameText(E.MethName, AMethodName) then
