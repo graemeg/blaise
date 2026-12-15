@@ -103,6 +103,10 @@ type
       field / element store at the end of such a chain
       (BUG-20261106-three-call-chain-stmt: the third link did not parse). }
     procedure TestRun_ThreeCallChainStmt;
+    { A statement that writes or calls through the pointer a method returns:
+      Self.P()^.X := V, Obj.P()^.A.M(), Obj.P()^ := R, after a call chain
+      and a function result (BUG-20261215-deref-call-stmt). }
+    procedure TestRun_DerefOfCallStmt;
 
     { Constants }
     procedure TestRun_Const_IntegerConst;
@@ -1221,6 +1225,74 @@ begin
   AssertTrue(CompileAndRun(SrcChainedRecord, Output, RCode));
   AssertEquals('exit 0', 0, RCode);
   AssertEquals('chained read of zero-initialised field', '0' + LE, Output);
+end;
+
+procedure TE2EMiscTests.TestRun_DerefOfCallStmt;
+const
+  Src = '''
+    program dcs;
+    type
+      TCounter = record
+        N: Int;
+        procedure Bump();
+      end;
+      TRec = record
+        X: Int;
+        A: TCounter;
+      end;
+      PRec = ^TRec;
+      TBox = class
+      private
+        FRec: TRec;
+      public
+        function Ptr(): PRec;
+        function Me(): TBox;
+        procedure SetX(AValue: Int);
+      end;
+    procedure TCounter.Bump();
+    begin
+      N := N + 1;
+    end;
+    function TBox.Ptr(): PRec;
+    begin
+      Result := @FRec;
+    end;
+    function TBox.Me(): TBox;
+    begin
+      Result := Self;
+    end;
+    procedure TBox.SetX(AValue: Int);
+    begin
+      Self.Ptr()^.X := AValue;
+    end;
+    var
+      B: TBox;
+      R: TRec;
+    function Box(): TBox;
+    begin
+      Result := B;
+    end;
+    begin
+      B := TBox.Create();
+      B.SetX(7);
+      Write(B.Ptr()^.X, ' ');
+      B.Ptr()^.X := 42;
+      Write(B.Ptr()^.X, ' ');
+      B.Ptr()^.A.Bump();
+      B.Me().Ptr()^.A.Bump();
+      Write(B.Ptr()^.A.N, ' ');
+      B.Me().Ptr()^.X := 9;
+      Write(B.Ptr()^.X, ' ');
+      Box().Ptr()^.X := 11;
+      Write(B.Ptr()^.X, ' ');
+      R.X := 5;
+      R.A.N := 6;
+      B.Ptr()^ := R;
+      WriteLn(B.Ptr()^.X, ' ', B.Ptr()^.A.N);
+    end.
+  ''';
+begin
+  AssertRunsOnAll(Src, '7 42 2 9 11 5 6' + LineEnding, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_ThreeCallChainStmt;

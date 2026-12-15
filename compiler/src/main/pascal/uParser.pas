@@ -5184,6 +5184,10 @@ begin
           if not Check(tkRParen) then
             ParseMethodCallArgList(MCall);
           Expect(tkRParen);
+          if Check(tkDot) or Check(tkLBracket) or Check(tkLParen) or
+            Check(tkCaret) then
+            Exit(Self.ChainTailStmt(Self.MethodCallStmtAsExpr(MCall), Name,
+              Line, Col));
           Exit(MCall);
         end;
         if Check(tkDot) or Check(tkLBracket) then
@@ -5485,6 +5489,10 @@ begin
                 if not Check(tkRParen) then
                   ParseMethodCallArgList(MCall);
                 Expect(tkRParen);
+                if Check(tkDot) or Check(tkLBracket) or Check(tkLParen) or
+                  Check(tkCaret) then
+                  Exit(Self.ChainTailStmt(Self.MethodCallStmtAsExpr(MCall),
+                    Name, Line, Col));
                 Exit(MCall);
               end;
               InnerFld := TFieldAccessExpr.Create();
@@ -5694,7 +5702,8 @@ begin
               { A.B.M(args).F.N(...), A.B.M(args)[I] := V, A.B.M(args)(X):
                 the chain goes on past the call -- carry on as in an
                 expression (the two-level Name.M(args). arm's twin). }
-              if Check(tkDot) or Check(tkLBracket) or Check(tkLParen) then
+              if Check(tkDot) or Check(tkLBracket) or Check(tkLParen) or
+                Check(tkCaret) then
               begin
                 MCallExpr        := TMethodCallExpr.Create();
                 MCallExpr.Line   := Line;
@@ -5828,8 +5837,10 @@ begin
           is the general postfix chain.  This arm used to fold one link and
           stop: a third call failed with "Expected 'end' but got '.'"
           (BUG-20261106-three-call-chain-stmt). }
-        if Check(tkDot) then
+        if Check(tkDot) or Check(tkCaret) then
         begin
+          { ...or Name.Method(args)^.Field := value, a write through the
+            pointer the method returns (BUG-20261215-deref-call-stmt) }
           MCallExpr := Self.MethodCallStmtAsExpr(MCall);
           MCall := nil;
           Exit(Self.ChainTailStmt(MCallExpr, Name, Line, Col));
@@ -5940,7 +5951,8 @@ begin
             { F(x).M(y).N(z); / F(x).M(y)[I] := V: the chain goes on past
               this call -- the rest is the general postfix chain
               (BUG-20261106-three-call-chain-stmt) }
-            if Check(tkDot) or Check(tkLBracket) or Check(tkLParen) then
+            if Check(tkDot) or Check(tkLBracket) or Check(tkLParen) or
+              Check(tkCaret) then
               Exit(Self.ChainTailStmt(Self.MethodCallStmtAsExpr(MCall), Name,
                 Line, Col));
             Exit(MCall);

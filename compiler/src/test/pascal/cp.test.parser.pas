@@ -149,6 +149,10 @@ type
       after a plain call (F(x).B(y).C(z);).  Two links parsed, the third
       failed with "Expected 'end' but got '.'". }
     procedure TestThreeCallChainStmt_ParsesAsMethodCall;
+    { BUG-20261215-deref-call-stmt: a statement that dereferences what a
+      method call returns (Obj.P()^.X := V, Obj.P()^.A.M();, Obj.P()^ := V)
+      failed with "Expected 'end' but got '^'" after every receiver form. }
+    procedure TestDerefOfCallStmt_Parses;
 
     { Statements }
     procedure TestEmptyBeginEnd;
@@ -537,6 +541,33 @@ begin
       TMethodCallStmt(Prog.Block.Stmts.Items[1]).Name);
     AssertTrue('a field assignment through the chain',
       Prog.Block.Stmts.Items[2] is TFieldAssignment);
+  finally
+    Prog.Free();
+  end;
+end;
+
+procedure TParserTests.TestDerefOfCallStmt_Parses;
+var
+  Prog: TProgram;
+  I: Int;
+begin
+  Prog := ParseSource(
+    'program P; var N: Int;'
+    + ' begin N.P()^.X := 1; N.P()^.A.M(); N.P()^ := 2;'
+    + ' N.A(1).P()^.X := 3; F(1).P()^.X := 4; N[0].P()^.X := 5;'
+    + ' N.A(1).P()^.B.M(2) end.');
+  try
+    AssertEquals('every statement parsed', 7, Prog.Block.Stmts.Count);
+    for I := 0 to 6 do
+      if I in [1, 6] then
+        AssertTrue('a method call on the dereferenced result',
+          Prog.Block.Stmts.Items[I] is TMethodCallStmt)
+      else if I = 2 then
+        AssertTrue('a write through the returned pointer',
+          Prog.Block.Stmts.Items[I] is TPointerWriteStmt)
+      else
+        AssertTrue('a field assignment through the returned pointer',
+          Prog.Block.Stmts.Items[I] is TFieldAssignment);
   finally
     Prog.Free();
   end;
