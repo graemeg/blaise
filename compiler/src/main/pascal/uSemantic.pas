@@ -3302,11 +3302,16 @@ var
 begin
   if AExpr is TIntLiteral then
     Exit(Self.LiteralFitsIntType(TIntLiteral(AExpr), AType));
-  Result := Self.TryEvalConstIntExpr(AExpr, V) and ValueFitsIntType(V, AType);
-  { a UInt64-typed constant above High(Int64) reads back negative }
-  if Result and (AExpr.ResolvedType <> nil) and
-     (AExpr.ResolvedType.Kind = tyUInt64) and (V < 0) then
-    Result := AType.Kind = tyUInt64;
+  if not Self.TryEvalConstIntExpr(AExpr, V) then
+    Exit(False);
+  { A UInt64-typed constant above High(Int64) reads back negative: only a
+    UInt64 formal holds it.  This must be decided before ValueFitsIntType,
+    which judges the negative bit pattern and found it fitting nothing,
+    not even UInt64 (BUG-20261215-uint64-const-arg). }
+  if (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyUInt64) and
+     (V < 0) then
+    Exit(AType.Kind = tyUInt64);
+  Result := ValueFitsIntType(V, AType);
 end;
 
 function TSemanticAnalyser.IsNonNegativeInt(AExpr: TASTExpr): Boolean;

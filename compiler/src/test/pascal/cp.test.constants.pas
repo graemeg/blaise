@@ -46,6 +46,10 @@ type
       UInt64(-1) div 2 was 0 (a signed -1 div 2) and UInt64(-1) xor 1 an
       Int64 (BUG-20261127-uint64-const-expr-signed) }
     procedure TestConstExpr_UInt64Operand_TypedAndFoldedUnsigned;
+    { A UInt64 constant above High(Int64) passes to a UInt64 parameter,
+      untyped (High(UInt64), a cast) or typed, and still cannot pass to an
+      Int64 or narrower one (BUG-20261215-uint64-const-arg). }
+    procedure TestConstArg_UInt64AboveInt64_MatchesUInt64Param;
     { an ident-led bit-op constant follows operator precedence, as a
       literal-led one does: A or 2 and 0 is A or (2 and 0) }
     procedure TestConstExpr_IdentLedBitOps_FollowPrecedence;
@@ -1225,6 +1229,37 @@ begin
   finally
     Prog.Free();
   end;
+end;
+
+procedure TConstTests.TestConstArg_UInt64AboveInt64_MatchesUInt64Param;
+var
+  Prog: TProgram;
+begin
+  Prog := Analyse('''
+    program P;
+    const
+      IDLE = High(UInt64);
+      TOP = UInt64($8000000000000000);
+      TYPED: UInt64 = High(UInt64);
+    procedure Take(AValue: UInt64);
+    begin
+    end;
+    begin
+      Take(IDLE); Take(TOP); Take(TYPED)
+    end.
+    ''');
+  Prog.Free();
+  AssertTrue('still no match for an Int64 parameter', Pos('argument 1',
+    SemanticError('''
+    program P;
+    const IDLE = High(UInt64);
+    procedure Take(AValue: Int64);
+    begin
+    end;
+    begin
+      Take(IDLE)
+    end.
+    ''')) >= 0);
 end;
 
 procedure TConstTests.TestConstExpr_IdentLedBitOps_FollowPrecedence;

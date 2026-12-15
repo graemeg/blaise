@@ -383,6 +383,9 @@ type
     procedure TestRun_Const_Int64BitPattern;
     procedure TestRun_Const_UInt64BitPattern;
     procedure TestRun_Const_UntypedAboveInt64_IsUInt64;
+    { ...and such a constant passes to a UInt64 parameter
+      (BUG-20261215-uint64-const-arg). }
+    procedure TestRun_Const_UInt64AboveInt64_AsArgument;
     procedure TestRun_ArrayConst_Int64BitPattern;
 
     { Conditional compilation (issue #131): predefined BLAISE, DEFINE/UNDEF,
@@ -3420,6 +3423,30 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '9259542123273814144' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_Const_UInt64AboveInt64_AsArgument;
+const
+  Src = '''
+    program P;
+    const
+      IDLE = High(UInt64);
+      TOP = UInt64($8000000000000000);
+      TYPED: UInt64 = High(UInt64);
+    procedure Take(AValue: UInt64);
+    begin
+      WriteLn(AValue);
+    end;
+    begin
+      Take(IDLE);
+      Take(TOP);
+      Take(TYPED);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '18446744073709551615' + LE + '9223372036854775808' +
+    LE + '18446744073709551615' + LE, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_ArrayConst_Int64BitPattern;
