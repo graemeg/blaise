@@ -306,6 +306,10 @@ type
     MethName:   string;   { unqualified method name }
     ImplName:   string;   { fully-qualified label, e.g. TDog_Speak }
     IsAbstract: Boolean;  { True = slot has no implementation; codegen emits abort stub }
+    { The result type of the slot's methods (nil for a procedure, or when not
+      recorded).  An itab thunk that dispatches through the slot needs it on a
+      target whose hidden result buffer moves Self to another register. }
+    [Unretained] RetType: TTypeDesc;
   end;
 
   { Property descriptor — one per declared property on a class. }
@@ -441,6 +445,9 @@ type
     function  FindVTableSlot(const AMethodName: string): Int;
     function  AddVTableSlot(const AMethodName, AImplName: string): Int;
     procedure OverrideVTableSlot(ASlot: Int; const AImplName: string);
+    { Record the result type of the methods occupying ASlot (see
+      TVTableEntry.RetType); a no-op for an invalid slot. }
+    procedure SetVTableRetType(ASlot: Int; AType: TTypeDesc);
     { Place a method at an explicit slot index, growing the table with
       placeholder entries if necessary.  Used by the cached-unit importer,
       which knows each method's authoritative slot from the .bif rather than
@@ -1468,6 +1475,12 @@ begin
     TVTableEntry(FVTable.Items[ASlot]).ImplName := AImplName;
 end;
 
+procedure TRecordTypeDesc.SetVTableRetType(ASlot: Int; AType: TTypeDesc);
+begin
+  if (FVTable <> nil) and (ASlot >= 0) and (ASlot < FVTable.Count) then
+    TVTableEntry(FVTable.Items[ASlot]).RetType := AType;
+end;
+
 procedure TRecordTypeDesc.AddImplements(AIntf: TInterfaceTypeDesc);
 begin
   FImplements.Add(AIntf);
@@ -1542,6 +1555,7 @@ begin
     Dst.MethName   := Src.MethName;
     Dst.ImplName   := Src.ImplName;
     Dst.IsAbstract := Src.IsAbstract;
+    Dst.RetType    := Src.RetType;
     FVTable.Add(Dst);
   end;
 end;

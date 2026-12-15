@@ -371,8 +371,9 @@ type
       instance (ITransform<Integer>) — the instance's typeinfo is emitted weak
       so the itab/impllist typeinfo reference resolves and dedups cross-unit. }
     procedure TestGenericInterfaceInstance_WeakTypeinfo;
-    { BUG-052 F2: an abstract interface method's itab slot points at the abort
-      stub (__AbstractMethodError); the concrete override's itab dispatches. }
+    { BUG-052 F2: an abstract interface method's itab slot dispatches
+      through the vtable, which holds the abort stub on the abstract class
+      and the override on the concrete one; the itab assembles. }
     procedure TestAbstractInterfaceMethodItab;
     { BUG-052 F4: a class implementing a DERIVED interface must emit a separate
       itab + impllist entry for each BASE interface (so narrowing works). }
@@ -6627,9 +6628,10 @@ var
   Obj: string;
   F: TMachOFile;
 begin
-  { TBase declares IShape.Area virtual;abstract; TSquare overrides it.  The
-    abstract base's itab slot points at __AbstractMethodError; the concrete
-    class's itab points at its own override (BUG-052 F2). }
+  { TBase declares IShape.Area virtual;abstract; TSquare overrides it.  Both
+    itabs' slot is a thunk through Self's vtable, so an interface taken from
+    a TBase-typed value still reaches the override; TBase's vtable slot
+    holds the abort stub (BUG-052 F2, BUG-20261215-intf-virtual-dispatch). }
   AsmStr := GenAsm(
     '''
     program P;
@@ -6654,11 +6656,14 @@ begin
       WriteLn(Sh.Area())
     end.
     ''', TargetArm64);
-  AssertTrue('abstract base itab slot is the abort stub',
-    Pos('_itab_TBase_IShape:' + LF + #9'.quad __AbstractMethodError',
+  AssertTrue('abstract base itab slot dispatches through the vtable',
+    Pos('_itab_TBase_IShape:' + LF + #9'.quad _itab_TBase_IShape_ivt0',
         AsmStr) >= 0);
-  AssertTrue('concrete override itab binds the override',
-    Pos('_itab_TSquare_IShape:' + LF + #9'.quad _TSquare_Area', AsmStr) >= 0);
+  AssertTrue('the thunk jumps through the vtable slot',
+    Pos('_itab_TBase_IShape_ivt0:' + LF + #9'ldr x16, [x0]', AsmStr) >= 0);
+  AssertTrue('concrete class itab dispatches through the vtable',
+    Pos('_itab_TSquare_IShape:' + LF + #9'.quad _itab_TSquare_IShape_ivt0',
+        AsmStr) >= 0);
   Obj := AssembleArm64ToBytes(AsmStr);
   F := ParseMachO(Obj, 'arm64abs.o');
   try

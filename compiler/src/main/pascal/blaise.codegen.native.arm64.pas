@@ -20181,9 +20181,15 @@ var
   IsBareVis: Boolean;
   GII: TGenericInterfaceInstance;
   IDesc: TTypeDesc;
+  VSlot: Int;
+  MSym, Thunk: string;
+  RetType: TTypeDesc;
+  Thunks: TStringList;
 begin
   if (FIntfDecls.Count = 0) and (FClassDecls.Count = 0) and
      (FGenericIntfInstances.Count = 0) then Exit;
+  Thunks := TStringList.Create();
+  try
   Self.Emit(SecData());
   { interface typeinfo: the address IS the identity token }
   for I := 0 to FIntfDecls.Count - 1 do
@@ -20293,10 +20299,33 @@ begin
         Self.Emit(Format('%s:', [ISym]));
         for K := 0 to ID.MethodCount() - 1 do
         begin
+          { Resolved from the descriptors: a virtual method dispatches
+            through a thunk on Self's vtable, so an override in a descendant
+            is reached through this (possibly static-class) itab
+            (BUG-20261215-intf-virtual-dispatch); any other method binds to
+            its symbol. }
+          if ResolveItabEntry(ClassRT, ID, ID.MethodName(K), VSlot, MSym,
+            RetType) then
+          begin
+            if VSlot >= 0 then
+            begin
+              { local to the object, beside the itab that names it: a weak
+                itab copy another object wins names that object's thunk }
+              Thunk := ISym + '_ivt' + IntToStr(K);
+              Thunks.Add('.balign 4');
+              Thunks.Add(Thunk + ':');
+              Thunks.Add(#9'ldr x16, [x0]');
+              Thunks.Add(Format(#9'ldr x16, [x16, #%d]', [(VSlot + 1) * 8]));
+              Thunks.Add(#9'br x16');
+              Self.Emit(#9'.quad ' + Thunk);
+            end
+            else
+              Self.Emit(#9'.quad ' + DarwinSym(CodegenMangle(MSym)));
+          end
           { an ABSTRACT interface method (no implementation) points at the
             abort stub; otherwise the vtable-slot ImplName (correct across
             units and for generic-instance clones). }
-          if IsAbstractClassMethod(ClassRT, ID.MethodName(K)) then
+          else if IsAbstractClassMethod(ClassRT, ID.MethodName(K)) then
             Self.Emit(#9'.quad ' + DarwinSym('_AbstractMethodError'))
           else
             Self.Emit(Format(#9'.quad %s',
@@ -20325,6 +20354,16 @@ begin
     finally
       Intfs.Free();
     end;
+  end;
+  if Thunks.Count > 0 then
+  begin
+    Self.Emit('.text');
+    for I := 0 to Thunks.Count - 1 do
+      Self.Emit(Thunks.Strings[I]);
+    Self.Emit(SecData());
+  end;
+  finally
+    Thunks.Free();
   end;
 end;
 

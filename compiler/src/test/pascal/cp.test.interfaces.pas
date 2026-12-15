@@ -158,6 +158,13 @@ type
       call is narrowed through the class's static itab, on both ISAs --
       x86-64 pushed the bare object, and the callee read it as the pair }
     procedure TestCodegen_IntfCall_ClassArgNarrowedToParamIntf;
+    { BUG-20261215-intf-virtual-dispatch: an itab entry for a VIRTUAL method
+      is a thunk that jumps through Self's vtable, so an override in a
+      descendant is reached whichever class's itab the conversion picked;
+      a non-virtual method keeps its direct address.  On x86-64 the thunk
+      finds Self in %rsi when the result comes back through the hidden
+      buffer (%rdi), else in %rdi; on arm64 Self is always x0. }
+    procedure TestCodegen_ItabVirtualEntry_IsVTableThunk;
   end;
 
 implementation
@@ -1754,6 +1761,51 @@ begin
     ''');
   AssertTrue('bare method rejected, got: ' + Msg,
     Pos('Bare reference to ''Area'' requires () for a call', Msg) >= 0);
+end;
+
+
+procedure TInterfaceTests.TestCodegen_ItabVirtualEntry_IsVTableThunk;
+const
+  Src = '''
+      program P;
+      type
+        TBig = record
+          A, B, C: Int64;
+        end;
+        IThing = interface
+          function Name(): string;
+          function Plain(): string;
+          function Big(): TBig;
+        end;
+        TBase = class(TObject, IThing)
+          function Name(): string; virtual;
+          function Plain(): string;
+          function Big(): TBig; virtual;
+        end;
+      function TBase.Name(): string; begin Result := 'B' end;
+      function TBase.Plain(): string; begin Result := 'P' end;
+      function TBase.Big(): TBig; begin Result.A := 1 end;
+      var I: IThing;
+      begin
+        I := TBase.Create();
+        WriteLn(I.Name())
+      end.
+      ''';
+begin
+  AssertEquals('itab entries: thunk, direct, thunk', '',
+    AsmMissing(Src,
+      'itab_TBase_IThing:'#10#9'.quad itab_TBase_IThing_ivt0'#10#9 +
+        '.quad TBase_Plain'#10#9'.quad itab_TBase_IThing_ivt2',
+      '_itab_TBase_IThing:'#10#9'.quad _itab_TBase_IThing_ivt0'#10#9 +
+        '.quad _TBase_Plain'#10#9'.quad _itab_TBase_IThing_ivt2'));
+  AssertEquals('the thunk loads Self''s vtable', '',
+    AsmMissing(Src,
+      'itab_TBase_IThing_ivt0:'#10#9'movq (%rdi), %r11',
+      '_itab_TBase_IThing_ivt0:'#10#9'ldr x16, [x0]'));
+  AssertEquals('an sret thunk finds Self after the buffer', '',
+    AsmMissing(Src,
+      'itab_TBase_IThing_ivt2:'#10#9'movq (%rsi), %r11',
+      '_itab_TBase_IThing_ivt2:'#10#9'ldr x16, [x0]'));
 end;
 
 initialization

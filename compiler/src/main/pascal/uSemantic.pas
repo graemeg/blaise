@@ -7985,6 +7985,9 @@ begin
             0, 0);
         NewMDecl.ResolvedReturnType := ParType;
       end;
+      { an itab thunk dispatching through the slot needs the result type }
+      if (NewMDecl.VTableSlot >= 0) and not NewMDecl.IsConstructor then
+        RT.SetVTableRetType(NewMDecl.VTableSlot, NewMDecl.ResolvedReturnType);
     end;
 
     { Resolve property declarations — type-param already substituted in clone pass }
@@ -12605,6 +12608,9 @@ begin
               Format('Method ''%s'' marked override but no matching virtual base method found',
                 [MDecl.Name]),
               MDecl.Line, MDecl.Col);
+          { an itab thunk dispatching through the slot needs the result type }
+          if not MDecl.IsConstructor then
+            RT.SetVTableRetType(MDecl.VTableSlot, MDecl.ResolvedReturnType);
         end;
       end;
 

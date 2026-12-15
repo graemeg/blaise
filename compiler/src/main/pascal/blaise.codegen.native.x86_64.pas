@@ -861,6 +861,23 @@ type
     function CollectItabIntfs(AClassRT: TRecordTypeDesc): TObjectList;
     { Native label for a class's implementation of an interface method,
       resolved via the vtable (inherited + overridden both work). }
+    { True when a routine returning ARet (nil: none) receives a hidden
+      result-buffer pointer in %rdi, which moves Self and every visible
+      argument one register along.  ARecClass is the record-return class
+      (rcSret when the result is no record). }
+    function ReturnsViaSret(ARet: TTypeDesc;
+      out ARecClass: TRecReturnClass): Boolean;
+    { The .quad operand of itab entry AIndex (interface method AMethName of
+      AIntf) on class AClassRT, whose itab is AItabSym.  A virtual method
+      gets a thunk that jumps through Self's vtable, its text appended to
+      AThunks (BUG-20261215-intf-virtual-dispatch); '' when the descriptors
+      do not name the method, for the caller's own fallback. }
+    function ItabEntryThunkRef(AClassRT: TRecordTypeDesc;
+      AIntf: TInterfaceTypeDesc; AIndex: Int; const AItabSym: string;
+      AThunks: TStringList): string;
+    { Emit the thunks ItabEntryThunkRef collected into the text section,
+      then return to .data. }
+    procedure EmitItabThunks(AThunks: TStringList);
     function ItabMethodRefNative(AClassRT: TRecordTypeDesc;
       ATD: TTypeDecl; const AMethName: string;
       ATypeDecls: TObjectList): string;
@@ -5618,6 +5635,82 @@ begin
   end;
 end;
 
+function TX86_64Backend.ReturnsViaSret(ARet: TTypeDesc;
+  out ARecClass: TRecReturnClass): Boolean;
+begin
+  Result := False;
+  ARecClass := rcSret;
+  if ARet = nil then Exit;
+  if (ARet.Kind = tyInterface) or IsJumboSet(ARet) or
+     (ARet.Kind = tyStaticArray) then
+    Result := True
+  else if ARet.Kind = tyRecord then
+  begin
+    ARecClass := ClassifyRecordReturn(TRecordTypeDesc(ARet));
+    Result := ARecClass = rcSret;
+  end
+  else if IsMethodPtrType(ARet) then
+  begin
+    { A method pointer is a 16-byte [Code; Data] aggregate — two integer
+      eightbytes -> rcInt2 (rax:rdx) on SysV.  Route it through the same
+      record-return machinery as a real two-pointer record. }
+    ARecClass := ClassifyRecordReturn(MethodPtrReturnRec());
+    Result := ARecClass = rcSret;
+  end;
+end;
+
+function TX86_64Backend.ItabEntryThunkRef(AClassRT: TRecordTypeDesc;
+  AIntf: TInterfaceTypeDesc; AIndex: Int; const AItabSym: string;
+  AThunks: TStringList): string;
+var
+  VSlot: Int;
+  Sym, Thunk, RetName, SelfReg: string;
+  RetType: TTypeDesc;
+  RC: TRecReturnClass;
+begin
+  Result := '';
+  if not Self.ResolveItabEntry(AClassRT, AIntf, AIntf.MethodName(AIndex),
+    VSlot, Sym, RetType) then
+    Exit;
+  if VSlot < 0 then
+    Exit(NativeMangle(Sym));
+  { A result type the semantic pass did not record on the slot: resolve the
+    interface's own spelling of it. }
+  RetName := AIntf.MethodReturnTypeName(AIndex);
+  if (RetType = nil) and (RetName <> '') and (FSymTable <> nil) then
+  begin
+    RetType := FSymTable.FindType(RetName);
+    if RetType = nil then
+      raise ENativeCodeGenError.Create(
+        'native backend: unknown result type ''' + RetName +
+        ''' of interface method ''' + AIntf.MethodName(AIndex) + '''');
+  end;
+  if Self.ReturnsViaSret(RetType, RC) then
+    SelfReg := '%rsi'
+  else
+    SelfReg := '%rdi';
+  { Local to the object, beside the itab that names it: a weak itab copy
+    that another object wins names that object's own thunk. }
+  Thunk := AItabSym + '_ivt' + IntToStr(AIndex);
+  AThunks.Add('.balign 16');
+  AThunks.Add(Thunk + ':');
+  AThunks.Add(#9'movq (' + SelfReg + '), %r11');
+  AThunks.Add(Format(#9'movq %d(%%r11), %%r11', [(VSlot + 1) * 8]));
+  AThunks.Add(#9'jmp *%r11');
+  Result := Thunk;
+end;
+
+procedure TX86_64Backend.EmitItabThunks(AThunks: TStringList);
+var
+  I: Int;
+begin
+  if AThunks.Count = 0 then Exit;
+  Self.Emit('.text');
+  for I := 0 to AThunks.Count - 1 do
+    Self.Emit(AThunks.Strings[I]);
+  Self.Emit('.data');
+end;
+
 { Native label for AClassRT's implementation of interface method AMethName.
   Prefers the vtable slot's resolved ImplName (so an inherited method points at
   the ancestor's body and an override at the descendant's — issue #130 bug3);
@@ -5726,7 +5819,10 @@ var
   IntfWalk:   TInterfaceTypeDesc;
   ClassWalk:  TRecordTypeDesc;
   BareClass:  Boolean;
+  Thunks:     TStringList;
 begin
+  Thunks := TStringList.Create();
+  try
   { A class in an unmangled unit (rtl.*/runtime.*/System) has BARE itab/impllist
     symbols that every inlining object re-defines — emit them WEAK so archive
     members collapse instead of colliding (GH #174), matching EmitClassSection's
@@ -5831,13 +5927,22 @@ begin
         for K := 0 to IntfDesc.MethodCount() - 1 do
         begin
           MethName := IntfDesc.MethodName(K);
-          if Self.IsAbstractClassMethod(ClassRT, MethName) then
-            MethRef := '_AbstractMethodError'
-          else
-            { Resolve via the vtable so an inherited (non-overridden) method
-              points at the ancestor's body and an override at the descendant's
-              (issue #130 bug3). }
-            MethRef := Self.ItabMethodRefNative(ClassRT, TD, MethName, ATypeDecls);
+          MethRef := Self.ItabEntryThunkRef(ClassRT, IntfDesc, K,
+            'itab_' + CSym + '_' + Self.IntfTypeInfoSym(IntfDesc), Thunks);
+          { '' when the descriptors do not name the method; otherwise a
+            vtable thunk or a static method
+            (BUG-20261215-intf-virtual-dispatch) }
+          if MethRef = '' then
+          begin
+            if Self.IsAbstractClassMethod(ClassRT, MethName) then
+              MethRef := '_AbstractMethodError'
+            else
+              { Resolve via the vtable so an inherited (non-overridden)
+                method points at the ancestor's body and an override at the
+                descendant's (issue #130 bug3). }
+              MethRef := Self.ItabMethodRefNative(ClassRT, TD, MethName,
+                ATypeDecls);
+          end;
           Self.Emit(#9'.quad ' + MethRef);
         end;
       end;
@@ -5884,17 +5989,23 @@ begin
       for K := 0 to IntfDesc.MethodCount() - 1 do
       begin
         MethName := IntfDesc.MethodName(K);
-        if Self.IsAbstractClassMethod(ClassRT, MethName) then
-          MethRef := '_AbstractMethodError'
-        else
+        MethRef := Self.ItabEntryThunkRef(ClassRT, IntfDesc, K,
+          'itab_' + MName + '_' + CSym, Thunks);
+        { resolved from the descriptors unless '' (see the class loop) }
+        if MethRef = '' then
         begin
-          MDecl := FindMethodInClassDef(GI.ClassDef, MethName);
-          if (MDecl <> nil) and (MDecl.ResolvedEmitName <> '') then
-            MethRef := NativeMangle(MDecl.ResolvedEmitName)
+          if Self.IsAbstractClassMethod(ClassRT, MethName) then
+            MethRef := '_AbstractMethodError'
           else
-            { Not declared by THIS instance — the body lives on an ancestor,
-              so resolve through the vtable / descriptor chain. }
-            MethRef := Self.ItabMethodRefNative(ClassRT, nil, MethName, nil);
+          begin
+            MDecl := FindMethodInClassDef(GI.ClassDef, MethName);
+            if (MDecl <> nil) and (MDecl.ResolvedEmitName <> '') then
+              MethRef := NativeMangle(MDecl.ResolvedEmitName)
+            else
+              { Not declared by THIS instance — the body lives on an
+                ancestor, so resolve through the vtable / descriptor chain. }
+              MethRef := Self.ItabMethodRefNative(ClassRT, nil, MethName, nil);
+          end;
         end;
         Self.Emit(#9'.quad ' + MethRef);
       end;
@@ -5913,6 +6024,10 @@ begin
     finally
       EmitIntfs.Free();
     end;
+  end;
+  Self.EmitItabThunks(Thunks);
+  finally
+    Thunks.Free();
   end;
 end;
 
@@ -7112,29 +7227,7 @@ begin
     (further down), i.e. AFTER the param loop, leaving FSretFunc stale from the
     previous function and mis-placing a stack-passed param of an sret method as
     the last register param. }
-  FSretFunc := False;
-  FRecRetClass := rcSret;
-  if ADecl.ResolvedReturnType <> nil then
-  begin
-    if (ADecl.ResolvedReturnType.Kind = tyInterface) or
-       IsJumboSet(ADecl.ResolvedReturnType) or
-       (ADecl.ResolvedReturnType.Kind = tyStaticArray) then
-      FSretFunc := True
-    else if ADecl.ResolvedReturnType.Kind = tyRecord then
-    begin
-      FRecRetClass := ClassifyRecordReturn(
-        TRecordTypeDesc(ADecl.ResolvedReturnType));
-      FSretFunc := FRecRetClass = rcSret;
-    end
-    else if IsMethodPtrType(ADecl.ResolvedReturnType) then
-    begin
-      { A method pointer is a 16-byte [Code; Data] aggregate — two integer
-        eightbytes -> rcInt2 (rax:rdx) on SysV.  Route it through the same
-        record-return machinery as a real two-pointer record. }
-      FRecRetClass := ClassifyRecordReturn(MethodPtrReturnRec());
-      FSretFunc := FRecRetClass = rcSret;
-    end;
-  end;
+  FSretFunc := Self.ReturnsViaSret(ADecl.ResolvedReturnType, FRecRetClass);
 
   { Captured outer-scope variables are prepended as implicit leading pointer
     params before Self and normal params.  Each captured var gets a pointer-size

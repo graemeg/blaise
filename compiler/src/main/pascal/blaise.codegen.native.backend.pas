@@ -130,6 +130,21 @@ type
     FLeakSiteUnit: string;
     function ClaimGenericFuncEmit(ADecl: TMethodDecl): Boolean;
     function ClaimGenericTypeEmit(const AInstName: string): Boolean;
+    { What the itab of interface AIntf on class AClassRT holds for interface
+      method AMethName (BUG-20261215-intf-virtual-dispatch).  The method is
+      resolved as Delphi resolves it: in the scope of the nearest class at or
+      above AClassRT that DECLARES the interface (a descendant that only
+      inherits it shares its ancestor's resolution), as the nearest method
+      of that name at or above that class.  When that method is virtual,
+      AVSlot is its vtable slot and ARetType its result type: the entry must
+      dispatch through Self's vtable, because a conversion picks the itab of
+      the expression's STATIC class and the object may be a descendant that
+      overrides the method.  Otherwise AVSlot is -1 and ASym the method's
+      emitted symbol (unmangled), bound statically.  False when the
+      descriptors do not name the method; the caller falls back. }
+    function ResolveItabEntry(AClassRT: TRecordTypeDesc;
+      AIntf: TInterfaceTypeDesc; const AMethName: string; out AVSlot: Int;
+      out ASym: string; out ARetType: TTypeDesc): Boolean;
     { The class, record or method instances of AList (one kind per list)
       that ClaimGenericTypeEmit grants this buffer; not owning. }
     function ClaimGenericInstances(AList: TObjectList): TObjectList;
@@ -427,6 +442,74 @@ end;
 { True the first time the generic instance AInstName (a class or record
   instance's type name, a method instance's Owner.Name<Args>) is emitted
   into this buffer. }
+{ True when ART itself lists AIntf, or an interface descending from it, in
+  its implements clause. }
+function DeclaresIntf(ART: TRecordTypeDesc; AIntf: TInterfaceTypeDesc): Boolean;
+var
+  J: Int;
+  Walk: TInterfaceTypeDesc;
+begin
+  Result := False;
+  for J := 0 to ART.ImplementsCount() - 1 do
+  begin
+    Walk := ART.ImplementsIntfAt(J);
+    while Walk <> nil do
+    begin
+      if Walk = AIntf then
+        Exit(True);
+      Walk := Walk.Parent;
+    end;
+  end;
+end;
+
+function TNativeBackend.ResolveItabEntry(AClassRT: TRecordTypeDesc;
+  AIntf: TInterfaceTypeDesc; const AMethName: string; out AVSlot: Int;
+  out ASym: string; out ARetType: TTypeDesc): Boolean;
+var
+  Scope, Walk: TRecordTypeDesc;
+  E: TVTableEntry;
+  Impl: string;
+  I: Int;
+begin
+  Result := False;
+  AVSlot := -1;
+  ASym := '';
+  ARetType := nil;
+  if AClassRT = nil then Exit;
+  Scope := AClassRT;
+  while (Scope <> nil) and not DeclaresIntf(Scope, AIntf) do
+    Scope := Scope.Parent;
+  if Scope = nil then
+    Scope := AClassRT;
+  { the nearest declarer, Pascal's resolution order }
+  Walk := Scope;
+  while Walk <> nil do
+  begin
+    ASym := Walk.FindMethodSym(AMethName);
+    if ASym <> '' then
+      Break;
+    Walk := Walk.Parent;
+  end;
+  if ASym = '' then Exit;
+  Result := True;
+  { Virtual when a slot of the declarer's vtable holds that very method --
+    the slot it introduced or overrides.  Newest first: a reintroduced
+    method's slot comes after the one it hides. }
+  for I := Walk.VTableCount() - 1 downto 0 do
+  begin
+    E := Walk.VTableEntryAt(I);
+    Impl := E.ImplName;
+    if (Impl <> '') and (StrAt(Impl, 0) = 36) then   { 36 = '$' }
+      Impl := StrCopyTail(Impl, 1);
+    if SameText(Impl, ASym) then
+    begin
+      AVSlot := I;
+      ARetType := E.RetType;
+      Exit;
+    end;
+  end;
+end;
+
 function TNativeBackend.ClaimGenericTypeEmit(const AInstName: string): Boolean;
 begin
   Result := FEmittedGenericTypes.IndexOf(AInstName) < 0;

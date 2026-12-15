@@ -230,6 +230,30 @@ type
       callee wrote through the variable's contents as a pointer: nothing
       printed, or a crash. }
     procedure TestRun_InterfaceResult_VarOutAndFloatParams;
+    { an interface method implemented by a VIRTUAL method dispatches through
+      the object's vtable, as Delphi does: the override is reached through an
+      interface taken from a base-typed variable, a parameter and a function
+      result, down a two-level chain, for a record result returned through
+      the hidden buffer and for a procedure; an inherited virtual method that
+      is not overridden runs the ancestor's body, and a non-virtual method
+      stays bound to the class that implements the interface.  The itab of
+      the variable's STATIC class held the static address of its own method,
+      so every override was ignored (BUG-20261215-intf-virtual-dispatch) }
+    procedure TestRun_IntfVirtual_ReachesOverride;
+    { the same through a method that is virtual and ABSTRACT in the class
+      implementing the interface: the itab held the abort stub, so the call
+      ended in "Runtime error 211: abstract method called" }
+    procedure TestRun_IntfVirtual_AbstractReachesOverride;
+    { a descendant that re-declares the interface: its own itab resolves the
+      names in its own scope (a hiding non-virtual method, a reintroduced
+      virtual one and the override below it), while an interface taken from
+      the ancestor's type keeps the ancestor's resolution }
+    procedure TestRun_IntfVirtual_RedeclaredOnDescendant;
+    { the interface and its virtual implementation in a unit, the override in
+      the program, compiled twice so the second build imports the unit from
+      its cached interface; and a generic class implementing the interface }
+    procedure TestRun_IntfVirtual_OverrideAcrossUnits;
+    procedure TestRun_IntfVirtual_GenericBase;
   end;
 
 implementation
@@ -3133,6 +3157,307 @@ begin
       H.Free()
     end.
     ''', '114' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfVirtual_ReachesOverride;
+const
+  Src = '''
+    program IvdOverride;
+    type
+      TBig = record
+        A, B, C: Int64;
+      end;
+      IThing = interface
+        function Name(): string;
+        function Kind(): string;
+        function Plain(): string;
+        function Big(N: Int64): TBig;
+        procedure Shout(const S: string);
+      end;
+      TBase = class(TObject, IThing)
+      public
+        function Name(): string; virtual;
+        function Kind(): string; virtual;
+        function Plain(): string;
+        function Big(N: Int64): TBig; virtual;
+        procedure Shout(const S: string); virtual;
+      end;
+      TA = class(TBase)
+      public
+        function Name(): string; override;
+        function Plain(): string;
+        function Big(N: Int64): TBig; override;
+        procedure Shout(const S: string); override;
+      end;
+      TAA = class(TA)
+      public
+        function Name(): string; override;
+      end;
+    function TBase.Name(): string; begin Result := 'Base'; end;
+    function TBase.Kind(): string; begin Result := 'base-kind'; end;
+    function TBase.Plain(): string; begin Result := 'base-plain'; end;
+    function TBase.Big(N: Int64): TBig;
+    begin
+      Result.A := N;
+      Result.B := 0;
+      Result.C := 0;
+    end;
+    procedure TBase.Shout(const S: string); begin WriteLn('Base ', S); end;
+    function TA.Name(): string; begin Result := 'A'; end;
+    function TA.Plain(): string; begin Result := 'a-plain'; end;
+    function TA.Big(N: Int64): TBig;
+    begin
+      Result.A := N;
+      Result.B := N * 2;
+      Result.C := N * 3;
+    end;
+    procedure TA.Shout(const S: string); begin WriteLn('A ', S); end;
+    function TAA.Name(): string; begin Result := 'AA'; end;
+    function Through(I: IThing): string;
+    begin
+      Result := I.Name();
+    end;
+    function MakeIntf(B: TBase): IThing;
+    begin
+      Result := B;
+    end;
+    var
+      B: TBase;
+      A: TA;
+      I: IThing;
+      R: TBig;
+    begin
+      B := TA.Create();
+      I := B;
+      WriteLn(I.Name(), ' ', I.Kind(), ' ', I.Plain());
+      R := I.Big(5);
+      WriteLn(R.A, ' ', R.B, ' ', R.C);
+      I.Shout('hi');
+      WriteLn(Through(B), ' ', MakeIntf(B).Name());
+      B := TAA.Create();
+      I := B;
+      WriteLn(I.Name(), ' ', Through(B), ' ', MakeIntf(B).Name());
+      A := TA.Create();
+      I := A;
+      WriteLn(I.Name(), ' ', I.Plain(), ' ', Through(A));
+      B := TBase.Create();
+      I := B;
+      WriteLn(I.Name(), ' ', I.Plain());
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    'A base-kind base-plain' + LE +
+    '5 10 15' + LE +
+    'A hi' + LE +
+    'A A' + LE +
+    'AA AA AA' + LE +
+    'A base-plain A' + LE +
+    'Base base-plain' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfVirtual_AbstractReachesOverride;
+const
+  Src = '''
+    program IvdAbstract;
+    type
+      IThing = interface
+        function Name(): string;
+        procedure Touch(N: Int);
+      end;
+      TBase = class(TObject, IThing)
+      public
+        function Name(): string; virtual; abstract;
+        function Locked(): Boolean; virtual; abstract;
+        procedure Touch(N: Int); virtual; abstract;
+      end;
+      TA = class(TBase)
+      public
+        function Name(): string; override;
+        function Locked(): Boolean; override;
+        procedure Touch(N: Int); override;
+      end;
+    function TA.Name(): string; begin Result := 'A'; end;
+    function TA.Locked(): Boolean; begin Result := True; end;
+    procedure TA.Touch(N: Int); begin WriteLn('touch ', N); end;
+    var
+      B: TBase;
+      I: IThing;
+    begin
+      B := TA.Create();
+      I := B;
+      WriteLn(I.Name(), ' ', B.Locked());
+      I.Touch(7);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src, 'A True' + LE + 'touch 7' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfVirtual_RedeclaredOnDescendant;
+const
+  Src = '''
+    program IvdRedeclared;
+    type
+      IThing = interface
+        function Name(): string;
+        function Plain(): string;
+        function Tag(): string;
+      end;
+      TBase = class(TObject, IThing)
+      public
+        function Name(): string; virtual;
+        function Plain(): string;
+        function Tag(): string; virtual;
+      end;
+      TC = class(TBase, IThing)
+      public
+        function Name(): string; override;
+        function Plain(): string;
+        function Tag(): string; reintroduce; virtual;
+      end;
+      TD = class(TC)
+      public
+        function Tag(): string; override;
+      end;
+    function TBase.Name(): string; begin Result := 'Base'; end;
+    function TBase.Plain(): string; begin Result := 'base-plain'; end;
+    function TBase.Tag(): string; begin Result := 'base-tag'; end;
+    function TC.Name(): string; begin Result := 'C'; end;
+    function TC.Plain(): string; begin Result := 'c-plain'; end;
+    function TC.Tag(): string; begin Result := 'c-tag'; end;
+    function TD.Tag(): string; begin Result := 'd-tag'; end;
+    procedure Show(I: IThing);
+    begin
+      WriteLn(I.Name(), ' ', I.Plain(), ' ', I.Tag());
+    end;
+    var
+      B: TBase;
+      C: TC;
+    begin
+      B := TC.Create();
+      Show(B);
+      Show(B as IThing);
+      C := TC.Create();
+      Show(C);
+      C := TD.Create();
+      Show(C);
+      B := TD.Create();
+      Show(B);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    'C base-plain base-tag' + LE +
+    'C c-plain c-tag' + LE +
+    'C c-plain c-tag' + LE +
+    'C c-plain d-tag' + LE +
+    'C base-plain base-tag' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfVirtual_OverrideAcrossUnits;
+const
+  UnitSrc = '''
+    unit IvdBase;
+    interface
+    type
+      IThing = interface
+        function Name(): string;
+        function Kind(): string;
+        function Plain(): string;
+      end;
+      TBase = class(TObject, IThing)
+      public
+        function Name(): string; virtual;
+        function Kind(): string; virtual; abstract;
+        function Plain(): string;
+      end;
+    function Describe(B: TBase): string;
+    implementation
+    function TBase.Name(): string; begin Result := 'Base'; end;
+    function TBase.Plain(): string; begin Result := 'base-plain'; end;
+    function Describe(B: TBase): string;
+    var
+      I: IThing;
+    begin
+      I := B;
+      Result := I.Name() + ' ' + I.Kind() + ' ' + I.Plain();
+    end;
+    end.
+    ''';
+  Src = '''
+    program IvdUnits;
+    uses IvdBase;
+    type
+      TA = class(TBase)
+      public
+        function Name(): string; override;
+        function Kind(): string; override;
+      end;
+    function TA.Name(): string; begin Result := 'A'; end;
+    function TA.Kind(): string; begin Result := 'a-kind'; end;
+    var
+      B: TBase;
+      I: IThing;
+    begin
+      B := TA.Create();
+      I := B;
+      WriteLn(I.Name(), ' ', I.Kind(), ' ', I.Plain());
+      WriteLn(Describe(B));
+    end.
+    ''';
+var
+  Outp: string;
+  Rc: Int;
+  Pass: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  for Pass := 1 to 2 do
+  begin
+    AssertTrue('compiles and runs (build ' + IntToStr(Pass) + '): ' + Outp,
+      CompileAndRunWithUnit('IvdBase', UnitSrc, Src, Outp, Rc));
+    AssertEquals('exit code', 0, Rc);
+    AssertEquals('stdout (build ' + IntToStr(Pass) + ')',
+      'A a-kind base-plain' + LE + 'A a-kind base-plain' + LE, Outp);
+  end;
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfVirtual_GenericBase;
+const
+  Src = '''
+    program IvdGeneric;
+    type
+      IThing = interface
+        function Name(): string;
+      end;
+      TGBase<T> = class(TObject, IThing)
+      public
+        function Name(): string; virtual;
+      end;
+      TGA = class(TGBase<Int>)
+      public
+        function Name(): string; override;
+      end;
+    function TGBase<T>.Name(): string; begin Result := 'GBase'; end;
+    function TGA.Name(): string; begin Result := 'GA'; end;
+    var
+      B: TGBase<Int>;
+      I: IThing;
+    begin
+      B := TGA.Create();
+      I := B;
+      WriteLn(I.Name());
+      B := TGBase<Int>.Create();
+      I := B;
+      WriteLn(I.Name());
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src, 'GA' + LE + 'GBase' + LE, 0);
 end;
 
 initialization

@@ -4891,7 +4891,7 @@ begin
   AssertRunsOnAll(Src,
     'func 1 r1' + LineEnding +
     'method 200 derived' + LineEnding +
-    'intf 40 base' + LineEnding +
+    'intf 400 derived' + LineEnding +
     'prop 42 prop' + LineEnding +
     'closure 1005 fn' + LineEnding +
     'alias 7 r6+' + LineEnding +
