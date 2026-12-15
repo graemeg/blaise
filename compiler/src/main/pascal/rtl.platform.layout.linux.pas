@@ -120,6 +120,13 @@ function _StatMtimeNsec(Buf: Pointer): Int64;
   is ((1 shl 30) - 2 on Linux). }
 function _UtimeOmit: Int64;
 
+{ For IO.Channels' open and sync (rtl.platform.posix FsOpen, FsSync): the
+  open(2) flags O_EXCL and O_CLOEXEC, and the fcntl command F_FULLFSYNC, or 0
+  where the target has none.  Linux O_EXCL = $80, O_CLOEXEC = $80000; no F_FULLFSYNC (0). }
+function _OExcl: Int32;
+function _OCloExec: Int32;
+function _FFullFsync: Int32;
+
 { Fill a 16-byte struct sockaddr_in at P for AF_INET.  APortN/AAddrN are
   ALREADY in network byte order.  Linux layout: sin_family (u16, = AF_INET),
   sin_port (u16), sin_addr (u32), sin_zero[8].  (FreeBSD splits the first
@@ -310,6 +317,21 @@ end;
 function _UtimeOmit: Int64;
 begin
   Result := $3FFFFFFE;
+end;
+
+function _OExcl: Int32;
+begin
+  Result := $80;
+end;
+
+function _OCloExec: Int32;
+begin
+  Result := $80000;
+end;
+
+function _FFullFsync: Int32;
+begin
+  Result := 0;
 end;
 
 procedure _SockAddrIn4Fill(P: Pointer; APortN: UInt16; AAddrN: UInt32);

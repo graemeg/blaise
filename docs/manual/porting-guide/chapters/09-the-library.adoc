@@ -23,6 +23,11 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
   `TMemoryInputStream` and `TMemoryOutputStream`, with `TStreamReader`
   for reading lines (ADR-0058)
 
+| `TFileStream` read and written at offsets (`Seek`, then `Read` or
+  `Write`), `FileFlush`, `LockFile`
+| `IO.Channels`: `TFileChannel`, with `ReadAt`, `WriteAt`, `SetSize`,
+  `Sync` (a durable flush) and `TryLock` (a whole-file advisory lock)
+
 | `TextFile`, `AssignFile`, `Reset`, `ReadLn(F, S)`
 | `TStreamReader` over a `TFileInputStream`; or
   `TStringList.LoadFromFile` and `SaveToFile` for a whole file

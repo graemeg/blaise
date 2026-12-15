@@ -142,6 +142,52 @@ type
       (colours) turned on, so a program may write them to any terminal. }
     function IsTerminal(AFd: Int32): Boolean; virtual; abstract;
 
+    { Positioned and durable file I/O, for the stdlib's IO.Channels.  Each
+      answers as FsClose and the rest do: a negative result is a failure
+      whose errno OsErrorOf reads (on Windows the result is then -1, as
+      OsErrorOf needs).  Descriptors close with FsClose. }
+    { Open APath read-write (AWrite) or read-only.  ADisposition 0 opens an
+      existing file, 1 creates a new one and fails (EEXIST) if it exists, 2
+      opens it or creates it.  A created file gets mode 0666 less the
+      umask.  The descriptor is not inherited by child processes. }
+    function FsOpen(const APath: string; AWrite: Boolean;
+      ADisposition: Int32): Int32; virtual; abstract;
+    { pread(2) and pwrite(2): up to ACount bytes at file offset AOffset,
+      leaving any file position alone.  A call a signal interrupted is
+      retried, so the count may be short only at the end of the file (a
+      read) or when the device is full (a write).  0 from a read is the end
+      of the file. }
+    function FsPread(AFd: Int32; ABuf: Pointer; ACount, AOffset: Int64): Int64;
+      virtual; abstract;
+    function FsPwrite(AFd: Int32; ABuf: Pointer; ACount, AOffset: Int64): Int64;
+      virtual; abstract;
+    { The size in bytes of the open file AFd (fstat). }
+    function FsFileSize(AFd: Int32): Int64; virtual; abstract;
+    { ftruncate(2): make the file ASize bytes long, growing it with zeros
+      or cutting it short. }
+    function FsTruncate(AFd: Int32; ASize: Int64): Int32; virtual; abstract;
+    { Flush the file's data, and unless ADataOnly its metadata, to stable
+      storage: F_FULLFSYNC on macOS (fsync when the file system refuses
+      it, as plain fsync leaves the data in the drive's cache there),
+      fdatasync or fsync elsewhere on POSIX, FlushFileBuffers on Windows. }
+    function FsSync(AFd: Int32; ADataOnly: Boolean): Int32; virtual; abstract;
+    { A whole-file advisory lock that never waits.  AMode 1 takes a shared
+      lock, 2 an exclusive one, 0 releases the lock held.  Taking a lock
+      expects the descriptor to hold none (Windows locks stack, flock's
+      convert), so IO.Channels releases one before taking the other kind.
+      0 when done, 1 when another descriptor holds a conflicting lock
+      -- in this process or another --, negative on failure.  flock(2) on
+      POSIX, whose lock belongs to the open file and so conflicts between
+      two descriptors of one process and goes with the last close (record
+      locks would vanish on ANY close of the file by the process);
+      LockFileEx on one byte far past any data on Windows, so the lock
+      never blocks reading or writing. }
+    function FsLock(AFd: Int32; AMode: Int32): Int32; virtual; abstract;
+    { Flush the directory APath itself, so a file just created, renamed or
+      removed in it stays that way after a crash.  Windows has no such
+      flush (NTFS journals its directories) and answers 0. }
+    function FsSyncDir(const APath: string): Int32; virtual; abstract;
+
     { Date/Time }
     function TimeNow: Int64; virtual; abstract;
     function TimeLocalOffsetSecs: Int32; virtual; abstract;

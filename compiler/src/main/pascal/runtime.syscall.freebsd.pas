@@ -78,6 +78,15 @@ function chmod(Path: PChar; Mode: Int32): Int32;
 function symlink(Target, LinkPath: PChar): Int32;
 function access(Path: PChar; Mode: Int32): Int32;
 function futimens(Fd: Int32; Times: Pointer): Int32;
+{ Positioned and durable I/O for the stdlib's IO.Channels (through
+  rtl.platform.posix): pread(fd, buf, count, offset), pwrite, fsync,
+  fdatasync, ftruncate and flock. }
+function pread(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+function pwrite(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+function fsync(Fd: Int32): Int32;
+function fdatasync(Fd: Int32): Int32;
+function ftruncate(Fd: Int32; Length: Int64): Int32;
+function flock(Fd, Operation: Int32): Int32;
 { readlink(path, buf, size): the symlink's target, unterminated; returns its
   length, or -errno when Path is not a link. }
 function readlink(Path: PChar; Buf: PChar; Size: Int64): Int64;
@@ -276,6 +285,12 @@ const
   SYS_nanosleep     = 240;
   SYS_mmap          = 477;   { ino64 (legacy freebsd6 mmap = 197) }
   SYS_lseek         = 478;   { ino64 (legacy lseek = 199) }
+  SYS_pread         = 475;
+  SYS_pwrite        = 476;
+  SYS_ftruncate     = 480;
+  SYS_fsync         = 95;
+  SYS_flock         = 131;
+  SYS_fdatasync     = 550;
   SYS_fstat         = 551;   { ino64 (legacy freebsd11_fstat = 189) }
   SYS_fstatat       = 552;   { ino64 (legacy freebsd11_fstatat = 493) }
   SYS_ioctl         = 54;
@@ -375,6 +390,74 @@ asm
     jae  .Lok_fstat
     negq %rax
 .Lok_fstat:
+    ret
+end;
+
+function pread(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+  assembler; nostackframe;
+asm
+    movq %rcx, %r10          { arg4 (Offset): C %rcx -> kernel %r10 }
+    movq $475, %rax          { SYS_pread }
+    syscall
+    jae  .Lok_pread
+    negq %rax
+.Lok_pread:
+    ret
+end;
+
+function pwrite(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+  assembler; nostackframe;
+asm
+    movq %rcx, %r10          { arg4 (Offset): C %rcx -> kernel %r10 }
+    movq $476, %rax          { SYS_pwrite }
+    syscall
+    jae  .Lok_pwrite
+    negq %rax
+.Lok_pwrite:
+    ret
+end;
+
+function fsync(Fd: Int32): Int32;
+  assembler; nostackframe;
+asm
+    movq $95, %rax          { SYS_fsync }
+    syscall
+    jae  .Lok_fsync
+    negq %rax
+.Lok_fsync:
+    ret
+end;
+
+function fdatasync(Fd: Int32): Int32;
+  assembler; nostackframe;
+asm
+    movq $550, %rax          { SYS_fdatasync }
+    syscall
+    jae  .Lok_fdatasync
+    negq %rax
+.Lok_fdatasync:
+    ret
+end;
+
+function ftruncate(Fd: Int32; Length: Int64): Int32;
+  assembler; nostackframe;
+asm
+    movq $480, %rax          { SYS_ftruncate }
+    syscall
+    jae  .Lok_ftruncate
+    negq %rax
+.Lok_ftruncate:
+    ret
+end;
+
+function flock(Fd, Operation: Int32): Int32;
+  assembler; nostackframe;
+asm
+    movq $131, %rax          { SYS_flock }
+    syscall
+    jae  .Lok_flock
+    negq %rax
+.Lok_flock:
     ret
 end;
 

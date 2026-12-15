@@ -105,6 +105,18 @@ function  _FsIsHidden(const Path: string): Int32;
 function  _FsMoveToTrash(const Path: string): Int32;
 function  _IsTerminal(Fd: Int32): Int32;
 
+{ Positioned and durable file I/O (TRtlPlatform.FsOpen and the rest).  Not
+  compiler builtins: stdlib's IO.Channels imports them via `external name`.
+  AWrite and ADataOnly are 0 or 1. }
+function  _FsOpen(const Path: string; AWrite, ADisposition: Int32): Int32;
+function  _FsPread(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+function  _FsPwrite(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+function  _FsFileSize(Fd: Int32): Int64;
+function  _FsTruncate(Fd: Int32; Size: Int64): Int32;
+function  _FsSync(Fd: Int32; ADataOnly: Int32): Int32;
+function  _FsLock(Fd: Int32; AMode: Int32): Int32;
+function  _FsSyncDir(const Path: string): Int32;
+
 { Child processes with three pipes (TRtlPlatform.Proc*).  Not compiler
   builtins: stdlib's IO.Process imports them via `external name`. }
 function  _ProcSpawn(const Exe, Args, Env, Cwd: string; UseEnv: Int32;
@@ -469,6 +481,46 @@ end;
 function _IsTerminal(Fd: Int32): Int32;
 begin
   if GRtlPlatform.IsTerminal(Fd) then Result := 1 else Result := 0;
+end;
+
+function _FsOpen(const Path: string; AWrite, ADisposition: Int32): Int32;
+begin
+  Result := GRtlPlatform.FsOpen(Path, AWrite <> 0, ADisposition);
+end;
+
+function _FsPread(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+begin
+  Result := GRtlPlatform.FsPread(Fd, Buf, Count, Offset);
+end;
+
+function _FsPwrite(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+begin
+  Result := GRtlPlatform.FsPwrite(Fd, Buf, Count, Offset);
+end;
+
+function _FsFileSize(Fd: Int32): Int64;
+begin
+  Result := GRtlPlatform.FsFileSize(Fd);
+end;
+
+function _FsTruncate(Fd: Int32; Size: Int64): Int32;
+begin
+  Result := GRtlPlatform.FsTruncate(Fd, Size);
+end;
+
+function _FsSync(Fd: Int32; ADataOnly: Int32): Int32;
+begin
+  Result := GRtlPlatform.FsSync(Fd, ADataOnly <> 0);
+end;
+
+function _FsLock(Fd: Int32; AMode: Int32): Int32;
+begin
+  Result := GRtlPlatform.FsLock(Fd, AMode);
+end;
+
+function _FsSyncDir(const Path: string): Int32;
+begin
+  Result := GRtlPlatform.FsSyncDir(Path);
 end;
 
 function _ProcSpawn(const Exe, Args, Env, Cwd: string; UseEnv: Int32;

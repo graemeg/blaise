@@ -79,6 +79,7 @@ uses
   Nntp.Tests,
   Regex.Tests,
   IOFiles.Tests,
+  IOChannels.Tests,
   FileSystem.Tests,
   IOProcess.Tests,
   IOWatch.Tests,

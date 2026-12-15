@@ -85,6 +85,15 @@ type
     function FsIsHidden(const APath: string): Boolean; override;
     function FsMoveToTrash(const APath: string): Int32; override;
     function IsTerminal(AFd: Int32): Boolean; override;
+    function FsOpen(const APath: string; AWrite: Boolean;
+      ADisposition: Int32): Int32; override;
+    function FsPread(AFd: Int32; ABuf: Pointer; ACount, AOffset: Int64): Int64; override;
+    function FsPwrite(AFd: Int32; ABuf: Pointer; ACount, AOffset: Int64): Int64; override;
+    function FsFileSize(AFd: Int32): Int64; override;
+    function FsTruncate(AFd: Int32; ASize: Int64): Int32; override;
+    function FsSync(AFd: Int32; ADataOnly: Boolean): Int32; override;
+    function FsLock(AFd: Int32; AMode: Int32): Int32; override;
+    function FsSyncDir(const APath: string): Int32; override;
     function TimeNow: Int64; override;
     function TimeLocalOffsetSecs: Int32; override;
     procedure TimeSplit(Nanos: Int64; out Year, Month, Day, Hour, Min, Sec, NSec: Int32); override;
@@ -285,6 +294,15 @@ function W32WaitForSingleObject(AHandle: Pointer; AMilliseconds: UInt32): UInt32
 function W32GetExitCodeProcess(AProcess: Pointer; ACode: Pointer): Int32;
   external 'kernel32' name 'GetExitCodeProcess';
 procedure W32SetLastError(ACode: UInt32); external 'kernel32' name 'SetLastError';
+function W32FlushFileBuffers(AFile: Pointer): Int32;
+  external 'kernel32' name 'FlushFileBuffers';
+function W32SetEndOfFile(AFile: Pointer): Int32;
+  external 'kernel32' name 'SetEndOfFile';
+function W32LockFileEx(AFile: Pointer; AFlags, AReserved, ALow,
+  AHigh: UInt32; AOverlapped: Pointer): Int32;
+  external 'kernel32' name 'LockFileEx';
+function W32UnlockFileEx(AFile: Pointer; AReserved, ALow, AHigh: UInt32;
+  AOverlapped: Pointer): Int32; external 'kernel32' name 'UnlockFileEx';
 function W32GetModuleFileNameW(AModule: Pointer; AName: Pointer;
   ASize: UInt32): UInt32; external 'kernel32' name 'GetModuleFileNameW';
 function W32TerminateProcess(AProcess: Pointer; ACode: UInt32): Int32;
@@ -351,6 +369,10 @@ const
   MOVEFILE_REPLACE_EXISTING = $0001;
   MOVEFILE_COPY_ALLOWED = $0002;
   ERROR_HANDLE_EOF = 38;
+  ERROR_INVALID_HANDLE = 6;
+  ERROR_LOCK_VIOLATION = 33;
+  LOCKFILE_FAIL_IMMEDIATELY = $0001;
+  LOCKFILE_EXCLUSIVE_LOCK = $0002;
   ERROR_FILE_EXISTS = 80;
   ERROR_BROKEN_PIPE = 109;
   ERROR_ALREADY_EXISTS = 183;
@@ -1798,6 +1820,186 @@ begin
   if (Mode and ENABLE_VIRTUAL_TERMINAL_PROCESSING) = 0 then
     W32SetConsoleMode(H, Mode or ENABLE_VIRTUAL_TERMINAL_PROCESSING);
   Result := True;
+end;
+
+{ ================================================================== }
+{ Positioned and durable file I/O                                      }
+{ ================================================================== }
+
+type
+  { OVERLAPPED on x64: Internal, InternalHigh, then the 64-bit file offset
+    as two 32-bit halves, then hEvent.  A synchronous handle given one
+    reads or writes at its offset and waits for the transfer. }
+  TOverlapped = record
+    Internal: UInt64;
+    InternalHigh: UInt64;
+    OffsetLow: UInt32;
+    OffsetHigh: UInt32;
+    Event: Pointer;
+  end;
+
+const
+  { The byte FsLock locks: far past any data a file can hold, so a lock
+    (which on Windows is mandatory for the bytes it covers) never blocks a
+    read or a write, and only other locks meet it -- the advisory
+    behaviour flock has on POSIX. }
+  CHANNEL_LOCK_OFFSET = $4000000000000000;
+
+procedure SetOverlappedOffset(var AOv: TOverlapped; AOffset: Int64);
+begin
+  AOv.Internal := 0;
+  AOv.InternalHigh := 0;
+  AOv.OffsetLow := UInt32(AOffset and $FFFFFFFF);
+  AOv.OffsetHigh := UInt32((AOffset shr 32) and $FFFFFFFF);
+  AOv.Event := nil;
+end;
+
+{ The handle behind descriptor AFd, or nil with ERROR_INVALID_HANDLE as
+  the last error, so a failure reads as EBADF. }
+function ChannelHandle(AFd: Int32): Pointer;
+begin
+  Result := nil;
+  if AFd >= 0 then
+    Result := _WinHandleOfFd(AFd);
+  if Result = nil then
+    W32SetLastError(ERROR_INVALID_HANDLE);
+end;
+
+function TRtlPlatformWindows.FsOpen(const APath: string; AWrite: Boolean;
+  ADisposition: Int32): Int32;
+var
+  Access, Disposition: UInt32;
+begin
+  Access := GENERIC_READ;
+  if AWrite then
+    Access := Access or GENERIC_WRITE;
+  case ADisposition of
+    1: Disposition := CREATE_NEW;
+    2: Disposition := OPEN_ALWAYS;
+  else
+    Disposition := OPEN_EXISTING;
+  end;
+  Result := DescriptorOf(OpenPath(APath, Access, Disposition,
+    FILE_ATTRIBUTE_NORMAL));
+end;
+
+{ Reading at or past the end fails with ERROR_HANDLE_EOF, which is the end
+  of the file, not an error. }
+function TRtlPlatformWindows.FsPread(AFd: Int32; ABuf: Pointer;
+  ACount, AOffset: Int64): Int64;
+var
+  H: Pointer;
+  Ov: TOverlapped;
+  Done: UInt32;
+begin
+  H := ChannelHandle(AFd);
+  if H = nil then
+    Exit(-1);
+  if ACount <= 0 then
+    Exit(0);
+  if ACount > MAX_IO_CHUNK then
+    ACount := MAX_IO_CHUNK;
+  SetOverlappedOffset(Ov, AOffset);
+  Done := 0;
+  if W32ReadFile(H, ABuf, UInt32(ACount), @Done, @Ov) = 0 then
+  begin
+    if W32GetLastError() = ERROR_HANDLE_EOF then
+      Exit(0);
+    Exit(-1);
+  end;
+  Result := Done;
+end;
+
+function TRtlPlatformWindows.FsPwrite(AFd: Int32; ABuf: Pointer;
+  ACount, AOffset: Int64): Int64;
+var
+  H: Pointer;
+  Ov: TOverlapped;
+  Done: UInt32;
+begin
+  H := ChannelHandle(AFd);
+  if H = nil then
+    Exit(-1);
+  if ACount <= 0 then
+    Exit(0);
+  if ACount > MAX_IO_CHUNK then
+    ACount := MAX_IO_CHUNK;
+  SetOverlappedOffset(Ov, AOffset);
+  Done := 0;
+  if W32WriteFile(H, ABuf, UInt32(ACount), @Done, @Ov) = 0 then
+    Exit(-1);
+  Result := Done;
+end;
+
+function TRtlPlatformWindows.FsFileSize(AFd: Int32): Int64;
+var
+  H: Pointer;
+  Size: Int64;
+begin
+  H := ChannelHandle(AFd);
+  Size := 0;
+  if (H = nil) or (W32GetFileSizeEx(H, @Size) = 0) then
+    Exit(-1);
+  Result := Size;
+end;
+
+{ SetEndOfFile cuts or extends the file at the file pointer; a channel
+  never reads the pointer, so moving it does no harm. }
+function TRtlPlatformWindows.FsTruncate(AFd: Int32; ASize: Int64): Int32;
+var
+  H: Pointer;
+begin
+  H := ChannelHandle(AFd);
+  if (H = nil) or (W32SetFilePointerEx(H, ASize, nil, 0) = 0) or
+     (W32SetEndOfFile(H) = 0) then
+    Exit(-1);
+  Result := 0;
+end;
+
+{ FlushFileBuffers writes data and metadata alike; Windows has no
+  data-only flush. }
+function TRtlPlatformWindows.FsSync(AFd: Int32; ADataOnly: Boolean): Int32;
+var
+  H: Pointer;
+begin
+  H := ChannelHandle(AFd);
+  if (H = nil) or (W32FlushFileBuffers(H) = 0) then
+    Exit(-1);
+  Result := 0;
+end;
+
+function TRtlPlatformWindows.FsLock(AFd: Int32; AMode: Int32): Int32;
+var
+  H: Pointer;
+  Ov: TOverlapped;
+  Flags: UInt32;
+begin
+  H := ChannelHandle(AFd);
+  if H = nil then
+    Exit(-1);
+  SetOverlappedOffset(Ov, CHANNEL_LOCK_OFFSET);
+  if AMode = 0 then
+  begin
+    if W32UnlockFileEx(H, 0, 1, 0, @Ov) = 0 then
+      Exit(-1);
+    Exit(0);
+  end;
+  Flags := LOCKFILE_FAIL_IMMEDIATELY;
+  if AMode = 2 then
+    Flags := Flags or LOCKFILE_EXCLUSIVE_LOCK;
+  if W32LockFileEx(H, Flags, 0, 1, 0, @Ov) = 0 then
+  begin
+    if W32GetLastError() = ERROR_LOCK_VIOLATION then
+      Exit(1);
+    Exit(-1);
+  end;
+  Result := 0;
+end;
+
+{ NTFS journals its directory entries; there is no directory flush. }
+function TRtlPlatformWindows.FsSyncDir(const APath: string): Int32;
+begin
+  Result := 0;
 end;
 
 function TRtlPlatformWindows.FsIsHidden(const APath: string): Boolean;

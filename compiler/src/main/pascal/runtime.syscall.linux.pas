@@ -61,6 +61,15 @@ function chmod(Path: PChar; Mode: Int32): Int32;
 function symlink(Target, LinkPath: PChar): Int32;
 function access(Path: PChar; Mode: Int32): Int32;
 function futimens(Fd: Int32; Times: Pointer): Int32;
+{ Positioned and durable I/O for the stdlib's IO.Channels (through
+  rtl.platform.posix): pread(fd, buf, count, offset) and pwrite (the
+  kernel's pread64/pwrite64), fsync, fdatasync, ftruncate and flock. }
+function pread(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+function pwrite(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+function fsync(Fd: Int32): Int32;
+function fdatasync(Fd: Int32): Int32;
+function ftruncate(Fd: Int32; Length: Int64): Int32;
+function flock(Fd, Operation: Int32): Int32;
 { readlink(path, buf, size): the symlink's target, unterminated; returns its
   length, or -errno when Path is not a link. }
 function readlink(Path: PChar; Buf: PChar; Size: Int64): Int64;
@@ -194,6 +203,12 @@ const
   SYS_fstat         = 5;
   SYS_lstat         = 6;
   SYS_lseek         = 8;
+  SYS_pread64       = 17;
+  SYS_pwrite64      = 18;
+  SYS_flock         = 73;
+  SYS_fsync         = 74;
+  SYS_fdatasync     = 75;
+  SYS_ftruncate     = 77;
   SYS_mmap          = 9;
   SYS_munmap        = 11;
   SYS_pipe          = 22;
@@ -275,6 +290,58 @@ function fstat(Fd: Int32; Buf: Pointer): Int32;
   assembler; nostackframe;
 asm
     movq $5, %rax        { SYS_fstat }
+    syscall
+    ret
+end;
+
+{ 4-arg syscalls: arg4 (Offset) arrives in %rcx (C ABI); the kernel wants
+  it in %r10. }
+function pread(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+  assembler; nostackframe;
+asm
+    movq %rcx, %r10
+    movq $17, %rax       { SYS_pread64 }
+    syscall
+    ret
+end;
+
+function pwrite(Fd: Int32; Buf: Pointer; Count, Offset: Int64): Int64;
+  assembler; nostackframe;
+asm
+    movq %rcx, %r10
+    movq $18, %rax       { SYS_pwrite64 }
+    syscall
+    ret
+end;
+
+function fsync(Fd: Int32): Int32;
+  assembler; nostackframe;
+asm
+    movq $74, %rax       { SYS_fsync }
+    syscall
+    ret
+end;
+
+function fdatasync(Fd: Int32): Int32;
+  assembler; nostackframe;
+asm
+    movq $75, %rax       { SYS_fdatasync }
+    syscall
+    ret
+end;
+
+function ftruncate(Fd: Int32; Length: Int64): Int32;
+  assembler; nostackframe;
+asm
+    movq $77, %rax       { SYS_ftruncate }
+    syscall
+    ret
+end;
+
+function flock(Fd, Operation: Int32): Int32;
+  assembler; nostackframe;
+asm
+    movq $73, %rax       { SYS_flock }
     syscall
     ret
 end;
