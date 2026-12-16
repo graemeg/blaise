@@ -72,6 +72,11 @@ type
     procedure TestCacheKey_ChangesWhenEmbeddedPathChanges;
     procedure TestCacheKey_StableWhenTheUnitMoves;
     procedure TestCacheKey_CoversDefineGatedEmbed;
+    { BUG-20261216-unit-cache-defines: the key covers which IFDEF branches
+      the defines select, not only the embeds behind them }
+    procedure TestCacheKey_ChangesWhenDefineFlipsABranch;
+    procedure TestCacheKey_ChangesWhenUndefinedAgain;
+    procedure TestCacheKey_StableWhenUntestedDefineChanges;
     procedure TestLexer_RecordsEmbeddedFiles;
     procedure TestLexer_DiscoveryRecordsEmbedsWithoutExpanding;
   end;
@@ -610,6 +615,116 @@ begin
     WriteFixture('gated.txt', 'TWO');
     H2 := SourceHashWithEmbeds(Src, FDir + '/u.pas', Defs);
     AssertTrue('define-gated embed is in the cache key', H1 <> H2);
+  finally
+    Defs.Free();
+  end;
+end;
+
+procedure TEmbedTests.TestCacheKey_ChangesWhenDefineFlipsABranch;
+const
+  Src =
+    '''
+    unit U;
+    interface
+    {$IFDEF RELEASE}
+    const Mode = 'release';
+    {$ELSE}
+    const Mode = 'default';
+    {$ENDIF}
+    implementation
+    end.
+    ''';
+var
+  H1, H2: string;
+  Defs:   TStringList;
+begin
+  { BUG-20261216-unit-cache-defines: a unit cached without a define was
+    reused when the program was rebuilt with it, because the key held only
+    the text and the embeds -- so the IFDEF RELEASE branch never compiled. }
+  Defs := TStringList.Create();
+  try
+    H1 := SourceHashWithEmbeds(Src, FDir + '/u.pas', Defs);
+    Defs.Add('RELEASE');
+    H2 := SourceHashWithEmbeds(Src, FDir + '/u.pas', Defs);
+    AssertTrue('a define that flips an IFDEF changes the cache key', H1 <> H2);
+  finally
+    Defs.Free();
+  end;
+end;
+
+procedure TEmbedTests.TestCacheKey_ChangesWhenUndefinedAgain;
+const
+  Src =
+    '''
+    unit U;
+    interface
+    {$IFNDEF LOGGING}
+    const Mode = 'quiet';
+    {$ELSE}
+    const Mode = 'logging';
+    {$ENDIF}
+    implementation
+    end.
+    ''';
+var
+  HOff, HOn, HOffAgain: string;
+  Defs: TStringList;
+begin
+  { Dropping a define again must lead back to the first key, and away from
+    the key of the build that had it: an IFNDEF is the same test inverted. }
+  Defs := TStringList.Create();
+  try
+    HOff := SourceHashWithEmbeds(Src, FDir + '/u.pas', Defs);
+    Defs.Add('LOGGING');
+    HOn := SourceHashWithEmbeds(Src, FDir + '/u.pas', Defs);
+    Defs.Clear();
+    HOffAgain := SourceHashWithEmbeds(Src, FDir + '/u.pas', Defs);
+    AssertTrue('defining the IFNDEF symbol changes the key', HOff <> HOn);
+    AssertEquals('undefining it restores the key', HOff, HOffAgain);
+  finally
+    Defs.Free();
+  end;
+end;
+
+procedure TEmbedTests.TestCacheKey_StableWhenUntestedDefineChanges;
+const
+  Src =
+    '''
+    unit U;
+    interface
+    {$IFDEF RELEASE}
+    const Mode = 'release';
+    {$ENDIF}
+    const Plain = 1;
+    implementation
+    end.
+    ''';
+  NoConditionals =
+    '''
+    unit V;
+    interface
+    const Plain = 1;
+    implementation
+    end.
+    ''';
+var
+  H1, H2, HPlain: string;
+  Defs: TStringList;
+begin
+  { The key follows the branches the unit takes, not the whole define set:
+    a define the unit never tests leaves its cached object valid, so one
+    -d for the program does not rebuild every unit it uses.  And a unit
+    with no conditionals keeps the key of its text alone, so caches made
+    before the fix stay valid for it. }
+  Defs := TStringList.Create();
+  try
+    H1 := SourceHashWithEmbeds(Src, FDir + '/u.pas', Defs);
+    Defs.Add('UNRELATED');
+    H2 := SourceHashWithEmbeds(Src, FDir + '/u.pas', Defs);
+    AssertEquals('an untested define leaves the key alone', H1, H2);
+    HPlain := SourceHashWithEmbeds(NoConditionals, FDir + '/v.pas', Defs);
+    AssertEquals('no conditionals: key is the text hash',
+      ContentHashFnv1a64(NoConditionals), HPlain);
   finally
     Defs.Free();
   end;

@@ -336,7 +336,10 @@ function ContentHashFnv1a64(const AContent: string): string;
   different IFDEF branches than the compile did and silently misses a
   define-gated or cross-target embed -- the cached .o would then never
   invalidate when that asset changed, which is exactly the stale-asset
-  failure this hash exists to prevent.
+  failure this hash exists to prevent.  The same lex also records the
+  outcome of every IFDEF/IFNDEF test, and those outcomes are folded in: a
+  unit compiled under one define set is not reused under another that
+  selects different branches (BUG-20261216-unit-cache-defines).
 
   Both the writer (stamping the .bif) and the validator (checking it) call
   this, so the two sides stay symmetric by construction. }
@@ -3458,6 +3461,13 @@ begin
       end;
       Acc := Acc + Blob;
     end;
+    { Which IFDEF branches the defines selected: the same text compiles to
+      different code under another -d set (BUG-20261216-unit-cache-defines).
+      Only the outcomes of the tests the unit actually makes are folded in,
+      so a define it never tests leaves its cached object valid, and a unit
+      with no conditionals keeps the key of its text alone. }
+    if Lx.ConditionalTrace <> '' then
+      Acc := Acc + Chr(0) + 'ifdef:' + Lx.ConditionalTrace;
   finally
     Lx.Free();
   end;

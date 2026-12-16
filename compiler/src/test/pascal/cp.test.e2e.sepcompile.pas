@@ -335,6 +335,9 @@ type
     procedure TestUnitCache_MissingDirectory_IsCreated;
     procedure TestCachedObject_FromAnotherTarget_IsRebuilt;
     procedure TestCachedObject_SameContainerOtherOS_IsRebuilt;
+    { BUG-20261216-unit-cache-defines: a unit cached without a --define was
+      reused after rebuilding with it, so its IFDEF branch never compiled }
+    procedure TestCachedObject_OtherDefines_IsRebuilt;
     { a program named after a unit in the build -- here one it reaches only
       through another unit -- is rejected: the x86-64 link left every
       program global unresolved }
@@ -4904,6 +4907,76 @@ begin
   AssertEquals('freebsd rebuild exit code (out: ' + Captured + ')', 0, Rc);
   AssertTrue('the Linux object was reported, not linked',
     Pos('built for another target', Captured) >= 0);
+end;
+
+procedure TSepCompileTests.TestCachedObject_OtherDefines_IsRebuilt;
+const
+  UnitSrc =
+    '''
+    unit dflag.u;
+    interface
+    function Mode(): string;
+    implementation
+    function Mode(): string;
+    begin
+    {$IFDEF RELEASE}
+      Result := 'release'
+    {$ELSE}
+      Result := 'default'
+    {$ENDIF}
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program UseDflag;
+    uses dflag.u;
+    begin
+      WriteLn(Mode())
+    end.
+    ''';
+var
+  Dir, ProgPas, CacheDir, Captured: string;
+  Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  Dir := FScratch + '/dflag';
+  CacheDir := Dir + '/units';
+  ForceDirectories(CacheDir);
+  WriteFile(Dir + '/dflag.u.pas', UnitSrc);
+  ProgPas := Dir + '/use_dflag.pas';
+  WriteFile(ProgPas, ProgSrc);
+
+  Rc := RunBlaise(['--source', ProgPas, '--output', Dir + '/p1',
+                   '--unit-cache', CacheDir, '--unit-path', Dir], Captured);
+  AssertEquals('build without the define (out: ' + Captured + ')', 0, Rc);
+  Rc := RunBinary(Dir + '/p1', Captured);
+  AssertEquals('build 1 run', 0, Rc);
+  AssertEquals('build 1 takes the ELSE branch', 'default' + #10, Captured);
+
+  { Same cache, now with the define: the cached unit was compiled with the
+    other branch and must not be reused. }
+  Rc := RunBlaise(['--source', ProgPas, '--output', Dir + '/p2',
+                   '--unit-cache', CacheDir, '--unit-path', Dir,
+                   '--define', 'RELEASE'], Captured);
+  AssertEquals('build with the define (out: ' + Captured + ')', 0, Rc);
+  Rc := RunBinary(Dir + '/p2', Captured);
+  AssertEquals('build 2 run', 0, Rc);
+  AssertEquals('build 2 takes the IFDEF branch', 'release' + #10, Captured);
+
+  { And dropping the define again goes back to the ELSE branch. }
+  Rc := RunBlaise(['--source', ProgPas, '--output', Dir + '/p3',
+                   '--unit-cache', CacheDir, '--unit-path', Dir], Captured);
+  AssertEquals('build without the define again (out: ' + Captured + ')',
+    0, Rc);
+  Rc := RunBinary(Dir + '/p3', Captured);
+  AssertEquals('build 3 run', 0, Rc);
+  AssertEquals('build 3 takes the ELSE branch again', 'default' + #10,
+    Captured);
 end;
 
 procedure TSepCompileTests.TestProgramNamedAfterUnitInBuild_IsRejected;
