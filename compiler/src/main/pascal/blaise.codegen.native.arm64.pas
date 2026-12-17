@@ -522,7 +522,7 @@ type
     procedure EmitLValueAddrToX0(AExpr: TASTExpr);
     function  IsStaticArrayValueCast(AExpr: TASTExpr): Boolean;
     procedure EmitStrByteAddrToX0(AIndex: TASTExpr; AStrSlot: TASTExpr;
-      ACharField: TFieldAccessExpr);
+      ACharField: TFieldAccessExpr; ABorrowed: Boolean);
     procedure EmitFatPairToX0X1(AExpr: TASTExpr; ATarget: TTypeDesc);
     function  EmitFatSourceAddrToX0(AExpr: TASTExpr; ATarget: TTypeDesc): Boolean;
     procedure EmitForInArrayBase(AStmt: TForInStmt; const ATmp: string);
@@ -3805,20 +3805,32 @@ begin
 end;
 
 procedure TArm64Backend.EmitStrByteAddrToX0(AIndex: TASTExpr;
-  AStrSlot: TASTExpr; ACharField: TFieldAccessExpr);
+  AStrSlot: TASTExpr; ACharField: TFieldAccessExpr; ABorrowed: Boolean);
 begin
   { x0 := @S[I] -- the address of one byte of a string variable / field.  A
     pointer handed out may be written through, so the string is made unique
     in its own slot first (copy-on-write, as S[I] := B does): a literal-backed
     or shared string would otherwise be modified for every holder, or hit
     read-only memory.  The slot is the string variable (AStrSlot) or, for the
-    folded Rec.S[I] form, the field itself (ACharField). }
+    folded Rec.S[I] form, the field itself (ACharField).
+    A BORROWED slot (ABorrowed: a const parameter's, or a field of a const
+    record parameter) owns no reference: making it unique would release
+    the caller's reference and leave the copy to leak, so the address is
+    taken in the string as it is (BUG-20261217-const-string-byte-addr). }
   Self.EmitExprToX0(AIndex);
   EmitPushX0();                                  { [sp] = index }
   if ACharField <> nil then
     EmitRecFieldAddrToX0(ACharField)             { the field's slot }
   else
     EmitLValueAddrToX0(AStrSlot);                { the variable's slot }
+  if ABorrowed then
+  begin
+    Self.Emit(#9'ldr x0, [x0]');                 { the string, not copied }
+    EmitPopTo('x1');
+    EmitDynIndexCheck('x0', 'x1');               { ADR-0145 }
+    Self.Emit(#9'add x0, x0, x1');
+    Exit;
+  end;
   Self.Emit(#9'str x19, [sp, #-16]!');
   Self.Emit(#9'mov x19, x0');
   Self.Emit(#9'ldr x0, [x19]');
@@ -8646,7 +8658,8 @@ begin
       { @Rec.S[I] / @Obj.S[I] -- a byte of a string FIELD (the index is
         folded into the field access) }
       EmitStrByteAddrToX0(TFieldAccessExpr(TAddrOfExpr(AExpr).Expr).PropIndexExpr,
-        nil, TFieldAccessExpr(TAddrOfExpr(AExpr).Expr));
+        nil, TFieldAccessExpr(TAddrOfExpr(AExpr).Expr),
+        TAddrOfExpr(AExpr).BorrowedStr);
       Exit;
     end;
     if (TAddrOfExpr(AExpr).Expr is TFieldAccessExpr) and
@@ -8691,7 +8704,8 @@ begin
           { @S[I] -- a byte of a string variable or field }
           EmitStrByteAddrToX0(
             TStringSubscriptExpr(TAddrOfExpr(AExpr).Expr).IndexExpr,
-            TStringSubscriptExpr(TAddrOfExpr(AExpr).Expr).StrExpr, nil);
+            TStringSubscriptExpr(TAddrOfExpr(AExpr).Expr).StrExpr, nil,
+            TAddrOfExpr(AExpr).BorrowedStr);
           Exit;
         end;
         tyPChar:

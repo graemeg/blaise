@@ -12610,6 +12610,18 @@ begin
         Self.Emit(#9'pushq %rax');
         Self.EmitVarArgAddrToRax(AOE.Expr);     { the field's own slot }
       end;
+      if AOE.BorrowedStr then
+      begin
+        { a const parameter's slot (or a field of a const record
+          parameter) borrows the caller's reference: making it unique would
+          release that reference and leak the copy, so the address is taken
+          in the string as it is (BUG-20261217-const-string-byte-addr) }
+        Self.Emit(#9'movq (%rax), %rcx');        { the string, not copied }
+        Self.Emit(#9'popq %rax');                { index }
+        Self.EmitDynIndexCheck('%rcx');          { ADR-0145 }
+        Self.Emit(#9'addq %rcx, %rax');
+        Exit;
+      end;
       Self.Emit(#9'pushq %rbx');
       Self.Emit(#9'movq %rax, %rbx');            { %rbx = &slot }
       Self.Emit(#9'movq (%rbx), %rdi');

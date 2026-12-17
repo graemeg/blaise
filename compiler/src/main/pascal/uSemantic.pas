@@ -1135,6 +1135,7 @@ type
       "Cannot infer" diagnostic instead of reaching codegen untyped. }
     procedure FinishArrowArgs(AArgs: TObjectList; AMDecl: TMethodDecl);
     function  AnalyseAnonMethodExpr(AExpr: TAnonMethodExpr): TTypeDesc;
+    function  IsBorrowedSlot(AExpr: TASTExpr): Boolean;
     procedure InheritEnclosingConsts(ADecl: TMethodDecl);
     procedure AnalyseVarDeclStmt(AStmt: TVarDeclStmt);
     procedure PromoteAnonCaptures(AThunk: TMethodDecl);
@@ -13012,6 +13013,7 @@ begin
         Sym := TSymbol.Create(Par.ParamName, skVarParameter, Par.ResolvedType)
       else
         Sym := TSymbol.Create(Par.ParamName, skParameter, Par.ResolvedType);
+      Sym.IsConstParam := Par.IsConstParam;
       if not FTable.Define(Sym) then
       begin
         Sym.Free();
@@ -14606,6 +14608,7 @@ begin
         Sym := TSymbol.Create(Par.ParamName, skVarParameter, Par.ResolvedType)
       else
         Sym := TSymbol.Create(Par.ParamName, skParameter, Par.ResolvedType);
+      Sym.IsConstParam := Par.IsConstParam;
       if not FTable.Define(Sym) then
       begin
         Sym.Free();
@@ -28729,6 +28732,44 @@ begin
   AExpr := AME;
 end;
 
+{ True when AExpr names storage a const parameter borrows: the parameter
+  itself, or a field reached from a const RECORD parameter through record
+  fields only (a class field belongs to its instance, which owns it).  Such
+  a slot holds the caller's reference without owning one, so nothing may
+  replace what it holds (BUG-20261217-const-string-byte-addr).  A name a
+  closure captured is the env's own copy, an ordinary variable there. }
+function TSemanticAnalyser.IsBorrowedSlot(AExpr: TASTExpr): Boolean;
+var
+  E: TASTExpr;
+  F: TFieldAccessExpr;
+  Sym: TSymbol;
+begin
+  Result := False;
+  E := AExpr;
+  while E is TFieldAccessExpr do
+  begin
+    F := TFieldAccessExpr(E);
+    if F.IsClassAccess or F.IsConstant or (F.PropRead <> nil) then
+      Exit;
+    if F.Base = nil then
+    begin
+      if F.RecordName = '' then
+        Exit;
+      Sym := FTable.Lookup(F.RecordName);
+      Exit((Sym <> nil) and Sym.IsConstParam and (Sym.TypeDesc <> nil) and
+           (Sym.TypeDesc.Kind = tyRecord));
+    end;
+    if (F.Base.ResolvedType = nil) or (F.Base.ResolvedType.Kind <> tyRecord) then
+      Exit;
+    E := F.Base;
+  end;
+  if (E is TIdentExpr) and not TIdentExpr(E).IsImplicitSelf then
+  begin
+    Sym := FTable.Lookup(TIdentExpr(E).Name);
+    Result := (Sym <> nil) and Sym.IsConstParam;
+  end;
+end;
+
 function TSemanticAnalyser.AnalyseAddrOfExpr(AExpr: TAddrOfExpr): TTypeDesc;
 var
   InnerType: TTypeDesc;
@@ -28947,6 +28988,11 @@ begin
               (TFieldAccessExpr(TStringSubscriptExpr(AExpr.Expr).StrExpr).PropRead.ReadMethod = '')))) then
       SemanticError('Cannot take the address of a byte of a string that is ' +
         'not a variable or field (it would dangle)', AExpr.Line, AExpr.Col);
+    if AExpr.Expr is TStringSubscriptExpr then
+      AExpr.BorrowedStr := Self.IsBorrowedSlot(
+        TStringSubscriptExpr(AExpr.Expr).StrExpr)
+    else
+      AExpr.BorrowedStr := Self.IsBorrowedSlot(AExpr.Expr);
     InnerType := FTable.TypeByte;
   end;
   PtrName := '^' + TypeKeyName(InnerType);

@@ -550,6 +550,10 @@ type
                                 defines the variable.  OwningUnit stays empty so
                                 a backend uses the name verbatim, while this
                                 tells it the storage belongs to that unit. }
+    IsConstParam: Boolean;    { a 'const' parameter: its slot BORROWS the
+                                caller's value (no reference of its own), so
+                                nothing may replace or release what it holds
+                                (BUG-20261217-const-string-byte-addr) }
     IsTypedConst: Boolean;    { a record constant: a read-only global variable
                                 with an initialiser.  The semantic pass rejects
                                 every write to its storage. }

@@ -28,6 +28,13 @@ type
       one.  A global, a field, a var parameter and a captured local keep the
       concatenation, since another holder can see them change. }
     procedure TestCodegen_LocalSelfAppend_AppendsInPlace;
+    { BUG-20261217-const-string-byte-addr: @S[I] on a const string
+      parameter, on a field of a const record parameter (directly, nested,
+      or from a nested routine) takes the address without making the string
+      unique: the slot borrows the caller's reference, so _StringUnique
+      released a reference it never held and leaked its copy.  A by-value
+      parameter, which owns its reference, still makes it unique. }
+    procedure TestCodegen_ConstParamByteAddr_NotMadeUnique;
     { S[N] := B on a string FIELD or ELEMENT: accepted (it was "not an array" /
       "Undeclared variable") and copy-on-write in the field's own slot; a
       getter property is still rejected }
@@ -886,6 +893,63 @@ begin
   AssertTrue('a global does not append in place',
     AsmMissing(SrcGlobal, 'callq _StringAppend', 'bl __StringAppend') =
     TargetX86_64 + ' lacks [callq _StringAppend]; ' + TargetArm64 + ' lacks [bl __StringAppend]');
+end;
+
+procedure TStringOpsTests.TestCodegen_ConstParamByteAddr_NotMadeUnique;
+const
+  SrcConst =
+    '''
+    program P;
+    type
+      TR = record S: string; end;
+      TW = record R: TR; end;
+    function A(const S: string): Byte;
+    begin
+      Result := PByte(@S[0])^
+    end;
+    function B(const R: TR): Byte;
+    begin
+      Result := PByte(@R.S[0])^
+    end;
+    function C(const W: TW): Byte;
+    begin
+      Result := PByte(@W.R.S[0])^
+    end;
+    function D(const S: string): Byte;
+      function Inner: Byte;
+      begin
+        Result := PByte(@S[0])^
+      end;
+    begin
+      Result := Inner()
+    end;
+    var W: TW;
+    begin
+      WriteLn(A('x'), B(W.R), C(W), D('y'))
+    end.
+    ''';
+  SrcValue =
+    '''
+    program P;
+    function A(S: string): Byte;
+    begin
+      Result := PByte(@S[0])^
+    end;
+    begin
+      WriteLn(A('x'))
+    end.
+    ''';
+var
+  Prog: TProgram;
+begin
+  Prog := Analyse(SrcConst);
+  Prog.Free();
+  AssertTrue('x86-64: no const parameter is made unique',
+    Pos('_StringUnique', GenAsm(SrcConst, TargetX86_64)) < 0);
+  AssertTrue('arm64: no const parameter is made unique',
+    Pos('_StringUnique', GenAsm(SrcConst, TargetArm64)) < 0);
+  AssertEquals('a by-value parameter is still made unique', '',
+    AsmMissing(SrcValue, 'callq _StringUnique', 'bl __StringUnique'));
 end;
 
 initialization

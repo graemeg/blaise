@@ -773,6 +773,14 @@ type
                                     emit @<MDecl.ResolvedEmitName> instead of
                                     @<source-name>, which matters once routine
                                     names get unit-prefixed. }
+    BorrowedStr: Boolean;          { set by uSemantic for @S[I] / @R.S[I]
+                                    when the string's slot is borrowed: S is
+                                    a const parameter, or R a const record
+                                    parameter.  The slot owns no reference,
+                                    so the string is not made unique (a copy
+                                    would release a reference the slot never
+                                    held, and leak the copy); the address is
+                                    taken in the string as it is. }
     destructor Destroy; override;
   end;
 
