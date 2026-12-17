@@ -176,9 +176,9 @@ const
       Bump(A[1]);
       R.Box.N := R.Box.N + 100;
       R.Data[0] := 7;
-      { a captured const dynamic array; a captured record parameter is
-        BUG-20261217-x86-captured-record-param }
-      F := procedure begin WriteLn('len ', Length(A), ' ', A[0]); end;
+      { a captured const dynamic array and record: the record's fields are
+        then read in Touch itself too }
+      F := procedure begin WriteLn('len ', Length(A), ' ', A[0], ' ', R.Tag); end;
       F();
       WriteLn('tag ', R.Tag);
     end;
@@ -211,8 +211,8 @@ begin
     'abc!' + LineEnding +
     'abc!' + LineEnding +
     'abc' + LineEnding +
-    'len 2 8' + LineEnding + 'tag yz' + LineEnding +
-    'len 2 16' + LineEnding + 'tag yz' + LineEnding +
+    'len 2 8 yz' + LineEnding + 'tag yz' + LineEnding +
+    'len 2 16 yz' + LineEnding + 'tag yz' + LineEnding +
     '222 16 7 7 yz' + LineEnding, 0);
 end;
 
