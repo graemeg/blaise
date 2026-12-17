@@ -58,6 +58,11 @@ type
 
     { Semantic }
     procedure TestSemantic_ReferenceType_ResolvesTo16ByteDesc;
+    { BUG-20261217-closure-array-const: a literal sees the array constants
+      of the routines around it (plain, string, enum-indexed, two-level,
+      through a nested literal) as constants: copied into the thunk with
+      their own data label, never captured into the env. }
+    procedure TestSemantic_EnclosingArrayConst_CopiedNotCaptured;
     procedure TestSemantic_LiteralSignatureMismatch_Fails;
     procedure TestSemantic_Phase2_LocalCaptureAccepted;
     procedure TestSemantic_Phase2_VarParamCaptureRejected;
@@ -481,6 +486,77 @@ begin
     AssertNotNull('thunk records env captures', Thunk.EnvCaptured);
     AssertEquals('one captured name', 1, Thunk.EnvCaptured.Count);
     AssertEquals('captured name', 'Outer', Thunk.EnvCaptured.Strings[0]);
+  finally
+    Prog.Free();
+  end;
+end;
+
+procedure TAnonMethodTests.TestSemantic_EnclosingArrayConst_CopiedNotCaptured;
+const
+  Src =
+    '''
+    program P;
+    type
+      TProc = reference to procedure;
+      TColour = (cRed, cGreen, cBlue);
+    procedure Run;
+    const
+      VALUES: array[0..1] of Int = (10, 20);
+      NAMES: array[0..1] of string = ('a', 'bb');
+      BYCOL: array[TColour] of Int = (1, 2, 3);
+      GRID: array[0..1, 0..1] of Int = ((1, 2), (3, 4));
+    var
+      V: TProc;
+    begin
+      V := procedure
+      begin
+        WriteLn(VALUES[1], NAMES[0], BYCOL[cBlue], GRID[1, 0]);
+        V := procedure begin WriteLn(VALUES[0]) end
+      end;
+      V()
+    end;
+    begin
+      Run()
+    end.
+    ''';
+var
+  Prog:  TProgram;
+  MD:    TMethodDecl;
+  Thunk: TMethodDecl;
+  Outer: TMethodDecl;
+  CD:    TConstDecl;
+  I, J:  Int;
+  Seen:  Int;
+begin
+  Prog := AnalyseSrc(Src);
+  try
+    Thunk := nil;
+    Outer := nil;
+    for I := 0 to Prog.Block.ProcDecls.Count - 1 do
+    begin
+      MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
+      if MD.Name = '__closure_1' then Thunk := MD;
+      if MD.Name = 'Run' then Outer := MD;
+    end;
+    AssertNotNull('lifted thunk registered', Thunk);
+    AssertNotNull('Run found', Outer);
+    { V itself is captured; no constant is }
+    AssertNotNull('thunk records env captures', Thunk.EnvCaptured);
+    for I := 0 to Thunk.EnvCaptured.Count - 1 do
+      AssertEquals('only V captured', 'V', Thunk.EnvCaptured.Strings[I]);
+    Seen := 0;
+    for I := 0 to Thunk.Body.ConstDecls.Count - 1 do
+    begin
+      CD := TConstDecl(Thunk.Body.ConstDecls.Items[I]);
+      if not CD.IsArrayConst then Continue;
+      Seen := Seen + 1;
+      AssertTrue(CD.Name + ' has a data label', CD.ResolvedEmitName <> '');
+      for J := 0 to Outer.Body.ConstDecls.Count - 1 do
+        if SameText(TConstDecl(Outer.Body.ConstDecls.Items[J]).Name, CD.Name) then
+          AssertTrue(CD.Name + ' has its own data label',
+            TConstDecl(Outer.Body.ConstDecls.Items[J]).ResolvedEmitName <> CD.ResolvedEmitName);
+    end;
+    AssertEquals('all four array constants copied', 4, Seen);
   finally
     Prog.Free();
   end;

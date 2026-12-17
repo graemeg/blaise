@@ -40,6 +40,10 @@ type
       routine stays weak: assigned in the body, in the declaring routine,
       and after the declaring routine has returned }
     procedure TestRun_CapturedWeakLocals_StayWeak;
+    { BUG-20261217-closure-array-const: the typed, array and record
+      constants of the routines around a literal (and a literal in a
+      literal) read their declared values; a nested routine sees them too }
+    procedure TestRun_EnclosingArrayConsts_VisibleInClosure;
     { an [Unretained] local (class or interface; plain, captured by a
       closure or a nested routine, global) takes no reference }
     procedure TestRun_UnretainedLocals_TakeNoReference;
@@ -445,6 +449,54 @@ const Src =
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'hello 7 6' + LineEnding + 'hello!6' + LineEnding, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_EnclosingArrayConsts_VisibleInClosure;
+const Src =
+  '''
+  program P;
+  type
+    TProc = reference to procedure;
+    TColour = (cRed, cGreen, cBlue);
+    TPt = record X, Y: Int; end;
+  procedure Run(AProc: TProc);
+  begin
+    AProc()
+  end;
+  procedure Test;
+  const
+    VALUES: array[0..1] of Int = (10, 20);
+    NAMES: array[0..2] of string = ('a', 'bb', 'ccc');
+    BYCOL: array[TColour] of Int = (1, 2, 3);
+    GRID: array[0..1, 0..1] of Int = ((1, 2), (3, 4));
+    SCALAR = 7;
+    TYPED: Int = 42;
+    TSTR: string = 'ts';
+    PT: TPt = (X: 5; Y: 6);
+
+    procedure Nested;
+    begin
+      WriteLn('nested ', VALUES[0], ' ', NAMES[1], ' ', BYCOL[cBlue], ' ', PT.Y)
+    end;
+  begin
+    Run(procedure begin WriteLn(SCALAR, ' ', VALUES[1], ' ', Length(VALUES)) end);
+    Run(procedure begin WriteLn(NAMES[2], ' ', BYCOL[cGreen], ' ', GRID[1, 0]) end);
+    Run(procedure begin WriteLn(TYPED, ' ', TSTR, ' ', PT.X) end);
+    Run(procedure
+        begin
+          Run(procedure begin WriteLn('inner ', VALUES[0] + VALUES[1]) end)
+        end);
+    Nested()
+  end;
+  begin
+    Test()
+  end.
+  ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '7 20 2' + LineEnding + 'ccc 2 3' + LineEnding + '42 ts 5' + LineEnding +
+    'inner 30' + LineEnding + 'nested 10 bb 3 6' + LineEnding, 0);
 end;
 
 procedure TE2EAnonMethodTests.TestRun_ClosureWrite_VisibleInEnclosing;

@@ -27404,7 +27404,8 @@ end;
   routine's constants (outermost first), unless the literal declares the
   name itself.  An integer or string constant is copied as its value, so it
   means what it meant where it was declared even when the literal shadows a
-  name it was computed from.  Array constants are not copied. }
+  name it was computed from.  An array constant is copied whole and gets
+  its own data label, so it is never captured as a variable. }
 procedure TSemanticAnalyser.InheritEnclosingConsts(ADecl: TMethodDecl);
 var
   Chain: TObjectList;
@@ -27449,7 +27450,7 @@ begin
         for J := 0 to D.Body.ConstDecls.Count - 1 do
         begin
           CD := TConstDecl(D.Body.ConstDecls.Items[J]);
-          if CD.IsArrayConst or (Own.IndexOf(LowerCase(CD.Name)) >= 0) then
+          if Own.IndexOf(LowerCase(CD.Name)) >= 0 then
             Continue;
           Own.Add(LowerCase(CD.Name));
           Copy_ := CloneConstDecl(CD);
