@@ -31,6 +31,12 @@ type
     procedure TestAsm_Int8StackParam_SignExtendedAfterLoad;
     procedure TestAsm_Int64Param_NotExtended;
     procedure TestAsm_WriteLnUInt32_UsesUnsignedWriter;
+    { BUG-20261217-arm64-narrow-result-move: a narrow Result written through
+      memory (Move) holds only its declared bytes in its 8-byte slot, so the
+      epilogue re-extends it from its width and signedness before returning
+      it in x0; x86-64 loads it with the sized, extending move }
+    procedure TestAsm_Int16ResultFilledByMove_ExtendedOnReturn;
+    procedure TestAsm_Int8AndUInt32Results_ExtendedOnReturn;
   end;
 
 implementation
@@ -79,6 +85,33 @@ const
 begin
   AssertEquals('WriteLn(UInt32) calls the unsigned writer', '',
     AsmMissing(Src, 'SysWriteUInt64', 'SysWriteUInt64'));
+end;
+
+procedure TParamNarrowTests.TestAsm_Int16ResultFilledByMove_ExtendedOnReturn;
+const
+  Src = 'program P; function F(P: Pointer): Int16; ' +
+    'begin Move(PByte(P)^, Result, 2) end; ' +
+    'var B: array[0..1] of Byte; begin WriteLn(Int64(F(@B[0]))) end.';
+begin
+  AssertEquals('Int16 result sign-extended from 16 bits on return', '',
+    AsmMissing(Src, 'movswq',
+      'lsl x0, x0, #48'#10#9'asr x0, x0, #48'#10#9'mov sp, x29'));
+end;
+
+procedure TParamNarrowTests.TestAsm_Int8AndUInt32Results_ExtendedOnReturn;
+const
+  SrcI8 = 'program P; function F(P: Pointer): Int8; ' +
+    'begin Move(PByte(P)^, Result, 1) end; ' +
+    'var B: array[0..1] of Byte; begin WriteLn(Int64(F(@B[0]))) end.';
+  SrcU32 = 'program P; function F(P: Pointer): UInt32; ' +
+    'begin Move(PByte(P)^, Result, 4) end; ' +
+    'var B: array[0..3] of Byte; begin WriteLn(Int64(F(@B[0]))) end.';
+begin
+  AssertEquals('Int8 result sign-extended from 8 bits on return', '',
+    AsmMissing(SrcI8, 'movsbq',
+      'lsl x0, x0, #56'#10#9'asr x0, x0, #56'#10#9'mov sp, x29'));
+  AssertTrue('arm64: UInt32 result zero-extended from 32 bits on return',
+    Pos('mov w0, w0'#10#9'mov sp, x29', GenAsm(SrcU32, TargetArm64)) >= 0);
 end;
 
 initialization

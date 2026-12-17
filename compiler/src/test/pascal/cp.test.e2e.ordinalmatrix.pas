@@ -164,6 +164,16 @@ function MatrixProgram(const AType: string; const AKind: string; ASmall: Boolean
 var
   Body, GBody, Shown: string;
   HasSet: Boolean;
+
+  { AExpr widened to 64 bits, so a comparison sees every bit of the value }
+  function Wide(const AExpr: string): string;
+  begin
+    if (AKind = 's') or (AKind = 'u') then
+      Result := 'Int64(' + AExpr + ')'
+    else
+      Result := 'Int64(Ord(' + AExpr + '))';
+  end;
+
 begin
   Body := CheckBody('V', AKind, ASmall, ACount, ADivHigh, AModHigh,
     ADivLow, AModLow);
@@ -179,6 +189,7 @@ begin
     'program P;' + LF +
     'type TE = (eA, eB, eC, eD);' + LF +
     'type T = ' + AType + ';' + LF +
+    'type PT = ^T;' + LF +
     { High/Low/SizeOf of the type folded as constants, and as the bounds of
       an array type: the folder's limits must equal the run-time ones
       (BUG-20261124-sizeof-type-in-const, -high-type-array-bound) }
@@ -209,6 +220,18 @@ begin
     'procedure BumpVar(var X: T);' + LF +
     'begin' + LF +
     '  Inc(X);' + LF +
+    'end;' + LF + LF +
+    { a Result written through memory, after an ordinary store
+      (BUG-20261217-arm64-narrow-result-move) }
+    'function ViaMove(const X: T): T;' + LF +
+    'begin' + LF +
+    '  Result := High(T);' + LF +
+    '  Move(X, Result, SizeOf(T));' + LF +
+    'end;' + LF + LF +
+    'function ViaPtr(X: T): T;' + LF +
+    'begin' + LF +
+    '  Result := High(T);' + LF +
+    '  PT(@Result)^ := X;' + LF +
     'end;' + LF + LF +
     'function Same(X, Y: T): Boolean;' + LF +
     'begin' + LF +
@@ -277,6 +300,12 @@ begin
     Result := Result +
       '  Chk(SizeOf(TBounded) = ' + ACount + ', ''const-bounded-array'');' + LF;
   Result := Result +
+    '  Chk(' + Wide('ViaMove(Low(T))') + ' = ' + Wide('Low(T)') +
+      ', ''result-move-low'');' + LF +
+    '  Chk(' + Wide('ViaMove(Pred(High(T)))') + ' = ' + Wide('Pred(High(T))') +
+      ', ''result-move-high'');' + LF +
+    '  Chk(' + Wide('ViaPtr(Low(T))') + ' = ' + Wide('Low(T)') +
+      ', ''result-ptr-low'');' + LF +
     '  RunGlobal();' + LF +
     '  RunLocal();' + LF +
     '  RunNested();' + LF +

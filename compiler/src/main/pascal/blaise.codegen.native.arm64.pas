@@ -466,6 +466,8 @@ type
     { Re-widen a NARROW variable's slot after a callee wrote only the declared
       width into it through a var/out parameter.  See the call site in EmitCall. }
     procedure EmitNormaliseNarrowSlot(const AName: string; AType: TTypeDesc);
+    { re-extend x0, read 64-bit from a slot, from AType's width and sign }
+    procedure EmitWidenNarrowX0(AType: TTypeDesc);
     { Address of a variable's storage (record base / slot address). }
     procedure EmitSlotAddr(const AReg, AName: string);
     procedure PromoLoopEnter();
@@ -14571,6 +14573,47 @@ begin
   EmitNarrowReg('x0', AType);
 end;
 
+procedure TArm64Backend.EmitWidenNarrowX0(AType: TTypeDesc);
+var
+  W: Int;
+begin
+  { x0 holds a value read 64 bits wide from an 8-byte slot whose declared
+    type is narrower.  Only the low RawSize bytes are the value: a write
+    through memory (Move(..., Result, 2), an untyped var parameter, a
+    pointer) stores just those bytes and leaves the rest as they were.
+    Re-extend from the declared width and signedness exactly as
+    EmitElemLoadFrom loads such a value from memory, so a caller widening
+    the result sees the value, not the slot's stale upper bytes
+    (BUG-20261217-arm64-narrow-result-move). }
+  if AType = nil then Exit;
+  W := AType.RawSize();
+  case W of
+    1:
+    begin
+      Self.Emit(#9'lsl x0, x0, #56');
+      if AType.Kind = tyInt8 then
+        Self.Emit(#9'asr x0, x0, #56')
+      else
+        Self.Emit(#9'lsr x0, x0, #56');
+    end;
+    2:
+    begin
+      Self.Emit(#9'lsl x0, x0, #48');
+      if AType.Kind = tySmallInt then
+        Self.Emit(#9'asr x0, x0, #48')
+      else
+        Self.Emit(#9'lsr x0, x0, #48');
+    end;
+    4:
+      if AType.Kind in [tyUInt32, tySet, tySingle] then
+        Self.Emit(#9'mov w0, w0')     { zero-extends into x0 }
+      else
+        Self.Emit(#9'sxtw x0, w0');
+  else
+    { 8 bytes and wider: the slot is the whole value }
+  end;
+end;
+
 procedure TArm64Backend.EmitNarrowReg(const AReg: string; AType: TTypeDesc);
 var
   W: string;
@@ -17701,7 +17744,9 @@ begin
   begin
     EmitLoadSlot('x0', 'Result');
     if FResultFloat then
-      Self.Emit(#9'fmov d0, x0');   { Double results return in d0 }
+      Self.Emit(#9'fmov d0, x0')    { Double results return in d0 }
+    else
+      EmitWidenNarrowX0(ADecl.ResolvedReturnType);
   end;
   EmitPromoSaveRestore(False);
   Self.Emit(#9'mov sp, x29');
