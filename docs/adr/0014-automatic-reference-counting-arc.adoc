@@ -110,6 +110,13 @@ reference that does not own it (an `[Unretained]` back-pointer from a child
 it is freeing); the reference count is parked away from zero for the length
 of the destruction, so such a pair has no effect.
 
+A reference taken during the destruction must also be dropped before it
+ends.  A destructor that stores `Self` in a global or a field, or hands it to
+a closure kept for later (a worker thread queueing work while its owner joins
+it), would leave that reference pointing at freed memory.  Before it frees
+the block, the runtime checks that the count has not risen above where it
+was parked, and otherwise stops the program with runtime error 204 (xref:0037-fatal-runtime-errors.adoc#adr-0037[ADR-0037]).
+
 == Known limitation: reference cycles
 
 ARC cannot automatically collect reference cycles. Blaise provides two

@@ -28,6 +28,10 @@ runtime-error number for the same condition:
 | `division by zero`
 | 201 | dynamic-array index out of range, without `SysUtils`
 | `range check error`
+| 204 | a reference to an instance taken during its destruction outlived it
+(xref:0014-automatic-reference-counting-arc.adoc#adr-0014[ADR-0014])
+| `a reference to <Class> outlived its destructor`; `an instance` in place of
+the class unless the program was built with `--debug`
 | 210 | `_CheckNil`: a method called on a nil object
 | `method call on nil object`
 | 211 | an abstract method called
