@@ -367,6 +367,22 @@ type
       literal nested in it, and from a nested routine's literal
       (BUG-20261128-static-call-in-closure). }
     procedure TestRun_StaticMethodClosure_BareStaticMembers;
+    { A by-value or const record parameter (and a static-array parameter)
+      that a literal captures is read and written in the declaring routine
+      through the env copy the closure shares: string, Int32, class and
+      nested-record fields, before and after the literal, small and large
+      records, passed on, from a nested routine and a record method.
+      x86-64 read garbage or crashed (BUG-20261217-x86-captured-record-param). }
+    procedure TestRun_CapturedRecordParam_OwnerAccess;
+    { The frame's own copy of such a parameter and the env's copy each hold
+      one reference to its managed fields: a class field is freed once,
+      when the last closure goes, also when an exception leaves the routine
+      (BUG-20261217-x86-captured-record-param). }
+    procedure TestRun_CapturedRecordParam_ArcBalance;
+    { A captured jumbo-set value parameter, which also arrives by pointer,
+      is tested and changed through the shared env copy (x86-64 crashed;
+      BUG-20261217-x86-captured-record-param). }
+    procedure TestRun_CapturedJumboSetParam_OwnerAccess;
   end;
 
 implementation
@@ -5007,6 +5023,289 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'closure tag' + LineEnding + 'inner 1' + LineEnding +
     '22' + LineEnding + 'nested 8' + LineEnding + '3' + LineEnding, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_CapturedRecordParam_OwnerAccess;
+const
+  Src = '''
+    program caprec;
+    uses SysUtils;
+    type
+      TBox = class
+        N: Int;
+        constructor Create(AN: Int);
+      end;
+      TInner = record A, B: Int32; end;
+      TRec = record
+        Tag: string;
+        K: Int32;
+        J: Int32;
+        Box: TBox;
+        Sub: TInner;
+      end;
+      TSmall = record K, J: Int32; end;
+      TBig = record A, B, C, D: Int64; S: string; end;
+      TArr = array[0..2] of Int32;
+      TPt = record
+        X, Y: Int32;
+        procedure Show(Q: TPt);
+      end;
+      TProc = reference to procedure;
+
+    constructor TBox.Create(AN: Int); begin N := AN; end;
+
+    procedure ShowRec(const R: TRec);
+    begin
+      WriteLn('show ', R.Tag, ' ', R.K, ' ', R.J, ' ', R.Box.N, ' ', R.Sub.A, ' ', R.Sub.B);
+    end;
+
+    procedure ByVal(R: TRec);
+    var F: TProc;
+    begin
+      WriteLn('v1 ', R.K, ' ', R.J, ' ', R.Box.N, ' ', R.Sub.B, ' ', R.Tag);
+      F := procedure
+           begin
+             WriteLn('vc ', R.Tag, ' ', R.J, ' ', R.Box.N, ' ', R.Sub.A);
+             R.K := R.K + 100;
+           end;
+      F();
+      WriteLn('v2 ', R.K);
+      R.J := 77;
+      R.Sub.A := 88;
+      R.Tag := 'changed';
+      F();
+      ShowRec(R);
+    end;
+
+    procedure ByConst(const R: TRec);
+    var F: TProc;
+      procedure Nested();
+      begin
+        WriteLn('cn ', R.K, ' ', R.Tag);
+      end;
+    begin
+      WriteLn('c1 ', R.K, ' ', R.J, ' ', R.Box.N, ' ', R.Tag);
+      F := procedure begin WriteLn('cc ', R.Tag, ' ', R.J); end;
+      F();
+      ShowRec(R);
+      Nested();
+      WriteLn('c2 ', R.Sub.A + R.Sub.B);
+    end;
+
+    procedure Small(S: TSmall);
+    var F: TProc;
+    begin
+      WriteLn('s1 ', S.K, ' ', S.J);
+      F := procedure begin WriteLn('sc ', S.J); S.J := S.J + 1; end;
+      F();
+      WriteLn('s2 ', S.J);
+    end;
+
+    procedure SmallC(const S: TSmall);
+    var F: TProc;
+    begin
+      WriteLn('t1 ', S.K, ' ', S.J);
+      F := procedure begin WriteLn('tc ', S.K + S.J); end;
+      F();
+    end;
+
+    procedure Big(B: TBig);
+    var F: TProc;
+    begin
+      WriteLn('b1 ', B.A, ' ', B.D, ' ', B.S);
+      F := procedure begin WriteLn('bc ', B.C, ' ', B.S); end;
+      F();
+      B.D := 44;
+      WriteLn('b2 ', B.D);
+    end;
+
+    procedure Arr(A: TArr);
+    var F: TProc;
+    begin
+      WriteLn('a1 ', A[0], ' ', A[2]);
+      F := procedure begin WriteLn('ac ', A[1]); A[2] := 99; end;
+      F();
+      WriteLn('a2 ', A[2]);
+    end;
+
+    procedure TPt.Show(Q: TPt);
+    var F: TProc;
+    begin
+      WriteLn('m1 ', X, ' ', Q.Y);
+      F := procedure begin WriteLn('mc ', Q.X + Q.Y); end;
+      F();
+      WriteLn('m2 ', Self.Y + Q.X);
+    end;
+
+    var
+      R: TRec;
+      S: TSmall;
+      B: TBig;
+      A: TArr;
+      P: TPt;
+    begin
+      R.Tag := 'yz';
+      R.K := 5;
+      R.J := 6;
+      R.Box := TBox.Create(42);
+      R.Sub.A := 1;
+      R.Sub.B := 2;
+      ByVal(R);
+      WriteLn('main ', R.K, ' ', R.J, ' ', R.Tag);
+      ByConst(R);
+      S.K := 3; S.J := 4;
+      Small(S);
+      SmallC(S);
+      WriteLn('main ', S.J);
+      B.A := 10; B.C := 30; B.D := 40; B.S := 'big';
+      Big(B);
+      A[0] := 7; A[1] := 8; A[2] := 9;
+      Arr(A);
+      P.X := 11; P.Y := 12;
+      P.Show(P);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'v1 5 6 42 2 yz' + LineEnding +
+    'vc yz 6 42 1' + LineEnding +
+    'v2 105' + LineEnding +
+    'vc changed 77 42 88' + LineEnding +
+    'show changed 205 77 42 88 2' + LineEnding +
+    'main 5 6 yz' + LineEnding +
+    'c1 5 6 42 yz' + LineEnding +
+    'cc yz 6' + LineEnding +
+    'show yz 5 6 42 1 2' + LineEnding +
+    'cn 5 yz' + LineEnding +
+    'c2 3' + LineEnding +
+    's1 3 4' + LineEnding +
+    'sc 4' + LineEnding +
+    's2 5' + LineEnding +
+    't1 3 4' + LineEnding +
+    'tc 7' + LineEnding +
+    'main 4' + LineEnding +
+    'b1 10 40 big' + LineEnding +
+    'bc 30 big' + LineEnding +
+    'b2 44' + LineEnding +
+    'a1 7 9' + LineEnding +
+    'ac 8' + LineEnding +
+    'a2 99' + LineEnding +
+    'm1 11 12' + LineEnding +
+    'mc 23' + LineEnding +
+    'm2 23' + LineEnding, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_CapturedRecordParam_ArcBalance;
+const
+  Src = '''
+    program arcprobe;
+    type
+      TBox = class
+        N: Int;
+        destructor Destroy(); override;
+      end;
+      TRec = record Tag: string; K: Int32; Box: TBox; end;
+      TArr = array[0..1] of TBox;
+      TProc = reference to procedure;
+    destructor TBox.Destroy(); begin WriteLn('free ', N); inherited Destroy(); end;
+    var Keep: TProc;
+    procedure ByVal(R: TRec);
+    begin
+      WriteLn('in ', R.Box.N);
+      Keep := procedure begin WriteLn('keep ', R.Box.N, ' ', R.Tag); end;
+      R.Tag := 'local';
+      WriteLn('set local');
+    end;
+    procedure ByConst(const R: TRec);
+    var F: TProc;
+    begin
+      F := procedure begin WriteLn('c ', R.Box.N); end;
+      F();
+      WriteLn('c-out ', R.K);
+    end;
+    procedure Arr(A: TArr);
+    var F: TProc;
+    begin
+      F := procedure begin WriteLn('a ', A[1].N); end;
+      F();
+      WriteLn('a-out ', A[0].N);
+    end;
+    procedure Raiser(R: TRec);
+    var F: TProc;
+    begin
+      F := procedure begin WriteLn('r ', R.K); end;
+      F();
+      raise TObject.Create();
+    end;
+    var R: TRec; A: TArr; B: TBox;
+    begin
+      B := TBox.Create(); B.N := 1;
+      R.Tag := 'x' + Copy('yz', 0, 2); R.K := 3; R.Box := B; B := nil;
+      ByVal(R);
+      Keep();
+      ByConst(R);
+      try Raiser(R); except WriteLn('caught'); end;
+      R.Box := nil;
+      WriteLn('main nil-ed');
+      Keep := nil;
+      WriteLn('keep dropped');
+      A[0] := TBox.Create(); A[0].N := 5;
+      A[1] := TBox.Create(); A[1].N := 6;
+      Arr(A);
+      A[0] := nil; A[1] := nil;
+      WriteLn('end');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'in 1' + LineEnding +
+    'set local' + LineEnding +
+    'keep 1 local' + LineEnding +
+    'c 1' + LineEnding +
+    'c-out 3' + LineEnding +
+    'r 3' + LineEnding +
+    'caught' + LineEnding +
+    'main nil-ed' + LineEnding +
+    'free 1' + LineEnding +
+    'keep dropped' + LineEnding +
+    'a 6' + LineEnding +
+    'a-out 5' + LineEnding +
+    'free 5' + LineEnding +
+    'free 6' + LineEnding +
+    'end' + LineEnding, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_CapturedJumboSetParam_OwnerAccess;
+const
+  Src = '''
+    program js;
+    type
+      TJ = set of 0..200;
+      TProc = reference to procedure;
+    procedure Q(S: TJ);
+    var F: TProc;
+    begin
+      WriteLn(150 in S, ' ', 3 in S);
+      F := procedure begin WriteLn('c ', 150 in S); Include(S, 3); end;
+      F();
+      WriteLn(3 in S);
+    end;
+    var S: TJ;
+    begin
+      S := [150, 7];
+      Q(S);
+      WriteLn(3 in S);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'True False' + LineEnding +
+    'c True' + LineEnding +
+    'True' + LineEnding +
+    'False' + LineEnding, 0);
 end;
 
 initialization

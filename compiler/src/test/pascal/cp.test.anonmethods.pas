@@ -225,6 +225,12 @@ type
       instance method is still refused, there being no Self
       (BUG-20261128-static-call-in-closure) }
     procedure TestSemantic_StaticMethodClosure_BareStaticCall;
+    { A record value parameter a literal captures lives in the closure env;
+      the declaring routine reads its fields there with ONE load of the
+      parameter's storage address.  x86-64 loaded the env copy's first
+      word as if it were that address, so R.K read garbage
+      (BUG-20261217-x86-captured-record-param). }
+    procedure TestCodegen_CapturedRecordParam_FieldReadInOwner;
     { Phase 10 gate — a generic METHOD with its own type param on a generic
       class monomorphises and runs (TBox<T>.MapTo<R>, two different R's). }
   end;
@@ -2336,6 +2342,33 @@ begin
     'for I := 0 to 2 do N := I; ' +
     'A[0] := procedure begin WriteLn(I + N) end;' + WarnLoopTail);
   AssertEquals('a closure made after the loop', '', W);
+end;
+
+procedure TAnonMethodTests.TestCodegen_CapturedRecordParam_FieldReadInOwner;
+const
+  Src = '''
+    program Prg;
+    type
+      TRec = record Tag: string; K: Int32; end;
+      TProcRef = reference to procedure;
+    procedure Touch(R: TRec);
+    var F: TProcRef;
+    begin
+      WriteLn(R.K);
+      F := procedure begin WriteLn(R.Tag); end;
+      F();
+    end;
+    var R: TRec;
+    begin
+      R.K := 5;
+      Touch(R);
+    end.
+    ''';
+begin
+  AssertEquals('R.K is read at offset 8 of the env copy, one load deep', '',
+    AsmMissing(Src,
+      '(%rbp), %rcx'#10#9'movslq 8(%rcx), %rax',
+      #9'add x9, x9, #8'#10#9'mov x0, x9'#10#9'ldrsw x0, [x0]'));
 end;
 
 procedure TAnonMethodTests.TestSemantic_StaticMethodClosure_BareStaticCall;

@@ -628,6 +628,8 @@ type
       destructor (if any), releases ARC-managed fields, then returns. }
     procedure EmitVarDeclStmt(AStmt: TVarDeclStmt);
     procedure EmitEnvPrologue(ADecl: TMethodDecl);
+    { Point the by-pointer parameter AName's slot at its env copy. }
+    procedure EmitRepointParamAtEnv(const AName: string);
     procedure EmitEnvCleanupDefs(ABlock: TBlock);
     { Phase 6: closure envs inside generic-instance method bodies (the
       instances' cloned methods live on the Generic*Instances lists, not in
@@ -4199,6 +4201,23 @@ begin
                IsJumboSet(P.ResolvedType))));
 end;
 
+function IsEnvHeldByRefParam(ADecl: TMethodDecl; P: TMethodParam): Boolean;
+begin
+  { a by-value parameter of ADecl that arrives BY POINTER (a record, static
+    array or jumbo set) and that ADecl's own closure env holds: the env
+    field is the inline value, while every by-reference parameter path
+    reads the slot as the value's address.  BuildFrame keeps such a name
+    off the capture redirect and EmitEnvPrologue points its slot at the env
+    copy (BUG-20261217-x86-captured-record-param).  A thunk receives its
+    env and promotes no parameter of its own. }
+  Result := not ADecl.IsAnonThunk and (ADecl.EnvCaptured <> nil) and
+            (ADecl.EnvCaptured.IndexOf(P.ParamName) >= 0) and
+            not P.IsVarParam and not P.IsOpenArray and
+            (P.ResolvedType <> nil) and
+            ((P.ResolvedType.Kind in [tyRecord, tyStaticArray]) or
+             IsJumboSet(P.ResolvedType));
+end;
+
 function NativeExprOwnsRef(AExpr: TASTExpr): Boolean;
 begin
   { Delegates to the shared backend-neutral predicate in blaise.codegen
@@ -4485,6 +4504,7 @@ begin
         [Self.VarOperand('_cap_' + P.ParamName)]));
       Self.EmitRecordFieldRetains(TRecordTypeDesc(F.TypeDesc), '%rbx');
       Self.Emit(#9'popq %rbx');
+      Self.EmitRepointParamAtEnv(P.ParamName);
     end
     else if IsFloatFamily(F.TypeDesc) then
     begin
@@ -4523,6 +4543,8 @@ begin
         [Self.VarOperand('_cap_' + P.ParamName)]));
       Self.EmitManagedAddRefAt(F.TypeDesc, '%rbx');
       Self.Emit(#9'popq %rbx');
+      if (F.TypeDesc.Kind = tyStaticArray) or IsJumboSet(F.TypeDesc) then
+        Self.EmitRepointParamAtEnv(P.ParamName);
     end
     else if F.TypeDesc.Kind in [tyInteger, tyUInt32, tyBoolean, tyByte,
                                 tyEnum, tyInt8, tySmallInt, tyWord] then
@@ -4555,6 +4577,15 @@ begin
       end;
     end;
   end;
+end;
+
+procedure TX86_64Backend.EmitRepointParamAtEnv(const AName: string);
+begin
+  { the parameter's slot now addresses the env copy the closures share, so
+    reads and writes in this routine see theirs; the frame's own '_data'
+    copy is left for the scope-exit release (BuildUnwindSlots) }
+  Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('_cap_' + AName)]));
+  Self.Emit(Format(#9'movq %%rax, %s', [Self.VarOperand(AName)]));
 end;
 
 procedure TX86_64Backend.EmitEnvCleanupDefs(ABlock: TBlock);
@@ -7314,6 +7345,15 @@ begin
       implicit-Self path works exactly as inside the method. }
     if ADecl.IsAnonThunk and (ADecl.EnvCaptured.IndexOf('Self') >= 0) then
       Self.AddSlot('Self', nil, Offset);
+    { A promoted by-value record, static-array or jumbo-set parameter keeps
+      its own slot, repointed at the env copy by EmitEnvPrologue, so the
+      by-reference parameter paths (which test IsVarParam before IsCaptured
+      and read the slot as the value's address) reach the shared copy.
+      Redirecting it through '_cap_' as well loaded the copy's first word
+      as that address. }
+    for I := 0 to ADecl.Params.Count - 1 do
+      if IsEnvHeldByRefParam(ADecl, TMethodParam(ADecl.Params.Items[I])) then
+        FMaterialisedCaps.Add(TMethodParam(ADecl.Params.Items[I]).ParamName);
   end;
 
   { Phase-4 block-scoped envs: one tracking slot per block env, plus the
@@ -28528,9 +28568,16 @@ begin
       tyDynArray: Result.Add(TUnwSlot.Create(P.ParamName, uskDyn));
       tyRecord:
       begin
-        { the parameter slot holds the address of the frame's copy }
-        S := TUnwSlot.Create(P.ParamName, uskAgg);
-        S.Indirect := True;
+        { the parameter slot holds the address of the frame's copy -- or,
+          once a closure env holds the parameter, of the env's copy, which
+          the env releases: the frame's copy is then named directly }
+        if IsEnvHeldByRefParam(ADecl, P) then
+          S := TUnwSlot.Create(P.ParamName + '_data', uskAgg)
+        else
+        begin
+          S := TUnwSlot.Create(P.ParamName, uskAgg);
+          S.Indirect := True;
+        end;
         S.AggType := P.ResolvedType;
         S.AggForm := AGG_REC_FIELDS;
         Result.Add(S);
@@ -28538,8 +28585,13 @@ begin
       tyStaticArray:
         if ArcTypeHasManagedContent(P.ResolvedType) then
         begin
-          S := TUnwSlot.Create(P.ParamName, uskAgg);
-          S.Indirect := True;
+          if IsEnvHeldByRefParam(ADecl, P) then
+            S := TUnwSlot.Create(P.ParamName + '_data', uskAgg)
+          else
+          begin
+            S := TUnwSlot.Create(P.ParamName, uskAgg);
+            S.Indirect := True;
+          end;
           S.AggType := P.ResolvedType;
           S.AggForm := AGG_MANAGED_AT;
           Result.Add(S);
