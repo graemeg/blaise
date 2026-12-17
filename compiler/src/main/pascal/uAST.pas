@@ -1295,6 +1295,10 @@ type
     { On a lifted THUNK: the counters of the counted for loops enclosing
       the literal, which its body may not write either.  Owned; nil = none. }
     ForCounterNames: TStringList;
+    { On a lifted THUNK: the enclosing routines' const parameters visible
+      at the literal, which stay read-only in its body when captured
+      (ADR-0150).  Owned; nil = none. }
+    ConstParamNames: TStringList;
     [Unretained] EnvType: TObject; { TRecordTypeDesc — synthetic env record,
                                      table-owned; nil when EnvCaptured = nil }
     IsAnonThunk: Boolean;          { set by uSemantic — lifted '__closure_<n>'
@@ -2360,6 +2364,7 @@ begin
   CapturedVars.Free();
   EnvCaptured.Free();
   ForCounterNames.Free();
+  ConstParamNames.Free();
   BlockEnvCaptured.Free();
   BlockEnvTypes.Free();
   if OwnBody then Body.Free();

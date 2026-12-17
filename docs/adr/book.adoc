@@ -210,6 +210,8 @@ include::0131-types-and-generic-routines-declared-inside-a-routine.adoc[leveloff
 
 include::0138-inline-procedural-types.adoc[leveloffset=+2]
 
+include::0150-const-parameters-are-read-only.adoc[leveloffset=+2]
+
 == Classes
 
 include::0012-indexed-properties.adoc[leveloffset=+2]

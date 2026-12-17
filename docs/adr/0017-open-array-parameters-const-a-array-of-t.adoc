@@ -10,6 +10,10 @@ Accepted, 2026-04-27.
 
 Moved from `docs/language-rationale.adoc`, section "Open Array Parameters (`const A: array of T`)" (under "Parameters"), on 2026-12-09.
 
+Superseded in part by ADR-0150: a `const` parameter, open arrays
+included, is now read-only, so a write to an element of a `const` open
+array is a compile error.  The open-array ABI below still stands.
+
 == Decision
 
 Blaise supports open-array parameters using the two-value ABI inherited

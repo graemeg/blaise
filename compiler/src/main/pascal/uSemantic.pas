@@ -967,8 +967,9 @@ type
     procedure WarnLoopSharedCaptures(AThunk: TMethodDecl);
     function  ForInCopyRoot(AExpr: TASTExpr): string;
     { The variable whose own storage AExpr is part of: AExpr itself, or a
-      field or static-array element of a record or static array reached
-      through no class, pointer, property or call.  '' when there is none. }
+      field or static-array element of a record or static array, a byte of
+      a string or an element of an open array, reached through no class,
+      pointer, property or call.  '' when there is none. }
     function  ValueStorageRoot(AExpr: TASTExpr): string;
     { True when AName is a constant that has storage: a record constant or an
       array constant.  Its storage is read-only. }
@@ -976,6 +977,29 @@ type
     { True when AExpr is part of the storage of a record or array constant }
     function  IsConstStorage(AExpr: TASTExpr): Boolean;
     procedure RejectConstStorageWrite(const AName: string; ALine, ACol: Int);
+    { The const parameter whose own storage AExpr is, or is part of (as
+      ValueStorageRoot walks it, through record fields and the elements of a
+      static array, open array or string), or nil.  The object, pointee or
+      dynamic-array elements a const parameter refers to are not its
+      storage: they stay writable (ADR-0150). }
+    function  ConstParamRoot(AExpr: TASTExpr): TSymbol;
+    { True when ASym is a const parameter, or an anonymous method's captured
+      copy of one: read-only either way (ADR-0150) }
+    function  IsReadOnlyParam(ASym: TSymbol): Boolean;
+    { Records on the lifted thunk AThunk the const parameters of the
+      enclosing routines that its body could capture }
+    procedure NoteCapturableConstParams(AThunk: TMethodDecl);
+    { True when the record-field write AAssign stores outside the record:
+      R.D[I] := V on a dynamic-array field, or R.O[I] := V through a class
+      or interface field's default property }
+    function  FieldWriteReachesShared(AAssign: TFieldAssignment;
+      AFld: TFieldInfo): Boolean;
+    { An error when ASym is a const parameter: its slot borrows the caller's
+      value and is read-only (ADR-0150).  RejectConstParamAssign is for an
+      assignment, RejectConstParamByRef for a var or out argument or a
+      built-in that modifies its argument. }
+    procedure RejectConstParamAssign(ASym: TSymbol; ALine, ACol: Int);
+    procedure RejectConstParamByRef(ASym: TSymbol; ALine, ACol: Int);
     procedure WarnIfForInElementWrite(AStmt: TStaticSubscriptAssign);
     { Enforce the lvalue constraint on every var/out actual of a resolved method
       call, and emit the BUG-001 for-in warning for each.  Method-call paths
@@ -14638,6 +14662,9 @@ begin
         if (ADecl.ForCounterNames <> nil) and
            (ADecl.ForCounterNames.IndexOf(Sym.Name) >= 0) then
           FForCounters.Add(Sym);
+        if (ADecl.ConstParamNames <> nil) and
+           (ADecl.ConstParamNames.IndexOf(Sym.Name) >= 0) then
+          Sym.IsCapturedConstParam := True;
       end;
 
     if ADecl.IsVarArgs and not ADecl.IsExternal then
@@ -16076,6 +16103,10 @@ begin
     if IsNew and not Self.IsVarArgLValue(TASTExpr(ACall.Args.Items[0])) then
       SemanticError('New needs a variable, field or element to store the ' +
         'pointer in', ACall.Line, ACall.Col);
+    if IsNew then
+      Self.RejectConstParamByRef(
+        Self.ConstParamRoot(TASTExpr(ACall.Args.Items[0])),
+        ACall.Line, ACall.Col);
 
     Block := TCompoundStmt.Create();
     Block.Line := ACall.Line;
@@ -18455,6 +18486,9 @@ begin
     (IsSynthetic) is its initialisation }
   if VarSym.IsTypedConst and not AAssign.IsSynthetic then
     Self.RejectConstStorageWrite(AAssign.Name, AAssign.Line, AAssign.Col);
+  { a const parameter borrows the caller's value (ADR-0150) }
+  if not AAssign.IsSynthetic then
+    Self.RejectConstParamAssign(VarSym, AAssign.Line, AAssign.Col);
 
   AAssign.Name            := VarSym.Name;  { normalise to declared casing }
   { Static (class-level) var: the assignment target is the single shared global
@@ -18784,6 +18818,9 @@ begin
   if AExpr is TIdentExpr then
     Self.RejectForCounterWrite(FTable.Lookup(TIdentExpr(AExpr).Name),
       'pass it by reference', AExpr.Line, AExpr.Col);
+  { ... and a const parameter, or a part of its own storage, is read-only }
+  Self.RejectConstParamByRef(Self.ConstParamRoot(AExpr), AExpr.Line,
+    AExpr.Col);
   { BUG-001, by-ref arm: passing a for-in loop variable to a var/out parameter
     (or a mutating built-in such as Inc/SetLength) writes the per-iteration
     copy, so the mutation never reaches the collection element.  Mirrors the
@@ -18870,9 +18907,11 @@ begin
     end
     else if E is TStringSubscriptExpr then
     begin
+      { an open array is always a parameter: only ConstParamRoot meets one }
       E := TStringSubscriptExpr(E).StrExpr;
       if (E = nil) or (E.ResolvedType = nil) or
-         not (E.ResolvedType.Kind in [tyStaticArray, tyString]) then
+         not (E.ResolvedType.Kind in [tyStaticArray, tyString,
+                                      tyOpenArray]) then
         Exit;
     end
     else
@@ -18906,6 +18945,95 @@ procedure TSemanticAnalyser.RejectConstStorageWrite(const AName: string;
 begin
   SemanticError(Format('Cannot assign to ''%s'': it is a constant', [AName]),
     ALine, ACol);
+end;
+
+function TSemanticAnalyser.ConstParamRoot(AExpr: TASTExpr): TSymbol;
+var
+  Name: string;
+begin
+  Result := nil;
+  if (AExpr is TIdentExpr) and TIdentExpr(AExpr).IsImplicitSelf then
+    Exit;
+  Name := Self.ValueStorageRoot(AExpr);
+  if Name = '' then
+    Exit;
+  Result := FTable.Lookup(Name);
+  if not Self.IsReadOnlyParam(Result) then
+    Result := nil;
+end;
+
+function TSemanticAnalyser.IsReadOnlyParam(ASym: TSymbol): Boolean;
+begin
+  Result := (ASym <> nil) and
+    ((ASym.IsConstParam and (ASym.Kind = skParameter)) or
+     ASym.IsCapturedConstParam);
+end;
+
+procedure TSemanticAnalyser.NoteCapturableConstParams(AThunk: TMethodDecl);
+var
+  D:     TMethodDecl;
+  Names: TStringList;
+  I:     Int;
+
+  procedure Consider(const AName: string);
+  begin
+    if (Names.IndexOf(AName) < 0) and
+       Self.IsReadOnlyParam(FTable.Lookup(AName)) then
+      Names.Add(AName);
+  end;
+
+begin
+  Names := TStringList.Create();
+  Names.CaseSensitive := False;
+  { the enclosing routines, innermost first; a name is taken only when the
+    symbol it resolves to here is read-only, so a local that shadows an
+    outer const parameter is not }
+  D := FCurrentEnclosingDecl;
+  if D = nil then
+    D := FCurrentMethodDecl;
+  while D <> nil do
+  begin
+    for I := 0 to D.Params.Count - 1 do
+      Consider(TMethodParam(D.Params.Items[I]).ParamName);
+    { a literal inside a literal: the outer thunk's captured const params }
+    if D.ConstParamNames <> nil then
+      for I := 0 to D.ConstParamNames.Count - 1 do
+        Consider(D.ConstParamNames.Strings[I]);
+    D := D.EnclosingDecl;
+  end;
+  if (FCurrentMethodDecl <> nil) and
+     (FCurrentMethodDecl <> FCurrentEnclosingDecl) then
+    for I := 0 to FCurrentMethodDecl.Params.Count - 1 do
+      Consider(TMethodParam(FCurrentMethodDecl.Params.Items[I]).ParamName);
+  if Names.Count > 0 then
+    AThunk.ConstParamNames := Names
+  else
+    Names.Free();
+end;
+
+function TSemanticAnalyser.FieldWriteReachesShared(AAssign: TFieldAssignment;
+  AFld: TFieldInfo): Boolean;
+begin
+  Result := (AAssign.PropIndexExpr <> nil) and (AFld <> nil) and
+    (AFld.TypeDesc <> nil) and
+    (AFld.TypeDesc.Kind in [tyDynArray, tyClass, tyInterface]);
+end;
+
+procedure TSemanticAnalyser.RejectConstParamAssign(ASym: TSymbol;
+  ALine, ACol: Int);
+begin
+  if Self.IsReadOnlyParam(ASym) then
+    SemanticError(Format('Cannot assign to const parameter ''%s''',
+      [ASym.Name]), ALine, ACol);
+end;
+
+procedure TSemanticAnalyser.RejectConstParamByRef(ASym: TSymbol;
+  ALine, ACol: Int);
+begin
+  if Self.IsReadOnlyParam(ASym) then
+    SemanticError(Format('Cannot pass const parameter ''%s'' as a var or ' +
+      'out argument, or to a built-in that modifies it: it is read-only',
+      [ASym.Name]), ALine, ACol);
 end;
 
 { BUG-029: L[I] := V on a static-array or string loop variable, or on a
@@ -19564,6 +19692,11 @@ begin
         Format('Cannot assign to field ''%s'' of a temporary ''%s'' record ' +
           '(a call result or getter read): the write would be lost',
           [AAssign.FieldName, ObjType.Name]), AAssign.Line, AAssign.Col);
+    { R.Inner.X := V, R.SA[I] := V with R a const record parameter }
+    if (ObjType.Kind = tyRecord) and
+       not Self.FieldWriteReachesShared(AAssign, FldInfo) then
+      Self.RejectConstParamAssign(Self.ConstParamRoot(AAssign.ObjExpr),
+        AAssign.Line, AAssign.Col);
     AAssign.IsClassAccess := ObjType.Kind = tyClass;
     AAssign.FieldInfo     := FldInfo;
     if TryAnalyseFieldElemWrite(AAssign, FldInfo.TypeDesc) then
@@ -19851,6 +19984,11 @@ begin
                          FldInfo.DeclaringType, AAssign.FieldName,
                          AAssign.Line, AAssign.Col);
 
+  { R.X := V with R a const record parameter (ADR-0150); through a const
+    class reference the object stays writable }
+  if (RecSym.TypeDesc.Kind = tyRecord) and
+     not Self.FieldWriteReachesShared(AAssign, FldInfo) then
+    Self.RejectConstParamAssign(RecSym, AAssign.Line, AAssign.Col);
   AAssign.FieldInfo := FldInfo;
   if TryAnalyseFieldElemWrite(AAssign, FldInfo.TypeDesc) then
     Exit;
@@ -27607,6 +27745,8 @@ begin
       for I := 0 to FForCounters.Count - 1 do
         MD.ForCounterNames.Add(TSymbol(FForCounters.Items[I]).Name);
     end;
+    { ... and so do the enclosing routines' const parameters }
+    Self.NoteCapturableConstParams(MD);
     { Hidden VALUE slot for argument-position materialisation: a 16-byte
       local of this literal's reference type in the enclosing frame.  The
       native backend builds the fat value here when the literal is consumed
@@ -29374,6 +29514,12 @@ begin
     if Self.IsConstStorage(AStmt.BaseExpr) then
       Self.RejectConstStorageWrite(Self.ValueStorageRoot(AStmt.BaseExpr),
         AStmt.Line, AStmt.Col);
+    { an element of a static array or a byte of a string held in a const
+      parameter's own storage; an element of a dynamic array is not }
+    if (AStmt.ResolvedArrayType <> nil) and
+       (AStmt.ResolvedArrayType.Kind in [tyStaticArray, tyString]) then
+      Self.RejectConstParamAssign(Self.ConstParamRoot(AStmt.BaseExpr),
+        AStmt.Line, AStmt.Col);
     if (AStmt.ResolvedArrayType <> nil) and
        AStmt.ResolvedArrayType.IsString() then
     begin
@@ -29482,6 +29628,12 @@ begin
   if (Sym <> nil) and (Sym.IsTypedConst or
      ((Sym.Kind = skConstant) and (Sym.ConstArray <> nil))) then
     Self.RejectConstStorageWrite(Sym.Name, AStmt.Line, AStmt.Col);
+  { A[I] := V of a const static array, S[I] := B of a const string; the
+    elements of a const dynamic array stay writable (ADR-0150), and a const
+    open array keeps its own diagnostic below }
+  if (Sym <> nil) and (Sym.TypeDesc <> nil) and
+     (Sym.TypeDesc.Kind in [tyStaticArray, tyString]) then
+    Self.RejectConstParamAssign(Sym, AStmt.Line, AStmt.Col);
   if Sym = nil then
   begin
     { Implicit Self.Field[I] := V — ArrayName is an array-typed field of the

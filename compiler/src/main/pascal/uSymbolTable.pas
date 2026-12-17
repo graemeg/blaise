@@ -554,6 +554,10 @@ type
                                 caller's value (no reference of its own), so
                                 nothing may replace or release what it holds
                                 (BUG-20261217-const-string-byte-addr) }
+    IsCapturedConstParam: Boolean; { an anonymous method's copy of an
+                                enclosing const parameter: it owns its value
+                                (not borrowed), but stays read-only
+                                (ADR-0150) }
     IsTypedConst: Boolean;    { a record constant: a read-only global variable
                                 with an initialiser.  The semantic pass rejects
                                 every write to its storage. }

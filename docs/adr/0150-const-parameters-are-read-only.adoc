@@ -1,0 +1,152 @@
+[#adr-0150]
+= ADR-0150: Const Parameters Are Read-Only
+:status: Accepted
+:date: 2026-12-17
+:area: Routines
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-17, by the project owner.  Replaces the statement in
+xref:0017-open-array-parameters-const-a-array-of-t.adoc#adr-0017[ADR-0017]
+that `const` on an open array is advisory.
+
+== Context
+
+A `const` parameter is passed without a copy and without a reference of
+its own: for a string, dynamic array, interface or class, the callee's slot
+borrows the caller's reference and the callee neither retains nor releases
+it (xref:0014-automatic-reference-counting-arc.adoc#adr-0014[ADR-0014]).
+That saving is only sound if nothing writes the slot.
+
+Until now the compiler did not enforce this.  `S := 'x'` in
+`procedure P(const S: string)` compiled; the store released a reference the
+slot never owned, and the caller's string was freed while the caller still
+held it (`_StringRelease corrupted header (bad capacity)`,
+BUG-20261217-const-param-assignable).  The only `const` check was on an
+element write of a `const` open array (issue #130).
+
+Free Pascal and Delphi both treat a `const` parameter as read-only:
+
+[cols="3,2,2",options="header"]
+|===
+| Form | Delphi | Free Pascal
+| `S := ...`, `R.X := ...`, `A[I] := ...` (static or open array), `S[I] := ...` | E2064 Left side cannot be assigned to | Error: Can't assign values to const variable
+| as a `var` or `out` argument, `Inc`, `Include`, `SetLength` | E2197 Constant object cannot be passed as var parameter | Error: Can't assign values to const variable
+| element of a `const` dynamic array, `A[I] := ...` | allowed | allowed
+| member of a `const` object, `O.F := ...` | allowed | allowed
+| method call on a `const` record | allowed | allowed
+| `@S` | allowed | allowed
+|===
+
+The dynamic-array and object rows follow from what the parameter is: the
+reference is const, and the data it refers to is not part of it.
+
+== Decision
+
+A `const` parameter is read-only in the routine that declares it, in the
+routines nested in that routine, and in the anonymous methods that capture
+it.  The compiler rejects each of these writes as a semantic error that
+names the parameter and the position:
+
+. an assignment to the parameter: `S := V`;
+. an assignment to a part of its own storage: a field of a record
+  (`R.X := V`, `R.Inner.X := V`, a field-backed property), an element of a
+  static array or of an open array (`A[I] := V`, `R.Arr[I] := V`), a byte
+  of a string (`S[I] := B`, `R.S[I] := B`);
+. passing the parameter, or a part of its own storage, as a `var` or `out`
+  argument, to a routine, a method or a procedural value;
+. handing it to a built-in that modifies its argument: `Inc`, `Dec`,
+  `Include`, `Exclude`, `SetLength`, `Delete`, `Insert`, `New`, and the
+  destination of `Move` and `FillByte`;
+. using it as the counter of a `for` loop (already rejected for every
+  parameter: the counter must be a local variable).
+
+The messages are `Cannot assign to const parameter 'S'` for an assignment,
+and `Cannot pass const parameter 'S' as a var or out argument, or to a
+built-in that modifies it: it is read-only` for the other writes.
+
+These stay allowed, as in Free Pascal and Delphi:
+
+* reading the parameter, and passing it, or a part of it, as a `const` or
+  value argument;
+* writing what a `const` reference refers to: a field or property of an
+  object (`C.F := V`, `R.Obj.F := V`), the target of a pointer (`P^ := V`),
+  an element of a dynamic array (`A[I] := V`, `R.Dyn[I] := V`, passing
+  `A[I]` as a `var` argument), and calls through an interface;
+* calling a method of a `const` record, and writing a property of a
+  `const` record whose setter is a method;
+* taking the address of the parameter or of a part of it (`@S`, `@S[I]`).
+  Writes through the resulting pointer are not tracked.
+
+A value parameter, a `var` parameter and an `out` parameter are unchanged:
+the routine may write them.
+
+== Rationale
+
+The rule is what makes the `const` calling convention safe.  A borrowed
+slot that can be overwritten corrupts the caller's reference counts, and
+the failure appears later, away from the write.  A compile-time error at
+the write costs nothing at run time and is what Free Pascal and Delphi
+users expect: ported code that compiles there already obeys it.
+
+Following both languages on dynamic arrays and objects keeps the rule
+about the parameter, not about deep immutability.  A dynamic array's
+elements and an object's fields are shared with the caller whatever the
+parameter mode, so forbidding their writes through a `const` parameter
+would not protect the slot and would reject correct ported code.
+
+An anonymous method receives its own copy of a captured `const` parameter,
+which it owns, so writing that copy would not corrupt the caller.  It is
+still rejected: the name refers to a `const` parameter at the point where
+it is written, and the same name would be writable or not depending on
+whether it was read inside or outside a closure.
+
+== Alternatives rejected
+
+* **Copy on write: let the routine modify its own copy.**  This turns a
+  `const` parameter into a value parameter whenever it is written, hides
+  the cost of a copy, and contradicts both Free Pascal and Delphi.  A
+  routine that needs a modifiable copy takes a value parameter, or copies
+  into a local.
+* **Deep immutability: reject writes to dynamic-array elements and object
+  fields too.**  Neither language does this, the shared data is not
+  protected by it (another reference can still write it), and it would
+  reject ported code that compiles in both.
+* **A warning instead of an error.**  The write corrupts memory for every
+  managed type, so it cannot be left to the user to notice.
+
+== Consequences
+
+* Code that assigned to a `const` parameter no longer compiles.  The fix is
+  to make it a value parameter, or to copy it into a local first.  The
+  compiler, its runtime library, the standard library and the tools needed
+  no change.
+* The porting guide needs no note: Free Pascal and Delphi code already
+  obeys the rule.
+* In the compiler, the semantic pass marks a parameter symbol `const`
+  (`TSymbol.IsConstParam`) and an anonymous method's captured copy of one
+  (`TSymbol.IsCapturedConstParam`, from `TMethodDecl.ConstParamNames` on
+  the lifted thunk).  The checks walk an l-value to the variable that owns
+  its storage through record fields and static-array, open-array and
+  string elements (`ValueStorageRoot`), as the read-only check of record
+  and array constants does.  No parse rule changes, so
+  `docs/grammar.ebnf` is unchanged.
+* Writes through a pointer taken with `@` are not detected; neither
+  language detects them.
+
+== References
+
+* BUG-20261217-const-param-assignable (the heap corruption),
+  BUG-20261217-const-string-byte-addr (`@S[I]` of a `const` string).
+* xref:0014-automatic-reference-counting-arc.adoc#adr-0014[ADR-0014]
+  (ARC; `const` parameters borrow),
+  xref:0015-out-parameters.adoc#adr-0015[ADR-0015] (`out` parameters),
+  xref:0017-open-array-parameters-const-a-array-of-t.adoc#adr-0017[ADR-0017]
+  (open arrays),
+  xref:0030-anonymous-methods-and-closures-reference-to.adoc#adr-0030[ADR-0030]
+  (closures).
+* Tests: `TConstParamTests` in `compiler/src/test/pascal/cp.test.constparam.pas`
+  and `TE2EConstParamTests` in
+  `compiler/src/test/pascal/cp.test.e2e.constparam.pas`.
