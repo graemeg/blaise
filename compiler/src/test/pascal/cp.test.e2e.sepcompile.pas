@@ -1259,17 +1259,21 @@ const
     '''
     program UseHidden;
     uses VisDep;
+    type
+      TSub = class(TLib) end;
     var
       O: TLib;
+      S: TSub;
       R: TRec;
     begin
       O := Lib();
     ''';
   { by the type's name, through an instance, through an expression }
-  Bad: array[0..7] of string = ('WriteLn(TLib.Hidden)', 'WriteLn(O.Hidden)',
+  Bad: array[0..10] of string = ('WriteLn(TLib.Hidden)', 'WriteLn(O.Hidden)',
     'WriteLn(Lib().Hidden)', 'WriteLn(TRec.Hidden[0])',
     'WriteLn(R.Hidden[1])', 'TLib.Slot := 1', 'TLib.Count := 1',
-    'WriteLn(TLib.Count)');
+    'WriteLn(TLib.Count)', 'WriteLn(TSub.Hidden)', 'WriteLn(S.Hidden)',
+    'TSub.Count := 1');
 var
   DepPas, DepObj, OkPas, OkBin, BadPas, BadBin: string;
   Captured: string;
@@ -1314,7 +1318,7 @@ begin
 
   { Step 4: the strict-private const must STILL be rejected.  Before the fix
     this compiled cleanly and printed 99. }
-  for I := 0 to 7 do
+  for I := 0 to 10 do
   begin
     WriteFile(BadPas, BadSrc + Bad[I] + #10 + 'end.' + #10);
     Rc := RunBlaise(['--source', BadPas, '--output', BadBin,

@@ -1728,6 +1728,8 @@ type
       declares, or nil.  Found through the type, not by the name 'TFoo.Name':
       another unit's type may share that name. }
     function MemberOf(AType: TTypeDesc; const AName: string): TSymbol;
+    { MemberOf AType or, failing that, of its nearest ancestor that has one. }
+    function InheritedMember(AType: TTypeDesc; const AName: string): TSymbol;
     { The type that declares property AProp: ARecvType or its ancestor. }
     function PropDeclaringType(ARecvType: TRecordTypeDesc;
       AProp: TPropertyInfo): TRecordTypeDesc;
@@ -5811,6 +5813,34 @@ begin
     Result := FTable.Lookup(AType.Name + '.' + AName);
 end;
 
+function TSemanticAnalyser.InheritedMember(AType: TTypeDesc;
+                                           const AName: string): TSymbol;
+var
+  RT: TRecordTypeDesc;
+  Fld: TFieldInfo;
+begin
+  Result := nil;
+  if not (AType is TRecordTypeDesc) then Exit;
+  RT := TRecordTypeDesc(AType);
+  while RT <> nil do
+  begin
+    Result := Self.MemberOf(RT, AName);
+    if Result <> nil then
+    begin
+      { a generic ancestor's static var (TSub = class(TCnt<Int>)): this unit
+        must list the instance, so it defines the slot }
+      if Result.IsClassVar and (RT.GenericInst <> nil) then
+        Self.NoteInstanceUse(RT.GenericInst);
+      Exit;
+    end;
+    { a field hides an ancestor's member of its name }
+    Fld := RT.FindField(AName);
+    if (Fld <> nil) and SameText(Fld.DeclaringType, RT.Name) then
+      Exit;
+    RT := RT.Parent;
+  end;
+end;
+
 function TSemanticAnalyser.PropDeclaringType(ARecvType: TRecordTypeDesc;
   AProp: TPropertyInfo): TRecordTypeDesc;
 begin
@@ -5826,7 +5856,7 @@ function TSemanticAnalyser.IsTypeConstMember(AType: TTypeDesc;
 var
   Sym: TSymbol;
 begin
-  Sym := Self.MemberOf(AType, AMemberName);
+  Sym := Self.InheritedMember(AType, AMemberName);
   Result := (Sym <> nil) and (Sym.Kind = skConstant);
 end;
 
@@ -13573,13 +13603,13 @@ begin
   end;
 end;
 
-{ True when AName is a static (class-level) var declared by AType. }
+{ True when AName is a static (class-level) var of AType or an ancestor. }
 function TSemanticAnalyser.IsStaticVarOf(AType: TTypeDesc;
   const AName: string): Boolean;
 var
   Sym: TSymbol;
 begin
-  Sym := Self.MemberOf(AType, AName);
+  Sym := Self.InheritedMember(AType, AName);
   Result := (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsClassVar;
 end;
 
@@ -13707,7 +13737,7 @@ begin
     { the store to the static var itself -- annotated here rather than
       re-analysed as TFoo.FVar := V, so a private backing var is not
       re-checked from outside its unit (the property's visibility governs) }
-    Sym := Self.MemberOf(AOwner, AProp.WriteField);
+    Sym := Self.InheritedMember(AOwner, AProp.WriteField);
     if (Sym = nil) or not Sym.IsClassVar then
       SemanticError(Format('Static property ''%s.%s'' writes ''%s'', which ' +
         'is not a static var of the type', [AOwner.Name, AProp.Name,
@@ -17768,7 +17798,7 @@ begin
       as the expression form lowers it (AnalyseMethodCallExpr) }
     if FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), ACall.Name) = nil then
     begin
-      VarSym := Self.MemberOf(RT, ACall.Name);
+      VarSym := Self.InheritedMember(RT, ACall.Name);
       if (VarSym <> nil) and (VarSym.Kind = skVariable) and
          VarSym.IsClassVar and (VarSym.TypeDesc <> nil) and
          (VarSym.TypeDesc.Kind = tyProcedural) then
@@ -20021,7 +20051,7 @@ begin
     'StaticVar := V' form a static method writes. }
   if RecSym.Kind = skType then
   begin
-    VarSym := Self.MemberOf(RecSym.TypeDesc, AAssign.FieldName);
+    VarSym := Self.InheritedMember(RecSym.TypeDesc, AAssign.FieldName);
     if (VarSym <> nil) and (VarSym.Kind = skVariable) and VarSym.IsClassVar then
     begin
       AssertStaticVarVisible(VarSym.Visibility, VarSym.OwningUnit,
@@ -24668,7 +24698,7 @@ begin
       args are analysed, so they are typed once, against P's signature. }
     if FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name) = nil then
     begin
-      VarSym := Self.MemberOf(ObjSym.TypeDesc, AExpr.Name);
+      VarSym := Self.InheritedMember(ObjSym.TypeDesc, AExpr.Name);
       if (VarSym <> nil) and (VarSym.Kind = skVariable) and
          VarSym.IsClassVar and (VarSym.TypeDesc <> nil) and
          (VarSym.TypeDesc.Kind = tyProcedural) then
@@ -25585,7 +25615,7 @@ begin
     { the read of the static var itself -- annotated here, not re-analysed
       as TFoo.FVar: the property's own visibility governs the access, and a
       private backing var must not be re-checked from outside its unit }
-    Sym := Self.MemberOf(Owner, AProp.ReadField);
+    Sym := Self.InheritedMember(Owner, AProp.ReadField);
     if (Sym = nil) or not Sym.IsClassVar then
       SemanticError(Format('Static property ''%s.%s'' reads ''%s'', which ' +
         'is not a static var of the type', [Owner.Name, AProp.Name,
@@ -25783,7 +25813,7 @@ begin
     if BaseType.Kind = tyMetaClass then
     begin
       RT  := TRecordTypeDesc(TMetaClassTypeDesc(BaseType).BaseClass);
-      Sym := Self.MemberOf(RT, AAccess.FieldName);
+      Sym := Self.InheritedMember(RT, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsClassVar then
       begin
         AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
@@ -25953,7 +25983,7 @@ begin
             [AAccess.FieldName]),
           AAccess.Line, AAccess.Col);
       { Class-level constant (scalar or array): look up ClassName.ConstName }
-      Sym := Self.MemberOf(BaseType, AAccess.FieldName);
+      Sym := Self.InheritedMember(BaseType, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skConstant) then
       begin
         AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
@@ -26193,7 +26223,7 @@ begin
     if not SameText(AAccess.FieldName, 'Create') then
     begin
       { Check for a class-level constant registered as TypeName.ConstName }
-      Sym := Self.MemberOf(RecSym.TypeDesc, AAccess.FieldName);
+      Sym := Self.InheritedMember(RecSym.TypeDesc, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skConstant) then
       begin
         { Member consts are visibility-checked like any other member: a
@@ -26460,7 +26490,7 @@ begin
       end;
     end;
     { Class-level constant (scalar or array) via instance: T.Const }
-    Sym := Self.MemberOf(RT, AAccess.FieldName);
+    Sym := Self.InheritedMember(RT, AAccess.FieldName);
     if (Sym <> nil) and (Sym.Kind = skConstant) then
     begin
       AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,

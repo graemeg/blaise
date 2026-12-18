@@ -31,6 +31,10 @@ type
       statement position, a reference-to closure and an of-object method
       pointer, with no leak (BUG-20261127-static-proc-var-call) }
     procedure TestRun_ProcStaticVar_QualifiedCallAndCopy_NoLeak;
+    { An ancestor's constants and static vars through the descendant's name
+      and instance: plain, array and procedural, of a generic ancestor, and
+      hidden by a member nearer by; cold and from the unit cache. }
+    procedure TestRun_InheritedMembers_ByDescendant_ColdAndWarm;
     { TFoo.StaticArr[I] reads / writes one element of a static or dynamic
       array, and a default property through a static object }
     procedure TestRun_StaticVar_ElementReadWrite;
@@ -1378,6 +1382,77 @@ begin
       TH.M := nil
     end.
     ''', '11 12 103');
+end;
+
+procedure TE2EStaticMembersTests.TestRun_InheritedMembers_ByDescendant_ColdAndWarm;
+const
+  USrc = '''
+    unit inhmem;
+    interface
+    type
+      TCnt<T> = class
+        public const K = 9;
+        static var N: Int;
+      end;
+      TA = class
+        public const L = 3;
+        public const H = 1;
+        public const Arr: array[0..1] of Int = (5, 6);
+        static var C: Int;
+        static var V: array[0..1] of Int;
+        static var P: function(I: Int): Int;
+        static property Prop: Int read C write C;
+      end;
+    implementation
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses inhmem;
+    type
+      TB = class(TA)
+        public const H = 2;
+        static property Ren: Int read C write C;
+      end;
+      TD = class(TB) end;
+      TG = class(TCnt<Int>) end;
+    function Twice(I: Int): Int; begin Result := I * 2 end;
+    function Get(): TD; begin Result := TD.Create() end;
+    var
+      D: TD;
+      G: TG;
+      I: Int;
+    begin
+      D := TD.Create();
+      G := TG.Create();
+      I := 1;
+      WriteLn(TD.L, ' ', D.L, ' ', Get().L, ' ', TA.H, ' ', TD.H, ' ', D.H);
+      WriteLn(TD.Arr[I], ' ', D.Arr[I], ' ', High(TD.Arr));
+      TD.C := 4;
+      Inc(TD.C);
+      WriteLn(TA.C, ' ', TB.C, ' ', TD.Prop, ' ', TD.Ren);
+      TD.Ren := 8;
+      TD.V[I] := 7;
+      WriteLn(TA.C, ' ', TA.V[1], ' ', TD.V[I]);
+      TD.P := @Twice;
+      WriteLn(TD.P(21));
+      TG.N := 11;
+      WriteLn(TG.K, ' ', G.K, ' ', TG.N, ' ', TCnt<Int>.N)
+    end.
+    ''';
+var
+  Expected, Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  Expected := '3 3 3 1 2 2' + LineEnding + '6 6 1' + LineEnding +
+    '5 5 5 5' + LineEnding + '8 7 7' + LineEnding + '42' + LineEnding +
+    '9 9 11 11' + LineEnding;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnit('inhmem', USrc, Prog, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
+  AssertEquals('warm', Expected, Output);
 end;
 
 initialization
