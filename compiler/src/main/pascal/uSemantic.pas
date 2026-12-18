@@ -21548,6 +21548,10 @@ begin
   begin
     Exit(1);
   end;
+  { Another enumeration, or a subrange of the same one, is a conversion: the
+    overload for the argument's own type wins. }
+  if (AParam.Kind = tyEnum) and (AArg.Kind = tyEnum) then
+    Exit(1);
   { Same numeric kind = exact match (same kind, just possibly different
     descriptor instance). }
   if AParam.IsNumeric() and AArg.IsNumeric() and (AParam.Kind = AArg.Kind) then

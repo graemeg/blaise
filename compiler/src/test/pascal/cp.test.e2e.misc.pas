@@ -25,6 +25,9 @@ type
   published
     { GH #274: routines nested in a routine or a method take default
       arguments and may be overloaded, functions and procedures alike }
+    { An overload for the enumeration of the argument beats one for another
+      enumeration, or for a subrange of it; routines and methods. }
+    procedure TestRun_OverloadOnEnumerations;
     procedure TestRun_NestedRoutines_DefaultsAndOverloads;
     { BUG-20261128-x86-interface-result-from-class: a method call through an
       interface Result (returned by hidden pointer) used the pointer as Self
@@ -6191,6 +6194,39 @@ begin
   AssertRunsOnAll(Src,
     '42 abab 56 16 12' + #10 + '11' + #10 + '0' + #10 + 'm int 3' + #10 +
     'm str x 7' + #10 + 'm str y 1' + #10, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_OverloadOnEnumerations;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll('''
+    program P;
+    type
+      TEn = (eA, eB, eC);
+      TOther = (xA, xB);
+      TSub = eB..eC;
+      TC = class
+        static function G(X: TEn): string; overload;
+        static function G(X: TOther): string; overload;
+      end;
+    static function TC.G(X: TEn): string; begin Result := 'en' end;
+    static function TC.G(X: TOther): string; begin Result := 'other' end;
+    function F(X: TEn): string; overload; begin Result := 'en' end;
+    function F(X: TOther): string; overload; begin Result := 'other' end;
+    function F(X: TSub): string; overload; begin Result := 'sub' end;
+    function F(X: Int): string; overload; begin Result := 'int' end;
+    var
+      E: TEn;
+      O: TOther;
+      U: TSub;
+    begin
+      E := eC;
+      O := xB;
+      U := eB;
+      WriteLn(F(E), ' ', F(O), ' ', F(U), ' ', F(1), ' ', F(xA));
+      WriteLn(TC.G(E), ' ', TC.G(O))
+    end.
+    ''', 'en other sub int other' + LineEnding + 'en other' + LineEnding, 0);
 end;
 
 initialization
