@@ -4970,6 +4970,20 @@ begin
     statement starts with a comparison. }
   Self.FoldGenericArgs(Name);
 
+  { Unit.Symbol.F := V, Unit.Symbol.M(), Unit.Symbol[I] := V: an ordinary
+    chain from an identifier that keeps its unit.  The arms below know only
+    the symbol's name, which another unit may export too. }
+  if (QualUnit <> '') and (StrPos('<', Name) < 0) and
+     (Check(tkDot) or Check(tkLBracket) or Check(tkCaret)) then
+  begin
+    PtrIdNode := TIdentExpr.Create();
+    PtrIdNode.Line := Line;
+    PtrIdNode.Col := Col;
+    PtrIdNode.Name := Name;
+    PtrIdNode.QualifierUnit := QualUnit;
+    Exit(Self.ChainTailStmt(PtrIdNode, Name, Line, Col));
+  end;
+
   if Check(tkLBracket) then
   begin
     { Subscript on the statement LHS.  Three shapes:

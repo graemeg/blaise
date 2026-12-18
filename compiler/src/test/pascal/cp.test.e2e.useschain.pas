@@ -170,6 +170,10 @@ type
       reaches its own class's by the bare name, also inherited, in a nested
       routine, in a closure and in a generic class. }
     procedure TestRun_StaticVarsOfOneName_BareInMethods;
+    { Two used units export one name: a variable's fields, elements and
+      methods, and a type's static members, are those of the unit written
+      before it, in a statement as in an expression. }
+    procedure TestRun_QualifiedReceiver_KeepsItsUnit;
   end;
 
 implementation
@@ -2484,6 +2488,78 @@ begin
   AssertEquals('exit 0', 0, RCode);
   AssertEquals('p 2 1 a' + LE + '12 ax' + LE + '112' + LE + 'par 7 112' + LE +
     '51 1 50' + LE + 'K 6' + LE + '1 112 51 6 ax' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_QualifiedReceiver_KeepsItsUnit;
+const
+  UnitA = '''
+    unit qualrecva;
+    interface
+    type
+      TRec = record F: Int; G: Int; A: array[0..2] of Int; procedure Put(X: Int); end;
+      TObj = class F: Int; procedure Say(); end;
+      TA = class
+        static var Cnt: Int;
+        public const Lim = 10;
+        static procedure Show();
+        static property P: Int read Cnt write Cnt;
+      end;
+    var V: TRec; O: TObj; Arr: array[0..2] of Int;
+    implementation
+    procedure TRec.Put(X: Int); begin G := X end;
+    procedure TObj.Say(); begin WriteLn('a ', F) end;
+    static procedure TA.Show(); begin WriteLn('a.TA ', Cnt, ' ', Lim) end;
+    initialization
+      O := TObj.Create()
+    end.
+    ''';
+  UnitB = '''
+    unit qualrecvb;
+    interface
+    type
+      TRec = record F: Int; G: Int; A: array[0..2] of Int; procedure Put(X: Int); end;
+      TObj = class F: Int; procedure Say(); end;
+      TA = class
+        static var Cnt: Int;
+        public const Lim = 20;
+        static procedure Show();
+        static property P: Int read Cnt write Cnt;
+      end;
+    var V: TRec; O: TObj; Arr: array[0..2] of Int;
+    implementation
+    procedure TRec.Put(X: Int); begin G := X end;
+    procedure TObj.Say(); begin WriteLn('b ', F) end;
+    static procedure TA.Show(); begin WriteLn('b.TA ', Cnt, ' ', Lim) end;
+    initialization
+      O := TObj.Create()
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses qualrecva, qualrecvb;
+    begin
+      qualrecva.V.F := 1; qualrecvb.V.F := 2; qualrecva.O.F := 3; qualrecvb.O.F := 4; qualrecva.V.A[1] := 5; qualrecvb.V.A[1] := 6; qualrecva.Arr[1] := 7; qualrecvb.Arr[1] := 8;
+      qualrecva.V.Put(9); qualrecvb.V.Put(10);
+      WriteLn(qualrecva.V.F, qualrecvb.V.F, ' ', qualrecva.O.F, qualrecvb.O.F, ' ', qualrecva.V.A[1], qualrecvb.V.A[1], ' ', qualrecva.Arr[1], qualrecvb.Arr[1], ' ', qualrecva.V.G, ' ', qualrecvb.V.G);
+      qualrecva.O.Say(); qualrecvb.O.Say(); Inc(qualrecva.V.F, 10); WriteLn(qualrecva.V.F, ' ', qualrecvb.V.F);
+      V.F := 21; O.F := 22; Arr[0] := 23; WriteLn(qualrecvb.V.F, ' ', qualrecvb.O.F, ' ', qualrecvb.Arr[0], ' ', qualrecva.V.F);
+      qualrecva.O.Free(); if qualrecva.O = nil then WriteLn('nil'); qualrecvb.O.Say();
+      qualrecva.Arr[1] := qualrecva.Arr[1] + 1; WriteLn(qualrecva.Arr[1], ' ', qualrecvb.Arr[1]);
+      qualrecva.TA.Cnt := 1; qualrecvb.TA.Cnt := 2;
+      qualrecva.TA.Show(); qualrecvb.TA.Show();
+      qualrecva.TA.P := 7; qualrecvb.TA.P := 8;
+      WriteLn(qualrecva.TA.P, ' ', qualrecvb.TA.P, ' ', TA.P)
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output,
+    CompileAndRunWithUnits(UnitA, UnitB, Prog, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('12 34 56 78 9 10' + LE + 'a 3' + LE + 'b 4' + LE + '11 2' + LE +
+    '21 22 23 11' + LE + 'nil' + LE + 'b 22' + LE + '8 8' + LE +
+    'a.TA 1 10' + LE + 'b.TA 2 20' + LE + '7 8 8' + LE, Output);
 end;
 
 initialization

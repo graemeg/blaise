@@ -1092,7 +1092,8 @@ type
       ALine, ACol: Int): TASTExpr;
     function  AnalysedRecvIdent(const AName: string;
       ALine, ACol: Int): TASTExpr;
-    function  StorageName(ASym: TSymbol; ALine, ACol: Int): string;
+    function  StorageName(ASym: TSymbol; ALine, ACol: Int;
+      AQualified: Boolean = False): string;
     function  IsStaticVarOf(AType: TTypeDesc; const AName: string): Boolean;
     function  BuildStaticSetterCall(AOwner: TRecordTypeDesc; AProp: TPropertyInfo;
       AIndex, AValue: TASTExpr; ANode: TASTNode): TASTStmt;
@@ -1557,6 +1558,10 @@ type
       backend resolving the bare name could only find the last-wins winner,
       so the qualified or shadowed unit's slot was unreachable. }
     function ContestedVarEmitName(ASym: TSymbol; AQualified: Boolean): string;
+    { The type or variable a receiver written Unit.Name names (Unit.TFoo.F :=
+      X, Unit.V.M()), or nil for any other receiver.  The caller takes it for
+      the receiver, as it does one written without the unit. }
+    function QualifiedRecvSym(ARecv: TASTExpr): TSymbol;
 
     { Define a type name with the same cross-unit last-found-wins rule as
       DefineGlobalLastWins: a collision against a type owned by a DIFFERENT
@@ -1717,6 +1722,9 @@ type
       declares, or nil.  Found through the type, not by the name 'TFoo.Name':
       another unit's type may share that name. }
     function MemberOf(AType: TTypeDesc; const AName: string): TSymbol;
+    { The type that declares property AProp: ARecvType or its ancestor. }
+    function PropDeclaringType(ARecvType: TRecordTypeDesc;
+      AProp: TPropertyInfo): TRecordTypeDesc;
 
     { Resolve a bare const member name against AFromClass and its ancestors,
       returning the symbol registered under the qualified key, or nil.  Member
@@ -5794,6 +5802,16 @@ begin
     which one type in the program has }
   if (Result = nil) and (StrPos('<', AType.Name) >= 0) then
     Result := FTable.Lookup(AType.Name + '.' + AName);
+end;
+
+function TSemanticAnalyser.PropDeclaringType(ARecvType: TRecordTypeDesc;
+  AProp: TPropertyInfo): TRecordTypeDesc;
+begin
+  Result := ARecvType;
+  while (Result <> nil) and not SameText(Result.Name, AProp.DeclaringType) do
+    Result := Result.Parent;
+  if Result = nil then
+    Result := ARecvType;
 end;
 
 function TSemanticAnalyser.IsTypeConstMember(AType: TTypeDesc;
@@ -11135,6 +11153,18 @@ begin
     Result := TMethodDecl(Win.Decl).OwningUnit;
 end;
 
+function TSemanticAnalyser.QualifiedRecvSym(ARecv: TASTExpr): TSymbol;
+begin
+  Result := nil;
+  if not (ARecv is TIdentExpr) or
+     (TIdentExpr(ARecv).QualifierUnit = '') then
+    Exit;
+  Result := ResolveQualified(TIdentExpr(ARecv).QualifierUnit,
+    TIdentExpr(ARecv).Name);
+  if (Result <> nil) and not (Result.Kind in [skType, skVariable]) then
+    Result := nil;
+end;
+
 function TSemanticAnalyser.ContestedVarEmitName(ASym: TSymbol;
   AQualified: Boolean): string;
 var
@@ -13513,9 +13543,16 @@ end;
   (Unit_Class_Field), exactly as for a plain assignment and an identifier read;
   the declared name bound to no symbol at all -- an undefined-symbol link
   error on macOS, a libc lookup and a crash on Linux.  Visibility is enforced
-  as for the bare form.  Any other variable keeps its declared name. }
-function TSemanticAnalyser.StorageName(ASym: TSymbol; ALine, ACol: Int): string;
+  as for the bare form.  A module variable that several units export, or one
+  written with its unit (AQualified), goes by its owner's symbol
+  (ContestedVarEmitName): by the bare name, 'ua.V.F := 1' wrote ub's V.  Any
+  other variable keeps its declared name. }
+function TSemanticAnalyser.StorageName(ASym: TSymbol; ALine, ACol: Int;
+  AQualified: Boolean): string;
 begin
+  Result := ContestedVarEmitName(ASym, AQualified);
+  if Result <> '' then
+    Exit;
   Result := ASym.Name;
   if ASym.IsClassVar and (ASym.GlobalEmitName <> '') then
   begin
@@ -13723,15 +13760,11 @@ function TSemanticAnalyser.RetargetStaticPropWrite(AAssign: TFieldAssignment;
   ARecvType: TRecordTypeDesc; AProp: TPropertyInfo): Boolean;
 var
   Owner: TRecordTypeDesc;
-  OwnerTD: TTypeDesc;
 begin
   Result := False;
   if (AProp = nil) or not AProp.IsStatic then
     Exit;
-  Owner := ARecvType;
-  OwnerTD := FTable.FindType(AProp.DeclaringType);
-  if (OwnerTD <> nil) and (OwnerTD.Kind in [tyClass, tyRecord]) then
-    Owner := TRecordTypeDesc(OwnerTD);
+  Owner := Self.PropDeclaringType(ARecvType, AProp);
   if AAssign.ObjExpr <> nil then
   begin
     AAssign.ObjExpr.Free();
@@ -17476,7 +17509,30 @@ var
   StaticCall: TIndirectFuncCallExpr;
   StaticCallee: TFieldAccessExpr;
   StaticStmt: TExprCallStmt;
+  QualSym: TSymbol;
+  RecvUnit: string;
 begin
+  { Unit.V.M(), Unit.TFoo.M() }
+  RecvUnit := '';
+  QualSym := Self.QualifiedRecvSym(ACall.ObjExpr);
+  if (QualSym <> nil) and (QualSym.Kind = skType) and
+     (QualSym.TypeDesc <> nil) and (QualSym.TypeDesc.Kind = tyClass) and
+     Self.CallsConstructor(QualSym.TypeDesc, ACall.Name) then
+  begin
+    { Unit.TFoo.Create(): constructed through the class reference, as below }
+    if TRecordTypeDesc(QualSym.TypeDesc).HasAbstractMethods then
+      SemanticError(
+        Format('Cannot instantiate abstract class ''%s''', [QualSym.Name]),
+        ACall.Line, ACall.Col);
+    QualSym := nil;
+  end;
+  if QualSym <> nil then
+  begin
+    RecvUnit := TIdentExpr(ACall.ObjExpr).QualifierUnit;
+    ACall.ObjectName := QualSym.Name;
+    ACall.ObjExpr.Free();
+    ACall.ObjExpr := nil;
+  end;
   { Call on a receiver expression: AProg.UsedUnits.Add(UName) }
   if ACall.ObjExpr <> nil then
   begin
@@ -17655,7 +17711,10 @@ begin
     Exit;
   end;
 
-  ObjSym := FTable.Lookup(ACall.ObjectName);
+  if QualSym <> nil then
+    ObjSym := QualSym
+  else
+    ObjSym := FTable.Lookup(ACall.ObjectName);
   { TGen<Args>.StaticMethod(): instantiate the generic type on demand,
     resolving type parameters bound in scope, as AnalyseMethodCallExpr does
     for the expression form.  ObjectName is left as written: a generic
@@ -17708,6 +17767,7 @@ begin
         StaticCallee.Line := ACall.Line;
         StaticCallee.Col := ACall.Col;
         StaticCallee.RecordName := ACall.ObjectName;
+        StaticCallee.QualifierUnit := RecvUnit;
         StaticCallee.FieldName := ACall.Name;
         StaticCall.CalleeExpr := StaticCallee;
         while ACall.Args.Count > 0 do
@@ -17750,7 +17810,7 @@ begin
   { Inside a method, class fields shadow same-named globals.  Try the
     implicit Self.Field path when there is no match (ObjSym=nil) OR when
     the only match is not a local (SelfMemberShadows). }
-  if Self.SelfMemberShadows(ObjSym) then
+  if (QualSym = nil) and Self.SelfMemberShadows(ObjSym) then
   begin
     ACall.ImplicitBaseInfo :=
       FCurrentClass.FindField(ACall.ObjectName);
@@ -17890,7 +17950,8 @@ begin
   { A bare static var receiver (FList.Add(S) inside a method of its class)
     is the one shared global under its mangled GlobalEmitName, as for an
     identifier read; the declared name bound to no symbol at all. }
-  ACall.ObjectName := StorageName(ObjSym, ACall.Line, ACall.Col);
+  ACall.ObjectName := StorageName(ObjSym, ACall.Line, ACall.Col,
+    RecvUnit <> '');
   { Metaclass-var constructor dispatch in statement position. }
   if (ObjSym.TypeDesc.Kind = tyMetaClass) and
      Self.CallsConstructor(TMetaClassTypeDesc(ObjSym.TypeDesc).BaseClass,
@@ -19680,7 +19741,17 @@ var
   ObjType:  TTypeDesc;
   ForInRoot: string;
   VarSym:   TSymbol;
+  Qualified: Boolean;
 begin
+  { Unit.V.F := X, Unit.TFoo.StaticVar := X }
+  RecSym := Self.QualifiedRecvSym(AAssign.ObjExpr);
+  Qualified := RecSym <> nil;
+  if Qualified then
+  begin
+    AAssign.RecordName := RecSym.Name;
+    AAssign.ObjExpr.Free();
+    AAssign.ObjExpr := nil;
+  end;
   { ObjExpr path: receiver is an arbitrary expression (e.g. typecast result) }
   if AAssign.ObjExpr <> nil then
   begin
@@ -19808,11 +19879,14 @@ begin
     Self.AnalyseFieldStoreValue(AAssign, FldInfo.TypeDesc);
     Exit;
   end;
-  RecSym := FTable.Lookup(AAssign.RecordName);
-  { inside a method a record / class field shadows a same-named global, as
-    for a bare identifier: R.N := 5 wrote the global R }
-  if FieldShadowsGlobal(AAssign.RecordName, RecSym) then
-    RecSym := nil;
+  if not Qualified then
+  begin
+    RecSym := FTable.Lookup(AAssign.RecordName);
+    { inside a method a record / class field shadows a same-named global, as
+      for a bare identifier: R.N := 5 wrote the global R }
+    if FieldShadowsGlobal(AAssign.RecordName, RecSym) then
+      RecSym := nil;
+  end;
   { TTally<Int>.Total := V: a generic instance named only here }
   if (RecSym = nil) and (StrPos('<', AAssign.RecordName) >= 0) and
      (FindTypeOrInstantiate(AAssign.RecordName) <> nil) then
@@ -20010,7 +20084,8 @@ begin
   if RecSym.IsTypedConst then
     Self.RejectConstStorageWrite(RecSym.Name, AAssign.Line, AAssign.Col);
 
-  AAssign.RecordName    := StorageName(RecSym, AAssign.Line, AAssign.Col);
+  AAssign.RecordName    := StorageName(RecSym, AAssign.Line, AAssign.Col,
+    Qualified);
   AAssign.IsClassAccess := RecSym.TypeDesc.Kind = tyClass;
   AAssign.IsGlobal      := RecSym.IsGlobal;
   { Treat value record/array params as by-reference at the ABI level. }
@@ -24660,7 +24735,8 @@ begin
       AExpr.Line, AExpr.Col);
   { A bare static var receiver (N := FList.Add(S)): its storage is the
     mangled GlobalEmitName, as in statement position. }
-  AExpr.ObjectName := StorageName(ObjSym, AExpr.Line, AExpr.Col);
+  AExpr.ObjectName := StorageName(ObjSym, AExpr.Line, AExpr.Col,
+    AExpr.QualifierUnit <> '');
 
   { Built-in InheritsFrom on a Pointer/metaclass receiver.
     Called as AClass.InheritsFrom(BClass) where both sides are typeinfo
@@ -25456,13 +25532,9 @@ function TSemanticAnalyser.LowerStaticPropRead(AAccess: TFieldAccessExpr;
 var
   Sym: TSymbol;
   Owner: TRecordTypeDesc;
-  OwnerTD: TTypeDesc;
   MDecl: TMethodDecl;
 begin
-  Owner := ARecvType;
-  OwnerTD := FTable.FindType(AProp.DeclaringType);
-  if (OwnerTD <> nil) and (OwnerTD.Kind in [tyClass, tyRecord]) then
-    Owner := TRecordTypeDesc(OwnerTD);
+  Owner := Self.PropDeclaringType(ARecvType, AProp);
   if AProp.ReadField <> '' then
   begin
     { the read of the static var itself -- annotated here, not re-analysed
@@ -26028,7 +26100,8 @@ begin
       AAccess.Line, AAccess.Col);
   end;
 
-  AAccess.RecordName := StorageName(RecSym, AAccess.Line, AAccess.Col);
+  AAccess.RecordName := StorageName(RecSym, AAccess.Line, AAccess.Col,
+    AAccess.QualifierUnit <> '');
 
   { Type-qualified enum member: TMyEnum.meValue.  Resolve the member straight
     from the named enum's own member list, so the reference is unambiguous even
