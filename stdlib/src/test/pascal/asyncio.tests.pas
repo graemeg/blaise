@@ -20,7 +20,8 @@ unit AsyncIo.Tests;
 interface
 
 uses
-  blaise.testing, SysUtils, async.io, async.fibers, Net.Sockets;
+  blaise.testing, SysUtils, Sync.Atomics, async.io, async.fibers, async.reactor,
+  Net.Sockets;
 
 type
   TAsyncIoTests = class(TTestCase)
@@ -29,6 +30,9 @@ type
     procedure TestLoopback_AcceptConnect;
     procedure TestDeadline_Expires_ReturnsTimedOut;
     procedure TestBlockingFallback_NoScheduler;
+    { GH #280: a wait that ends at once, before its deadline helper has
+      started on another worker, freed the context the helper then read }
+    procedure TestDeadline_IoWinsUnderMulticore;
   end;
 
 implementation
@@ -240,6 +244,80 @@ begin
   AssertEquals('byte value round-trips', 90, Int32(Buf[0]));
   c_close_fd(A);
   c_close_fd(B);
+end;
+
+{ --- deadlines that do not fire, on several workers ------------------------ }
+
+const
+  ST_PAIRS = 8;
+  ST_BYTES = 40000;
+
+var
+  GStreamFds: array[0..ST_PAIRS * 2 - 1] of Int;
+  GStreamOk: TAtomicInt32;
+
+{ Writes one byte at a time, so the reader often finds nothing and then has
+  its byte a moment after it registers: the wait is over before its deadline
+  helper has run. }
+procedure StreamWriter(AArg: Pointer);
+var
+  I: Int;
+  B: Byte;
+begin
+  B := 1;
+  for I := 1 to ST_BYTES do
+    if FiberSend(GStreamFds[Int(AArg) * 2], @B, 1) <> 1 then
+      Exit;
+  GStreamOk.FetchAdd(1);
+end;
+
+{ Keeps a few strings alive about the size of a deadline context, so memory
+  a late helper still used would belong to one of them. }
+procedure StreamReader(AArg: Pointer);
+var
+  Got, Turn, I: Int;
+  N: Int64;
+  Buf: array[0..63] of Byte;
+  Keep: array[0..7] of string;
+begin
+  Got := 0;
+  Turn := 0;
+  while Got < ST_BYTES do
+  begin
+    { a resume that arrives early ends the next wait as soon as it starts }
+    FiberResume(CurrentFiberTask());
+    N := FiberRecvT(GStreamFds[Int(AArg) * 2 + 1], @Buf[0], 64, 20000);
+    if N <= 0 then
+      Exit;
+    Got := Got + Int(N);
+    I := Turn mod 8;
+    if (Keep[I] <> '') and (Keep[I] <> 'kept string ' + IntToStr(Turn - 8)) then
+      Exit;
+    Keep[I] := 'kept string ' + IntToStr(Turn);
+    Turn := Turn + 1;
+  end;
+  GStreamOk.FetchAdd(1);
+end;
+
+procedure TAsyncIoTests.TestDeadline_IoWinsUnderMulticore;
+var
+  I: Int;
+begin
+  for I := 0 to ST_PAIRS - 1 do
+    AssertTrue('socketpair', MakePair(GStreamFds[I * 2], GStreamFds[I * 2 + 1]));
+  for I := 0 to ST_PAIRS * 2 - 1 do
+    SetNonBlocking(GStreamFds[I]);
+  GStreamOk.Store(0);
+  for I := 0 to ST_PAIRS - 1 do
+  begin
+    SpawnFiber(@StreamReader, Pointer(I));
+    SpawnFiber(@StreamWriter, Pointer(I));
+  end;
+  RunSchedulerMC(8);
+  for I := 0 to ST_PAIRS * 2 - 1 do
+    c_close_fd(GStreamFds[I]);
+  AssertEquals('every stream arrived, no wait timed out', ST_PAIRS * 2,
+    GStreamOk.Load());
 end;
 
 initialization

@@ -19,8 +19,9 @@ unit async.io;
 //
 // Deadlines (optional per call) arm a helper fiber via the L1 timer heap; when
 // it fires it resumes the parked I/O fiber and the call returns ETIMEDOUT
-// instead of hanging.  Cancellation observed on resume raises EFiberCancelled
-// (the L1 contract).
+// instead of hanging.  The two may run on different workers at the same time,
+// so one atomic step decides which of them ended the wait.  Cancellation
+// observed on resume raises EFiberCancelled (the L1 contract).
 //
 // NATIVE BACKEND ONLY (depends on async.fibers).  OS divergences resolve at
 // link time: the reactor via async.fibers' adapter seam (epoll/kqueue), errno
@@ -177,42 +178,69 @@ end;
   Deadline helper
   --------------------------------------------------------------------------- }
 
-{ Shared context between an I/O fiber and its optional deadline helper.
-  Heap-allocated so both fibers reference the same flags across parks. }
+const
+  { TDeadlineCtx.Outcome }
+  DL_PENDING = 0;
+  DL_IO_DONE = 1;          { the wait ended before its deadline }
+  DL_FIRED = 2;            { the deadline passed first }
+
+{ Shared between an I/O fiber and its deadline helper, which may outlive the
+  wait: on several workers the helper can still be about to run, or halfway
+  through firing, when the I/O fiber has gone on.  So each side holds its own
+  reference, and exactly one of them decides the outcome. }
 type
   TDeadlineCtx = class
   public
     IoTask: TFiberTask;      { the fiber doing the I/O; resumed on timeout }
-    Fired: Boolean;          { the deadline elapsed }
-    Cancel: Boolean;         { the I/O finished first; helper should exit }
     Millis: Int64;
+    Outcome: TAtomicInt32;   { DL_*, settled once by a compare-exchange }
+    function Settle(AOutcome: Int32): Boolean;
+    procedure RunHelper;
   end;
 
-{ The helper fiber: sleep the deadline, then (if not cancelled) flag Fired and
-  resume the I/O fiber.  If FiberSleep raises EFiberCancelled (the I/O side
-  cancelled us because the op completed), just exit. }
-procedure DeadlineHelper(AArg: Pointer);
+{ Settle the wait as AOutcome; False when the other side was first. }
+function TDeadlineCtx.Settle(AOutcome: Int32): Boolean;
 var
-  Ctx: TDeadlineCtx;
+  Expected: Int32;
 begin
-  Ctx := TDeadlineCtx(AArg);
+  Expected := DL_PENDING;
+  Result := Self.Outcome.CompareExchange(Expected, AOutcome);
+end;
+
+{ The helper fiber: sleep the deadline, then resume the I/O fiber unless its
+  wait has ended.  Cancelled (the wait ended first), it just exits. }
+procedure TDeadlineCtx.RunHelper;
+begin
   try
-    FiberSleep(Ctx.Millis);
+    FiberSleep(Self.Millis);
   except
     on E: EFiberCancelled do
-      Exit;                  { I/O completed first; nothing to do }
+      Exit;
   end;
-  if not Ctx.Cancel then
-  begin
-    Ctx.Fired := True;
-    FiberResume(Ctx.IoTask);
-  end;
+  if Self.Settle(DL_FIRED) then
+    FiberResume(Self.IoTask);
+end;
+
+{ Spawn ACtx's helper.  The closure holds a reference to ACtx for as long as
+  the helper runs; a raw Pointer argument held none, and the helper of a wait
+  that ended quickly ran on a freed context (GH #280). }
+function SpawnDeadlineHelper(ACtx: TDeadlineCtx): TFiberTask;
+var
+  Body: TFiberClosure;
+begin
+  Body := procedure
+    begin
+      ACtx.RunHelper();
+    end;
+  Result := SpawnFiber(Body);
 end;
 
 { Park the current fiber waiting for AInterest on AFd, honouring an optional
-  deadline.  Returns True if the fd became ready, False if the deadline fired
-  (the caller then returns IO_ETIMEDOUT).  ADeadlineMs <= 0 means no deadline.
-  Assumes CurrentFiberTask <> nil (a scheduler is running). }
+  deadline.  Returns False if the deadline fired (the caller then returns
+  IO_ETIMEDOUT), else True: the fd is probably ready.  A fiber can be resumed
+  without cause (see FiberParkCurrent), so the caller must retry its
+  operation and wait again when it still would block.  ADeadlineMs <= 0 means
+  no deadline.  Assumes CurrentFiberTask <> nil (a scheduler is running). }
 function ParkForIo(AFd: Int; AInterest: TIoInterests; ADeadlineMs: Int64): Boolean;
 var
   R: TReactor;
@@ -220,6 +248,7 @@ var
   Helper: TFiberTask;
   Me: TFiberTask;
 begin
+  Result := True;
   R := GetReactor();
   Me := CurrentFiberTask();
   Ctx := nil;
@@ -228,28 +257,19 @@ begin
   begin
     Ctx := TDeadlineCtx.Create();
     Ctx.IoTask := Me;
-    Ctx.Fired := False;
-    Ctx.Cancel := False;
     Ctx.Millis := ADeadlineMs;
-    Helper := SpawnFiber(@DeadlineHelper, Pointer(Ctx));
+    Helper := SpawnDeadlineHelper(Ctx);
   end;
   R.Add(AFd, AInterest, Pointer(Me));
   FiberParkCurrent();          { resumed by reactor readiness or the helper }
   R.Remove(AFd);
   if Ctx <> nil then
   begin
-    Result := not Ctx.Fired;
-    { Whichever side we are on, retire the helper: if it already fired it is
-      finishing; if the fd woke us first, cancel its sleep so it exits. }
-    Ctx.Cancel := True;
-    if not Ctx.Fired then
-      FiberCancel(Helper);
-    { Ctx is owned here; it stays referenced by the helper task until the
-      helper finishes, but the helper only reads Fired/Cancel/Millis which are
-      set.  ARC frees Ctx when both references drop. }
-  end
-  else
-    Result := True;
+    if Ctx.Settle(DL_IO_DONE) then
+      FiberCancel(Helper)
+    else
+      Result := False;
+  end;
 end;
 
 { Wait for AInterest on AFd, honouring an optional deadline: park the fiber
