@@ -37,6 +37,9 @@ type
     { the body of a generic routine's 'forward' or interface declaration was
       not checked against it }
     procedure TestSemantic_GenericBodyDiffersFromDecl_Rejected;
+    { a routine declared and never given a body failed only at link time or,
+      generic, not at all }
+    procedure TestSemantic_RoutineWithoutBody_Rejected;
     { a second generic type of one name -- beside the first or inside another
       routine -- was accepted, and every use bound the first }
     procedure TestSemantic_DuplicateGenericType_Rejected;
@@ -2036,6 +2039,58 @@ begin
     ''');
   AssertTrue('interface, got: ' + Msg,
     Pos('declared <T>(const T): T, implemented <T>(T): T', Msg) >= 0);
+end;
+
+procedure TGenericsTests.TestSemantic_RoutineWithoutBody_Rejected;
+const
+  InProgram = '''
+    program P;
+    %s forward;
+    begin end.
+    ''';
+  InImpl = '''
+    unit U;
+    interface
+    implementation
+    %s forward;
+    end.
+    ''';
+  Heads: array[0..2] of string = ('procedure Go();',
+    'procedure Go(A: Int); overload;', 'procedure Go<T>(const A: T);');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Heads) do
+  begin
+    Msg := SemanticError(Format(InProgram, [Heads[I]]));
+    AssertTrue('program ' + Heads[I] + ', got: ' + Msg,
+      Pos('Routine ''Go'' is declared forward but has no body at line 2',
+        Msg) >= 0);
+    Msg := UnitError(Format(InImpl, [Heads[I]]));
+    AssertTrue('unit ' + Heads[I] + ', got: ' + Msg,
+      Pos('Routine ''Go'' is declared forward but has no body at line 4',
+        Msg) >= 0);
+  end;
+  Msg := SemanticError('''
+    program P;
+    procedure Outer();
+      procedure Go(); forward;
+    begin Go() end;
+    begin Outer() end.
+    ''');
+  AssertTrue('nested, got: ' + Msg,
+    Pos('Routine ''Go'' is declared forward but has no body at line 3',
+      Msg) >= 0);
+  Msg := UnitError('''
+    unit U;
+    interface
+    procedure Go<T>(const A: T);
+    implementation
+    end.
+    ''');
+  AssertTrue('generic in an interface, got: ' + Msg,
+    Pos('Interface function ''Go'' has no implementation', Msg) >= 0);
 end;
 
 initialization

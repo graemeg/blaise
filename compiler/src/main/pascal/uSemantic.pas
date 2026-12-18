@@ -670,6 +670,11 @@ type
       '' or, for a method, its type's name and a dot. }
     procedure ReportDuplicateGenericRoutine(ADecl: TMethodDecl;
       const AQualifier: string);
+    { Report a 'forward' declaration in ABlock, a program's or a unit's
+      implementation, whose body never follows. }
+    procedure CheckForwardsImplemented(ABlock: TBlock);
+    { Generic routine AName of the current unit or program has a body. }
+    function GenericRoutineHasBody(const AName: string): Boolean;
     { Report generic routine AUnit.IntfBlock.ProcDecls[AIndex] when the
       interface declares its name already. }
     procedure CheckGenericIntfRoutineUnique(AUnit: TUnit; AIndex: Int);
@@ -4936,6 +4941,7 @@ var
   ParType:  TTypeDesc;
   Sym:      TSymbol;
   VDecl:    TVarDecl;
+  Missing:  Boolean;
 begin
   { Register impl-section TYPE declarations BEFORE linking class method bodies,
     so a class declared in the implementation section has its methods registered
@@ -5157,15 +5163,20 @@ begin
     begin
       MDecl   := TMethodDecl(AUnit.IntfBlock.ProcDecls.Items[I]);
       if MDecl.IsExternal then Continue;
-      { Generic free routines: impl lives in FGenericFuncTemplates. }
-      if MDecl.TypeParams <> nil then Continue;
-      ImplIdx := IndexOfImplFor(MDecl);
-      if (ImplIdx < 0) or
-         (TMethodDecl(FProcIndex.Objects[ImplIdx]).Body = nil) then
+      if MDecl.TypeParams <> nil then
+        Missing := not GenericRoutineHasBody(MDecl.Name)
+      else
+      begin
+        ImplIdx := IndexOfImplFor(MDecl);
+        Missing := (ImplIdx < 0) or
+          (TMethodDecl(FProcIndex.Objects[ImplIdx]).Body = nil);
+      end;
+      if Missing then
         SemanticError(
           Format('Interface function ''%s'' has no implementation', [MDecl.Name]),
           MDecl.Line, MDecl.Col);
     end;
+    CheckForwardsImplemented(AUnit.ImplBlock);
 
     { Analyse standalone implementation bodies (skip class method impls
       and generic free routines, whose bodies only re-type-check at
@@ -14471,6 +14482,44 @@ begin
     [AQualifier, ADecl.Name]), ADecl.Line, ADecl.Col);
 end;
 
+function TSemanticAnalyser.GenericRoutineHasBody(const AName: string): Boolean;
+var
+  Templ: TMethodDecl;
+begin
+  Templ := TMethodDecl(FTable.FindGenericRoutine(AName));
+  Result := (Templ <> nil) and (Templ.Body <> nil) and
+    ((FCurrentUnitName = '') or
+     SameText(FTable.GenericRoutineDeclUnit(AName), FCurrentUnitName));
+end;
+
+procedure TSemanticAnalyser.CheckForwardsImplemented(ABlock: TBlock);
+var
+  I, J: Int;
+  Decl: TMethodDecl;
+  Missing: Boolean;
+begin
+  for I := 0 to ABlock.ProcDecls.Count - 1 do
+  begin
+    Decl := TMethodDecl(ABlock.ProcDecls.Items[I]);
+    if (Decl.Body <> nil) or Decl.IsExternal or (Decl.OwnerTypeName <> '') then
+      Continue;
+    if Decl.TypeParams <> nil then
+      Missing := not GenericRoutineHasBody(Decl.Name)
+    else
+    begin
+      { a body takes the declaration's place in the index }
+      Missing := False;
+      for J := 0 to FProcIndex.Count - 1 do
+        if FProcIndex.Objects[J] = Decl then
+          Missing := True;
+    end;
+    if Missing then
+      SemanticError(
+        Format('Routine ''%s'' is declared forward but has no body',
+          [Decl.Name]), Decl.Line, Decl.Col);
+  end;
+end;
+
 procedure TSemanticAnalyser.CheckGenericIntfRoutineUnique(AUnit: TUnit;
   AIndex: Int);
 var
@@ -14599,6 +14648,9 @@ begin
           Fwd.IsOverload := True;
         Continue;
       end;
+      SemanticError(
+        Format('Routine ''%s'' is declared forward but has no body',
+          [ADecl.Name]), ADecl.Line, ADecl.Col);
     end;
 
     { Resolve return type for functions }
@@ -14722,6 +14774,8 @@ begin
         ADecl.Line, ADecl.Col);
     end;
   end;
+  if (FCurrentEnclosingDecl = nil) and (FCurrentMethodOwner = nil) then
+    CheckForwardsImplemented(ABlock);
 end;
 
 procedure TSemanticAnalyser.AnalyseStandaloneDecl(ADecl: TMethodDecl);
