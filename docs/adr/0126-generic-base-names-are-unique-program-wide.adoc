@@ -74,3 +74,24 @@ C++ treats ODR violations — except diagnosed instead of undefined.
   genuine collision without new marker metadata in every object; and builds
   that link through the external toolchain would bypass the check entirely.
   The registration-time check covers every build shape the front end sees.
+
+== Amendments
+
+2026-12-18:: The rule also holds within one unit or program, and within one
+type (BUG-20261218-generic-routine-same-name).  A second generic type or
+routine of a name, or a second generic method of a name in one class or
+record, is an error at its declaration, with or without `overload`:
++
+----
+Duplicate generic routine name 'Pick': generic routines cannot be
+overloaded; rename one of them
+----
++
+An instance is named by the template's name and its type arguments
+(`Pick<Int64>`), which does not say which of two templates it came from, so
+every use bound the first: a call could run the wrong body without any
+diagnostic.  Overloading generic routines would need the parameter signature
+in the instance's name and a choice of template from the call's arguments.
+That remains possible later, as relaxing an error is backwards-compatible.
+A generic routine beside an ordinary one of the same name is unaffected
+(`Pick<Int64>(3)` and `Pick(3)` never compete).

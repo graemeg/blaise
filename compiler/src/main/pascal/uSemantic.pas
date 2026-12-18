@@ -662,6 +662,17 @@ type
     procedure AnalyseMethodDecl(AMethod: TMethodDecl; AClassType: TRecordTypeDesc);
     procedure AnalyseStandaloneDecls(ABlock: TBlock);
     procedure RegisterGenericFuncTemplate(ADecl: TMethodDecl);
+    { Report ADecl, a second generic routine of its name.  AQualifier is
+      '' or, for a method, its type's name and a dot. }
+    procedure ReportDuplicateGenericRoutine(ADecl: TMethodDecl;
+      const AQualifier: string);
+    { Report generic routine AUnit.IntfBlock.ProcDecls[AIndex] when the
+      interface declares its name already. }
+    procedure CheckGenericIntfRoutineUnique(AUnit: TUnit; AIndex: Int);
+    { Report the second of two generic methods of one name in AMethods, the
+      methods of type ATypeName; nil is no methods. }
+    procedure CheckGenericMethodsUnique(const ATypeName: string;
+      AMethods: TObjectList);
     procedure AnalyseStandaloneBodies(ABlock: TBlock);
     procedure AnalyseStandaloneDecl(ADecl: TMethodDecl);
     { AWithResult: an enclosing function's Result is capturable -- true
@@ -2337,6 +2348,14 @@ begin
     SemanticError(
       Format('A generic type may not declare a nested type (''%s'')',
         [ATD.Name]), ATD.Line, ATD.Col);
+  if (ATD.Def is TGenericTypeDef) and
+     (TGenericTypeDef(ATD.Def).ClassDef <> nil) then
+    CheckGenericMethodsUnique(ATD.Name,
+      TGenericTypeDef(ATD.Def).ClassDef.Methods)
+  else if (ATD.Def is TGenericRecordDef) and
+          (TGenericRecordDef(ATD.Def).RecordDef <> nil) then
+    CheckGenericMethodsUnique(ATD.Name,
+      TGenericRecordDef(ATD.Def).RecordDef.Methods);
   if FCurrentUnitName <> '' then
     CurUnit := FCurrentUnitName
   else
@@ -4857,7 +4876,10 @@ begin
       the template is registered through FGenericFuncTemplates by
       AnalyseStandaloneDecl on the impl side. }
     if MDecl.TypeParams <> nil then
+    begin
+      CheckGenericIntfRoutineUnique(AUnit, I);
       Continue;
+    end;
 
     for J := 0 to MDecl.Params.Count - 1 do
     begin
@@ -12142,6 +12164,7 @@ begin
     begin
       FieldList  := TRecordTypeDef(TD.Def).Fields;
       MethodList := TRecordTypeDef(TD.Def).Methods;
+      CheckGenericMethodsUnique(TD.Name, MethodList);
       { Resolve param and return types for record methods. }
       if MethodList <> nil then
         for J := 0 to MethodList.Count - 1 do
@@ -12320,6 +12343,7 @@ begin
         end;
       end;
 
+      CheckGenericMethodsUnique(TD.Name, MethodList);
       { Pre-resolve param and return types for class methods so that MangleParamSig
         can compute overloaded keys correctly in the vtable pre-pass below. }
       if MethodList <> nil then
@@ -14393,16 +14417,66 @@ begin
         end;
       Break;
     end;
-  FGenericFuncTemplates.AddObject(ADecl.Name, ADecl);
   if FCurrentUnitName <> '' then
     CurUnit := FCurrentUnitName
   else
     CurUnit := '<program>';
+  { A second template of the name was registered and never found: every call
+    ran the first.  Instances are named by the routine's name and type
+    arguments alone, so two templates cannot be told apart. }
+  if (FTable.FindGenericRoutine(ADecl.Name) <> nil) and
+     (FTable.FindGenericRoutine(ADecl.Name) <> ADecl) and
+     SameText(FTable.GenericRoutineDeclUnit(ADecl.Name), CurUnit) then
+    ReportDuplicateGenericRoutine(ADecl, '');
+  FGenericFuncTemplates.AddObject(ADecl.Name, ADecl);
   PrevUnit := FTable.RegisterGenericRoutine(ADecl.Name, ADecl, CurUnit);
   if PrevUnit <> '' then
     SemanticError(
       GenericCollisionMsg('Generic routine', ADecl.Name, PrevUnit, CurUnit),
       ADecl.Line, ADecl.Col);
+end;
+
+procedure TSemanticAnalyser.ReportDuplicateGenericRoutine(
+  ADecl: TMethodDecl; const AQualifier: string);
+begin
+  SemanticError(Format('Duplicate generic routine name ''%s%s'': generic ' +
+    'routines cannot be overloaded; rename one of them',
+    [AQualifier, ADecl.Name]), ADecl.Line, ADecl.Col);
+end;
+
+procedure TSemanticAnalyser.CheckGenericIntfRoutineUnique(AUnit: TUnit;
+  AIndex: Int);
+var
+  I: Int;
+  Decl, Prev: TMethodDecl;
+begin
+  Decl := TMethodDecl(AUnit.IntfBlock.ProcDecls.Items[AIndex]);
+  for I := 0 to AIndex - 1 do
+  begin
+    Prev := TMethodDecl(AUnit.IntfBlock.ProcDecls.Items[I]);
+    if (Prev.TypeParams <> nil) and SameText(Prev.Name, Decl.Name) then
+      ReportDuplicateGenericRoutine(Decl, '');
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckGenericMethodsUnique(
+  const ATypeName: string; AMethods: TObjectList);
+var
+  I, J: Int;
+  Decl, Prev: TMethodDecl;
+begin
+  if AMethods = nil then Exit;
+  for I := 1 to AMethods.Count - 1 do
+  begin
+    Decl := TMethodDecl(AMethods.Items[I]);
+    if Decl.TypeParams = nil then Continue;
+    for J := 0 to I - 1 do
+    begin
+      Prev := TMethodDecl(AMethods.Items[J]);
+      if (Prev.TypeParams <> nil) and SameText(Prev.Name, Decl.Name) then
+        ReportDuplicateGenericRoutine(Decl, ATypeName + '.');
+    end;
+  end;
 end;
 
 { The body that completes ABlock's nested 'forward' declaration at index
