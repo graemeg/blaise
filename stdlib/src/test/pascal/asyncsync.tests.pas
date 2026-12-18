@@ -30,6 +30,16 @@ type
     procedure TestChannel_SendRecvOrdering;
     procedure TestChannel_BoundedBackpressure;
     procedure TestChannel_CloseWakesReceivers;
+    { GH #280: a fiber may be resumed without cause, and a wait that took any
+      resume for its own ended too early }
+    procedure TestEarlyResume_MutexStaysExclusive;
+    procedure TestEarlyResume_EventAndWaitGroupKeepWaiting;
+    { a cancelled waiter stayed queued, and was then handed the mutex or the
+      signal, which nobody ever got }
+    procedure TestCancelledWaiter_MutexPassesOn;
+    procedure TestCancelledWaiter_SignalPassesOn;
+    { the same when the waiter has not run yet to see that it is cancelled }
+    procedure TestCancelledWaiter_NotGrantedBeforeItRuns;
   end;
 
 implementation
@@ -327,6 +337,160 @@ begin
   RunSchedulerMC(4);
   AssertEquals('close woke every parked receiver', NR, GCloseWoken);
   GCloseCh.Free();
+end;
+
+{ --- resumes without cause ------------------------------------------------ }
+
+var
+  GWaitLog: string;
+  GWaitEvt: TFiberEvent;
+  GWaitGrp: TFiberWaitGroup;
+  GVictim: TFiberTask;
+
+procedure HoldMutexFiber(AArg: Pointer);
+begin
+  GMtx.Lock();
+  FiberSleep(20);
+  GWaitLog := GWaitLog + 'release ';
+  GMtx.Unlock();
+end;
+
+procedure EarlyMutexFiber(AArg: Pointer);
+begin
+  FiberResume(CurrentFiberTask());     { the next park returns at once }
+  GMtx.Lock();
+  GWaitLog := GWaitLog + 'locked ';
+  GMtx.Unlock();
+end;
+
+procedure TFiberSyncTests.TestEarlyResume_MutexStaysExclusive;
+begin
+  GWaitLog := '';
+  GMtx := TFiberMutex.Create();
+  SpawnFiber(@HoldMutexFiber, nil);
+  SpawnFiber(@EarlyMutexFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  GMtx.Free();
+  AssertEquals('locked only once released', 'release locked ', GWaitLog);
+end;
+
+procedure EarlyEventFiber(AArg: Pointer);
+begin
+  FiberResume(CurrentFiberTask());
+  GWaitEvt.Wait();
+  GWaitLog := GWaitLog + 'event ';
+end;
+
+procedure EarlyGroupFiber(AArg: Pointer);
+begin
+  FiberResume(CurrentFiberTask());
+  GWaitGrp.Wait();
+  GWaitLog := GWaitLog + 'group ';
+end;
+
+procedure LateSignalFiber(AArg: Pointer);
+begin
+  FiberSleep(10);
+  GWaitLog := GWaitLog + 'signal ';
+  GWaitEvt.Signal();
+  FiberSleep(10);
+  GWaitLog := GWaitLog + 'done ';
+  GWaitGrp.Done();
+end;
+
+procedure TFiberSyncTests.TestEarlyResume_EventAndWaitGroupKeepWaiting;
+begin
+  GWaitLog := '';
+  GWaitEvt := TFiberEvent.Create(False);
+  GWaitGrp := TFiberWaitGroup.Create();
+  GWaitGrp.Add(1);
+  SpawnFiber(@EarlyEventFiber, nil);
+  SpawnFiber(@EarlyGroupFiber, nil);
+  SpawnFiber(@LateSignalFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  GWaitEvt.Free();
+  GWaitGrp.Free();
+  AssertEquals('each wait ended with its own cause', 'signal event done group ',
+    GWaitLog);
+end;
+
+{ --- cancelled waiters ----------------------------------------------------- }
+
+procedure LockFiber(AArg: Pointer);
+begin
+  GMtx.Lock();
+  GWaitLog := GWaitLog + 'locked' + IntToStr(Int(AArg)) + ' ';
+  GMtx.Unlock();
+end;
+
+procedure WaitEventFiber(AArg: Pointer);
+begin
+  GWaitEvt.Wait();
+  GWaitLog := GWaitLog + 'event' + IntToStr(Int(AArg)) + ' ';
+end;
+
+procedure CancelVictimFiber(AArg: Pointer);
+begin
+  FiberSleep(5);
+  FiberCancel(GVictim);
+end;
+
+procedure TFiberSyncTests.TestCancelledWaiter_MutexPassesOn;
+begin
+  GWaitLog := '';
+  GMtx := TFiberMutex.Create();
+  SpawnFiber(@HoldMutexFiber, nil);
+  GVictim := SpawnFiber(@LockFiber, Pointer(1));
+  SpawnFiber(@LockFiber, Pointer(2));
+  SpawnFiber(@CancelVictimFiber, nil);
+  RunScheduler();
+  AssertTrue('the waiter was cancelled', GVictim.State = fsCancelled);
+  GVictim := nil;
+  ResetScheduler();
+  GMtx.Free();
+  AssertEquals('the next waiter got the mutex', 'release locked2 ', GWaitLog);
+end;
+
+procedure TFiberSyncTests.TestCancelledWaiter_SignalPassesOn;
+begin
+  GWaitLog := '';
+  GWaitEvt := TFiberEvent.Create(True);
+  GWaitGrp := TFiberWaitGroup.Create();
+  GVictim := SpawnFiber(@WaitEventFiber, Pointer(1));
+  SpawnFiber(@WaitEventFiber, Pointer(2));
+  SpawnFiber(@CancelVictimFiber, nil);
+  SpawnFiber(@LateSignalFiber, nil);
+  RunScheduler();
+  AssertTrue('the waiter was cancelled', GVictim.State = fsCancelled);
+  GVictim := nil;
+  ResetScheduler();
+  GWaitEvt.Free();
+  GWaitGrp.Free();
+  AssertEquals('the next waiter got the signal', 'signal event2 done ', GWaitLog);
+end;
+
+procedure CancelAndSignalFiber(AArg: Pointer);
+begin
+  FiberSleep(5);
+  FiberCancel(GVictim);
+  GWaitEvt.Signal();
+end;
+
+procedure TFiberSyncTests.TestCancelledWaiter_NotGrantedBeforeItRuns;
+begin
+  GWaitLog := '';
+  GWaitEvt := TFiberEvent.Create(True);
+  GVictim := SpawnFiber(@WaitEventFiber, Pointer(1));
+  SpawnFiber(@WaitEventFiber, Pointer(2));
+  SpawnFiber(@CancelAndSignalFiber, nil);
+  RunScheduler();
+  AssertTrue('the waiter was cancelled', GVictim.State = fsCancelled);
+  GVictim := nil;
+  ResetScheduler();
+  GWaitEvt.Free();
+  AssertEquals('the next waiter got the signal', 'event2 ', GWaitLog);
 end;
 
 initialization

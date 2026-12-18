@@ -338,8 +338,18 @@ function CurrentFiberTask: TFiberTask;
   lock, so a concurrent FiberResume can find it.  Off-scheduler it is a
   no-op (returns immediately) — callers must handle the non-fiber path
   themselves (e.g. a blocking OS wait).  Observes cancellation on resume:
-  raises EFiberCancelled if the task was cancelled while parked. }
+  raises EFiberCancelled if the task was cancelled while parked.
+
+  It MAY RETURN WITHOUT CAUSE: a resume left over from an earlier wait (an
+  event delivered twice, a deadline that fired late) ends the next park.  So
+  the caller must keep the condition it waits for in its own state, and park
+  again until that condition holds. }
 procedure FiberParkCurrent;
+
+{ FiberParkCurrent without the cancellation check: it returns, and the caller
+  decides.  For a primitive that has bookkeeping to undo first, and for
+  cleaning up that must wait even in a cancelled fiber. }
+procedure FiberParkShielded;
 
 { Make a parked (fsBlocked) fiber runnable again: push it to a run queue and
   wake a worker.  Safe to call from any worker thread or the main thread.  A
@@ -1086,7 +1096,7 @@ begin
   end;
 end;
 
-procedure FiberParkCurrent;
+procedure FiberParkShielded;
 var
   W: TWorker;
   T: TFiberTask;
@@ -1104,8 +1114,6 @@ begin
   if not ParkCas(T, PK_RUNNING, PK_PARKING) then
   begin
     T.ParkState.Store(PK_RUNNING);
-    if T.Cancelled then
-      raise EFiberCancelled.Create('fiber cancelled');
     Exit;
   end;
 
@@ -1113,7 +1121,15 @@ begin
   FiberSwitch(T.Fib, W.SchedFib);
   { Resumed on some worker: reset for the next park. }
   T.ParkState.Store(PK_RUNNING);
-  if T.Cancelled then
+end;
+
+procedure FiberParkCurrent;
+var
+  T: TFiberTask;
+begin
+  FiberParkShielded();
+  T := CurrentFiberTask();
+  if (T <> nil) and T.Cancelled then
     raise EFiberCancelled.Create('fiber cancelled');
 end;
 
