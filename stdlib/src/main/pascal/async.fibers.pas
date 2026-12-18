@@ -158,7 +158,8 @@ type
     Id: Int32;              { index into GWorkers }
     Deque: TWorkStealDeque;   { per-worker Chase-Lev run queue (owner = this) }
     Handoff: TFiberTask;      { LIFO hand-off slot for a just-woken fiber }
-    Tick: UInt32;             { scheduling rounds, for FAIR_TICKS }
+    Tick: Int64;              { scheduling rounds, for FAIR_TICKS }
+    NextPoll: Int64;          { the round in which a busy worker polls next }
     ParkWord: TAtomicInt32; { futex word: 0 = may sleep, 1 = wake pending;
                               its address is the futex address }
     constructor Create;
@@ -420,8 +421,8 @@ const
   PK_PARKED   = 2;
   PK_NOTIFIED = 3;
 
-{ A worker that always has a ready fiber still looks at what it takes last,
-  the global injector, once in this many rounds.  Prime, so it
+{ A worker that always has a ready fiber still looks at what it takes last
+  once in this many rounds: the global injector and the reactor.  Prime, so it
   does not fall in step with a regular pattern of fibers. }
   FAIR_TICKS = 61;
 
@@ -656,6 +657,7 @@ var
     task is never freed and the arena registry creeps across pool batches. }
   GInjectorHead: Pointer;
   GInjectorTail: Pointer;
+  GInjectorCount: Int;
   GInjectorMtx: array[0..7] of Int64;  { guards the injector FIFO }
   GAllTasks: TList<TFiberTask>;{ keeps every handle alive; guarded by GTaskMtx }
   GTaskMtx: array[0..7] of Int64;   { pthread_mutex_t buffer }
@@ -848,6 +850,17 @@ begin
   Result := SpawnTask(nil, nil, AProc, AStackSize);
 end;
 
+{ A busy worker has polled the reactor, and AReady fibers now wait to run:
+  poll again once they have had their turn, and not more often than every
+  FAIR_TICKS rounds.  Polling sooner only makes the queue longer, and a
+  server's accept loop then comes too late for a burst of connections. }
+procedure PlanNextPoll(AW: TWorker; AReady: Int);
+begin
+  if AReady < FAIR_TICKS then
+    AReady := FAIR_TICKS;
+  AW.NextPoll := AW.Tick + AReady;
+end;
+
 { Move every sleeper due by now to the run queue. }
 procedure MoveDueTimers(AW: TWorker);
 var
@@ -930,6 +943,15 @@ begin
   while W.LiveCount > 0 do
   begin
     MoveDueTimers(W);
+    { Fibers that keep each other ready must not shut out those waiting for
+      I/O. }
+    W.Tick := W.Tick + 1;
+    if W.Tick >= W.NextPoll then
+    begin
+      if ReactorFdCount() > 0 then
+        ServiceReactor(0);
+      PlanNextPoll(W, W.RunQ.Count);
+    end;
     T := W.RunQ.Pop();
     if T = nil then
     begin
@@ -1380,6 +1402,7 @@ begin
   else
     TFiberTask(GInjectorTail).NextReady := ATask;
   GInjectorTail := Pointer(ATask);
+  GInjectorCount := GInjectorCount + 1;
   pthread_mutex_unlock(@GInjectorMtx[0]);
 end;
 
@@ -1394,6 +1417,7 @@ begin
     GInjectorHead := Pointer(T.NextReady);
     if GInjectorHead = nil then
       GInjectorTail := nil;
+    GInjectorCount := GInjectorCount - 1;
     T.NextReady := nil;
   end;
   pthread_mutex_unlock(@GInjectorMtx[0]);
@@ -1501,6 +1525,7 @@ begin
     GInjectorHead := Pointer(T.NextReady);
     if GInjectorHead = nil then
       GInjectorTail := nil;
+    GInjectorCount := GInjectorCount - 1;
     T.NextReady := nil;
   end;
   Result := Pointer(T);
@@ -1566,6 +1591,17 @@ begin
   Result := GReactorPolling.CompareExchange(Expected, 1);
 end;
 
+{ Service the reactor as the single poller, blocking up to AMaxWaitNs (0
+  polls).  False when no fd is registered or another worker is the poller. }
+function McPollReactor(AMaxWaitNs: Int64): Boolean;
+begin
+  if (ReactorFdCount() = 0) or not ReactorPollingClaim() then
+    Exit(False);
+  ServiceReactor(AMaxWaitNs);
+  GReactorPolling.Exchange(0);
+  Result := True;
+end;
+
 procedure McWorkerLoop(AW: TWorker);
 var
   T: TFiberTask;
@@ -1593,6 +1629,11 @@ begin
     end;
 
     AW.Tick := AW.Tick + 1;
+    if AW.Tick >= AW.NextPoll then
+    begin
+      McPollReactor(0);
+      PlanNextPoll(AW, GInjectorCount);
+    end;
 
     { Cast the raw work-list pointer into the loop's single typed local; its
       release on the next iteration balances this one retain (see McTakeNextRaw). }
@@ -1623,11 +1664,8 @@ begin
         The poller flag is released before re-looping.  A pending local wake
         (ParkWord<>0) skips the reactor so this worker re-checks its queues
         promptly. }
-      if (ReactorFdCount() > 0) and (AW.ParkWord.Load() = 0) and
-         ReactorPollingClaim() then
+      if (AW.ParkWord.Load() = 0) and McPollReactor(WaitNs) then
       begin
-        ServiceReactor(WaitNs);
-        GReactorPolling.Exchange(0);
         AW.ParkWord.Store(0);
         Continue;
       end;
@@ -1773,6 +1811,7 @@ begin
   GAllTasks := TList<TFiberTask>.Create();
   GInjectorHead := nil;
   GInjectorTail := nil;
+  GInjectorCount := 0;
   pthread_mutex_init(@GInjectorMtx[0], nil);
   pthread_mutex_init(@GTaskMtx[0], nil);
   GGlobalLive.Store(0);

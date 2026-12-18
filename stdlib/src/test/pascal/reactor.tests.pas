@@ -82,6 +82,9 @@ type
   TReactorSchedulerTests = class(TTestCase)
   published
     procedure TestFiberParksOnFdThenResumes;
+    { the reactor was asked only when nothing was ready to run, so a fiber
+      waiting for I/O was shut out by any that kept yielding }
+    procedure TestBusyFibersDoNotShutOutIo;
   end;
 
 implementation
@@ -350,6 +353,40 @@ begin
   GCountReactor := nil;
   for I := 0 to 7 do
     c_close_fd(GCountFds[I]);
+end;
+
+procedure BusyUntilReadFiber(AArg: Pointer);
+var
+  Started: Int64;
+  B: Byte;
+begin
+  FiberYield();                  { the reader parks }
+  B := 42;
+  c_write_fd(GRxB, @B, 1);
+  Started := MonotonicNowNs();
+  while (Pos('got42', GIntLog) < 0) and
+        (MonotonicNowNs() - Started < Int64(2000000000)) do
+    FiberYield();
+  if Pos('got42', GIntLog) < 0 then
+    GIntLog := GIntLog + 'starved ';
+end;
+
+procedure TReactorSchedulerTests.TestBusyFibersDoNotShutOutIo;
+begin
+  AssertTrue('socketpair', MakePair(GRxA, GRxB));
+  GIntLog := '';
+  SpawnFiber(@ReaderFiber, nil);
+  SpawnFiber(@BusyUntilReadFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  AssertEquals('single worker', 'R1 R2 got42 ', GIntLog);
+  GIntLog := '';
+  SpawnFiber(@ReaderFiber, nil);
+  SpawnFiber(@BusyUntilReadFiber, nil);
+  RunSchedulerMC(1);
+  AssertEquals('multicore, one worker', 'R1 R2 got42 ', GIntLog);
+  c_close_fd(GRxA);
+  c_close_fd(GRxB);
 end;
 
 initialization
