@@ -26,7 +26,7 @@ unit async.reactor.epoll;
 interface
 
 uses
-  SysUtils, async.reactor;
+  SysUtils, Sync.Atomics, async.reactor;
 
 type
   { Linux epoll adapter (edge-triggered, eventfd wake). }
@@ -36,7 +36,7 @@ type
     FWakeFd: Int;      { eventfd for cross-thread Wake, registered on FEpFd }
     FEventBuf: Pointer;    { array of epoll_event (12 bytes each, packed) }
     FEventCap: Int;    { capacity of FEventBuf in events }
-    FCount: Int;       { fds registered by callers (excludes the wake fd) }
+    FCount: TAtomicInt32;       { fds registered by callers (excludes the wake fd) }
     procedure Ctl(AOp, AFd: Int; AInterest: TIoInterests; AToken: Pointer);
     procedure EnsureBuf(ACap: Int);
   public
@@ -149,7 +149,7 @@ begin
   Self.FWakeFd := c_eventfd(0, EFD_CLOEXEC or EFD_NONBLOCK);
   if Self.FWakeFd < 0 then
     raise Exception.Create('eventfd failed');
-  Self.FCount := 0;
+  Self.FCount.Store(0);
   Self.FEventBuf := nil;
   Self.FEventCap := 0;
   Self.EnsureBuf(DEFAULT_EVENTS);
@@ -209,7 +209,7 @@ end;
 procedure TEpollReactor.Add(AFd: Int; AInterest: TIoInterests; AToken: Pointer);
 begin
   Self.Ctl(EPOLL_CTL_ADD, AFd, AInterest, AToken);
-  Self.FCount := Self.FCount + 1;
+  Self.FCount.FetchAdd(1);
 end;
 
 procedure TEpollReactor.Modify(AFd: Int; AInterest: TIoInterests; AToken: Pointer);
@@ -223,8 +223,7 @@ var
 begin
   Empty := [];
   Self.Ctl(EPOLL_CTL_DEL, AFd, Empty, nil);
-  if Self.FCount > 0 then
-    Self.FCount := Self.FCount - 1;
+  Self.FCount.FetchSub(1);
 end;
 
 { The epoll instance is itself readable while it holds a ready event (the
@@ -304,7 +303,7 @@ end;
 
 function TEpollReactor.FdCount: Int;
 begin
-  Result := Self.FCount;
+  Result := Self.FCount.Load();
 end;
 
 function CreateOsReactor: TReactor;

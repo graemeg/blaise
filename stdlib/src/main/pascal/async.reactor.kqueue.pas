@@ -38,7 +38,7 @@ unit async.reactor.kqueue;
 interface
 
 uses
-  SysUtils, async.reactor;
+  SysUtils, Sync.Atomics, async.reactor;
 
 type
   { FreeBSD / macOS kqueue adapter (EV_CLEAR edge semantics, EVFILT_USER
@@ -48,7 +48,7 @@ type
     FKq: Int32;          { the kqueue instance }
     FEventBuf: Pointer;    { array of struct kevent (KEVENT_SIZE bytes each) }
     FEventCap: Int32;    { capacity of FEventBuf in events }
-    FCount: Int32;       { fds registered by callers (excludes the wake event) }
+    FCount: TAtomicInt32;       { fds registered by callers (excludes the wake event) }
     procedure EnsureBuf(ACap: Int);
     function Change(AIdent: Int64; AFilter, AFlags: Int; AFflags: UInt32;
       AToken: Pointer): Int;
@@ -129,7 +129,7 @@ begin
   Self.FKq := c_kqueue();
   if Self.FKq < 0 then
     raise Exception.Create('kqueue failed');
-  Self.FCount := 0;
+  Self.FCount.Store(0);
   Self.FEventBuf := nil;
   Self.FEventCap := 0;
   Self.EnsureBuf(DEFAULT_EVENTS);
@@ -213,7 +213,7 @@ end;
 procedure TKqueueReactor.Add(AFd: Int; AInterest: TIoInterests; AToken: Pointer);
 begin
   Self.ApplyInterest(AFd, AInterest, AToken);
-  Self.FCount := Self.FCount + 1;
+  Self.FCount.FetchAdd(1);
 end;
 
 procedure TKqueueReactor.Modify(AFd: Int; AInterest: TIoInterests; AToken: Pointer);
@@ -227,8 +227,7 @@ begin
     harmless failure on the other. }
   Self.Change(AFd, FILT_READ_U16, EV_DELETE, 0, nil);
   Self.Change(AFd, FILT_WRITE_U16, EV_DELETE, 0, nil);
-  if Self.FCount > 0 then
-    Self.FCount := Self.FCount - 1;
+  Self.FCount.FetchSub(1);
 end;
 
 procedure TKqueueReactor.Wake;
@@ -323,7 +322,7 @@ end;
 
 function TKqueueReactor.FdCount: Int;
 begin
-  Result := Self.FCount;
+  Result := Self.FCount.Load();
 end;
 
 function CreateOsReactor: TReactor;

@@ -68,6 +68,10 @@ type
     procedure TestRemove_DropsInterest;
     procedure TestWake_InterruptsBlockedWait;
     procedure TestWake_DrainNoSpuriousDelivery;
+    { GH #280: workers register and remove fds at the same time, so the
+      count must be atomic: it drifted, and at 0 with fds registered no
+      worker waited on them any more }
+    procedure TestFdCount_ConcurrentAddRemove;
   end;
 
   { Increment 2: scheduler <-> reactor integration.  A fiber registers read
@@ -314,6 +318,38 @@ begin
   ResetScheduler();
   c_close_fd(GRxA);
   c_close_fd(GRxB);
+end;
+
+var
+  GCountReactor: TOsReactor;
+  GCountFds: array[0..7] of Int;
+
+procedure AddRemoveFiber(AArg: Pointer);
+var
+  I, Fd: Int;
+begin
+  Fd := GCountFds[Int(AArg)];
+  for I := 1 to 5000 do
+  begin
+    GCountReactor.Add(Fd, [ioRead], Pointer(UInt(1)));
+    GCountReactor.Remove(Fd);
+  end;
+end;
+
+procedure TReactorTests.TestFdCount_ConcurrentAddRemove;
+var
+  I: Int;
+begin
+  for I := 0 to 3 do
+    AssertTrue('socketpair', MakePair(GCountFds[I * 2], GCountFds[I * 2 + 1]));
+  GCountReactor := NewReactor();
+  for I := 0 to 7 do
+    SpawnFiber(@AddRemoveFiber, Pointer(I));
+  RunSchedulerMC(4);
+  AssertEquals('every Add was matched by a Remove', 0, GCountReactor.FdCount());
+  GCountReactor := nil;
+  for I := 0 to 7 do
+    c_close_fd(GCountFds[I]);
 end;
 
 initialization

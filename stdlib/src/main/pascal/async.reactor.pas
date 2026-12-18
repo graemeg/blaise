@@ -67,7 +67,9 @@ type
       helper thread, which tells the loop when to call Wait itself. }
     function WaitPending(ATimeoutMs: Int): Boolean; virtual; abstract;
     { Number of caller fds currently registered (0 => scheduler may skip the
-      reactor and use its plain idle-park). }
+      reactor and use its plain idle-park).  Add and Remove run on any worker
+      at any time, so an adapter must count atomically: a count that drifts to
+      0 with fds registered leaves nobody waiting on them. }
     function FdCount: Int; virtual; abstract;
   end;
 
@@ -86,28 +88,67 @@ type
   TReactorFactory = function: TReactor;
 
 var
-  GReactor: TReactor;
   GReactorFactory: TReactorFactory;
+
+{ The process-wide reactor if one was created, else nil.  Never creates it. }
+function ExistingReactor: TReactor;
 
 implementation
 
-function GetReactor: TReactor;
+uses
+  Sync.Atomics;
+
+const
+  RS_NONE = 0;
+  RS_CREATING = 1;
+  RS_READY = 2;
+
+var
+  GReactor: TReactor;           { read only once GReactorState is RS_READY }
+  GReactorState: TAtomicInt32;
+
+function ExistingReactor: TReactor;
 begin
-  if GReactor = nil then
+  if GReactorState.Load(moAcquire) = RS_READY then
+    Result := GReactor
+  else
+    Result := nil;
+end;
+
+{ Several workers may ask for the first reactor at once: one creates it, the
+  others wait for it.  Two reactors would each hold some of the registered
+  fds, and only one of them is ever waited on. }
+function GetReactor: TReactor;
+var
+  Expected: Int32;
+begin
+  while GReactorState.Load(moAcquire) <> RS_READY do
   begin
-    if GReactorFactory = nil then
-      raise Exception.Create(
-        'no reactor adapter registered (missing async.reactor.<os> unit)');
-    GReactor := GReactorFactory();
+    Expected := RS_NONE;
+    if not GReactorState.CompareExchange(Expected, RS_CREATING) then
+      Continue;
+    try
+      if GReactorFactory = nil then
+        raise Exception.Create(
+          'no reactor adapter registered (missing async.reactor.<os> unit)');
+      GReactor := GReactorFactory();
+    except
+      GReactorState.Store(RS_NONE, moRelease);
+      raise;
+    end;
+    GReactorState.Store(RS_READY, moRelease);
   end;
   Result := GReactor;
 end;
 
 function ReactorFdCount: Int;
+var
+  R: TReactor;
 begin
-  if GReactor = nil then
+  R := ExistingReactor();
+  if R = nil then
     Exit(0);
-  Result := GReactor.FdCount();
+  Result := R.FdCount();
 end;
 
 end.

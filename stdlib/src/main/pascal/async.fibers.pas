@@ -973,7 +973,7 @@ begin
     MoveDueTimers(W);
     { Also with no fd registered: a wake left pending must be taken, or a
       helper thread in WaitPending would be told of it for ever. }
-    if GReactor <> nil then
+    if ExistingReactor() <> nil then
       ServiceReactor(0);
     { Only those ready now: a fiber that yields or is spawned meanwhile
       waits for the next call, so the host loop gets its turn. }
@@ -1060,6 +1060,8 @@ end;
   single worker's FIFO.  Used by FiberResume and, in multicore, from any
   thread. }
 procedure ScheduleRunnable(ATask: TFiberTask);
+var
+  R: TReactor;
 begin
   ATask.State := fsReady;
   if GMulticore then
@@ -1073,8 +1075,9 @@ begin
     { A worker may be blocked in the reactor poll rather than the futex; wake it
       too so it returns and drains the injector.  Harmless when no reactor
       exists or no worker is polling (a one-shot eventfd post). }
-    if GReactor <> nil then
-      GReactor.Wake();
+    R := ExistingReactor();
+    if R <> nil then
+      R.Wake();
   end
   else if GWorker <> nil then
   begin
@@ -1172,7 +1175,7 @@ var
   N, I, TimeoutMs: Int;
   R: TReactor;
 begin
-  R := GReactor;
+  R := ExistingReactor();
   if R = nil then
     Exit(0);
   if AMaxWaitNs <= 0 then
