@@ -240,7 +240,9 @@ end;
   IO_ETIMEDOUT), else True: the fd is probably ready.  A fiber can be resumed
   without cause (see FiberParkCurrent), so the caller must retry its
   operation and wait again when it still would block.  ADeadlineMs <= 0 means
-  no deadline.  Assumes CurrentFiberTask <> nil (a scheduler is running). }
+  no deadline.  Assumes CurrentFiberTask <> nil (a scheduler is running).
+  However the wait ends, EFiberCancelled included, the fd is unregistered and
+  the helper retired. }
 function ParkForIo(AFd: Int; AInterest: TIoInterests; ADeadlineMs: Int64): Boolean;
 var
   R: TReactor;
@@ -260,15 +262,21 @@ begin
     Ctx.Millis := ADeadlineMs;
     Helper := SpawnDeadlineHelper(Ctx);
   end;
-  R.Add(AFd, AInterest, Pointer(Me));
-  FiberParkCurrent();          { resumed by reactor readiness or the helper }
-  R.Remove(AFd);
-  if Ctx <> nil then
-  begin
-    if Ctx.Settle(DL_IO_DONE) then
-      FiberCancel(Helper)
-    else
-      Result := False;
+  try
+    R.Add(AFd, AInterest, Pointer(Me));
+    try
+      FiberParkCurrent();        { resumed by reactor readiness or the helper }
+    finally
+      R.Remove(AFd);
+    end;
+  finally
+    if Ctx <> nil then
+    begin
+      if Ctx.Settle(DL_IO_DONE) then
+        FiberCancel(Helper)
+      else
+        Result := False;
+    end;
   end;
 end;
 

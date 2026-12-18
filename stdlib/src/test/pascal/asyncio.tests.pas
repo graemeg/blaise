@@ -33,6 +33,8 @@ type
     { GH #280: a wait that ends at once, before its deadline helper has
       started on another worker, freed the context the helper then read }
     procedure TestDeadline_IoWinsUnderMulticore;
+    { a fiber cancelled while it waits for I/O leaves no registration behind }
+    procedure TestCancelDuringIo_UnregistersFd;
   end;
 
 implementation
@@ -318,6 +320,51 @@ begin
     c_close_fd(GStreamFds[I]);
   AssertEquals('every stream arrived, no wait timed out', ST_PAIRS * 2,
     GStreamOk.Load());
+end;
+
+{ --- cancellation while waiting -------------------------------------------- }
+
+var
+  GIoVictim: TFiberTask;
+
+procedure CancelledReader(AArg: Pointer);
+var
+  B: Byte;
+begin
+  try
+    FiberRecvT(GPairA, @B, 1, 20000);
+  except
+    on E: EFiberCancelled do
+      GIoLog := GIoLog + 'cancelled ';
+  end;
+  GIoLog := GIoLog + 'fds' + IntToStr(ReactorFdCount()) + ' ';
+end;
+
+procedure IoCanceller(AArg: Pointer);
+begin
+  FiberSleep(5);
+  FiberCancel(GIoVictim);
+end;
+
+procedure TAsyncIoTests.TestCancelDuringIo_UnregistersFd;
+var
+  Started: Int64;
+begin
+  AssertTrue('socketpair', MakePair(GPairA, GPairB));
+  SetNonBlocking(GPairA);
+  GIoLog := '';
+  Started := MonotonicNowNs();
+  GIoVictim := SpawnFiber(@CancelledReader, nil);
+  SpawnFiber(@IoCanceller, nil);
+  RunScheduler();
+  ResetScheduler();
+  GIoVictim := nil;
+  c_close_fd(GPairA);
+  c_close_fd(GPairB);
+  AssertEquals('the registration went with the wait', 'cancelled fds0 ',
+    GIoLog);
+  AssertTrue('the deadline helper was retired too',
+    MonotonicNowNs() - Started < Int64(5000000000));
 end;
 
 initialization
