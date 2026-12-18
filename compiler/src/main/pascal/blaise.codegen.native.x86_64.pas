@@ -572,8 +572,7 @@ type
                                AGenericInstances: TObjectList;
                                ASymTable: TSymbolTable);
     function ConstElemAsmDir(const AElemType: string): string;
-    procedure EmitMemberConstBlobs(AConstDecls: TObjectList;
-      const ATypeName: string);
+    procedure EmitMemberConstBlobs(AConstDecls: TObjectList);
     procedure EmitArrayConstData(ABlock: TBlock; const APrefix: string);
     { Escape a Pascal string for use inside an AS .ascii directive. }
     function AsmEscapeString(const AStr: string): string;
@@ -3735,10 +3734,9 @@ begin
 end;
 
 { Emit the .data blobs for a class's or record's member const arrays.  The
-  label is <TypeName>_<ConstName>, matching what uSemantic puts in
-  ConstArraySymbol on the reference side. }
-procedure TX86_64Backend.EmitMemberConstBlobs(AConstDecls: TObjectList;
-  const ATypeName: string);
+  label is the one uSemantic gave the const, which is also the
+  ConstArraySymbol of every reference. }
+procedure TX86_64Backend.EmitMemberConstBlobs(AConstDecls: TObjectList);
 var
   J, K:  Int;
   CD:    TConstDecl;
@@ -3751,7 +3749,7 @@ begin
     CD := TConstDecl(AConstDecls.Items[J]);
     if not CD.IsArrayConst then Continue;
     if (CD.ArrayElements = nil) or (CD.ArrayElements.Count = 0) then Continue;
-    Lbl := ATypeName + '_' + CD.Name;
+    Lbl := CD.ResolvedEmitName;
     if SameText(CD.ArrayElemType, 'string') then
     begin
       for K := 0 to CD.ArrayElements.Count - 1 do
@@ -3939,14 +3937,14 @@ begin
   begin
     TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
     { A RECORD member const array needs the same blob as a class one: the
-      semantic pass mints the reference as <TypeName>_<ConstName> either way,
+      semantic pass labels the const either way,
       so a record that skipped this walk left the label referenced but never
       defined -- the link reported it as an unresolved C symbol and the read
       returned garbage even for an in-range index. }
     if TD.Def is TRecordTypeDef then
-      Self.EmitMemberConstBlobs(TRecordTypeDef(TD.Def).ConstDecls, TD.Name);
+      Self.EmitMemberConstBlobs(TRecordTypeDef(TD.Def).ConstDecls);
     if not (TD.Def is TClassTypeDef) then Continue;
-    Self.EmitMemberConstBlobs(TClassTypeDef(TD.Def).ConstDecls, TD.Name);
+    Self.EmitMemberConstBlobs(TClassTypeDef(TD.Def).ConstDecls);
     for J := 0 to TClassTypeDef(TD.Def).Methods.Count - 1 do
     begin
       Decl := TMethodDecl(TClassTypeDef(TD.Def).Methods.Items[J]);

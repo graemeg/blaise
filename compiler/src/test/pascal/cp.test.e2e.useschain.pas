@@ -174,6 +174,10 @@ type
       methods, and a type's static members, are those of the unit written
       before it, in a statement as in an expression. }
     procedure TestRun_QualifiedReceiver_KeepsItsUnit;
+    { Same-named types of two units each with a member array constant: one
+      data label each, reached bare, qualified and through an instance, cold
+      and from the unit cache. }
+    procedure TestRun_MemberArrayConst_TwoUnits_ColdAndWarm;
   end;
 
 implementation
@@ -2560,6 +2564,76 @@ begin
   AssertEquals('12 34 56 78 9 10' + LE + 'a 3' + LE + 'b 4' + LE + '11 2' + LE +
     '21 22 23 11' + LE + 'nil' + LE + 'b 22' + LE + '8 8' + LE +
     'a.TA 1 10' + LE + 'b.TA 2 20' + LE + '7 8 8' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_MemberArrayConst_TwoUnits_ColdAndWarm;
+const
+  UnitA = '''
+    unit membarra;
+    interface
+    type
+      TA = class
+        public const Arr: array[0..1] of Int = (1, 2);
+        static function Own(): Int;
+      end;
+      TR = record
+        X: Int;
+        public const Nm: array[0..1] of string = ('a0', 'a1');
+      end;
+    implementation
+    static function TA.Own(): Int; begin Result := Arr[0] * 10 + Arr[1] end;
+    end.
+    ''';
+  UnitB = '''
+    unit membarrb;
+    interface
+    type
+      TA = class
+        public const Arr: array[0..1] of Int = (3, 4);
+        static function Own(): Int;
+      end;
+      TR = record
+        X: Int;
+        public const Nm: array[0..1] of string = ('b0', 'b1');
+      end;
+    implementation
+    static function TA.Own(): Int; begin Result := Arr[0] * 10 + Arr[1] end;
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses membarra, membarrb;
+    type
+      TE = class(membarra.TA)
+        procedure K(I: Int);
+      end;
+    procedure TE.K(I: Int); begin WriteLn(Arr[0], ' ', Arr[I]) end;
+    var
+      E: TE;
+      T: membarra.TA;
+      R: membarra.TR;
+      I: Int;
+    begin
+      I := 1;
+      WriteLn(membarra.TA.Arr[1], ' ', membarrb.TA.Arr[1], ' ', TA.Arr[I]);
+      WriteLn(membarra.TR.Nm[0], ' ', membarrb.TR.Nm[I], ' ', R.Nm[I]);
+      WriteLn(membarra.TA.Own(), ' ', membarrb.TA.Own());
+      E := TE.Create();
+      E.K(1);
+      T := membarra.TA.Create();
+      WriteLn(T.Arr[I])
+    end.
+    ''';
+  Expected = '2 4 4' + LE + 'a0 b1 a1' + LE + '12 34' + LE + '1 2' + LE +
+    '2' + LE;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnits(UnitA, UnitB, Prog, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
+  AssertEquals('warm', Expected, Output);
 end;
 
 initialization

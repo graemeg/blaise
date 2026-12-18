@@ -3066,7 +3066,9 @@ begin
   Iface := TUnitInterface.Create('U');
   try
     Buf := WriteUnitInterface(Iface);
-    { Blaise Pos is 0-based; match-at-start returns 0.  Version is 41 since
+    { Blaise Pos is 0-based; match-at-start returns 0.  Version is 42 since
+      a member array constant carries its type, label and elements; it was
+      41 since
       an enum entry carries its members' display names (ADR-0143).  It was
       40 since a VAR entry carries IsTypedConst, so a record constant stays
       read-only in an importing unit.  It was 35 since
@@ -3103,7 +3105,7 @@ begin
       integer subranges, v7's LinkLibs, v6's `overload` directive, v5's member
       Visibility, v4's TRoutineSig.IsStatic, and v3's static-member facts). }
     AssertTrue('starts with magic',
-      Pos('BLAISE-IFACE 41', Buf) = 0);
+      Pos('BLAISE-IFACE 42', Buf) = 0);
   finally
     Iface.Free();
   end;

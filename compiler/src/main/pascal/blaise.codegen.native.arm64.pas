@@ -19647,8 +19647,7 @@ begin
     begin
       CD := TConstDecl(MemberConsts.Items[J]);
       if not CD.IsArrayConst then Continue;
-      Lbl := CodegenMangle(TTypeDecl(ABlock.TypeDecls.Items[I]).Name + '_' +
-        CD.Name);
+      Lbl := CodegenMangle(CD.ResolvedEmitName);
       if not CD.IsExportedConst then
         Self.Emit(Format('.globl %s', [Lbl]));
       EmitOne(CD, Lbl);

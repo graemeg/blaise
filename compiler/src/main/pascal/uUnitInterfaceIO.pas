@@ -54,7 +54,9 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 41; { v41: an 'enum' TYPE entry carries its members'
+  IFACE_VERSION = 42; { v42: a member array constant carries its resolved type,
+                          data label and elements, as a unit-level one does.
+                        v41: an 'enum' TYPE entry carries its members'
                           display names after the members (ADR-0143).
                         v40: a VAR entry carries IsTypedConst after IsThreadVar,
                           so an importer keeps a record constant read-only.
@@ -651,7 +653,8 @@ begin
     end
     else
       Parts := EncodeCount(0);
-    Result := Result + EncodeBool(C.ConstParts <> nil) + Parts;
+    Result := Result + EncodeBool(C.ConstParts <> nil) + Parts +
+      EncodeArrayConstTail(C);
   end;
 end;
 
@@ -1856,6 +1859,19 @@ begin
       [Ver, IFACE_VERSION]));
 end;
 
+{ Inverse of EncodeArrayConstTail. }
+procedure ReadArrayConstTail(const AText: string; var APos: Int;
+  ADecl: TConstDecl);
+begin
+  if not DecodeBool(AText, APos) then
+    Exit;
+  ADecl.IsArrayConst := True;
+  ADecl.ResolvedArrayType := ReadLpstrAt(AText, APos);
+  ADecl.ResolvedEmitName := ReadLpstrAt(AText, APos);
+  ADecl.ArrayElements := TStringList.Create();
+  ReadStringListBlock(AText, APos, ADecl.ArrayElements);
+end;
+
 procedure ReadConsts(const AText: string; var APos: Int;
                      AIface: TUnitInterface);
 var
@@ -1888,15 +1904,7 @@ begin
     Entry.Decl.StrVal   := StrVal;
     Entry.Decl.IsString := IsString;
     Entry.Decl.IsFloat  := IsFloat;
-    { v23 array-const tail (EncodeArrayConstTail) }
-    if DecodeBool(AText, APos) then
-    begin
-      Entry.Decl.IsArrayConst      := True;
-      Entry.Decl.ResolvedArrayType := ReadLpstrAt(AText, APos);
-      Entry.Decl.ResolvedEmitName  := ReadLpstrAt(AText, APos);
-      Entry.Decl.ArrayElements     := TStringList.Create();
-      ReadStringListBlock(AText, APos, Entry.Decl.ArrayElements);
-    end;
+    ReadArrayConstTail(AText, APos, Entry.Decl);
     Entry.TypeRef       := MakeQualRef(RefUnit, RefType);
     AIface.AddConst(Entry);
   end;
@@ -2650,6 +2658,7 @@ begin
       else
         CD.ConstParts.Add(PartStr);
     end;
+    ReadArrayConstTail(AText, APos, CD);
     ATarget.Add(CD);
   end;
 end;

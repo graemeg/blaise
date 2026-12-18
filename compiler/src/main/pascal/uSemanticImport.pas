@@ -431,15 +431,15 @@ end;
   each const is registered under its QUALIFIED name ('TFoo.Tag') carrying the
   member visibility and declaring unit, so private/strict-private are enforced
   identically whether the declaring unit was compiled from source or loaded
-  from a cached interface.  Array consts are out of scope here (the
-  within-unit path supports them, but no cached consumer needs them yet);
-  only scalar int/string consts are imported. }
+  from a cached interface.  An array const is rebuilt from its resolved type,
+  data label and elements, as RegisterConsts does for a unit-level one. }
 procedure RegisterImportedTypeConsts(AOwner: TRecordTypeDesc;
                                      AConstDecls: TObjectList;
                                      ATable: TSymbolTable;
-                                     const AUnitName: string);
+                                     const AUnitName: string;
+                                     ASemantic: TSemanticAnalyser);
 var
-  J:   Int;
+  J, K: Int;
   CD:  TConstDecl;
   Par: TTypeDesc;
   Sym: TSymbol;
@@ -448,7 +448,24 @@ begin
   for J := 0 to AConstDecls.Count - 1 do
   begin
     CD := TConstDecl(AConstDecls.Items[J]);
-    if CD.IsArrayConst then Continue;  { array static consts not yet imported }
+    if CD.IsArrayConst then
+    begin
+      Par := nil;
+      if CD.ResolvedArrayType <> '' then
+        Par := ResolveImportTypeName(CD.ResolvedArrayType, ATable, ASemantic);
+      if Par = nil then Continue;
+      Sym := TSymbol.Create(AOwner.Name + '.' + CD.Name, skConstant, Par);
+      Sym.IsGlobal := True;
+      Sym.Visibility := CD.Visibility;
+      Sym.OwnerTypeName := AOwner.Name;
+      Sym.OwningUnit := AUnitName;
+      Sym.ConstArrayLabel := CD.ResolvedEmitName;
+      Sym.ConstArray := TStringList.Create();
+      for K := 0 to CD.ArrayElements.Count - 1 do
+        Sym.ConstArray.Add(CD.ArrayElements.Strings[K]);
+      if not ATable.DefineMember(AOwner, CD.Name, Sym) then Sym.Free();
+      Continue;
+    end;
     { The type the cold path folded (recorded in TypeName), else the
       literal kind -- mirroring RegisterConsts for a unit-level const.
       Typing every member const Int32 lost a Float64 one's value (0). }
@@ -1054,7 +1071,8 @@ begin
     AUnitName, AEntry.Name);
 
   { Class-level `static const` declarations — reachable bare and qualified. }
-  RegisterImportedTypeConsts(RT, ClassDef.ConstDecls, ATable, AUnitName);
+  RegisterImportedTypeConsts(RT, ClassDef.ConstDecls, ATable, AUnitName,
+    ASemantic);
 
   { Class attributes.  uSemanticExport currently copies the raw
     attribute names ('Threaded', not 'ThreadedAttribute') — but
@@ -1171,7 +1189,8 @@ begin
     end;
 
   { record-level `static const` declarations — reachable bare and qualified. }
-  RegisterImportedTypeConsts(RecDesc, RecDef.ConstDecls, ATable, AUnitName);
+  RegisterImportedTypeConsts(RecDesc, RecDef.ConstDecls, ATable, AUnitName,
+    ASemantic);
 
   finally
     GNestedTypeOwner := SavedOwner;

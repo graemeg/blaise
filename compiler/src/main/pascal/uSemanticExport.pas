@@ -313,6 +313,35 @@ begin
   AliasDef.SubrangeHigh := HiOrd;
 end;
 
+{ The data label and resolved type of each member array constant of AFrom,
+  for its clone ATo: a clone leaves them for its own analysis to make, and an
+  exported entry is not analysed again. }
+procedure CopyMemberArrayConsts(AFrom, ATo: TASTTypeDef);
+var
+  I: Int;
+  Src, Dst: TObjectList;
+begin
+  if AFrom is TClassTypeDef then
+  begin
+    Src := TClassTypeDef(AFrom).ConstDecls;
+    Dst := TClassTypeDef(ATo).ConstDecls;
+  end
+  else if AFrom is TRecordTypeDef then
+  begin
+    Src := TRecordTypeDef(AFrom).ConstDecls;
+    Dst := TRecordTypeDef(ATo).ConstDecls;
+  end
+  else
+    Exit;
+  for I := 0 to Src.Count - 1 do
+  begin
+    TConstDecl(Dst.Items[I]).ResolvedEmitName :=
+      TConstDecl(Src.Items[I]).ResolvedEmitName;
+    TConstDecl(Dst.Items[I]).ResolvedArrayType :=
+      TConstDecl(Src.Items[I]).ResolvedArrayType;
+  end;
+end;
+
 function BuildTypeEntry(ASrc:         TTypeDecl;
                         AIface:       TUnitInterface;
                         ADeps:        TObjectList;
@@ -325,6 +354,7 @@ begin
   Result := TTypeEntry.Create();
   Result.Name := ASrc.Name;
   Result.Def  := CloneTypeDef(ASrc.Def);
+  CopyMemberArrayConsts(ASrc.Def, Result.Def);
   Result.IsClass   := ASrc.Def is TClassTypeDef;
   { A generic RECORD is a generic too.  Flagging only TGenericTypeDef (the
     generic CLASS form) meant a generic record template declared in a unit
@@ -565,6 +595,7 @@ begin
           Entry := TTypeEntry.Create();
           Entry.Name    := Decl.Name;
           Entry.Def     := CloneClassTypeDef(ImplDef);
+          CopyMemberArrayConsts(ImplDef, Entry.Def);
           Entry.IsClass := True;
           PopulateClassEntry(Entry, ImplDef, AIface, ADeps, ASymbolTable);
           AIface.AddType(Entry);

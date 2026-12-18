@@ -12846,7 +12846,10 @@ begin
             mints it -- a BARE Arr[I] inside a method resolves to this symbol,
             and without the label codegen read through no symbol at all
             (x86-64 segfaulted, arm64 rejected it) }
-          Sym.ConstArrayLabel := TD.Name + '_' + CD.Name;
+          CD.ResolvedEmitName := CurrentUnitPrefix() + TD.Name + '_' + CD.Name;
+          Sym.ConstArrayLabel := CD.ResolvedEmitName;
+          { for the unit's .bif, as for a unit-level array const }
+          CD.ResolvedArrayType := ConstArrayTypeSpelling(ArrTD);
           Sym.ConstArray := TStringList.Create();
           for K := 0 to CD.ArrayElements.Count - 1 do
             Sym.ConstArray.Add(CD.ArrayElements[K]);
@@ -25956,7 +25959,7 @@ begin
         AAccess.ConstString := Sym.ConstString;
         if Sym.ConstArray <> nil then
         begin
-          AAccess.ConstArraySymbol := BaseType.Name + '_' + AAccess.FieldName;
+          AAccess.ConstArraySymbol := Sym.ConstArrayLabel;
           AAccess.ConstArrayType := Sym.TypeDesc;
           { Range-check a constant subscript here too, for the arms that
             reach a member const array through this path. }
@@ -26200,7 +26203,7 @@ begin
         AAccess.ConstString := Sym.ConstString;
         if Sym.ConstArray <> nil then
         begin
-          AAccess.ConstArraySymbol := AAccess.RecordName + '_' + AAccess.FieldName;
+          AAccess.ConstArraySymbol := Sym.ConstArrayLabel;
           AAccess.ConstArrayType := Sym.TypeDesc;
           if AAccess.PropIndexExpr <> nil then
           begin
@@ -26460,7 +26463,7 @@ begin
       AAccess.ConstString := Sym.ConstString;
       if Sym.ConstArray <> nil then
       begin
-        AAccess.ConstArraySymbol := RT.Name + '_' + AAccess.FieldName;
+        AAccess.ConstArraySymbol := Sym.ConstArrayLabel;
         AAccess.ConstArrayType := Sym.TypeDesc;
         if AAccess.PropIndexExpr <> nil then
         begin
