@@ -1028,6 +1028,8 @@ type
       and without the names an inner scope hides: names to ANames, their
       descriptors to ATypes. }
     procedure CollectLocalTypes(ANames: TStringList; ATypes: TObjectList);
+    { True when a scope inside the global one declares AType under its name. }
+    function IsLocalTypeInScope(AType: TTypeDesc): Boolean;
     { ASymbol names a type declared inside a routine of unit AUnit: give its
       descriptor a LocalKey, and register it globally under that key.  The
       key makes the types built from it ('array of TRec$1', 'TList<TRec$1>')
@@ -2430,6 +2432,20 @@ begin
       end;
     end;
   end;
+end;
+
+function TSymbolTable.IsLocalTypeInScope(AType: TTypeDesc): Boolean;
+var
+  I: Int;
+  Sym: TSymbol;
+begin
+  for I := FScopeStack.Count - 1 downto 1 do
+  begin
+    Sym := TScope(FScopeStack.Items[I]).LookupLocal(AType.Name);
+    if (Sym <> nil) and (Sym.TypeDesc = AType) then
+      Exit(True);
+  end;
+  Result := False;
 end;
 
 procedure TSymbolTable.KeyLocalType(ASymbol: TSymbol; const AUnit: string);

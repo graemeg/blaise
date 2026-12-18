@@ -35,6 +35,10 @@ type
     procedure TestSemantic_ForwardPointer_BindsTheBlocksOwnType;
     { with no TRec of its own the block still names the outer one }
     procedure TestSemantic_PointerToOuterType_StillBindsIt;
+    { the members of a routine's enum are its own: elsewhere the name is
+      unknown, or means the other enum that has it }
+    procedure TestSemantic_LocalEnumMember_UnknownOutsideItsRoutine;
+    procedure TestSemantic_LocalEnumMember_DoesNotMakeOthersAmbiguous;
   end;
 
 implementation
@@ -204,6 +208,44 @@ begin
     var Q: PRec;
     begin Q := @G; Q^.X := 2 end;
     begin A() end.
+    '''));
+end;
+
+procedure TLocalTypeTests.TestSemantic_LocalEnumMember_UnknownOutsideItsRoutine;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    procedure A();
+    type TEn = (e1, e2);
+    begin WriteLn(Ord(e2)) end;
+    begin A(); WriteLn(Ord(e2)) end.
+    ''');
+  AssertTrue('undeclared, got: ' + Msg, Pos('Undeclared', Msg) >= 0);
+end;
+
+procedure TLocalTypeTests.TestSemantic_LocalEnumMember_DoesNotMakeOthersAmbiguous;
+begin
+  AssertEquals('', SemanticError('''
+    program P;
+    type
+      TProc = reference to procedure;
+      TGlob = (e1, e2);
+      TBox<T> = class
+        procedure Show();
+      end;
+    procedure TBox<T>.Show();
+    type TOwn = (f1, f2);
+    begin WriteLn(Ord(f2)) end;
+    procedure A();
+    type TEn = (e2, e3);
+    var Q: TProc;
+      procedure N();
+      begin WriteLn(Ord(e3)) end;
+    begin N(); Q := procedure begin WriteLn(Ord(e3)) end; Q() end;
+    var B: TBox<Int>; C: TBox<string>;
+    begin A(); WriteLn(Ord(e2)); B := nil; C := nil end.
     '''));
 end;
 

@@ -1579,7 +1579,8 @@ type
     { True when ARef's enum is visible from the unit being analysed, so its
       members are candidates for a bare member name.  FEnumMemberIndex holds
       every enum the compilation has loaded, but, as for any other name, a
-      unit the current one does not use contributes none (GH #248). }
+      unit the current one does not use contributes none (GH #248), and nor
+      does a routine whose body is not being analysed. }
     function EnumRefVisible(ARef: TEnumMemberRef): Boolean;
 
     { Comma-separated names of every enum that declares a member AName, in
@@ -2579,6 +2580,9 @@ function TSemanticAnalyser.EnumRefVisible(ARef: TEnumMemberRef): Boolean;
 var
   U: string;
 begin
+  { a routine's own enum is visible in that routine only }
+  if ARef.EnumDesc.LocalKey <> '' then
+    Exit(FTable.IsLocalTypeInScope(ARef.EnumDesc));
   U := ARef.EnumDesc.OwningUnit;
   { A builtin or program-scope enum, a unit the uses chains do not know (the
     RTL), or a generic body, which may name any type through its arguments
