@@ -27778,7 +27778,6 @@ var
   ProcParam: TProcParamInfo;
   ValVD:     TVarDecl;
   I:         Int;
-  ParamSym:  TSymbol;
 begin
   if AExpr.ResolvedType <> nil then Exit(AExpr.ResolvedType);  { idempotent }
   { A literal nested in a '->' body under overload trial would be lifted
@@ -27908,24 +27907,15 @@ begin
       MD.AnonViewUnit := TGenericViewFrame(FGenericViews.Items[FGenericViews.Count - 1]).DeclUnit;
       MD.AnonViewInst := TGenericViewFrame(FGenericViews.Items[FGenericViews.Count - 1]).InstName;
     end;
-    { and the type parameters bound here: the body may name one where
-      SubstActiveTypeParamsInAnonDecl does not rewrite it (SizeOf(T)), and by
-      the time the thunk is analysed they are no longer bound }
-    for I := 0 to FActiveTypeParams.Count - 1 do
-    begin
-      ParamSym := FTable.Lookup(FActiveTypeParams.Strings[I]);
-      if (ParamSym <> nil) and (ParamSym.Kind = skType) and (ParamSym.TypeDesc <> nil) then
-      begin
-        if MD.AnonTypeParamNames = nil then
-        begin
-          MD.AnonTypeParamNames := TStringList.Create();
-          MD.AnonTypeParamNames.CaseSensitive := False;
-          MD.AnonTypeParamTypes := TObjectList.Create(False);
-        end;
-        MD.AnonTypeParamNames.Add(FActiveTypeParams.Strings[I]);
-        MD.AnonTypeParamTypes.Add(ParamSym.TypeDesc);
-      end;
-    end;
+    { and the types declared or bound inside the module's scope: the
+      enclosing routines' own types, which are out of scope by the time the
+      thunk is analysed, and a generic's type parameters, which the body may
+      name where SubstActiveTypeParamsInAnonDecl does not rewrite them
+      (SizeOf(T)) }
+    MD.AnonTypeNames := TStringList.Create();
+    MD.AnonTypeNames.CaseSensitive := False;
+    MD.AnonTypes := TObjectList.Create(False);
+    FTable.CollectLocalTypes(MD.AnonTypeNames, MD.AnonTypes);
     FPendingAnonDecls.Add(MD);
     Self.RecordAnonNestedRoutines(MD);
     { Phase 2/3: capture promotion.  Runs NOW, while the enclosing frame's
@@ -28454,8 +28444,8 @@ procedure TSemanticAnalyser.DrainPendingAnonDecls(ABlock: TBlock);
   generic's view (AnonViewUnit), as the instance's own methods do: on a
   warm rebuild an instance made while a cached interface was imported is
   repaired in the program, whose uses need not include the generic's unit.
-  The type parameters bound where it was lifted (AnonTypeParamNames) are
-  bound again around it. }
+  The local types and type parameters in scope where it was lifted
+  (AnonTypeNames) are bound again around it. }
 var
   MD:     TMethodDecl;
   Viewed, Hidden: Boolean;
@@ -28469,17 +28459,17 @@ begin
     if MD.AnonViewUnit <> '' then
       Viewed := EnterGenericView(MD.AnonViewUnit, MD.AnonViewInst, False, Hidden);
     try
-      if MD.AnonTypeParamNames <> nil then
+      if MD.AnonTypeNames <> nil then
       begin
         FTable.PushScope();
-        for I := 0 to MD.AnonTypeParamNames.Count - 1 do
-          FTable.Define(TSymbol.Create(MD.AnonTypeParamNames.Strings[I],
-            skType, TTypeDesc(MD.AnonTypeParamTypes.Items[I])));
+        for I := 0 to MD.AnonTypeNames.Count - 1 do
+          FTable.Define(TSymbol.Create(MD.AnonTypeNames.Strings[I],
+            skType, TTypeDesc(MD.AnonTypes.Items[I])));
       end;
       try
         AnalysePendingAnonDecl(MD, ABlock);
       finally
-        if MD.AnonTypeParamNames <> nil then
+        if MD.AnonTypeNames <> nil then
           FTable.PopScope();
       end;
     finally

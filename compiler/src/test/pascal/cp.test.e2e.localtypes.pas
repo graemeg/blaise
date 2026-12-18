@@ -34,6 +34,9 @@ type
     { the same in two units linked into one program: the generic instances
       over the two TRecs are weak symbols and must not be merged }
     procedure TestRun_SameNamedLocalTypes_InTwoUnits;
+    { an anonymous method's body names the types of the routines around it,
+      at any depth ("Unknown type 'TRec'") }
+    procedure TestRun_AnonymousMethod_UsesLocalTypes;
   end;
 
 implementation
@@ -355,6 +358,89 @@ begin
   AssertTrue('compile', CompileAndRunWithUnits(UnitA, UnitB, Src, Outp, Code));
   AssertEquals('exit code', 0, Code);
   AssertEquals('output', '1 2' + LineEnding + '5 6 b' + LineEnding, Outp);
+end;
+
+procedure TE2ELocalTypeTests.TestRun_AnonymousMethod_UsesLocalTypes;
+const
+  Src = '''
+    program P;
+    type
+      TProc = reference to procedure;
+
+    procedure A();
+    type
+      TRec = record X: Int; S: string; end;
+      TEn = (e1, e2, e3);
+
+      procedure N();
+      type
+        TWrap = record R: TRec; end;
+        TFn = reference to function(const V: TWrap): TRec;
+      var
+        Q: TProc;
+        F: TFn;
+        W: TWrap;
+      begin
+        F := function(const V: TWrap): TRec
+          begin
+            Result := V.R;
+            Result.X := Result.X + 1;
+          end;
+        W.R.X := 5;
+        W.R.S := 'six';
+        W.R := F(W);
+        WriteLn(W.R.X, ' ', W.R.S);
+        Q := procedure
+          var
+            D: array of TWrap;
+            S: set of TEn;
+            I: TProc;
+          begin
+            SetLength(D, 2);
+            D[1].R.X := 7;
+            S := [e3];
+            WriteLn(D[1].R.X, ' ', TEn(2) in S);
+            I := procedure
+              var
+                T: array[TEn] of TWrap;
+              begin
+                T[e3].R.S := 'inner';
+                WriteLn(T[e3].R.S, ' ', SizeOf(TRec));
+              end;
+            I();
+          end;
+        Q();
+      end;
+
+    begin
+      N();
+    end;
+
+    procedure B();
+    type
+      TRec = record Z: Boolean; end;
+    var
+      Q: TProc;
+    begin
+      Q := procedure
+        var
+          R: array of TRec;
+        begin
+          SetLength(R, 1);
+          R[0].Z := True;
+          WriteLn(R[0].Z, ' ', SizeOf(TRec));
+        end;
+      Q();
+    end;
+
+    begin
+      A();
+      B();
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src, '6 six' + LineEnding + '7 True' + LineEnding +
+    'inner 16' + LineEnding + 'True 1' + LineEnding, 0);
 end;
 
 initialization

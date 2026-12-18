@@ -1024,6 +1024,10 @@ type
     function DynArrayTypeFor(AElementType: TTypeDesc): TDynArrayTypeDesc;
     function PointerTypeFor(ABase: TTypeDesc): TPointerTypeDesc;
     function SetTypeFor(ABase: TTypeDesc): TSetTypeDesc;
+    { The types named in the scopes inside the global one, innermost first
+      and without the names an inner scope hides: names to ANames, their
+      descriptors to ATypes. }
+    procedure CollectLocalTypes(ANames: TStringList; ATypes: TObjectList);
     { ASymbol names a type declared inside a routine of unit AUnit: give its
       descriptor a LocalKey, and register it globally under that key.  The
       key makes the types built from it ('array of TRec$1', 'TList<TRec$1>')
@@ -2402,6 +2406,29 @@ begin
       Result := Self.NewOrdinalSetType(CanonName, ABase, 256);
     end;
     Self.DefineGlobal(TSymbol.Create(CanonName, skType, Result));
+  end;
+end;
+
+procedure TSymbolTable.CollectLocalTypes(ANames: TStringList;
+  ATypes: TObjectList);
+var
+  I, J: Int;
+  Scope: TScope;
+  Sym: TSymbol;
+begin
+  for I := FScopeStack.Count - 1 downto 1 do
+  begin
+    Scope := TScope(FScopeStack.Items[I]);
+    for J := 0 to Scope.SymbolCount() - 1 do
+    begin
+      Sym := Scope.SymbolAt(J);
+      if (Sym.Kind = skType) and (Sym.TypeDesc <> nil) and
+         (ANames.IndexOf(Sym.Name) < 0) then
+      begin
+        ANames.Add(Sym.Name);
+        ATypes.Add(Sym.TypeDesc);
+      end;
+    end;
   end;
 end;
 
