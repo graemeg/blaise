@@ -158,6 +158,7 @@ type
     Id: Int32;              { index into GWorkers }
     Deque: TWorkStealDeque;   { per-worker Chase-Lev run queue (owner = this) }
     Handoff: TFiberTask;      { LIFO hand-off slot for a just-woken fiber }
+    Tick: UInt32;             { scheduling rounds, for FAIR_TICKS }
     ParkWord: TAtomicInt32; { futex word: 0 = may sleep, 1 = wake pending;
                               its address is the futex address }
     constructor Create;
@@ -418,6 +419,11 @@ const
   PK_PARKING  = 1;
   PK_PARKED   = 2;
   PK_NOTIFIED = 3;
+
+{ A worker that always has a ready fiber still looks at what it takes last,
+  the global injector, once in this many rounds.  Prime, so it
+  does not fall in step with a regular pattern of fibers. }
+  FAIR_TICKS = 61;
 
 { One park-handshake transition: ParkState AFrom -> ATo, seq_cst. }
 function ParkCas(ATask: TFiberTask; AFrom, ATo: Int64): Boolean;
@@ -1510,6 +1516,14 @@ var
   P: Pointer;
   Tries, Victim: Int;
 begin
+  { 0. Now and then the global injector goes first: a deque whose fibers keep
+    spawning others would otherwise keep it waiting for ever. }
+  if AW.Tick mod FAIR_TICKS = 0 then
+  begin
+    P := InjectorPopRaw();
+    if P <> nil then
+      Exit(P);
+  end;
   { 1. LIFO hand-off slot (the just-woken fiber, kept hot on the waker). }
   if AW.Handoff <> nil then
   begin
@@ -1578,6 +1592,8 @@ begin
       McSweepCancelled(AW);
     end;
 
+    AW.Tick := AW.Tick + 1;
+
     { Cast the raw work-list pointer into the loop's single typed local; its
       release on the next iteration balances this one retain (see McTakeNextRaw). }
     T := TFiberTask(McTakeNextRaw(AW));
@@ -1641,10 +1657,12 @@ begin
     end
     else if T.State = fsReady then
       { The fiber yielded (FiberYield).  The context is now safely saved off
-        the fiber's stack, so it is safe to make it stealable: re-enqueue it on
-        THIS worker's deque.  (fsSleeping is handled by the timer heap; the
-        fiber parked itself there before switching.) }
-      AW.Deque.PushBottom(Pointer(T))
+        the fiber's stack, so it is safe to make it stealable.  It goes to the
+        BACK of the global queue: this worker takes the newest entry of its own
+        deque first, so a yielder put there ran again at once, and the fibers
+        it yielded for never did.  (fsSleeping is handled by the timer heap;
+        the fiber parked itself there before switching.) }
+      InjectorPush(T)
     else if T.State = fsBlocked then
       { The fiber parked on a sync primitive (FiberParkCurrent).  Settle the
         park handshake now that the context is saved: either it stays off-queue
