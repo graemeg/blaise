@@ -50,6 +50,12 @@ type
       advance by their element size (8 for ^Int64, 2 for ^UInt16) and load
       through it. }
     procedure TestRun_PromotedTypedPointers_StepByElementSize;
+    { GH #280: a scalar whose address is taken stays in memory however the
+      address is taken -- @Result and @Param in an inlined routine, @X in the
+      arguments of an inherited call and of a call through a returned routine
+      pointer, @X below a field store.  x86-64 chose a register for it and
+      stopped: "register promotion: address taken of promoted register". }
+    procedure TestRun_AddressTakenEveryWay_StaysInMemory;
   end;
 
 implementation
@@ -472,6 +478,90 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '-656400' + LE + '1451756800' + LE, 0);
+end;
+
+procedure TE2EPromoTests.TestRun_AddressTakenEveryWay_StaysInMemory;
+const
+  Src = '''
+    program promo;
+    type
+      TP = function(P: Pointer; V: Int): Int;
+      TB = class
+        function G(P: Pointer; V: Int): Int; virtual;
+        function N: TP;
+      end;
+      TD = class(TB)
+        function G(P: Pointer; V: Int): Int; override;
+      end;
+      TR = record A: Int; end;
+      PR = ^TR;
+      PInt = ^Int;
+    procedure Nop; begin end;
+    function Put(P: Pointer; V: Int): Int;
+    begin PInt(P)^ := V; Nop(); Result := V; end;
+    function RP(P: PR; V: Int): PR;
+    begin P^.A := V; Nop(); Result := P; end;
+    function TB.G(P: Pointer; V: Int): Int; begin Result := Put(P, V + 1); end;
+    function TB.N: TP; begin Result := @Put; end;
+    function TD.G(P: Pointer; V: Int): Int;
+    var x: Int;
+    begin
+      x := 1; x := x + 1; x := x + V;
+      Result := inherited G(@x, 41);
+      Result := Result + x; x := x + Result; Result := Result + x;
+    end;
+    function Ind(B: TB): Int;
+    var x: Int;
+    begin
+      x := 1; x := x + 1;
+      Result := B.N()(@X, 5) + x; x := x + Result; Result := Result + x;
+    end;
+    function Cs(Q: Int): Int;
+    var X: Int;
+    begin
+      X := 1; X := X + Q;
+      Result := Put(@x, 5) + X; X := X + Result; Result := Result + X;
+    end;
+    function Fa(Q: Int): Int;
+    var X: Int;
+    begin
+      X := 1; X := X + Q;
+      RP(PR(@X), 4)^.A := 9; Result := X; X := X + Result; Result := Result + X;
+    end;
+    function StInd(B: TB): Int;
+    var X: Int; F: TP;
+    begin
+      F := B.N();
+      X := 1; X := X + 1;
+      F(@X, 5); Result := X; X := X + Result; Result := Result + X;
+    end;
+    function Par(X: Int): Int;
+    begin
+      X := X + 1;
+      Put(@X, 7); Result := X; X := X + Result; Result := Result + X;
+    end;
+    procedure Vp(var V: Int); begin V := V + 1; end;
+    function InlVar(X: Int): Int;
+    begin
+      Vp(X); Vp(X); Result := X; X := X + Result; Result := Result + X;
+    end;
+    function InlAddr(X: Int): Int; begin Put(@X, 3); Result := X; end;
+    function InlRes(X: Int): Int; begin Result := 0; Put(@Result, X); end;
+    function Use(N: Int): Int;
+    var I: Int;
+    begin
+      Result := 0;
+      for I := 0 to N do Result := Result + InlAddr(I) + InlRes(I);
+    end;
+    var D: TD; B: TB;
+    begin
+      D := TD.Create(); B := TB.Create();
+      WriteLn(D.G(nil, 3), ' ', Ind(B), ' ', Cs(1), ' ', Fa(1), ' ', StInd(B), ' ', Par(1), ' ', InlVar(1), ' ', Use(5));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '210 25 25 27 15 21 9 33' + LE, 0);
 end;
 
 initialization

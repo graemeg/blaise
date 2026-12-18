@@ -23914,6 +23914,11 @@ begin
     SlotOp := Format(' %d(%%rbp)', [SlotOff])
   else
     SlotOp := Format(' -%d(%%rbp)', [-SlotOff]);
+  { A slot whose address pass 1 loaded must stay in memory.  This is the
+    authority on address-taken: it also sees what the AST walk behind
+    FConstArgUnsafe cannot, such as @Result in an inlined body, which takes
+    the address of this frame's scratch slot. }
+  if Self.AsmContainsFrom(AMark, 'leaq' + SlotOp) then Exit;
   N := Self.AsmCountFrom(AMark, SlotOp);
   { Fewer than two accesses: a register residency saves nothing over
     the slot (the prologue save/restore would cost as much). }

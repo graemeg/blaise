@@ -112,6 +112,8 @@ begin
       MarkVarArg(TASTExpr(AArgs.Items[I]), ASet);
 end;
 
+procedure MarkDeclArgs(ADecl: TObject; AArgs: TObjectList; ASet: TStringList); forward;
+
 procedure CollectAddressTakenExpr(AExpr: TASTExpr; ASet: TStringList);
 var
   I: Int;
@@ -227,7 +229,40 @@ begin
     CollectAddressTakenExpr(TSupportsExpr(AExpr).Obj, ASet)
   else if AExpr is TArrayLiteralExpr then
     for I := 0 to TArrayLiteralExpr(AExpr).Elements.Count - 1 do
-      CollectAddressTakenExpr(TASTExpr(TArrayLiteralExpr(AExpr).Elements.Items[I]), ASet);
+      CollectAddressTakenExpr(TASTExpr(TArrayLiteralExpr(AExpr).Elements.Items[I]), ASet)
+  else if AExpr is TSetRangeExpr then
+  begin
+    CollectAddressTakenExpr(TSetRangeExpr(AExpr).LowExpr, ASet);
+    CollectAddressTakenExpr(TSetRangeExpr(AExpr).HighExpr, ASet);
+  end
+  else if AExpr is TInheritedCallExpr then
+    MarkDeclArgs(TInheritedCallExpr(AExpr).ResolvedMethod,
+      TInheritedCallExpr(AExpr).Args, ASet)
+  else if AExpr is TIndirectFuncCallExpr then
+  begin
+    CollectAddressTakenExpr(TIndirectFuncCallExpr(AExpr).CalleeExpr, ASet);
+    MarkProcTypeVarArgs(TIndirectFuncCallExpr(AExpr).ResolvedProcType,
+      TIndirectFuncCallExpr(AExpr).Args, ASet);
+    for I := 0 to TIndirectFuncCallExpr(AExpr).Args.Count - 1 do
+      CollectAddressTakenExpr(
+        TASTExpr(TIndirectFuncCallExpr(AExpr).Args.Items[I]), ASet);
+  end;
+end;
+
+{ The arguments of a call to ADecl (nil when unresolved): those it takes by
+  reference, and any address taken inside an argument expression. }
+procedure MarkDeclArgs(ADecl: TObject; AArgs: TObjectList; ASet: TStringList);
+var
+  I: Int;
+begin
+  if AArgs = nil then Exit;
+  for I := 0 to AArgs.Count - 1 do
+  begin
+    if (ADecl <> nil) and (I < TMethodDecl(ADecl).Params.Count) and
+       TMethodParam(TMethodDecl(ADecl).Params.Items[I]).IsVarParam then
+      MarkVarArg(TASTExpr(AArgs.Items[I]), ASet);
+    CollectAddressTakenExpr(TASTExpr(AArgs.Items[I]), ASet);
+  end;
 end;
 
 procedure CollectAddressTakenStmt(AStmt: TASTStmt; ASet: TStringList);
@@ -302,7 +337,13 @@ begin
   else if AStmt is TAssignment then
     CollectAddressTakenExpr(TAssignment(AStmt).Expr, ASet)
   else if AStmt is TFieldAssignment then
-    CollectAddressTakenExpr(TFieldAssignment(AStmt).Expr, ASet)
+  begin
+    CollectAddressTakenExpr(TFieldAssignment(AStmt).ObjExpr, ASet);
+    CollectAddressTakenExpr(TFieldAssignment(AStmt).PropIndexExpr, ASet);
+    CollectAddressTakenExpr(TFieldAssignment(AStmt).Expr, ASet);
+  end
+  else if AStmt is TVarDeclStmt then
+    CollectAddressTakenStmt(TVarDeclStmt(AStmt).InitAssign, ASet)
   else if AStmt is TMethodCallStmt then
   begin
     MCall := TMethodCallStmt(AStmt);

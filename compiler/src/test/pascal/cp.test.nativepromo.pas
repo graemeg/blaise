@@ -68,6 +68,12 @@ type
       statements, or Result is promoted and the lowering's leaq of it
       fails code generation. }
     procedure TestNewOfResult_ExcludedNotError;
+    { GH #280: @Result in a routine inlined into a loop takes the address of
+      the caller's inline scratch slot, which must not be promoted. }
+    procedure TestAddrOfResultInInlinedBody_ExcludedNotError;
+    { An address taken in the arguments of an inherited call or of a call
+      through a returned routine pointer excludes the local. }
+    procedure TestAddrTakenInCallArgs_ExcludedNotError;
     { With %r13 also proven free, the two-call binary bracket pins its
       LHS in %r13 instead of pushq/popq — the fib body carries no
       push/pop at all. }
@@ -391,6 +397,87 @@ begin
   Region := FuncRegion(GenAsm(Src, TargetX86_64), 'SumTo');
   AssertTrue('no push/pop in the loop condition',
     Pos(#9'pushq %rax', Region) < 0);
+end;
+
+procedure TNativePromoTests.TestAddrOfResultInInlinedBody_ExcludedNotError;
+const
+  Src = '''
+      program P;
+      procedure Fill(P: Pointer; V: Int); external name 'fill';
+      function Get(V: Int): Int;
+      begin
+        Result := 0;
+        Fill(@Result, V);
+      end;
+      function Sum(N: Int): Int;
+      var
+        I: Int;
+      begin
+        Result := 0;
+        for I := 0 to N - 1 do
+          Result := Result + Get(I);
+      end;
+      begin
+        WriteLn(Sum(3))
+      end.
+      ''';
+var
+  Region: string;
+begin
+  { raises when a promoted register's address is taken }
+  Region := FuncRegion(GenAsm(Src, TargetX86_64), 'Sum');
+  AssertTrue('Get is inlined: its call to fill is in Sum',
+    Pos('callq fill', Region) >= 0);
+  AssertTrue('Sum still promotes its own variables',
+    Pos('%r14', Region) >= 0);
+end;
+
+procedure TNativePromoTests.TestAddrTakenInCallArgs_ExcludedNotError;
+const
+  Src = '''
+      program P;
+      type
+        TPut = function(P: Pointer; V: Int): Int;
+        TBase = class
+          function Put(P: Pointer; V: Int): Int; virtual;
+          function Routine: TPut;
+        end;
+        TDerived = class(TBase)
+          function Put(P: Pointer; V: Int): Int; override;
+        end;
+      function Store(P: Pointer; V: Int): Int; external name 'store';
+      function TBase.Put(P: Pointer; V: Int): Int;
+      begin
+        Result := Store(P, V)
+      end;
+      function TBase.Routine: TPut;
+      begin
+        Result := @Store
+      end;
+      function TDerived.Put(P: Pointer; V: Int): Int;
+      var
+        X: Int;
+      begin
+        X := V + 1;
+        X := X + V;
+        Result := inherited Put(@X, V);
+        Result := Result + X + X
+      end;
+      function Indirect(B: TBase): Int;
+      var
+        X: Int;
+      begin
+        X := 1;
+        X := X + 1;
+        Result := B.Routine()(@X, 5);
+        Result := Result + X + X
+      end;
+      begin
+        WriteLn(Indirect(TDerived.Create()))
+      end.
+      ''';
+begin
+  GenAsm(Src, TargetX86_64);
 end;
 
 initialization
