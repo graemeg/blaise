@@ -1055,6 +1055,12 @@ type
       AParamNames, AArgs: TStringList): TObjectList;
     function ResolveIntfParam(AInfo: TIntfParamInfo): TTypeDesc;
     procedure AnalyseCaseStmt(AStmt: TCaseStmt);
+    { A call of static method AExpr.Name on AType, ATypeName as written: the
+      arguments, the overload and the checks. }
+    function AnalyseStaticCallOn(AExpr: TMethodCallExpr; AType: TRecordTypeDesc;
+      const ATypeName: string): TTypeDesc;
+    function OperatorOwner(AMDecl: TMethodDecl;
+      ALType, ARType: TTypeDesc): TRecordTypeDesc;
     function  AnalyseMethodCallExpr(AExpr: TMethodCallExpr): TTypeDesc;
     function  AnalyseFuncCallExpr(AExpr: TFuncCallExpr): TTypeDesc;
     { Concat(A, B, ...) on strings or dynamic arrays of one type: lowered to
@@ -14269,8 +14275,9 @@ begin
   end;
   if MDecl = nil then Exit;
 
-  { Lower to `OwnerType.OperatorName(Left, Right)`.  Analysing the synthesised
-    node re-runs the ordinary static-method-call path, which fills
+  { Lower to `OwnerType.OperatorName(Left, Right)`.  AnalyseStaticCallOn is
+    the ordinary static-method-call path, on the type itself (another unit's
+    type may share its name), which fills
     ResolvedMethod / IsStaticCall / ResolvedType and performs the usual
     argument checks — no call-shape logic is duplicated here. }
   Call            := TMethodCallExpr.Create();
@@ -14285,7 +14292,8 @@ begin
   ABin.Right := nil;
   ABin.LoweredCall     := Call;
   ABin.ResolvedOperator := MDecl;
-  Result := AnalyseExpr(Call);
+  Result := Self.AnalyseStaticCallOn(Call,
+    Self.OperatorOwner(MDecl, ALType, ARType), MDecl.OwnerTypeName);
   ABin.ResolvedType := Result;
 end;
 
@@ -24227,6 +24235,64 @@ begin
   Result := Self.AnalyseStandaloneFuncCall(AExpr, ArgsAnalysed);
 end;
 
+function TSemanticAnalyser.AnalyseStaticCallOn(AExpr: TMethodCallExpr;
+  AType: TRecordTypeDesc; const ATypeName: string): TTypeDesc;
+var
+  I: Int;
+  MDecl: TMethodDecl;
+begin
+  for I := 0 to AExpr.Args.Count - 1 do
+    Self.AnalyseArgSlot(AExpr.Args, I);
+  MDecl := ResolveMethodOverload(AType, AExpr.Name, AExpr.Args,
+    AExpr.Line, AExpr.Col);
+  if MDecl = nil then
+    MDecl := FindMethodDecl(AType, AExpr.Name);
+  FinishArrowArgs(AExpr.Args, MDecl);
+  if MDecl = nil then
+    SemanticError(
+      Format('Type ''%s'' has no method ''%s''', [ATypeName, AExpr.Name]),
+      AExpr.Line, AExpr.Col);
+  if not MDecl.IsStatic then
+    SemanticError(
+      Format('''%s.%s'' is not a static method — call it on an instance',
+        [ATypeName, AExpr.Name]),
+      AExpr.Line, AExpr.Col);
+  { Set-literal args: see BUG-20260722-native-set-literal-arg. }
+  RetypeSetLiteralArgs(AExpr.Args, MDecl);
+  CheckConstArgsInRange(AExpr.Args, MDecl, AExpr.Line, AExpr.Col);
+  AppendDefaultArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
+  ValidateMethodVarArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
+  EnforceMethodVisible(MDecl, AExpr.Line, AExpr.Col);
+  AExpr.ResolvedMethod    := MDecl;
+  AExpr.ResolvedClassType := AType;
+  AExpr.IsStaticCall      := True;
+  Result := MDecl.ResolvedReturnType;
+  AExpr.ResolvedType := Result;
+end;
+
+{ The operand type, or ancestor of one, that declares operator AMDecl. }
+function TSemanticAnalyser.OperatorOwner(AMDecl: TMethodDecl;
+  ALType, ARType: TTypeDesc): TRecordTypeDesc;
+var
+  I: Int;
+  Operand: TTypeDesc;
+begin
+  for I := 0 to 1 do
+  begin
+    if I = 0 then Operand := ALType else Operand := ARType;
+    if (Operand = nil) or not (Operand.Kind in [tyRecord, tyClass]) then
+      Continue;
+    Result := TRecordTypeDesc(Operand);
+    while Result <> nil do
+    begin
+      if MethodsDeclaredBy(Result, AMDecl.Name).IndexOf(AMDecl) >= 0 then
+        Exit;
+      Result := Result.Parent;
+    end;
+  end;
+  Result := nil;
+end;
+
 function TSemanticAnalyser.AnalyseMethodCallExpr(AExpr: TMethodCallExpr): TTypeDesc;
 var
   GProp: TPropertyInfo;
@@ -24619,34 +24685,8 @@ begin
         Exit;
       end;
     end;
-    for I := 0 to AExpr.Args.Count - 1 do
-      Self.AnalyseArgSlot(AExpr.Args, I);
-    MDecl := ResolveMethodOverload(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name, AExpr.Args,
-      AExpr.Line, AExpr.Col);
-    if MDecl = nil then
-      MDecl := FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name);
-    FinishArrowArgs(AExpr.Args, MDecl);
-    if MDecl = nil then
-      SemanticError(
-        Format('Type ''%s'' has no method ''%s''', [ObjSym.Name, AExpr.Name]),
-        AExpr.Line, AExpr.Col);
-    if not MDecl.IsStatic then
-      SemanticError(
-        Format('''%s.%s'' is not a static method — call it on an instance',
-          [ObjSym.Name, AExpr.Name]),
-        AExpr.Line, AExpr.Col);
-    { Set-literal args: see BUG-20260722-native-set-literal-arg. }
-    RetypeSetLiteralArgs(AExpr.Args, MDecl);
-    CheckConstArgsInRange(AExpr.Args, MDecl, AExpr.Line, AExpr.Col);
-    AppendDefaultArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
-    ValidateMethodVarArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
-    EnforceMethodVisible(MDecl, AExpr.Line, AExpr.Col);
-    AExpr.ResolvedMethod    := MDecl;
-    AExpr.ResolvedClassType := ObjSym.TypeDesc;
-    AExpr.IsStaticCall      := True;
-    Result := MDecl.ResolvedReturnType;
-    AExpr.ResolvedType := Result;
-    Exit;
+    Exit(Self.AnalyseStaticCallOn(AExpr, TRecordTypeDesc(ObjSym.TypeDesc),
+      ObjSym.Name));
   end;
 
   { Constructor call with args: TypeName.Create(arg1, arg2, ...) or any
@@ -27254,7 +27294,8 @@ begin
     ANeg.Expr := nil;
     ANeg.LoweredCall := Call;
     ANeg.ResolvedOperator := MDecl;
-    Exit(AnalyseExpr(Call));
+    Exit(Self.AnalyseStaticCallOn(Call, Self.OperatorOwner(MDecl, T, nil),
+      MDecl.OwnerTypeName));
   end;
   if (T = nil) or not T.IsNumeric() then
   begin

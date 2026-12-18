@@ -56,6 +56,9 @@ type
       same record, each reaching its own body.  Both were "Duplicate method
       ... (missing 'overload' directive?)". }
     procedure TestRun_Operator_SameNamedMembers;
+    { A record of the program and one of a used unit share a name: each
+      operand type's own operators, binary, unary and comparison. }
+    procedure TestRun_Operator_SameNamedTypes;
   end;
 
 implementation
@@ -513,6 +516,66 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '5 operator' + LE + '5 method' + LE + '8 num*int' + LE +
     '80 int*num' + LE, 0);
+end;
+
+procedure TE2EOperatorTests.TestRun_Operator_SameNamedTypes;
+const
+  UnitSrc = '''
+    unit sameop;
+    interface
+    type
+      TR = record
+        V: Int;
+        class operator Add(const A, B: TR): TR;
+        class operator Negative(const A: TR): TR;
+        class operator Equal(const A, B: TR): Boolean;
+      end;
+    implementation
+    class operator TR.Add(const A, B: TR): TR;
+    begin Result.V := A.V + B.V end;
+    class operator TR.Negative(const A: TR): TR;
+    begin Result.V := -A.V end;
+    class operator TR.Equal(const A, B: TR): Boolean;
+    begin Result := A.V = B.V end;
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses sameop;
+    type
+      TR = record
+        W, V: Int;
+        class operator Add(const A, B: TR): TR;
+        class operator Negative(const A: TR): TR;
+        class operator Equal(const A, B: TR): Boolean;
+      end;
+    class operator TR.Add(const A, B: TR): TR;
+    begin Result.V := A.V + B.V + 100 end;
+    class operator TR.Negative(const A: TR): TR;
+    begin Result.V := 100 - A.V end;
+    class operator TR.Equal(const A, B: TR): Boolean;
+    begin Result := A.V <> B.V end;
+    var
+      R: TR;
+      U: sameop.TR;
+    begin
+      R.V := 2;
+      U.V := 2;
+      R := R + R;
+      U := U + U;
+      WriteLn(R.V, ' ', U.V);
+      R := -R;
+      U := -U;
+      WriteLn(R.V, ' ', U.V, ' ', R = R, ' ', U = U)
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output,
+    CompileAndRunWithUnit('sameop', UnitSrc, Prog, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('104 4' + LE + '-4 -4 False True' + LE, Output);
 end;
 
 initialization
