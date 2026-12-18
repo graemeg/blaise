@@ -1231,7 +1231,17 @@ const
       public
         const Shown = 1;
       end;
+      TRec = record
+        X: Int;
+      private
+        const Hidden: array[0..1] of Int = (7, 8);
+      end;
+    function Lib(): TLib;
     implementation
+    function Lib(): TLib;
+    begin
+      Result := TLib.Create()
+    end;
     end.
     ''';
   OkSrc =
@@ -1246,14 +1256,20 @@ const
     '''
     program UseHidden;
     uses VisDep;
+    var
+      O: TLib;
+      R: TRec;
     begin
-      WriteLn(TLib.Hidden)
-    end.
+      O := Lib();
     ''';
+  { by the type's name, through an instance, through an expression }
+  Bad: array[0..4] of string = ('WriteLn(TLib.Hidden)', 'WriteLn(O.Hidden)',
+    'WriteLn(Lib().Hidden)', 'WriteLn(TRec.Hidden[0])',
+    'WriteLn(R.Hidden[1])');
 var
   DepPas, DepObj, OkPas, OkBin, BadPas, BadBin: string;
   Captured: string;
-  Rc: Int;
+  Rc, I: Int;
 begin
   if not ToolchainAvailable() then
   begin
@@ -1294,13 +1310,16 @@ begin
 
   { Step 4: the strict-private const must STILL be rejected.  Before the fix
     this compiled cleanly and printed 99. }
-  WriteFile(BadPas, BadSrc);
-  Rc := RunBlaise(['--source', BadPas, '--output', BadBin,
-                   '--unit-path', FScratch], Captured);
-  AssertTrue('blaise(use_hidden) must fail (got rc=' + IntToStr(Rc) +
-             ', output: ' + Captured + ')', Rc <> 0);
-  AssertTrue('error names the inaccessible member (got: ' + Captured + ')',
-             Pos('not accessible', Captured) >= 0)
+  for I := 0 to 4 do
+  begin
+    WriteFile(BadPas, BadSrc + Bad[I] + #10 + 'end.' + #10);
+    Rc := RunBlaise(['--source', BadPas, '--output', BadBin,
+                     '--unit-path', FScratch], Captured);
+    AssertTrue(Bad[I] + ' must fail (got rc=' + IntToStr(Rc) +
+               ', output: ' + Captured + ')', Rc <> 0);
+    AssertTrue(Bad[I] + ': error names the inaccessible member (got: ' +
+               Captured + ')', Pos('not accessible', Captured) >= 0)
+  end
 end;
 
 procedure TSepCompileTests.TestGenericClass_RoundTrip_WithoutSource;

@@ -25956,6 +25956,9 @@ begin
       Sym := Self.MemberOf(BaseType, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skConstant) then
       begin
+        AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
+                               Sym.OwnerTypeName, AAccess.FieldName,
+                               AAccess.Line, AAccess.Col);
         AAccess.IsConstant := True;
         AAccess.ConstValue := Sym.ConstValue;
         AAccess.ConstString := Sym.ConstString;
@@ -26460,6 +26463,9 @@ begin
     Sym := Self.MemberOf(RT, AAccess.FieldName);
     if (Sym <> nil) and (Sym.Kind = skConstant) then
     begin
+      AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
+                             Sym.OwnerTypeName, AAccess.FieldName,
+                             AAccess.Line, AAccess.Col);
       AAccess.IsConstant := True;
       AAccess.ConstValue := Sym.ConstValue;
       AAccess.ConstString := Sym.ConstString;
