@@ -1239,15 +1239,12 @@ begin
     Exit;
   ATask.Cancelled := True;
 
-  { A fiber parked on a sync primitive (fsBlocked) must be woken so it observes
-    the cancellation at its suspension point.  FiberResume is thread-safe and
-    idempotent via the park handshake. }
-  if ATask.State = fsBlocked then
-  begin
-    FiberResume(ATask);
-    if not GMulticore then
-      Exit;
-  end;
+  { Whatever the fiber is doing, leave it a resume.  Parked, it wakes and
+    observes the cancellation.  Running, or ready to run, it finds the resume
+    when it next parks; asking first whether it was parked missed the fiber
+    that parked a moment later, and it then waited for ever.  A sleeping one
+    ignores it and is taken out of its timer heap below. }
+  FiberResume(ATask);
 
   if GMulticore then
   begin

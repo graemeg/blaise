@@ -76,6 +76,9 @@ type
     procedure TestRun_CancelSleeping_RaisesAtSuspensionPoint;
     procedure TestRun_CancelUncaught_MarksCancelled_RunsFinally;
     procedure TestRun_CancelBeforeSleep_RaisesImmediately;
+    { a fiber cancelled while it was ready to run, and that then parked, was
+      never woken }
+    procedure TestRun_CancelBeforePark_RaisesAtPark;
   end;
 
 implementation
@@ -570,6 +573,30 @@ begin
   AssertTrue('its FiberSleep blocked it for the time asked',
     GOffThread.SleptNs >= Int64(20000000));
   GOffThread := nil;
+  ResetScheduler();
+end;
+
+var
+  GParkVictim: TFiberTask;
+
+procedure ParkVictimFiber(AArg: Pointer);
+begin
+  FiberYield();                  { ready to run while it is cancelled }
+  FiberParkCurrent();
+end;
+
+procedure ParkCancellerFiber(AArg: Pointer);
+begin
+  FiberCancel(GParkVictim);
+end;
+
+procedure TSchedulerFaultTests.TestRun_CancelBeforePark_RaisesAtPark;
+begin
+  GParkVictim := SpawnFiber(@ParkVictimFiber, nil);
+  SpawnFiber(@ParkCancellerFiber, nil);
+  RunScheduler();
+  AssertTrue('the park raised EFiberCancelled', GParkVictim.State = fsCancelled);
+  GParkVictim := nil;
   ResetScheduler();
 end;
 
