@@ -38,6 +38,10 @@ type
     { GH #280: on one worker a fiber that yielded ran again at once, so the
       fibers it waited for never ran }
     procedure TestMc_YieldLetsOthersRun;
+    { GH #280: the scheduler held every task until the whole run ended, so a
+      server grew with each connection }
+    procedure TestFinishedTask_IsReleasedDuringTheRun;
+    procedure TestFinishedTask_KeptHandleStaysValid;
   end;
 
 implementation
@@ -240,6 +244,55 @@ begin
   SpawnFiber(@YieldParent, nil);
   RunSchedulerMC(1);
   AssertEquals('the children ran while the parent yielded', 10, GYieldSeen);
+end;
+
+{ --- finished tasks -------------------------------------------------------- }
+
+type
+  TTaskProbe = class
+  public
+    [Weak] Task: TFiberTask;
+  end;
+
+var
+  GProbe: TTaskProbe;
+  GProbeGone: Boolean;
+
+procedure ProbeParent(Arg: Pointer);
+begin
+  GProbe.Task := SpawnFiber(@YieldChild, nil);
+  FiberSleep(5);
+  GProbeGone := GProbe.Task = nil;
+end;
+
+procedure TSchedulerMcTests.TestFinishedTask_IsReleasedDuringTheRun;
+begin
+  GProbe := TTaskProbe.Create();
+  GProbeGone := False;
+  SpawnFiber(@ProbeParent, nil);
+  RunSchedulerMC(1);
+  AssertTrue('multicore', GProbeGone);
+  GProbeGone := False;
+  SpawnFiber(@ProbeParent, nil);
+  RunScheduler();
+  ResetScheduler();
+  AssertTrue('single worker', GProbeGone);
+  GProbe := nil;
+end;
+
+procedure FailingFiber(Arg: Pointer);
+begin
+  raise Exception.Create('kept message');
+end;
+
+procedure TSchedulerMcTests.TestFinishedTask_KeptHandleStaysValid;
+var
+  T: TFiberTask;
+begin
+  T := SpawnFiber(@FailingFiber, nil);
+  RunSchedulerMC(2);
+  AssertTrue('state', T.State = fsFailed);
+  AssertEquals('message', 'kept message', T.FailMessage);
 end;
 
 initialization
