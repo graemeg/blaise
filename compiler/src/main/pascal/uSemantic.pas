@@ -1885,11 +1885,10 @@ end;
   through the RTL also drops the last libc dependency in this path, so a --static
   (libc-free) build of the compiler links without strtod. }
 function _StrToDouble(S: Pointer): Float64; external name '_StrToDouble';
-function _DoubleToStr(V: Float64): string; external name '_DoubleToStr';
 
 function RawDoubleToStr(V: Float64): string;
 begin
-  Result := _DoubleToStr(V);
+  Result := DoubleToStr(V);
 end;
 
 { The suffix for an "Undeclared function/procedure" error when the name

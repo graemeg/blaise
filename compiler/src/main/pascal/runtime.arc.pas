@@ -46,6 +46,11 @@ type
 
 procedure _StringAddRef(Ptr: Pointer);
 procedure _StringRelease(Ptr: Pointer);
+{ Give up one reference without freeing the string at zero: an owned result
+  becomes the unowned transient every string built-in returns, which the
+  consumer retains (or retains and releases when it only reads it).  Returns
+  Ptr. }
+function _StringDisown(Ptr: Pointer): Pointer;
 procedure _DynArrayAddRef(Ptr: Pointer);
 procedure _DynArrayRelease(Ptr: Pointer);
 { Element hooks for dynamic arrays of managed elements.  A hook retains
@@ -596,6 +601,19 @@ begin
     if GLTEnabled then LTDelete(Ptr);
     _BlaiseFreeMem(Ptr - STR_HDR_SIZE);
   end;
+end;
+
+function _StringDisown(Ptr: Pointer): Pointer;
+var
+  RC: PInteger;
+begin
+  Result := Ptr;
+  if Ptr = nil then Exit;
+  RC := PInteger(Ptr + STR_RC_OFS);
+  if RC^ = IMMORTAL then Exit;
+  { the next retain starts tracking it again }
+  if (_AtomicSubInt32(RC, 1) = 1) and GLTEnabled then
+    LTDelete(Ptr);
 end;
 
 { Dynamic-array block: the element hook, refcount and length sit before

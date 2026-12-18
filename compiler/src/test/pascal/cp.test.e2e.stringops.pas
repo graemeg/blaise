@@ -45,6 +45,11 @@ type
       lowered it ("address-of on this expression" / "unsupported TAddrOfExpr
       form"), and the semantic pass typed it ^Integer. }
     procedure TestRun_AddrOfStringByte_CopyOnWrite;
+    { GH #280: the string a built-in returns has one owner once stored.  The
+      float conversions and the platform functions (ParamStr, ReadFile,
+      GetCurrentDir, GetEnvironmentVariable, ListDir, ...) handed back a
+      reference of their own that nothing released, so each call leaked. }
+    procedure TestRun_StringBuiltinResults_HaveOneOwner;
     procedure TestRun_StringBuiltins_Combined;
     procedure TestRun_StringOps_Length;
     procedure TestRun_StringOps_Pos;
@@ -1470,6 +1475,53 @@ begin
     'const 121 0' + LE + 'value 121 0' + LE + 'nested 120 0' + LE +
     'field 121 0' + LE + 'deep 120 0' + LE + 'closure xy 0' + LE +
     'Ay xy' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_StringBuiltinResults_HaveOneOwner;
+const
+  Src = '''
+    program P;
+    uses SysUtils;
+    type
+      PInt32 = ^Int32;
+    var
+      S: string;
+      D: Float64;
+      F: Float32;
+    { the reference count sits 12 bytes before the first character }
+    procedure Check(const AName: string);
+    begin
+      if Pointer(S) = nil then
+        WriteLn(AName, ' is empty')
+      else if PInt32(Pointer(S) - 12)^ <> 1 then
+        WriteLn(AName, ' has count ', PInt32(Pointer(S) - 12)^);
+    end;
+    begin
+      D := 1.5;
+      F := 2.5;
+      S := DoubleToStr(D); Check('DoubleToStr');
+      S := SingleToStr(F); Check('SingleToStr');
+      D := 0.0;
+      S := DoubleToStr(D); Check('DoubleToStr(0)');
+      S := ParamStr(0); Check('ParamStr');
+      S := GetCurrentDir(); Check('GetCurrentDir');
+      S := GetTempDir(); Check('GetTempDir');
+      S := GetEnvVar('PATH'); Check('GetEnvVar');
+      S := GetEnvironmentVariable('PATH'); Check('GetEnvironmentVariable');
+      S := GetTempFileName(GetTempDir(), 'gh280'); Check('GetTempFileName');
+      WriteFile(S, 'some text');
+      S := ReadFile(S); Check('ReadFile');
+      WriteLn(S);
+      S := ListDir(GetTempDir()); Check('ListDir');
+      S := IntToStr(7); Check('IntToStr');
+      S := S + 'x'; Check('concatenation');
+      S := Format('%g', [2.5]); Check('Format');
+      WriteLn(S, ' ', F, ' ', DoubleToStr(0.25) + '!');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'some text' + LE + '2.5 2.5 0.25!' + LE, 0);
 end;
 
 initialization

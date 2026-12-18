@@ -71,6 +71,8 @@ function _BlaiseGetMem(Size: Int64): Pointer; external name '_BlaiseGetMem';
 procedure _BlaiseFreeMem(Ptr: Pointer); external name '_BlaiseFreeMem';
 procedure libc_memcpy(Dst, Src: Pointer; N: Int64); external name 'memcpy';
 
+{ A fresh string holding Len bytes of Src, unowned (count 0) like every
+  string a built-in returns: the consumer retains it. }
 function BlaiseAllocStr(Src: PChar; Len: Int64): Pointer;
 var
   Cap: Int64;
@@ -86,7 +88,7 @@ begin
     Exit(nil);
   end;
   Data := PChar(Base + STR_HDR_SIZE);
-  RC := Pointer(Data) + STR_RC_OFS;    RC^ := 1;
+  RC := Pointer(Data) + STR_RC_OFS;    RC^ := 0;
   LN := Pointer(Data) + STR_LEN_OFS;   LN^ := Len;
   CP := Pointer(Data) + STR_CAP_OFS;   CP^ := Cap;
   if Len > 0 then
