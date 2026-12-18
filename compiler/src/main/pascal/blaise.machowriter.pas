@@ -799,7 +799,7 @@ end;
 
 function TMachOObjectWriter.Finish: string;
 var
-  Emitted: array of TMachOWriterSection;   { emission-ordered, non-empty }
+  Emitted: array of TMachOWriterSection;   { emission-ordered, in use }
   NSects, I, J, K: Int;
   Sec: TMachOWriterSection;
   SecAddr: array of Int64;                 { vm address per emitted section }
@@ -807,6 +807,7 @@ var
   SecRelOff: array of Int;             { reloff per emitted section }
   SecNReloc: array of Int;             { encoded reloc count per section }
   SectOrdinalOf: array of Int;         { Ord(kind) -> 1-based ordinal }
+  Defines: array of Boolean;           { Ord(kind) -> a symbol lives there }
   VmOff: Int64;
   FileOff, DataStart: Int;
   SizeOfCmds, NCmds: Int;
@@ -829,9 +830,15 @@ var
   FileSizeTotal: Int64;
   VmSizeTotal: Int64;
 begin
-  { ---- collect non-empty sections in emission order (zerofill last) ---- }
+  { ---- collect used sections in emission order (zerofill last) ---- }
   SetLength(Emitted, 0);
   NSects := 0;
+  { A section without bytes still has to be there when a symbol is defined in
+    it: a variable of a record type without fields has size 0. }
+  SetLength(Defines, Ord(High(TContainerSectionKind)) + 1);
+  for I := 0 to FSymbols.Count - 1 do
+    if not FSymbols.Get(I).IsExtern then
+      Defines[Ord(FSymbols.Get(I).Section)] := True;
   SetLength(SectOrdinalOf, Ord(High(TContainerSectionKind)) + 1);
   for I := 0 to Ord(High(TContainerSectionKind)) do
     SectOrdinalOf[I] := 0;
@@ -839,7 +846,8 @@ begin
   begin
     Sec := FSections[Ord(SectionEmitOrder[I])];
     if Sec = nil then Continue;
-    if (Sec.Count = 0) and (Sec.Size = 0) then Continue;
+    if (Sec.Count = 0) and (Sec.Size = 0) and not Defines[Ord(Sec.Kind)] then
+      Continue;
     SetLength(Emitted, NSects + 1);
     Emitted[NSects] := Sec;
     SectOrdinalOf[Ord(Sec.Kind)] := NSects + 1;   { 1-based n_sect ordinal }

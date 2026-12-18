@@ -42,6 +42,9 @@ type
     procedure TestRun_Record_ByteThenInteger_RoundTrip;
     procedure TestRun_Record_NestedFieldAssign_MethodCall;
     procedure TestRun_Record_StmtMethodCall_Local;
+    { a record type without fields has size 0: as a global, local, field,
+      element, static var, threadvar, parameter and result }
+    procedure TestRun_Record_WithoutFields;
     procedure TestRun_Record_StmtMethodCall_ImplicitSelf;
     procedure TestRun_Record_StmtMethodCall_Result;
     procedure TestRun_Record_AddrOfImplicitSelf;
@@ -855,6 +858,108 @@ procedure TE2ERecordsTests.TestRun_Record_StmtMethodCall_Local;
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(SrcRecordStmtMethodCallLocal, '3' + LE, 0);
+end;
+
+procedure TE2ERecordsTests.TestRun_Record_WithoutFields;
+const
+  SrcOnlyGlobal =
+    '''
+    program P;
+    type
+      T = record
+        procedure M();
+      end;
+    procedure T.M();
+    begin
+      WriteLn('hi');
+    end;
+    var O: T;
+    begin
+      O.M();
+    end.
+    ''';
+  SrcEverywhere =
+    '''
+    program z;
+    type
+      TE = record
+        function N(): Int32;
+      end;
+      TH = record
+        A: Int32;
+        E: TE;
+        B: Int32;
+      end;
+      TC = class
+        F: TE;
+        G: Int32;
+        static var SE: TE;
+      end;
+    function TE.N(): Int32;
+    begin
+      Result := 7;
+    end;
+    function Mk(): TE;
+    begin
+    end;
+    function ByVal(X: TE; K: Int32): Int32;
+    begin
+      Result := X.N() + K;
+    end;
+    function ByConst(const X: TE; K: Int32): Int32;
+    begin
+      Result := X.N() + K;
+    end;
+    function ByVar(var X: TE; K: Int32): Int32;
+    begin
+      Result := X.N() + K;
+    end;
+    procedure Loc();
+    var
+      L, M: TE;
+      Q: Int32;
+      Arr: array[0..2] of TE;
+    begin
+      Q := 5;
+      M := L;
+      Arr[1] := M;
+      WriteLn(M.N(), ' ', Arr[2].N(), ' ', Q, ' ', SizeOf(TE));
+    end;
+    var
+      G1, G2: TE;
+      GA: array[0..3] of TE;
+      H: TH;
+      C: TC;
+      D: array of TE;
+      I: Int32;
+    threadvar
+      TV: TE;
+    begin
+      Loc();
+      WriteLn(ByVal(Mk(), 1), ' ', Mk().N());
+      G2 := G1;
+      GA[1] := G2;
+      WriteLn(G2.N(), ' ', GA[3].N(), ' ', ByVal(G1, 1), ' ', ByConst(G1, 2), ' ', ByVar(G2, 3));
+      H.A := 1;
+      H.B := 2;
+      H.E := G1;
+      WriteLn(H.A, ' ', H.B, ' ', H.E.N());
+      C := TC.Create();
+      C.G := 9;
+      C.F := G1;
+      TC.SE := G1;
+      WriteLn(C.G, ' ', C.F.N(), ' ', TC.SE.N());
+      SetLength(D, 3);
+      D[2] := G1;
+      WriteLn(Length(D), ' ', D[2].N());
+      WriteLn(TV.N());
+    end.
+    ''';
+begin
+  AssertRunsOnAll(SrcOnlyGlobal, 'hi' + LE, 0);
+  AssertRunsOnAll(SrcEverywhere,
+    '7 7 5 0' + LE + '8 7' + LE + '7 7 8 9 10' + LE + '1 2 7' + LE +
+    '9 7 7' + LE + '3 7' + LE + '7' + LE, 0);
 end;
 
 procedure TE2ERecordsTests.TestRun_Record_StmtMethodCall_ImplicitSelf;

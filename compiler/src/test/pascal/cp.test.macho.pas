@@ -34,6 +34,8 @@ type
     procedure TestSymbols_OrderedLocalExtdefUndef;
     procedure TestSymbols_ValuesAreSectionRelativeAddrs;
     procedure TestSymbols_WeakDefCarriesDesc;
+    { a section is written when a symbol is defined in it, even with no bytes }
+    procedure TestSymbols_DefinedInSectionWithoutBytes;
     procedure TestReloc_Branch26_ExternPcRel;
     procedure TestReloc_PagePair_Types;
     procedure TestReloc_AddendPseudo_PrecedesTarget;
@@ -294,6 +296,26 @@ begin
   finally
     F.Free();
   end;
+end;
+
+procedure TMachOWriterTests.TestSymbols_DefinedInSectionWithoutBytes;
+var
+  W: TMachOObjectWriter;
+  F: TMachOFile;
+  S: TMoSymbol;
+begin
+  W := TMachOObjectWriter.Create();
+  W.AppendDWord(cskText, $D65F03C0);          { ret }
+  W.AlignSection(cskBss, 8);
+  W.DefineSymbol('_g_Empty', cskBss, 0, 0, csbGlobal, cstObject);
+  W.AlignSection(cskRodata, 8);               { touched, and left unused }
+  F := ParseMachO(W.Finish(), 'empty.o');
+  S := F.FindSymbol('_g_Empty');
+  AssertTrue('the symbol is there', S <> nil);
+  AssertEquals('defined in the second section', 2, S.Sect);
+  AssertTrue('its section is there', F.FindSection('__DATA', '__bss') <> nil);
+  AssertEquals('an unused section is not', 2,
+    F.Sections.Count);
 end;
 
 procedure TMachOWriterTests.TestReloc_Branch26_ExternPcRel;
