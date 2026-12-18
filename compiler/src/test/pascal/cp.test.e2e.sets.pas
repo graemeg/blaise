@@ -45,6 +45,9 @@ type
     { A range literal over an enum with explicit ordinals, against the set
       constant of the same range; it crashed the compiler. }
     procedure TestRun_RangeOverExplicitOrdinals;
+    { A bare member two enums declare is the one of the set it goes into: a
+      typed set constant, a variable's initialiser, Include, Exclude. }
+    procedure TestRun_SharedMemberName_FollowsSetType;
     procedure TestRun_Sets_Combined;
     { I in [1, 2] with an integer left operand: constants, ranges and a
       variable element; values outside the literal -- negative, above 255,
@@ -1625,6 +1628,41 @@ begin
         E in [eP..eQ], ' ', E in [eR..eR])
     end.
     ''', '5 6 7 True False True True False' + LE, 0);
+end;
+
+procedure TE2ESetOpsTests.TestRun_SharedMemberName_FollowsSetType;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll('''
+    program P;
+    type
+      TEn = (eA, eB, eC, eD);
+      TOther = (xA, eD, eC);
+      TOS = set of TOther;
+      TS = set of TEn;
+    const
+      K: TS = [eC, eA];
+      R: TS = [eC..eD];
+      O: TOS = [eC..eC];
+    var
+      S: TS = [eD];
+      E: TEn;
+    procedure Show(const X: TS);
+    begin
+      for E in X do Write(Ord(E), ' ');
+      WriteLn('.')
+    end;
+    begin
+      Show(K);
+      Show(R);
+      Show(S);
+      Include(S, eC);
+      Exclude(S, eD);
+      Show(S);
+      WriteLn(TOther.eC in O, ' ', TOther.eD in O)
+    end.
+    ''', '0 2 .' + LE + '2 3 .' + LE + '3 .' + LE + '2 .' + LE +
+    'True False' + LE, 0);
 end;
 
 initialization

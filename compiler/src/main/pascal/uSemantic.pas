@@ -486,6 +486,7 @@ type
     function  ResolveSetConstValue(ACD: TConstDecl; AIsInterface: Boolean;
       AVarSet: TTypeDesc): TSetTypeDesc;
     function  ResolveSetMemberOrd(const AMember: string; ACD: TConstDecl;
+                                  AWritten: TTypeDesc;
                                   var AEnumDesc: TEnumTypeDesc): Int;
     procedure AnalyseArrayConstDecls(ABlock: TBlock; AIsInterface: Boolean = False);
     { Build the (possibly nested) static-array type for a range-indexed array
@@ -10731,7 +10732,7 @@ begin
 end;
 
 function TSemanticAnalyser.ResolveSetMemberOrd(const AMember: string;
-  ACD: TConstDecl; var AEnumDesc: TEnumTypeDesc): Int;
+  ACD: TConstDecl; AWritten: TTypeDesc; var AEnumDesc: TEnumTypeDesc): Int;
 { Resolve one set-constant member (an integer literal, an enum constant, or a
   named integer constant) to its ordinal.  Enum members must all share one base
   enum, tracked through AEnumDesc; integer members do not set it (the set's base
@@ -10746,10 +10747,14 @@ begin
   Sym := FTable.Lookup(AMember);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
     Exit(Int(Sym.ConstValue));
-  { Bare enum member via the reverse index.  The first enum member seen pins
+  { Bare enum member via the reverse index.  AWritten, the set type written in
+    the declaration if any, chooses the first; the first enum member seen pins
     the set's base enum; later members resolve against it (so an ambiguous
     name follows the set), and a member outside it is a genuine mix error. }
-  Ref := ResolveEnumMember(AMember, AEnumDesc);
+  if AEnumDesc <> nil then
+    Ref := ResolveEnumMember(AMember, AEnumDesc)
+  else
+    Ref := ResolveEnumMember(AMember, AWritten);
   if Ref = nil then
   begin
     SemanticError(Format(
@@ -10781,6 +10786,7 @@ var
   EnumDesc:  TEnumTypeDesc;
   SetDesc:   TSetTypeDesc;
   DeclTD:    TTypeDesc;
+  Written:   TTypeDesc;
   Ords:      TStringList;
   Ord, BIdx, NB, BVal: Int;
   DotPos, Lo, Hi: Int;
@@ -10790,6 +10796,9 @@ begin
   Mask     := 0;
   EnumDesc := nil;
   Ords     := TStringList.Create();
+  Written  := AVarSet;
+  if (Written = nil) and (ACD.TypeName <> '') then
+    Written := LookupDeclaredType(ACD.TypeName);
 
   { Resolve each member to an enum constant; record its ordinal and pin down
     the shared base enum.  The bitmask (small set) or byte bitmap (jumbo set)
@@ -10805,8 +10814,8 @@ begin
         every value in between. }
       LoStr := Copy(MemName, 0, DotPos);
       HiStr := Copy(MemName, DotPos + 2, Length(MemName) - DotPos - 2);
-      Lo := Self.ResolveSetMemberOrd(LoStr, ACD, EnumDesc);
-      Hi := Self.ResolveSetMemberOrd(HiStr, ACD, EnumDesc);
+      Lo := Self.ResolveSetMemberOrd(LoStr, ACD, Written, EnumDesc);
+      Hi := Self.ResolveSetMemberOrd(HiStr, ACD, Written, EnumDesc);
       if Hi < Lo then
         SemanticError(Format(
           'Set constant ''%s'' range %s..%s is descending', [ACD.Name, LoStr, HiStr]),
@@ -10815,7 +10824,7 @@ begin
         Ords.Add(IntToStr(Ord));
     end
     else
-      Ords.Add(IntToStr(Self.ResolveSetMemberOrd(MemName, ACD, EnumDesc)));
+      Ords.Add(IntToStr(Self.ResolveSetMemberOrd(MemName, ACD, Written, EnumDesc)));
   end;
 
   { Determine the set type descriptor. }
@@ -22519,6 +22528,10 @@ begin
       WarnIfVarArgIsForInLoopVar(TASTExpr(ACall.Args.Items[0]));
       if ACall.Args.Count >= 2 then
       begin
+        { a bare member is one of the set's enumeration }
+        if TASTExpr(ACall.Args.Items[0]).ResolvedType.Kind = tySet then
+          TryResolveBareEnumIdent(TASTExpr(ACall.Args.Items[1]),
+            TSetTypeDesc(TASTExpr(ACall.Args.Items[0]).ResolvedType).BaseType);
         ArgType := Self.AnalyseListSlot(ACall.Args, 1);
         if TASTExpr(ACall.Args.Items[0]).ResolvedType.Kind = tySet then
         begin
