@@ -35,6 +35,8 @@ type
     procedure TestPingPong;
     procedure TestCloseHandshake;
     procedure TestPartialFrame;
+    { a frame that arrives together with the upgrade request was dropped }
+    procedure TestFrameSentWithHandshake;
   end;
 
   { Echo handler: send every received message straight back. }
@@ -338,6 +340,53 @@ begin
   ResetScheduler();
   GServer.Free();
   GHandler := nil;
+end;
+
+{ --- TestFrameSentWithHandshake --- }
+
+procedure EagerClientFiber(AArg: Pointer);
+var
+  Cli: TTcpClient;
+  Conn: TTcpConn;
+  F: TWsFrame;
+begin
+  FiberSleep(2);
+  Cli := TTcpClient.Create();
+  Conn := Cli.Connect('127.0.0.1', GPort);
+  if Conn <> nil then
+  begin
+    Conn.ReadTimeoutMs := 1000;
+    Conn.Write(ClientUpgrade('dGhlIHNhbXBsZSBub25jZQ==') +
+      EncodeMaskedTextFrame('eager'));
+    { the response head line by line, so the frame after it is not read away }
+    while Conn.ReadLine(GResult) and (GResult <> '') do
+      ;
+    F := ReadOneFrame(Conn);
+    if F.Valid then
+      GResult := F.Payload
+    else
+      GResult := 'noframe';
+    Conn.Free();
+  end;
+  GServer.Stop();
+end;
+
+procedure TWebSocketServerTests.TestFrameSentWithHandshake;
+const
+  PORT = 29505;
+begin
+  GServer := TWebSocketServer.Create(PORT);
+  AssertTrue('server start', GServer.Start());
+  GHandler := TEchoWsHandler.Create();
+  GPort := PORT;
+  GResult := '';
+  SpawnFiber(@ServerFiber, nil);
+  SpawnFiber(@EagerClientFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  GServer.Free();
+  GHandler := nil;
+  AssertEquals('the early frame was echoed', 'eager', GResult);
 end;
 
 initialization

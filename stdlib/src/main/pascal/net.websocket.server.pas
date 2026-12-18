@@ -128,6 +128,7 @@ var
   Chunk, Acc, Resp: string;
   SB: TStringBuilder;
   Req: THttpRequest;
+  HeadEnd, BareEnd: Int;
 begin
   Result := False;
   { Read the HTTP request head up to CRLFCRLF (or a runaway guard). }
@@ -153,6 +154,15 @@ begin
 
   { Any bytes read past the header block belong to the WebSocket stream and must
     be returned so the message loop sees them. }
+  HeadEnd := PosEx(#13#10#13#10, Acc, 0);
+  if HeadEnd >= 0 then
+    HeadEnd := HeadEnd + 4;
+  BareEnd := PosEx(#10#10, Acc, 0);
+  if (BareEnd >= 0) and ((HeadEnd < 0) or (BareEnd + 2 < HeadEnd)) then
+    HeadEnd := BareEnd + 2;
+  if HeadEnd >= 0 then
+    AConn.Unread(Copy(Acc, HeadEnd, Length(Acc) - HeadEnd));
+
   Req := ParseRequest(Acc);
   try
     if not Req.IsWebSocketUpgrade() then
