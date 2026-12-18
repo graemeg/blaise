@@ -37,6 +37,9 @@ type
     { an anonymous method's body names the types of the routines around it,
       at any depth ("Unknown type 'TRec'") }
     procedure TestRun_AnonymousMethod_UsesLocalTypes;
+    { a program's 'PNode = ^TNode' declared before its TNode, with a TNode
+      of another layout in a used unit }
+    procedure TestRun_ForwardPointer_SameNameInUsedUnit;
   end;
 
 implementation
@@ -441,6 +444,47 @@ const
 begin
   AssertRunsOnAll(Src, '6 six' + LineEnding + '7 True' + LineEnding +
     'inner 16' + LineEnding + 'True 1' + LineEnding, 0);
+end;
+
+procedure TE2ELocalTypeTests.TestRun_ForwardPointer_SameNameInUsedUnit;
+const
+  UnitSrc = '''
+    unit forwardptru;
+    interface
+    type
+      TNode = record X: Int32; end;
+    implementation
+    end.
+    ''';
+  Src = '''
+    program P;
+    uses forwardptru;
+    type
+      PNode = ^TNode;
+      TNode = record A, B: Int64; Next: PNode; end;
+    var
+      N, M: TNode;
+      U: forwardptru.TNode;
+    begin
+      M.B := 5;
+      N.Next := @M;
+      U.X := 1;
+      WriteLn(N.Next^.B, ' ', U.X);
+    end.
+    ''';
+var
+  Outp: string;
+  Code: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('no toolchain');
+    Exit;
+  end;
+  AssertTrue('compile', CompileAndRunWithUnit('forwardptru', UnitSrc, Src,
+    Outp, Code));
+  AssertEquals('exit code', 0, Code);
+  AssertEquals('output', '5 1' + LineEnding, Outp);
 end;
 
 initialization

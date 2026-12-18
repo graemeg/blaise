@@ -30,6 +30,11 @@ type
     { two nested overloads whose parameter types are two TRecs have distinct
       symbols (the assembler reported a duplicate label) }
     procedure TestCodegen_NestedOverloads_SameNamedParamTypes;
+    { 'PRec = ^TRec; TRec = ...' means the TRec declared beside it, not one
+      an outer scope or a used unit already declares }
+    procedure TestSemantic_ForwardPointer_BindsTheBlocksOwnType;
+    { with no TRec of its own the block still names the outer one }
+    procedure TestSemantic_PointerToOuterType_StillBindsIt;
   end;
 
 implementation
@@ -169,6 +174,37 @@ begin
     AsmMissing(Src, 'A_N_D_RTRec:', 'A_N_D_RTRec:'));
   AssertEquals('the routine''s TRec', '',
     AsmMissing(Src, 'A_N_D_RTRec_D_P_D_1:', 'A_N_D_RTRec_D_P_D_1:'));
+end;
+
+procedure TLocalTypeTests.TestSemantic_ForwardPointer_BindsTheBlocksOwnType;
+begin
+  AssertEquals('', SemanticError('''
+    program P;
+    type TRec = record X: Int32; end;
+    procedure A();
+    type
+      PRec = ^TRec;
+      TRec = record Z: Int64; Next: PRec; end;
+    var R, S: TRec;
+    begin S.Z := 1; R.Next := @S; R.Next^.Z := 2 end;
+    begin A() end.
+    '''));
+end;
+
+procedure TLocalTypeTests.TestSemantic_PointerToOuterType_StillBindsIt;
+begin
+  AssertEquals('', SemanticError('''
+    program P;
+    type TRec = record X: Int32; end;
+    var G: TRec;
+    procedure A();
+    type
+      PRec = ^TRec;
+      TOther = record Z: Int64; end;
+    var Q: PRec;
+    begin Q := @G; Q^.X := 2 end;
+    begin A() end.
+    '''));
 end;
 
 initialization

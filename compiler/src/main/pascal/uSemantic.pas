@@ -11598,6 +11598,17 @@ begin
   end;
 end;
 
+{ True when ABlock declares the type AName after its declaration AIndex. }
+function DeclaresTypeAfter(ABlock: TBlock; AIndex: Int; const AName: string): Boolean;
+var
+  I: Int;
+begin
+  for I := AIndex + 1 to ABlock.TypeDecls.Count - 1 do
+    if SameText(TTypeDecl(ABlock.TypeDecls.Items[I]).Name, AName) then
+      Exit(True);
+  Result := False;
+end;
+
 procedure TSemanticAnalyser.AnalyseTypeDecls(ABlock: TBlock);
 var
   ELo, EHi: Int;
@@ -11893,14 +11904,18 @@ begin
       AliasName := AliasDef.TypeName;
       if (Length(AliasName) > 0) and (StrAt(AliasName, 0) = Ord('^')) then
       begin
-        { Pointer alias: ^BaseName — base may not be registered yet
-          (forward reference); leave BaseType nil for now (untyped
-          pointer semantics — safe for punit's usage pattern). }
+        { Pointer alias: ^BaseName — base may be declared later in this
+          block; leave BaseType nil for pass 3 to fill in.  A type of that
+          name already visible from an outer scope or a used unit is not
+          the one meant: the block's own declaration hides it. }
         BaseName := StrCopyTail(AliasName, 1);
-        BaseSym  := FTable.Lookup(BaseName);
         BaseType := nil;
-        if (BaseSym <> nil) and (BaseSym.Kind = skType) then
-          BaseType := BaseSym.TypeDesc;
+        if not DeclaresTypeAfter(ABlock, I, BaseName) then
+        begin
+          BaseSym := FTable.Lookup(BaseName);
+          if (BaseSym <> nil) and (BaseSym.Kind = skType) then
+            BaseType := BaseSym.TypeDesc;
+        end;
         AliasDesc := FTable.NewPointerType(TD.Name, BaseType);
       end
       else if (Length(AliasName) > 9) and (StrHead(AliasName, 9) = 'class of ') then
