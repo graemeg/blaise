@@ -31,6 +31,7 @@ type
     procedure TestSlowClient_NonBlockingListener;
     procedure TestAddHeader_SentWithResponse;
     procedure TestAddHeader_RejectsLineBreaks;
+    procedure TestRequestBody;
   end;
 
   { Adds response headers on top of the defaults. }
@@ -404,6 +405,40 @@ begin
   R.AddHeader('X-Bad'#10'Y', 'v');
   AssertEquals('only the clean header kept', 'X-Ok: fine'#13#10, R.ExtraHeaders);
   R.Free();
+end;
+
+type
+  TBodyEchoHandler = class(IRequestHandler)
+    procedure Handle(ARequest: THttpRequest; AResponse: THttpResponse);
+  end;
+
+procedure TBodyEchoHandler.Handle(ARequest: THttpRequest; AResponse: THttpResponse);
+begin
+  AResponse.SetText(200, 'text/plain', '<' + ARequest.Body + '>');
+end;
+
+{ The body was neither read nor given to the handler. }
+procedure THttpServerTests.TestRequestBody;
+const
+  PORT = 28996;
+var
+  Srv: THttpServer;
+  H: IRequestHandler;
+  Cli: Int;
+  Resp: string;
+begin
+  Srv := THttpServer.Create(PORT);
+  AssertTrue('start', Srv.Start());
+  H := TBodyEchoHandler.Create();
+  Cli := TcpConnectLocal(PORT);
+  AssertTrue('connect', Cli >= 0);
+  AssertTrue('send', SendAll(Cli, 'POST / HTTP/1.1'#13#10 +
+    'Content-Length: 4'#13#10#13#10'data'));
+  Srv.ServeOnce(H);
+  Resp := RecvUntilClosed(Cli);
+  AssertTrue('body reached the handler: ' + Resp, ContainsStr(Resp, '<data>'));
+  Close(Cli);
+  Srv.Free();
 end;
 
 initialization

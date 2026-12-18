@@ -29,6 +29,11 @@ uses
   Generics.Collections,
   Net.Tcp;
 
+const
+  { The longest request body, in bytes, a server accepts unless its
+    MaxBodySize says otherwise. }
+  DEFAULT_MAX_BODY_SIZE = 16 * 1024 * 1024;
+
 type
   { A parsed HTTP request.  Query parameters are decoded into a name->value
     map; the first value wins on a repeated key. }
@@ -39,6 +44,7 @@ type
     Version: string;    { HTTP/1.1, HTTP/1.0; '' if the request named none }
     Query:  TOrderedDictionary<string, string>;
     RawHeaders: TList<string>;
+    Body:   string;     { the request body as sent, '' if there was none }
     WebSocketKey: string;  { Sec-WebSocket-Key, '' if not an upgrade }
     constructor Create;
     destructor Destroy; override;
@@ -81,7 +87,7 @@ type
     FRunning:  Boolean;
     { Connected WebSocket fds (upgraded connections kept open). }
     FWsClients: TList<Int>;
-    function ReadRequest(AConnFd: Int): string;
+    FMaxBodySize: Int;
     procedure SendResponse(AConnFd: Int; AResp: THttpResponse);
     procedure DoWebSocketHandshake(AConnFd: Int; const AKey: string);
     procedure ServeConn(AConnFd: Int; AHandler: IRequestHandler);
@@ -112,6 +118,9 @@ type
       sockets are dropped.  Use this for live-reload / push channels. }
     procedure Broadcast(const APayload: string);
     property Port: Int read FPort;
+    { The longest request body accepted, in bytes; a longer one is answered
+      with 413 and not read. }
+    property MaxBodySize: Int read FMaxBodySize write FMaxBodySize;
   end;
 
   { A fiber-per-connection HTTP/1.1 server (design [#components], the rewritten
@@ -135,6 +144,7 @@ type
     FReusePort: Boolean;
     FServer: TTcpServer;       { ARC-owned; freed in Destroy }
     FMaxKeepAlive: Int;    { max requests served per connection (0 = no cap) }
+    FMaxBodySize: Int;
   public
     constructor Create(APort: Int; AReusePort: Boolean = False);
     destructor Destroy; override;
@@ -149,9 +159,12 @@ type
     procedure Stop;
     property Port: Int read FPort;
     property MaxKeepAlive: Int read FMaxKeepAlive write FMaxKeepAlive;
+    { As THttpServer.MaxBodySize; set it before Serve. }
+    property MaxBodySize: Int read FMaxBodySize write FMaxBodySize;
   end;
 
-{ Parse a raw request head into a THttpRequest (caller owns the result). }
+{ Parse a raw request head into a THttpRequest (caller owns the result).  The
+  body is not looked at. }
 function ParseRequest(const ARaw: string): THttpRequest;
 
 { Percent-decode a URL component. }
@@ -169,6 +182,7 @@ uses
 
 const
   RECV_BUF = 8192;
+  MAX_HEAD_SIZE = 65536;
 
 { ---- private string helpers ---- }
 
@@ -427,6 +441,295 @@ begin
   Lines.Free();
 end;
 
+{ ---- reading requests ---- }
+
+type
+  { The connection a request is read from. }
+  THttpStream = class
+  public
+    { The next bytes, '' once the peer has closed or failed. }
+    function ReadMore: string; virtual; abstract;
+    procedure Write(const AData: string); virtual; abstract;
+  end;
+
+  TFdHttpStream = class(THttpStream)
+  public
+    Fd: Int;
+    function ReadMore: string; override;
+    procedure Write(const AData: string); override;
+  end;
+
+  TConnHttpStream = class(THttpStream)
+  public
+    Conn: TTcpConn;
+    function ReadMore: string; override;
+    procedure Write(const AData: string); override;
+  end;
+
+  { Reads the requests of one connection, head and body.  What arrives past
+    the end of one request is kept: it is the start of the next. }
+  THttpRequestReader = class
+  private
+    FStream: THttpStream;
+    FMaxBodySize: Int;
+    FBuf: string;                 { received, not yet used }
+    function Fill: Boolean;
+    function ReadLine(AMaxLen: Int; out ALine: string): Boolean;
+    function ReadExact(ACount: Int; out AData: string): Boolean;
+    function ReadHead(out AHead: string): Int;
+    function ReadChunked(out ABody: string): Int;
+    function ReadBody(AReq: THttpRequest): Int;
+  public
+    constructor Create(AStream: THttpStream; AMaxBodySize: Int);
+    { The next request, or nil: then AStatus is the error to answer before
+      closing, or 0 when the peer closed and there is nothing to answer. }
+    function Next(out AStatus: Int): THttpRequest;
+  end;
+
+const
+  { What the Read functions below return besides an HTTP error status. }
+  READ_CLOSED = 0;
+  READ_OK = 200;
+
+function TFdHttpStream.ReadMore: string;
+begin
+  Result := RecvString(Fd, RECV_BUF);
+end;
+
+procedure TFdHttpStream.Write(const AData: string);
+begin
+  SendAll(Fd, AData);
+end;
+
+function TConnHttpStream.ReadMore: string;
+begin
+  Result := Conn.Read(RECV_BUF);
+end;
+
+procedure TConnHttpStream.Write(const AData: string);
+begin
+  Conn.Write(AData);
+end;
+
+constructor THttpRequestReader.Create(AStream: THttpStream; AMaxBodySize: Int);
+begin
+  FStream := AStream;
+  FMaxBodySize := AMaxBodySize;
+end;
+
+{ Receive more into FBuf; False once the peer has closed. }
+function THttpRequestReader.Fill: Boolean;
+var
+  Chunk: string;
+begin
+  Chunk := FStream.ReadMore();
+  FBuf := FBuf + Chunk;
+  Result := Chunk <> '';
+end;
+
+{ One line without its line break.  False when the peer closes first or the
+  line is longer than AMaxLen. }
+function THttpRequestReader.ReadLine(AMaxLen: Int; out ALine: string): Boolean;
+var
+  Eol: Int;
+begin
+  Eol := Pos(#10, FBuf);
+  while Eol < 0 do
+  begin
+    if (Length(FBuf) > AMaxLen) or not Self.Fill() then
+      Exit(False);
+    Eol := Pos(#10, FBuf);
+  end;
+  ALine := StripTrailingCR(Copy(FBuf, 0, Eol));
+  FBuf := Copy(FBuf, Eol + 1, Length(FBuf) - Eol - 1);
+  Result := True;
+end;
+
+function THttpRequestReader.ReadExact(ACount: Int; out AData: string): Boolean;
+var
+  SB: TStringBuilder;
+  Have: Int;
+begin
+  { Not through FBuf: appending a large body to it piece by piece would copy
+    it over and over. }
+  SB := TStringBuilder.Create();
+  Have := 0;
+  while (Have + Length(FBuf) < ACount) do
+  begin
+    SB.Append(FBuf);
+    Have := Have + Length(FBuf);
+    FBuf := '';
+    if not Self.Fill() then
+      Exit(False);
+  end;
+  SB.Append(Copy(FBuf, 0, ACount - Have));
+  FBuf := Copy(FBuf, ACount - Have, Length(FBuf) - (ACount - Have));
+  AData := SB.ToString();
+  Result := True;
+end;
+
+{ The head of the next request, up to the empty line that ends it. }
+function THttpRequestReader.ReadHead(out AHead: string): Int;
+var
+  Skip, Sep, SepLen, Bare: Int;
+begin
+  { An empty line or two may precede a request (RFC 9112, 2.2). }
+  while True do
+  begin
+    Skip := 0;
+    while (Skip < Length(FBuf)) and
+          ((Byte(FBuf[Skip]) = 13) or (Byte(FBuf[Skip]) = 10)) do
+      Skip := Skip + 1;
+    FBuf := Copy(FBuf, Skip, Length(FBuf) - Skip);
+    if FBuf <> '' then
+      Break;
+    if not Self.Fill() then
+      Exit(READ_CLOSED);
+  end;
+  while True do
+  begin
+    Sep := Pos(#13#10#13#10, FBuf);
+    SepLen := 4;
+    Bare := Pos(#10#10, FBuf);
+    if (Bare >= 0) and ((Sep < 0) or (Bare < Sep)) then
+    begin
+      Sep := Bare;
+      SepLen := 2;
+    end;
+    if Sep >= 0 then
+      Break;
+    if Length(FBuf) > MAX_HEAD_SIZE then
+      Exit(431);
+    if not Self.Fill() then
+      Exit(READ_CLOSED);
+  end;
+  AHead := Copy(FBuf, 0, Sep + SepLen);
+  FBuf := Copy(FBuf, Sep + SepLen, Length(FBuf) - Sep - SepLen);
+  Result := READ_OK;
+end;
+
+{ The number S holds, digits of ABase only.  -1 when it is not one; a number
+  above ALimit stops counting there and comes back as ALimit + 1. }
+function ParseSize(const S: string; ABase, ALimit: Int): Int;
+var
+  I, Digit: Int;
+  B: Byte;
+begin
+  if S = '' then
+    Exit(-1);
+  Result := 0;
+  for I := 0 to Length(S) - 1 do
+  begin
+    B := Byte(S[I]);
+    if (B >= 48) and (B <= 57) then
+      Digit := B - 48
+    else if (ABase = 16) and
+            (((B >= 65) and (B <= 70)) or ((B >= 97) and (B <= 102))) then
+      Digit := HexVal(B)
+    else
+      Exit(-1);
+    if Result <= ALimit then
+      Result := Result * ABase + Digit;
+  end;
+  if Result > ALimit then
+    Result := ALimit + 1;
+end;
+
+{ A body in chunks: each a hexadecimal size, a line break, the data and a
+  line break; size 0 ends them, then trailer lines up to an empty one. }
+function THttpRequestReader.ReadChunked(out ABody: string): Int;
+var
+  SB: TStringBuilder;
+  Line, Data: string;
+  Semi, Size, Total: Int;
+begin
+  SB := TStringBuilder.Create();
+  Total := 0;
+  while True do
+  begin
+    if not Self.ReadLine(MAX_HEAD_SIZE, Line) then
+      Exit(400);
+    Semi := Pos(';', Line);              { a chunk extension: ignored }
+    if Semi >= 0 then
+      Line := Copy(Line, 0, Semi);
+    Size := ParseSize(Trim(Line), 16, FMaxBodySize - Total);
+    if Size < 0 then
+      Exit(400);
+    if Size > FMaxBodySize - Total then
+      Exit(413);
+    if Size = 0 then
+      Break;
+    if not Self.ReadExact(Size, Data) then
+      Exit(READ_CLOSED);
+    SB.Append(Data);
+    Total := Total + Size;
+    if not Self.ReadLine(2, Line) or (Line <> '') then
+      Exit(400);
+  end;
+  repeat
+    if not Self.ReadLine(MAX_HEAD_SIZE, Line) then
+      Exit(400);
+  until Line = '';
+  ABody := SB.ToString();
+  Result := READ_OK;
+end;
+
+function THttpRequestReader.ReadBody(AReq: THttpRequest): Int;
+var
+  Coding, LengthText: string;
+  Size: Int;
+begin
+  Coding := LowerCase(AReq.Header('Transfer-Encoding'));
+  LengthText := AReq.Header('Content-Length');
+  Size := 0;
+  if Coding <> '' then
+  begin
+    { Both headers at once are how requests are smuggled past a proxy that
+      believes the other one. }
+    if LengthText <> '' then
+      Exit(400);
+    if Coding <> 'chunked' then
+      Exit(501);
+  end
+  else if LengthText <> '' then
+  begin
+    Size := ParseSize(LengthText, 10, FMaxBodySize);
+    if Size < 0 then
+      Exit(400);
+    if Size > FMaxBodySize then
+      Exit(413);
+  end;
+  if (Coding = '') and (Size = 0) then
+    Exit(READ_OK);
+  { The client may wait for a word before it sends a large body. }
+  if (FBuf = '') and (LowerCase(AReq.Header('Expect')) = '100-continue') then
+    FStream.Write('HTTP/1.1 100 Continue'#13#10#13#10);
+  if Coding <> '' then
+    Result := Self.ReadChunked(AReq.Body)
+  else if Self.ReadExact(Size, AReq.Body) then
+    Result := READ_OK
+  else
+    Result := READ_CLOSED;
+end;
+
+function THttpRequestReader.Next(out AStatus: Int): THttpRequest;
+var
+  Head: string;
+  Req: THttpRequest;
+begin
+  Result := nil;
+  AStatus := Self.ReadHead(Head);
+  if AStatus <> READ_OK then
+    Exit;
+  Req := ParseRequest(Head);
+  if (Req.Method = '') or (Req.Path = '') then
+    AStatus := 400
+  else
+    AStatus := Self.ReadBody(Req);
+  if AStatus = READ_OK then
+    Result := Req;
+end;
+
 { ---- THttpServer ---- }
 
 constructor THttpServer.Create(APort: Int);
@@ -435,6 +738,7 @@ begin
   FListenFd := -1;
   FRunning := False;
   FWsClients := TList<Int>.Create();
+  FMaxBodySize := DEFAULT_MAX_BODY_SIZE;
 end;
 
 destructor THttpServer.Destroy;
@@ -465,37 +769,23 @@ begin
   Result := Self.StartOn(INADDR_ANY);
 end;
 
-function THttpServer.ReadRequest(AConnFd: Int): string;
-var
-  Chunk, Acc: string;
-  SB: TStringBuilder;
-begin
-  { Read until the end of the header block (CRLFCRLF).  Request bodies are not
-    surfaced by this server, so we stop at the head. }
-  SB := TStringBuilder.Create();
-  while True do
-  begin
-    Chunk := RecvString(AConnFd, RECV_BUF);
-    if Chunk = '' then
-      Break;
-    SB.Append(Chunk);
-    Acc := SB.ToString();
-    if PosEx(#13#10#13#10, Acc, 0) >= 0 then
-      Break;
-    if Length(Acc) > 65536 then
-      Break;   { guard against a runaway head }
-  end;
-  Result := SB.ToString();
-  SB.Free();
-end;
-
 function StatusText(AStatus: Int): string;
 begin
   if AStatus = 200 then Result := 'OK'
   else if AStatus = 400 then Result := 'Bad Request'
   else if AStatus = 404 then Result := 'Not Found'
+  else if AStatus = 413 then Result := 'Content Too Large'
+  else if AStatus = 431 then Result := 'Request Header Fields Too Large'
   else if AStatus = 500 then Result := 'Internal Server Error'
+  else if AStatus = 501 then Result := 'Not Implemented'
   else Result := 'OK';
+end;
+
+{ The answer to a request that could not be read. }
+function ErrorResponse(AStatus: Int): THttpResponse;
+begin
+  Result := THttpResponse.Create();
+  Result.SetText(AStatus, 'text/plain; charset=utf-8', StatusText(AStatus));
 end;
 
 procedure THttpServer.SendResponse(AConnFd: Int; AResp: THttpResponse);
@@ -539,12 +829,23 @@ end;
 
 procedure THttpServer.ServeConn(AConnFd: Int; AHandler: IRequestHandler);
 var
-  Raw: string;
+  Stream: TFdHttpStream;
+  Reader: THttpRequestReader;
   Req: THttpRequest;
   Resp: THttpResponse;
+  Status: Int;
 begin
-  Raw := ReadRequest(AConnFd);
-  Req := ParseRequest(Raw);
+  Stream := TFdHttpStream.Create();
+  Stream.Fd := AConnFd;
+  Reader := THttpRequestReader.Create(Stream, FMaxBodySize);
+  Req := Reader.Next(Status);
+  if Req = nil then
+  begin
+    if Status <> READ_CLOSED then
+      SendResponse(AConnFd, ErrorResponse(Status));
+    Close(AConnFd);
+    Exit;
+  end;
 
   if Req.IsWebSocketUpgrade() then
   begin
@@ -612,32 +913,6 @@ end;
 
 { ---- THttpFiberServer (fiber-per-connection, keep-alive) ---- }
 
-{ Read one request head (up to CRLFCRLF) from a fiber TCP connection.  Returns
-  the raw head, or '' on EOF before any bytes (the keep-alive loop then ends). }
-function FiberReadHead(AConn: TTcpConn): string;
-var
-  Chunk, Acc: string;
-  SB: TStringBuilder;
-begin
-  SB := TStringBuilder.Create();
-  while True do
-  begin
-    Chunk := AConn.Read(RECV_BUF);
-    if Chunk = '' then
-      Break;                       { peer closed / error }
-    SB.Append(Chunk);
-    Acc := SB.ToString();
-    if PosEx(#13#10#13#10, Acc, 0) >= 0 then
-      Break;
-    if PosEx(#10#10, Acc, 0) >= 0 then
-      Break;
-    if Length(Acc) > 65536 then
-      Break;                       { runaway head guard }
-  end;
-  Result := SB.ToString();
-  SB.Free();
-end;
-
 { True if the connection stays open after this request.  HTTP/1.1 keeps it
   unless the client says "close"; an older client waits for the close that ends
   the response, unless it asked for "keep-alive". }
@@ -675,39 +950,52 @@ end;
 
 type
   { The IConnHandler the fiber TCP server runs per connection.  Loops over the
-    persistent connection: read a request head, parse, dispatch to the app
+    persistent connection: read a request, parse, dispatch to the app
     handler, write a keep-alive response, repeat until the client closes or a
     request opts out.  Reuses the exact THttpServer parse + response contract. }
   THttpKeepAliveHandler = class(IConnHandler)
   private
     FApp: IRequestHandler;
     FMaxKeepAlive: Int;
+    FMaxBodySize: Int;
   public
-    constructor Create(AApp: IRequestHandler; AMaxKeepAlive: Int);
+    constructor Create(AApp: IRequestHandler; AMaxKeepAlive, AMaxBodySize: Int);
     procedure Handle(AConn: TTcpConn);
   end;
 
-constructor THttpKeepAliveHandler.Create(AApp: IRequestHandler; AMaxKeepAlive: Int);
+constructor THttpKeepAliveHandler.Create(AApp: IRequestHandler;
+  AMaxKeepAlive, AMaxBodySize: Int);
 begin
   FApp := AApp;
   FMaxKeepAlive := AMaxKeepAlive;
+  FMaxBodySize := AMaxBodySize;
 end;
 
 procedure THttpKeepAliveHandler.Handle(AConn: TTcpConn);
 var
-  Raw: string;
+  Stream: TConnHttpStream;
+  Reader: THttpRequestReader;
   Req: THttpRequest;
   Resp: THttpResponse;
   KeepAlive: Boolean;
-  Served: Int;
+  Served, Status: Int;
 begin
+  Stream := TConnHttpStream.Create();
+  Stream.Conn := AConn;
+  Reader := THttpRequestReader.Create(Stream, FMaxBodySize);
   Served := 0;
   while True do
   begin
-    Raw := FiberReadHead(AConn);
-    if Raw = '' then
-      Break;                       { connection closed by peer }
-    Req := ParseRequest(Raw);
+    Req := Reader.Next(Status);
+    if Req = nil then
+    begin
+      if Status <> READ_CLOSED then
+      begin
+        Resp := ErrorResponse(Status);
+        AConn.Write(FiberResponseHead(Resp, False) + Resp.Body);
+      end;
+      Break;
+    end;
     KeepAlive := WantsKeepAlive(Req);
     if (FMaxKeepAlive > 0) and (Served + 1 >= FMaxKeepAlive) then
       KeepAlive := False;
@@ -732,6 +1020,7 @@ begin
   FPort := APort;
   FReusePort := AReusePort;
   FMaxKeepAlive := 0;
+  FMaxBodySize := DEFAULT_MAX_BODY_SIZE;
   FServer := TTcpServer.Create(UInt16(APort), AReusePort);
 end;
 
@@ -755,7 +1044,8 @@ procedure THttpFiberServer.Serve(AHandler: IRequestHandler);
 var
   Conn: IConnHandler;
 begin
-  Conn := THttpKeepAliveHandler.Create(AHandler, FMaxKeepAlive);
+  Conn := THttpKeepAliveHandler.Create(AHandler, FMaxKeepAlive,
+    FMaxBodySize);
   FServer.Serve(Conn);
 end;
 

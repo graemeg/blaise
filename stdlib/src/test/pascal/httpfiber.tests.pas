@@ -47,6 +47,19 @@ type
     { an HTTP/1.0 client reads until the server closes: it was kept waiting
       on a connection it had not asked to keep }
     procedure TestFiberHttp10_ClosesUnlessAsked;
+    { the body was not read: it was lost, or taken for the next request }
+    procedure TestFiberHttpBody_ContentLength;
+    procedure TestFiberHttpBody_Chunked;
+    procedure TestFiberHttpBody_LargeArrivesWhole;
+    procedure TestFiberHttpBody_ExpectContinue;
+    procedure TestFiberHttpBody_Refused;
+    { requests sent together, without waiting for the answers }
+    procedure TestFiberHttpPipelined;
+  end;
+
+  { Answers with the method, path, body length and body it was given. }
+  TEchoBodyHandler = class(IRequestHandler)
+    procedure Handle(ARequest: THttpRequest; AResponse: THttpResponse);
   end;
 
   { Serves a fixed body, whatever the request. }
@@ -623,6 +636,101 @@ begin
     'GET /old HTTP/1.0'#13#10'connection: Keep-Alive'#13#10#13#10);
   AssertTrue('kept when asked: ' + Resp,
     ContainsStr(Resp, 'Connection: keep-alive'));
+end;
+
+{ --- request bodies --------------------------------------------------------- }
+
+procedure TEchoBodyHandler.Handle(ARequest: THttpRequest; AResponse: THttpResponse);
+var
+  Shown: string;
+begin
+  Shown := ARequest.Body;
+  if Length(Shown) > 100 then
+    Shown := Copy(Shown, Length(Shown) - 4, 4);
+  AResponse.SetText(200, 'text/plain', '<' + ARequest.Method + ' ' +
+    ARequest.Path + ' ' + IntToStr(Length(ARequest.Body)) + ' ' + Shown + '>');
+end;
+
+procedure THttpFiberTests.TestFiberHttpBody_ContentLength;
+var
+  Resp: string;
+begin
+  Resp := RawExchange(29420, TEchoBodyHandler.Create(),
+    'POST /a HTTP/1.1'#13#10'Content-Length: 11'#13#10#13#10'hello world' +
+    'GET /b HTTP/1.1'#13#10'Connection: close'#13#10#13#10);
+  AssertTrue('the body: ' + Resp, ContainsStr(Resp, '<POST /a 11 hello world>'));
+  AssertTrue('the request after it: ' + Resp, ContainsStr(Resp, '<GET /b 0 >'));
+end;
+
+procedure THttpFiberTests.TestFiberHttpBody_Chunked;
+var
+  Resp: string;
+begin
+  Resp := RawExchange(29421, TEchoBodyHandler.Create(),
+    'POST /c HTTP/1.1'#13#10'Transfer-Encoding: chunked'#13#10#13#10 +
+    '5'#13#10'hello'#13#10'C;x=1'#13#10' wide, world'#13#10 +
+    '0'#13#10'X-Trailer: t'#13#10#13#10 +
+    'GET /b HTTP/1.1'#13#10'Connection: close'#13#10#13#10);
+  AssertTrue('the body: ' + Resp,
+    ContainsStr(Resp, '<POST /c 17 hello wide, world>'));
+  AssertTrue('the request after it: ' + Resp, ContainsStr(Resp, '<GET /b 0 >'));
+end;
+
+procedure THttpFiberTests.TestFiberHttpBody_LargeArrivesWhole;
+const
+  SIZE = 3000000;
+var
+  Resp, Data: string;
+begin
+  Data := 'x';
+  while Length(Data) < SIZE do
+    Data := Data + Data;
+  Resp := RawExchange(29422, TEchoBodyHandler.Create(),
+    'PUT /big HTTP/1.1'#13#10'Connection: close'#13#10 +
+    'Content-Length: ' + IntToStr(SIZE) + #13#10#13#10 +
+    Copy(Data, 0, SIZE - 4) + 'tail');
+  AssertTrue('every byte: ' + Resp,
+    ContainsStr(Resp, '<PUT /big ' + IntToStr(SIZE) + ' tail>'));
+end;
+
+procedure THttpFiberTests.TestFiberHttpBody_ExpectContinue;
+var
+  Resp: string;
+begin
+  { The client waits for the go-ahead; this one never sends the body. }
+  Resp := RawExchange(29423, TEchoBodyHandler.Create(),
+    'POST /e HTTP/1.1'#13#10'Expect: 100-continue'#13#10 +
+    'Content-Length: 5'#13#10#13#10);
+  AssertEquals('told to go on', 'HTTP/1.1 100 Continue'#13#10#13#10, Resp);
+end;
+
+procedure THttpFiberTests.TestFiberHttpBody_Refused;
+var
+  Resp: string;
+begin
+  Resp := RawExchange(29424, TEchoBodyHandler.Create(),
+    'POST /h HTTP/1.1'#13#10'Content-Length: 99999999999999999999'#13#10#13#10);
+  AssertTrue('too large: ' + Resp, StartsStr('HTTP/1.1 413 ', Resp));
+  AssertTrue('closed: ' + Resp, ContainsStr(Resp, 'Connection: close'));
+  Resp := RawExchange(29425, TEchoBodyHandler.Create(),
+    'POST /h HTTP/1.1'#13#10'Content-Length: -5'#13#10#13#10);
+  AssertTrue('not a number: ' + Resp, StartsStr('HTTP/1.1 400 ', Resp));
+  Resp := RawExchange(29426, TEchoBodyHandler.Create(),
+    'POST /h HTTP/1.1'#13#10'Content-Length: 3'#13#10 +
+    'Transfer-Encoding: chunked'#13#10#13#10);
+  AssertTrue('ambiguous: ' + Resp, StartsStr('HTTP/1.1 400 ', Resp));
+end;
+
+procedure THttpFiberTests.TestFiberHttpPipelined;
+var
+  Resp: string;
+begin
+  Resp := RawExchange(29427, TPathHandler.Create(),
+    'GET /one HTTP/1.1'#13#10#13#10'GET /two HTTP/1.1'#13#10#13#10 +
+    'GET /three HTTP/1.1'#13#10'Connection: close'#13#10#13#10);
+  AssertTrue('first: ' + Resp, ContainsStr(Resp, 'path=/one'));
+  AssertTrue('second: ' + Resp, ContainsStr(Resp, 'path=/two'));
+  AssertTrue('third: ' + Resp, ContainsStr(Resp, 'path=/three'));
 end;
 
 initialization
