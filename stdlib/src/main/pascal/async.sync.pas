@@ -42,20 +42,6 @@ uses
   SysUtils, generics.collections, async.fibers, async.fibers.context;
 
 type
-  { A FIFO of parked fibers, guarded by the owning object's lock.  Backed by
-    TQueue so Push/Pop are O(1) — a TList with Delete(0) is O(n) per pop and
-    turns a channel with thousands of parked senders into O(n^2). }
-  TWaiterQueue = class
-  private
-    FItems: TQueue<TFiberTask>;
-  public
-    constructor Create;
-    destructor Destroy; override;
-    procedure Push(ATask: TFiberTask);
-    function Pop: TFiberTask;      { nil when empty }
-    function Count: Int;
-  end;
-
   { One fiber's wait.  Owned by the waiting fiber, which stays in
     TWaitList.Park until the entry is off the list. }
   TFiberWaiter = class
@@ -89,7 +75,6 @@ type
     { Grant every waiter that is not cancelled, adding the fibers to resume
       to ATasks. }
     procedure GrantAll(ATasks: TList<TFiberTask>);
-    function IsEmpty: Boolean;
   end;
 
   { Fiber-aware mutual exclusion.  Lock parks the fiber when the mutex is held;
@@ -210,22 +195,33 @@ type
     property FailMessage: string read FFailMessage;
   end;
 
-  { Go-style channel of T.  Capacity 0 or more: Send parks when the buffer is
-    full (bounded backpressure), Recv parks when it is empty.  A capacity of
-    -1 means unbounded (Send never parks).  Fiber-to-fiber hand-off. }
+  { A fiber waiting in a channel.  A sender's entry carries the value it
+    sends; a receiver's entry is given the value it gets. }
+  TChannelWaiter<T> = class(TFiberWaiter)
+  public
+    Value: T;
+    Ok: Boolean;                  { False when the channel was closed instead }
+  end;
+
+  { Go-style channel of T.  Send parks when ACapacity values are buffered
+    (bounded backpressure), Recv parks when there is nothing to take.  With
+    capacity 0 nothing is buffered: Send parks until a receiver takes the
+    value.  A capacity of -1 means unbounded (Send never parks).  A value goes
+    straight to the fiber that waits for it, so waiting fibers are served in
+    the order they came.  Fiber-to-fiber hand-off. }
   TChannel<T> = class
   private
     FMtx: array[0..7] of Int64;
     FBuf: TQueue<T>;
     FCap: Int;                { >= 0 bounded, < 0 unbounded }
     FClosed: Boolean;
-    FSenders: TWaiterQueue;       { parked because full }
-    FReceivers: TWaiterQueue;     { parked because empty }
+    FSenders: TWaitList;          { parked because full }
+    FReceivers: TWaitList;        { parked because empty }
   public
     constructor Create(ACapacity: Int = 0);
     destructor Destroy; override;
     { Send AValue, parking while the channel is full.  Returns False if the
-      channel is closed. }
+      channel is closed, also when that happens while it waits. }
     function Send(const AValue: T): Boolean;
     { Receive into AValue, parking while empty.  Returns False if the channel
       is closed AND drained. }
@@ -233,6 +229,7 @@ type
     { Close the channel: wakes all parked senders/receivers.  Further Sends
       fail; Recv drains the buffer then fails. }
     procedure Close;
+    { The number of values buffered. }
     function Count: Int;
   end;
 
@@ -240,36 +237,6 @@ implementation
 
 uses
   runtime.thread;
-
-{ --- TWaiterQueue --------------------------------------------------------- }
-
-constructor TWaiterQueue.Create;
-begin
-  Self.FItems := TQueue<TFiberTask>.Create();
-end;
-
-destructor TWaiterQueue.Destroy;
-begin
-  Self.FItems.Free();
-  inherited Destroy();
-end;
-
-procedure TWaiterQueue.Push(ATask: TFiberTask);
-begin
-  Self.FItems.Enqueue(ATask);
-end;
-
-function TWaiterQueue.Pop: TFiberTask;
-begin
-  if Self.FItems.Count = 0 then
-    Exit(nil);
-  Result := Self.FItems.Dequeue();
-end;
-
-function TWaiterQueue.Count: Int;
-begin
-  Result := Self.FItems.Count;
-end;
 
 { --- TWaitList ------------------------------------------------------------ }
 
@@ -336,11 +303,6 @@ begin
     ATasks.Add(Waiter.Task);
     Waiter := Self.Grant();
   end;
-end;
-
-function TWaitList.IsEmpty: Boolean;
-begin
-  Result := Self.FHead = nil;
 end;
 
 procedure ResumeAll(ATasks: TList<TFiberTask>);
@@ -789,8 +751,8 @@ begin
   Self.FBuf := TQueue<T>.Create();
   Self.FCap := ACapacity;
   Self.FClosed := False;
-  Self.FSenders := TWaiterQueue.Create();
-  Self.FReceivers := TWaiterQueue.Create();
+  Self.FSenders := TWaitList.Create();
+  Self.FReceivers := TWaitList.Create();
 end;
 
 destructor TChannel<T>.Destroy;
@@ -804,110 +766,93 @@ end;
 
 function TChannel<T>.Send(const AValue: T): Boolean;
 var
-  T2: TFiberTask;
-  Rcv: TFiberTask;
+  Waiter: TChannelWaiter<T>;
+  Receiver: TFiberTask;
 begin
-  while True do
+  pthread_mutex_lock(@Self.FMtx[0]);
+  if Self.FClosed then
   begin
-    pthread_mutex_lock(@Self.FMtx[0]);
-    if Self.FClosed then
-    begin
-      pthread_mutex_unlock(@Self.FMtx[0]);
-      Exit(False);
-    end;
-    { Room to buffer (unbounded when FCap < 0)? }
-    if (Self.FCap < 0) or (Self.FBuf.Count < Self.FCap)
-       or (Self.FReceivers.Count() > 0) then
-    begin
-      Self.FBuf.Enqueue(AValue);
-      { A parked receiver can now make progress. }
-      Rcv := Self.FReceivers.Pop();
-      pthread_mutex_unlock(@Self.FMtx[0]);
-      if Rcv <> nil then
-        FiberResume(Rcv);
-      Exit(True);
-    end;
-    { Full and no receiver waiting: park this sender and retry on resume. }
-    T2 := CurrentFiberTask();
-    if T2 = nil then
-    begin
-      { Off-scheduler: cannot park.  Buffer anyway (degrade to unbounded) so a
-        non-fiber producer does not deadlock. }
-      Self.FBuf.Enqueue(AValue);
-      pthread_mutex_unlock(@Self.FMtx[0]);
-      Exit(True);
-    end;
-    Self.FSenders.Push(T2);
     pthread_mutex_unlock(@Self.FMtx[0]);
-    FiberParkCurrent();
-    { Loop: re-check conditions after being resumed. }
+    Exit(False);
   end;
+  Waiter := TChannelWaiter<T>(Self.FReceivers.Grant());
+  if Waiter <> nil then
+  begin
+    { A receiver waits, so the buffer is empty: hand it the value. }
+    Waiter.Value := AValue;
+    Waiter.Ok := True;
+    Receiver := Waiter.Task;
+    pthread_mutex_unlock(@Self.FMtx[0]);
+    FiberResume(Receiver);
+    Exit(True);
+  end;
+  { Room to buffer?  Off-scheduler the sender cannot park: buffer anyway
+    (degrade to unbounded) so a non-fiber producer does not deadlock. }
+  if (Self.FCap < 0) or (Self.FBuf.Count < Self.FCap) or
+     (CurrentFiberTask() = nil) then
+  begin
+    Self.FBuf.Enqueue(AValue);
+    pthread_mutex_unlock(@Self.FMtx[0]);
+    Exit(True);
+  end;
+  Waiter := TChannelWaiter<T>.Create();
+  Waiter.Value := AValue;
+  Self.FSenders.Park(@Self.FMtx[0], Waiter);
+  Result := Waiter.Ok;
 end;
 
 function TChannel<T>.Recv(out AValue: T): Boolean;
 var
-  T2: TFiberTask;
-  Snd: TFiberTask;
+  Waiter: TChannelWaiter<T>;
+  Sender: TFiberTask;
+  HasValue: Boolean;
 begin
-  while True do
+  pthread_mutex_lock(@Self.FMtx[0]);
+  HasValue := Self.FBuf.Count > 0;
+  if HasValue then
+    AValue := Self.FBuf.Dequeue();
+  Waiter := TChannelWaiter<T>(Self.FSenders.Grant());
+  if Waiter <> nil then
   begin
-    pthread_mutex_lock(@Self.FMtx[0]);
-    if Self.FBuf.Count > 0 then
-    begin
-      AValue := Self.FBuf.Dequeue();
-      { A parked sender now has room. }
-      Snd := Self.FSenders.Pop();
-      pthread_mutex_unlock(@Self.FMtx[0]);
-      if Snd <> nil then
-        FiberResume(Snd);
-      Exit(True);
-    end;
-    if Self.FClosed then
-    begin
-      pthread_mutex_unlock(@Self.FMtx[0]);
-      Exit(False);          { closed and drained }
-    end;
-    { Empty: park this receiver and retry on resume. }
-    T2 := CurrentFiberTask();
-    if T2 = nil then
-    begin
-      pthread_mutex_unlock(@Self.FMtx[0]);
-      Exit(False);          { off-scheduler: nothing to wait on }
-    end;
-    Self.FReceivers.Push(T2);
+    { The longest-waiting sender's value moves into the room that made, or,
+      when nothing was buffered (capacity 0), straight to us. }
+    Waiter.Ok := True;
+    Sender := Waiter.Task;
+    if HasValue then
+      Self.FBuf.Enqueue(Waiter.Value)
+    else
+      AValue := Waiter.Value;
     pthread_mutex_unlock(@Self.FMtx[0]);
-    FiberParkCurrent();
+    FiberResume(Sender);
+    Exit(True);
   end;
+  { Off-scheduler there is nothing to wait on. }
+  if HasValue or Self.FClosed or (CurrentFiberTask() = nil) then
+  begin
+    pthread_mutex_unlock(@Self.FMtx[0]);
+    Exit(HasValue);
+  end;
+  Waiter := TChannelWaiter<T>.Create();
+  Self.FReceivers.Park(@Self.FMtx[0], Waiter);
+  if Waiter.Ok then
+    AValue := Waiter.Value;
+  Result := Waiter.Ok;
 end;
 
 procedure TChannel<T>.Close;
 var
   Woken: TList<TFiberTask>;
-  Next: TFiberTask;
   I: Int;
 begin
+  Woken := TList<TFiberTask>.Create();
   pthread_mutex_lock(@Self.FMtx[0]);
   Self.FClosed := True;
-  Woken := TList<TFiberTask>.Create();
-  try
-    Next := Self.FSenders.Pop();
-    while Next <> nil do
-    begin
-      Woken.Add(Next);
-      Next := Self.FSenders.Pop();
-    end;
-    Next := Self.FReceivers.Pop();
-    while Next <> nil do
-    begin
-      Woken.Add(Next);
-      Next := Self.FReceivers.Pop();
-    end;
-    pthread_mutex_unlock(@Self.FMtx[0]);
-    for I := 0 to Woken.Count - 1 do
-      FiberResume(Woken[I]);
-  finally
-    Woken.Free();
-  end;
+  { Their Ok stays False: nothing was sent or received. }
+  Self.FSenders.GrantAll(Woken);
+  Self.FReceivers.GrantAll(Woken);
+  pthread_mutex_unlock(@Self.FMtx[0]);
+  for I := 0 to Woken.Count - 1 do
+    FiberResume(Woken[I]);
 end;
 
 function TChannel<T>.Count: Int;

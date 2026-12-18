@@ -40,6 +40,11 @@ type
     procedure TestCancelledWaiter_SignalPassesOn;
     { the same when the waiter has not run yet to see that it is cancelled }
     procedure TestCancelledWaiter_NotGrantedBeforeItRuns;
+    { capacity 0: sender and receiver both parked, for ever }
+    procedure TestChannel_CapacityZeroHandsOver;
+    { a resume meant for a cancelled receiver was lost with it }
+    procedure TestCancelledWaiter_ChannelServesNext;
+    procedure TestCancelledWaiter_ChannelSkipsBeforeItRuns;
   end;
 
 implementation
@@ -491,6 +496,127 @@ begin
   ResetScheduler();
   GWaitEvt.Free();
   AssertEquals('the next waiter got the signal', 'event2 ', GWaitLog);
+end;
+
+{ --- channel hand-over ------------------------------------------------------ }
+
+var
+  GTextChan: TChannel<string>;
+
+procedure SendTextFiber(AArg: Pointer);
+var
+  I: Int;
+begin
+  for I := 0 to 2 do
+  begin
+    if GTextChan.Send('v' + IntToStr(I)) then
+      GWaitLog := GWaitLog + 's' + IntToStr(I) + ' ';
+  end;
+  GTextChan.Close();
+end;
+
+procedure RecvTextFiber(AArg: Pointer);
+var
+  V: string;
+begin
+  while GTextChan.Recv(V) do
+    GWaitLog := GWaitLog + V + ' ';
+  GWaitLog := GWaitLog + 'end' + IntToStr(Int(AArg)) + ' ';
+end;
+
+procedure TFiberSyncTests.TestChannel_CapacityZeroHandsOver;
+begin
+  { the sender first, then the receiver first }
+  GWaitLog := '';
+  GTextChan := TChannel<string>.Create(0);
+  SpawnFiber(@SendTextFiber, nil);
+  SpawnFiber(@RecvTextFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  AssertEquals('every value crossed, sender first', 'v0 s0 s1 v1 v2 s2 end0 ',
+    GWaitLog);
+  GWaitLog := '';
+  GTextChan := TChannel<string>.Create(0);
+  SpawnFiber(@RecvTextFiber, nil);
+  SpawnFiber(@SendTextFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  AssertTrue('every value crossed, receiver first: ' + GWaitLog,
+    (Pos('v0 ', GWaitLog) >= 0) and (Pos('v2 ', GWaitLog) >= 0) and
+    (Pos('end0 ', GWaitLog) >= 0));
+  GTextChan := nil;
+end;
+
+procedure SendOneFiber(AArg: Pointer);
+begin
+  FiberSleep(10);
+  GTextChan.Send('only');
+  FiberSleep(10);
+  GTextChan.Close();
+end;
+
+procedure TFiberSyncTests.TestCancelledWaiter_ChannelServesNext;
+begin
+  GWaitLog := '';
+  GTextChan := TChannel<string>.Create(4);
+  GVictim := SpawnFiber(@RecvTextFiber, Pointer(1));
+  SpawnFiber(@RecvTextFiber, Pointer(2));
+  SpawnFiber(@CancelVictimFiber, nil);
+  SpawnFiber(@SendOneFiber, nil);
+  RunScheduler();
+  AssertTrue('the waiter was cancelled', GVictim.State = fsCancelled);
+  GVictim := nil;
+  ResetScheduler();
+  GTextChan := nil;
+  AssertEquals('the next receiver got the value', 'only end2 ', GWaitLog);
+end;
+
+procedure CancelAndSendFiber(AArg: Pointer);
+begin
+  FiberSleep(5);
+  FiberCancel(GVictim);
+  GTextChan.Send('only');
+  GTextChan.Close();
+end;
+
+procedure CancelAndRecvFiber(AArg: Pointer);
+var
+  V: string;
+begin
+  FiberSleep(5);
+  FiberCancel(GVictim);
+  if GTextChan.Recv(V) then
+    GWaitLog := GWaitLog + V + ' ';
+end;
+
+procedure SendArgFiber(AArg: Pointer);
+begin
+  GTextChan.Send('from' + IntToStr(Int(AArg)));
+end;
+
+procedure TFiberSyncTests.TestCancelledWaiter_ChannelSkipsBeforeItRuns;
+begin
+  { a cancelled receiver, then a cancelled sender }
+  GWaitLog := '';
+  GTextChan := TChannel<string>.Create(0);
+  GVictim := SpawnFiber(@RecvTextFiber, Pointer(1));
+  SpawnFiber(@RecvTextFiber, Pointer(2));
+  SpawnFiber(@CancelAndSendFiber, nil);
+  RunScheduler();
+  AssertTrue('the receiver was cancelled', GVictim.State = fsCancelled);
+  ResetScheduler();
+  AssertEquals('the next receiver got the value', 'only end2 ', GWaitLog);
+  GWaitLog := '';
+  GTextChan := TChannel<string>.Create(0);
+  GVictim := SpawnFiber(@SendArgFiber, Pointer(1));
+  SpawnFiber(@SendArgFiber, Pointer(2));
+  SpawnFiber(@CancelAndRecvFiber, nil);
+  RunScheduler();
+  AssertTrue('the sender was cancelled', GVictim.State = fsCancelled);
+  GVictim := nil;
+  ResetScheduler();
+  GTextChan := nil;
+  AssertEquals('the next sender was served', 'from2 ', GWaitLog);
 end;
 
 initialization
