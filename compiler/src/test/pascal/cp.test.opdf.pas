@@ -18,6 +18,7 @@ uses
 type
   TOPDFTests = class(TTestCase)
   private
+    FOPDF: string;   { the OPDF text of the last UnitOPDFUndefinedSyms }
     function GenOPDF(const ASrc: string): string;
     function Contains(const AText, AFragment: string): Boolean;
     { Compiles AProgSrc together with the unit AUnitSrc for ATarget with
@@ -28,6 +29,11 @@ type
       object of its own; otherwise the program's whole-program section. }
     function UnitOPDFUndefinedSyms(const AUnitSrc, AProgSrc,
       ATarget: string; AUnitMode: Boolean = False): string;
+    { the record that '# ' + AHeader introduces in FOPDF, and its TypeID
+      line; '' if there is none }
+    function RecordText(const AHeader: string): string;
+    function TypeIDOf(const AHeader: string): string;
+    procedure CheckSameNamedTypes(const ATarget: string);
   published
     { BUG-20261214-opdf-unit-global-bare-symbol.  A unit compiled on its own
       with --debug-opdf describes its module variables with the symbols the
@@ -123,6 +129,10 @@ type
     { two routines' types of one name have a record each, under the name as
       written; the second routine's variables were described by the first's }
     procedure TestOPDF_SameNamedLocalTypes_EachDescribed;
+    { a unit's type and the program's of one name: each section describes its
+      own, and a variable refers to the one it has }
+    procedure TestOPDF_SameNamedUnitTypes_EachDescribed_X86_64;
+    procedure TestOPDF_SameNamedUnitTypes_EachDescribed_Arm64;
   end;
 
 implementation
@@ -1353,6 +1363,7 @@ begin
         E.DarwinSymbols := Tgt.OS = osMacOS;
         E.SetFacts(CG.GetDebugFacts());
         Lines.Text := E.GetOutput();
+        FOPDF := Lines.Text;
       finally
         E.Free();
       end;
@@ -1588,6 +1599,152 @@ begin
   AssertFalse('no key in a name', Contains(IR, '.ascii "TRec$') or
     Contains(IR, '.ascii "array of TRec$') or
     Contains(IR, '.ascii "set of TEn$'));
+end;
+
+const
+  SameNameUnitSrc = '''
+    unit My.Same;
+    interface
+    type
+      TEn = (uea, ueb);
+      TIdx = 0..1000;
+      TRec = record RX: Int; end;
+      IFace = interface procedure UM(); end;
+      TA = class
+        X: Int;
+        function GetX(): Int;
+        procedure V(); virtual;
+        property PX: Int read GetX;
+      end;
+      TB = class(TA) UB: TRec; end;
+    const
+      CEn: TEn = ueb;
+    var
+      UV: TA;
+    implementation
+    function TA.GetX(): Int;
+    begin Result := X end;
+    procedure TA.V();
+    begin end;
+    end.
+    ''';
+  SameNameProgSrc = '''
+    program P;
+    uses My.Same;
+    type
+      TEn = (pa, pb, pc);
+      TIdx = 0..10;
+      TRec = record RY, RZ: Int; end;
+      IFace = interface procedure PM(); end;
+      TA = class
+        Y, W: Int;
+        function GetY(): Int;
+        procedure V(); virtual;
+        property PY: Int read GetY;
+      end;
+      TB = class(TA) PB: TRec; end;
+    function TA.GetY(): Int;
+    begin Result := Y end;
+    procedure TA.V();
+    begin end;
+    var
+      A: TA;
+      U: My.Same.TA;
+      B: TB;
+      C: My.Same.TB;
+      E: TEn;
+      F: My.Same.TEn;
+      I: TIdx;
+      J: My.Same.TIdx;
+    begin
+      A := nil; U := nil; B := nil; C := nil; E := pa; F := uea; I := 1; J := 1
+    end.
+    ''';
+
+function TOPDFTests.RecordText(const AHeader: string): string;
+var
+  Head: string;
+  Start, Len: Int;
+begin
+  Head := '    # ' + AHeader + LineEnding;
+  Start := Pos(Head, FOPDF);
+  if Start < 0 then
+    Exit('');
+  Result := Copy(FOPDF, Start, Length(FOPDF) - Start);
+  Len := Pos(LineEnding + LineEnding, Result);
+  if Len >= 0 then
+    Result := Copy(Result, 0, Len + Length(LineEnding));
+end;
+
+function TOPDFTests.TypeIDOf(const AHeader: string): string;
+var
+  Lines: TStringList;
+  I: Int;
+begin
+  Result := '';
+  Lines := TStringList.Create();
+  Lines.Text := RecordText(AHeader);
+  for I := 0 to Lines.Count - 1 do
+    if (Result = '') and (Pos('# TypeID', Lines.Strings[I]) >= 0) then
+      Result := Trim(Lines.Strings[I]);
+end;
+
+procedure TOPDFTests.CheckSameNamedTypes(const ATarget: string);
+const
+  Pairs: array[0..7] of array[0..1] of string = (
+    ('recGlobalVar: A', 'recClass: TA'),
+    ('recGlobalVar: U', 'recClass: My.Same.TA'),
+    ('recGlobalVar: B', 'recClass: TB'),
+    ('recGlobalVar: C', 'recClass: My.Same.TB'),
+    ('recGlobalVar: E', 'recEnum: TEn'),
+    ('recGlobalVar: F', 'recEnum: My.Same.TEn'),
+    ('recGlobalVar: I', 'recPrimitive: TIdx'),
+    ('recGlobalVar: J', 'recPrimitive: My.Same.TIdx'));
+var
+  I: Int;
+  UnitClass: string;
+begin
+  AssertEquals('unit section: every symbol is defined', '',
+    UnitOPDFUndefinedSyms(SameNameUnitSrc, SameNameProgSrc, ATarget, True));
+  UnitClass := TypeIDOf('recClass: My.Same.TA');
+  AssertTrue('the unit''s class', UnitClass <> '');
+  AssertTrue('the unit''s field',
+    Contains(RecordText('recClass: My.Same.TA'), '# field: X'));
+  AssertTrue('its descendant',
+    Contains(RecordText('recClass: My.Same.TB'), '# field: UB'));
+  AssertTrue('its record',
+    Contains(RecordText('recRecord: My.Same.TRec'), '# field: RX'));
+  AssertTrue('its enum',
+    Contains(RecordText('recEnum: My.Same.TEn'), '# member: uea'));
+  AssertTrue('its interface',
+    Contains(RecordText('recInterface: My.Same.IFace'), '# method: UM'));
+  AssertEquals('the unit''s variable', UnitClass, TypeIDOf('recGlobalVar: UV'));
+  AssertEquals('a constant''s type', TypeIDOf('recEnum: My.Same.TEn'),
+    TypeIDOf('recConstant: CEn'));
+
+  AssertEquals('program section: every symbol is defined', '',
+    UnitOPDFUndefinedSyms(SameNameUnitSrc, SameNameProgSrc, ATarget));
+  AssertEquals('one TypeID in both sections', UnitClass,
+    TypeIDOf('recClass: My.Same.TA'));
+  for I := 0 to High(Pairs) do
+  begin
+    AssertTrue(Pairs[I][1], TypeIDOf(Pairs[I][1]) <> '');
+    AssertEquals(Pairs[I][0], TypeIDOf(Pairs[I][1]), TypeIDOf(Pairs[I][0]));
+  end;
+  AssertTrue('the program''s field',
+    Contains(RecordText('recClass: TA'), '# field: Y'));
+  AssertTrue('distinct classes', TypeIDOf('recClass: TA') <> UnitClass);
+  AssertFalse('the name as written', Contains(FOPDF, '.ascii "My.Same.T'));
+end;
+
+procedure TOPDFTests.TestOPDF_SameNamedUnitTypes_EachDescribed_X86_64;
+begin
+  CheckSameNamedTypes(TargetX86_64);
+end;
+
+procedure TOPDFTests.TestOPDF_SameNamedUnitTypes_EachDescribed_Arm64;
+begin
+  CheckSameNamedTypes(TargetArm64);
 end;
 
 initialization
