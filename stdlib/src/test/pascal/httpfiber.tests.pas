@@ -41,6 +41,9 @@ type
       non-blocking by design, so every partial write and EAGAIN must be
       carried through to the last byte. }
     procedure TestFiberHttpLargeBody;
+    { GH #280: head and body went out in two writes, and the second waited
+      for the peer's delayed acknowledgement of the first, about 40 ms }
+    procedure TestFiberHttpSequentialRequestsAreFast;
   end;
 
   { Serves a fixed body, whatever the request. }
@@ -504,6 +507,58 @@ begin
   ResetScheduler();
   GHttpServer.Free();
   GHandler := nil;
+end;
+
+{ --- one connection, raw requests ------------------------------------------- }
+
+var
+  GRawRequest: string;
+  GRawRounds: Int;
+  GRawElapsedNs: Int64;
+
+{ Sends GRawRequest GRawRounds times on one connection, reading one response
+  after each; then collects whatever is left until the server closes. }
+procedure SequentialClientFiber(AArg: Pointer);
+var
+  Cli: TTcpClient;
+  Conn: TTcpConn;
+  I: Int;
+  Started: Int64;
+begin
+  FiberSleep(2);
+  Cli := TTcpClient.Create();
+  Conn := Cli.Connect('127.0.0.1', GPort);
+  if Conn <> nil then
+  begin
+    Started := MonotonicNowNs();
+    for I := 1 to GRawRounds do
+      GResult := HttpGetOnConn(Conn, '/r' + IntToStr(I), I < GRawRounds);
+    GRawElapsedNs := MonotonicNowNs() - Started;
+    Conn.Free();
+  end;
+  GHttpServer.Stop();
+end;
+
+procedure THttpFiberTests.TestFiberHttpSequentialRequestsAreFast;
+const
+  PORT = 29417;
+begin
+  GHttpServer := THttpFiberServer.Create(PORT);
+  AssertTrue('http server start', GHttpServer.Start());
+  GHandler := TPathHandler.Create();
+  GPort := PORT;
+  GResult := '';
+  GRawRounds := 50;
+  SpawnFiber(@HttpServerFiber, nil);
+  SpawnFiber(@SequentialClientFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  GHttpServer.Free();
+  GHandler := nil;
+  AssertEquals('the last body', 'path=/r50', GResult);
+  { 50 delayed acknowledgements take 2 s }
+  AssertTrue('50 requests took ' + IntToStr(GRawElapsedNs div 1000000) + ' ms',
+    GRawElapsedNs < Int64(1000000000));
 end;
 
 initialization

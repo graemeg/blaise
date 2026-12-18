@@ -482,12 +482,12 @@ begin
           'Connection: close' + #13#10 +
           AResp.ExtraHeaders +
           #13#10;
-  { A failed head means the peer is gone; sending the body would only fail
-    again.  There is no one left to report to: ServeConn closes the fd next. }
-  if not SendAll(AConnFd, Head) then
-    Exit;
-  if Length(AResp.Body) > 0 then
-    SendAll(AConnFd, AResp.Body);
+  { Head and body in ONE write: the kernel holds a small second segment back
+    until the peer acknowledges the first, which it puts off by 40 ms or more
+    (Nagle's algorithm against delayed acknowledgements).  A failed write
+    means the peer is gone, and there is no one left to report to: ServeConn
+    closes the fd next. }
+  SendAll(AConnFd, Head + AResp.Body);
 end;
 
 procedure THttpServer.DoWebSocketHandshake(AConnFd: Int; const AKey: string);
@@ -695,9 +695,9 @@ begin
 
     Resp := THttpResponse.Create();
     FApp.Handle(Req, Resp);
-    AConn.Write(FiberResponseHead(Resp, KeepAlive));
-    if Length(Resp.Body) > 0 then
-      AConn.Write(Resp.Body);
+    { One write, as in THttpServer.SendResponse. }
+    if not AConn.Write(FiberResponseHead(Resp, KeepAlive) + Resp.Body) then
+      KeepAlive := False;
     Resp.Free();
     Req.Free();
 
