@@ -37,6 +37,11 @@ type
     { 'set of Unit.TEnum', named and inline, beside an enum of the program
       and one of another unit with that name; cold and from the cache. }
     procedure TestRun_SetOfQualifiedEnum_ColdAndWarm;
+    { A set of an enumeration subrange (TSub = eB..eD) takes members and
+      values of the enumeration and of the subrange, also where another enum
+      has a member of that name; cold and from the cache. }
+    procedure TestRun_SetOfEnumSubrange_ColdAndWarm;
+    procedure TestCompile_SetOfEnumSubrange_OutsideMember_Rejected;
     procedure TestRun_Sets_Combined;
     { I in [1, 2] with an integer left operand: constants, ranges and a
       variable element; values outside the literal -- negative, above 255,
@@ -1494,6 +1499,106 @@ begin
   AssertEquals('cold', Expected, Output);
   AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
   AssertEquals('warm', Expected, Output);
+end;
+
+procedure TE2ESetOpsTests.TestRun_SetOfEnumSubrange_ColdAndWarm;
+const
+  USrc = '''
+    unit esu;
+    interface
+    type TEn = (eA, eB, eC, eD, eE);
+      TSub = eB..eD;
+      TUS = set of TSub;
+    var Cached: TUS = [eC, eD];
+    implementation
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses esu;
+    type
+      TOther = (xA, eC);
+      TSet = set of TSub;
+    var
+      S, T: TSet;
+      U: TSub;
+      E: TEn;
+      Host: set of TEn;
+    procedure F(X: TSub); begin Write('F', Ord(X), ' ') end;
+    procedure Show(const X: TSet);
+    var M: TEn;
+    begin
+      for M in X do Write(Ord(M), ' ');
+      WriteLn('.')
+    end;
+    begin
+      U := eC;
+      E := eD;
+      F(eC); F(U); F(E);
+      WriteLn();
+      S := [eC]; Show(S);
+      S := [U, E]; Show(S);
+      Show([eB, eD]); Show([eB..eD]); Show([]);
+      for U in Cached do Write(Ord(U), ';');
+      WriteLn();
+      Include(S, eB); Exclude(S, E);
+      T := S + [eD] - [eB];
+      Show(T);
+      U := eC;
+      E := eA;
+      WriteLn(U in S, ' ', eB in S, ' ', E in S, ' ', U in [eA, TEn.eC], ' ',
+        S = [eB, U]);
+      Host := [eA]; Include(Host, U);
+      WriteLn(U in Host, ' ', TEn.eB in Host);
+      case U of
+        eB: WriteLn('b');
+        eC: WriteLn('c')
+      end;
+      for U := eB to eD do Write(Ord(U), ' ');
+      WriteLn(TSub.NameOf(eC))
+    end.
+    ''';
+  Expected = 'F2 F2 F3 ' + LE + '2 .' + LE + '2 3 .' + LE + '1 3 .' + LE +
+    '1 2 3 .' + LE + '.' + LE + '2;3;' + LE + '2 3 .' + LE +
+    'True True False True True' + LE + 'True False' + LE + 'c' + LE +
+    '1 2 3 eC' + LE;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnit('esu', USrc, Prog, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
+  AssertEquals('warm', Expected, Output);
+end;
+
+procedure TE2ESetOpsTests.TestCompile_SetOfEnumSubrange_OutsideMember_Rejected;
+const
+  Head = '''
+    program P;
+    type
+      TEn = (eA, eB, eC);
+      TSub = eB..eC;
+      TS = set of TSub;
+    var S: TS;
+    procedure F(const X: TS); begin end;
+
+    ''';
+  Bad: array[0..4] of string = ('begin S := [eA] end.',
+    'begin S := [eA..eB] end.', 'begin F([eA]) end.',
+    'begin Include(S, eA) end.', 'const K: TS = [eA]; begin end.');
+var
+  BinFile, ToolOut: string;
+  I: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  for I := 0 to 4 do
+  begin
+    AssertEquals(Bad[I] + ': exit code (out: ' + ToolOut + ')', 1,
+      CompileNativeCLI(Head + Bad[I], False, '', BinFile, ToolOut));
+    AssertTrue(Bad[I] + ': ' + ToolOut,
+      Pos('Constant 0 is out of range for ''TSub''', ToolOut) >= 0)
+  end
 end;
 
 initialization

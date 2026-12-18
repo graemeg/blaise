@@ -2538,6 +2538,9 @@ begin
     else if (AExpectedType is TSetTypeDesc) and
             (TSetTypeDesc(AExpectedType).BaseType is TEnumTypeDesc) then
       WantEnum := TEnumTypeDesc(TSetTypeDesc(AExpectedType).BaseType);
+    { the index lists the members under the enumeration, not its subranges }
+    if WantEnum <> nil then
+      WantEnum := WantEnum.Host();
   end;
 
   Best  := nil;
@@ -3566,6 +3569,15 @@ begin
     Result := Result + ': ' + ShownTypeName(PT.ReturnType);
   if PT.IsMethodPtr then
     Result := Result + ' of object';
+end;
+
+{ True when A and B have the values of one enumeration: the same type, or
+  subranges of it. }
+function SameEnumeration(A, B: TTypeDesc): Boolean;
+begin
+  Result := (A = B) or
+    ((A is TEnumTypeDesc) and (B is TEnumTypeDesc) and
+     (TEnumTypeDesc(A).Host() = TEnumTypeDesc(B).Host()));
 end;
 
 { The end of a type-mismatch message for a static array given to a dynamic
@@ -10811,7 +10823,7 @@ begin
   begin
     { a variable's initialiser: the variable's own set type }
     SetDesc := TSetTypeDesc(AVarSet);
-    if (EnumDesc <> nil) and (SetDesc.BaseType <> EnumDesc) then
+    if (EnumDesc <> nil) and not SameEnumeration(SetDesc.BaseType, EnumDesc) then
     begin
       SemanticError(Format(
         'Initialiser members of ''%s'' are ''%s'' but its type is set of ''%s''',
@@ -10833,7 +10845,7 @@ begin
       Exit;
     end;
     SetDesc := TSetTypeDesc(DeclTD);
-    if (EnumDesc <> nil) and (SetDesc.BaseType <> EnumDesc) then
+    if (EnumDesc <> nil) and not SameEnumeration(SetDesc.BaseType, EnumDesc) then
     begin
       SemanticError(Format(
         'Set constant ''%s'' members are ''%s'' but type ''%s'' is set of ''%s''',
@@ -10856,6 +10868,11 @@ begin
       [ACD.Name, ACD.Name]), ACD.Line, ACD.Col);
     Exit;
   end;
+
+  if SetDesc.BaseType.IsSubrange then
+    for I := 0 to Ords.Count - 1 do
+      Self.CheckConstIntInRange(SetDesc.BaseType, StrToInt(Ords.Strings[I]),
+        ACD.Line, ACD.Col);
 
   if SetDesc.IsJumbo() then
   begin
@@ -11760,7 +11777,6 @@ var
   PropType:   TTypeDesc;
   EnumDesc:   TEnumTypeDesc;
   EnumDef:    TEnumTypeDef;
-  SubEnum:    TEnumTypeDesc;
   LowRef:     TEnumMemberRef;
   HighRef:    TEnumMemberRef;
   SetDesc:    TSetTypeDesc;
@@ -12062,14 +12078,8 @@ begin
             [AliasDef.SubrangeLowName, AliasDef.SubrangeHighName]), TD.Line, TD.Col);
           Continue;
         end;
-        SubEnum := FTable.NewEnumType(TD.Name);
-        for K := 0 to LowRef.EnumDesc.Members.Count - 1 do
-          SubEnum.AddMember(LowRef.EnumDesc.Members.Strings[K],
-            LowRef.EnumDesc.OrdinalAt(K));
-        SubEnum.IsSubrange := True;
-        SubEnum.SubrangeLow := LowRef.Ordinal;
-        SubEnum.SubrangeHigh := HighRef.Ordinal;
-        AliasDesc := SubEnum;
+        AliasDesc := FTable.NewEnumSubrangeType(TD.Name, LowRef.EnumDesc,
+          LowRef.Ordinal, HighRef.Ordinal);
       end
       else if AliasDef.IsSubrange then
       begin
@@ -18484,7 +18494,7 @@ begin
   begin
     ArgT := Self.AnalyseExprHinted(E, AEnum);
     AExpr.Args.Items[0] := E;
-    if ArgT <> AEnum then
+    if not SameEnumeration(ArgT, AEnum) then
     begin
       Arg := '?';
       if ArgT <> nil then
@@ -21411,8 +21421,8 @@ begin
       Result := 2
     else if TSetTypeDesc(AParam).BaseType.Kind in [tyByte, tyBoolean] then
       Result := 2
-    else if TSetTypeDesc(AParam).BaseType =
-            SetLiteralBaseEnum(TArrayLiteralExpr(AArgExpr)) then
+    else if SameEnumeration(TSetTypeDesc(AParam).BaseType,
+              SetLiteralBaseEnum(TArrayLiteralExpr(AArgExpr))) then
       Result := 2;
     Exit;
   end;
@@ -22527,13 +22537,18 @@ begin
                    ArgType.Name]),
                 ACall.Line, ACall.Col);
           end
-          else if ArgType <> TSetTypeDesc(TASTExpr(ACall.Args.Items[0]).ResolvedType).BaseType then
+          else if not SameEnumeration(ArgType,
+                    TSetTypeDesc(TASTExpr(ACall.Args.Items[0]).ResolvedType).BaseType) then
             SemanticError(
               Format('Second argument of ''%s'' must be type ''%s'', got ''%s''',
                 [ACall.Name,
                  TSetTypeDesc(TASTExpr(ACall.Args.Items[0]).ResolvedType).BaseType.Name,
                  ArgType.Name]),
-              ACall.Line, ACall.Col);
+              ACall.Line, ACall.Col)
+          else
+            Self.CheckConstValueInRange(
+              TSetTypeDesc(TASTExpr(ACall.Args.Items[0]).ResolvedType).BaseType,
+              TASTExpr(ACall.Args.Items[1]), ACall.Line, ACall.Col);
         end;
       end;
     end
@@ -26910,9 +26925,11 @@ begin
       are not constant fall back to the full enum size (conservative). }
     if (ABin.Right is TArrayLiteralExpr) and (LType.Kind = tyEnum) then
     begin
-      Self.CheckEnumSetBase(TEnumTypeDesc(LType), LType.Name,
+      { of the enumeration itself: a subrange value may be tested against
+        members outside the subrange }
+      Self.CheckEnumSetBase(TEnumTypeDesc(LType).Host(), LType.Name,
         ABin.Line, ABin.Col);
-      TmpSet := FTable.NewSetType('', TEnumTypeDesc(LType));
+      TmpSet := FTable.NewSetType('', TEnumTypeDesc(LType).Host());
       RType := AnalyseSetLiteralExpr(TArrayLiteralExpr(ABin.Right), TmpSet);
       TmpSet.BitCount := SetLiteralBitCount(TArrayLiteralExpr(ABin.Right),
         TEnumTypeDesc(LType));
@@ -26941,7 +26958,7 @@ begin
             ['ordinal', TSetTypeDesc(RType).BaseType.Name, LType.Name]),
           ABin.Line, ABin.Col);
     end
-    else if LType <> TSetTypeDesc(RType).BaseType then
+    else if not SameEnumeration(LType, TSetTypeDesc(RType).BaseType) then
       SemanticError(
         Format('Left operand of ''in'' must be type ''%s'', got ''%s''',
           [TSetTypeDesc(RType).BaseType.Name, LType.Name]),
@@ -30414,7 +30431,7 @@ begin
     BType := ABound.ResolvedType
   else
     BType := AnalyseExpr(ABound);
-  if BType <> ABaseEnum then
+  if not SameEnumeration(BType, ABaseEnum) then
     SemanticError(
       Format('Set range %s bound has type ''%s''; expected ''%s''',
         [AWhich, BType.Name, ABaseEnum.Name]),
@@ -30673,11 +30690,14 @@ begin
             [I + 1, ElemType.Name, ASetType.BaseType.Name]),
           AExpr.Line, AExpr.Col);
     end
-    else if ElemType <> ASetType.BaseType then
+    else if not SameEnumeration(ElemType, ASetType.BaseType) then
       SemanticError(
         Format('Set literal element %d has type ''%s''; expected ''%s''',
           [I + 1, ElemType.Name, ASetType.BaseType.Name]),
-        AExpr.Line, AExpr.Col);
+        AExpr.Line, AExpr.Col)
+    else
+      Self.CheckConstValueInRange(ASetType.BaseType,
+        TASTExpr(AExpr.Elements.Items[I]), AExpr.Line, AExpr.Col);
   end;
   AExpr.ResolvedType := ASetType;
   Result := ASetType;

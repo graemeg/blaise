@@ -192,6 +192,8 @@ type
     { Owned — display names parallel to Members, '' where a member has none
       (ADR-0143). }
     DisplayNames: TStringList;
+    { The enumeration a subrange (eB..eC) is of; nil for an enumeration. }
+    [Unretained] HostEnum: TEnumTypeDesc;
     constructor Create(const AName: string);
     destructor  Destroy; override;
     { Append a member with its ordinal.  Use this in preference to
@@ -210,6 +212,8 @@ type
     { The name TEnum.NameOf gives the member at AIndex: its display name, or
       else its own name. }
     function    NameAt(AIndex: Int): string;
+    { The enumeration whose values this type has: HostEnum or itself. }
+    function    Host: TEnumTypeDesc;
   end;
 
   { Set type descriptor.  BaseType is the element type (enum or ordinal such
@@ -1006,6 +1010,9 @@ type
     function NewPointerType(const AName: string; ABase: TTypeDesc): TPointerTypeDesc;
     function NewMetaClassType(const AName: string; ABase: TTypeDesc): TMetaClassTypeDesc;
     function NewEnumType(const AName: string): TEnumTypeDesc;
+    { The subrange of ABase's values with ordinals ALow..AHigh. }
+    function NewEnumSubrangeType(const AName: string; ABase: TEnumTypeDesc;
+      ALow, AHigh: Int64): TEnumTypeDesc;
     function NewSetType(const AName: string; ABase: TEnumTypeDesc): TSetTypeDesc;
     function NewOrdinalSetType(const AName: string; ABase: TTypeDesc;
       ABitCount: Int): TSetTypeDesc;
@@ -2058,6 +2065,13 @@ begin
     Result := Members.Strings[AIndex];
 end;
 
+function TEnumTypeDesc.Host: TEnumTypeDesc;
+begin
+  Result := HostEnum;
+  if Result = nil then
+    Result := Self;
+end;
+
 function TEnumTypeDesc.OrdinalAt(AIndex: Int): Int;
 begin
   Result := Int(UInt(Pointer(Members.Objects[AIndex])));
@@ -2319,6 +2333,22 @@ begin
   Result.Name      := AName;
   Result.BaseClass := ABase;
   FAllTypes.Add(Result);
+end;
+
+function TSymbolTable.NewEnumSubrangeType(const AName: string;
+  ABase: TEnumTypeDesc; ALow, AHigh: Int64): TEnumTypeDesc;
+var
+  I: Int;
+begin
+  Result := Self.NewEnumType(AName);
+  Result.HostEnum := ABase.Host();
+  { the members are copied, so every reader of an enumeration's works }
+  for I := 0 to ABase.Members.Count - 1 do
+    Result.AddMember(ABase.Members.Strings[I], ABase.OrdinalAt(I));
+  Result.DisplayNames.AddStrings(ABase.DisplayNames);
+  Result.IsSubrange   := True;
+  Result.SubrangeLow  := ALow;
+  Result.SubrangeHigh := AHigh;
 end;
 
 function TSymbolTable.NewEnumType(const AName: string): TEnumTypeDesc;

@@ -1261,7 +1261,6 @@ var
   BaseSym:    TSymbol;
   AliasDesc:  TTypeDesc;
   Sym:        TSymbol;
-  SubEnum:    TEnumTypeDesc;
   K:          Int;
 begin
   AliasDef  := TTypeAliasDef(AEntry.Def);
@@ -1297,16 +1296,8 @@ begin
       case) would then read an empty enum
       (BUG-20260922-enum-subrange-bif-import-fails). }
     if AliasDesc is TEnumTypeDesc then
-    begin
-      SubEnum := ATable.NewEnumType(AEntry.Name);
-      for K := 0 to TEnumTypeDesc(AliasDesc).Members.Count - 1 do
-        SubEnum.AddMember(TEnumTypeDesc(AliasDesc).Members.Strings[K],
-                          TEnumTypeDesc(AliasDesc).OrdinalAt(K));
-      SubEnum.IsSubrange   := True;
-      SubEnum.SubrangeLow  := AliasDef.SubrangeLow;
-      SubEnum.SubrangeHigh := AliasDef.SubrangeHigh;
-      AliasDesc := SubEnum;
-    end
+      AliasDesc := ATable.NewEnumSubrangeType(AEntry.Name,
+        TEnumTypeDesc(AliasDesc), AliasDef.SubrangeLow, AliasDef.SubrangeHigh)
     else
       AliasDesc := ATable.NewSubrangeType(AEntry.Name, AliasDesc,
                                           AliasDef.SubrangeLow,
