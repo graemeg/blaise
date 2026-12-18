@@ -70,6 +70,8 @@ type
     tyInt8       { Int8 — 8-bit signed (appended: existing ordinals stay put) }
   );
 
+  TSymbol = class;
+
   TTypeDesc = class
   public
     Kind: TTypeKind;
@@ -424,6 +426,9 @@ type
                                        Carries the full mangled form (unit prefix,
                                        declaring-class casing, overload '$sig' suffix),
                                        so no call site has to reconstruct it. }
+    FMembers: TOrderedDictionary<string, TSymbol>; { static vars, member constants and
+                                       nested types this type declares, by
+                                       lower-case bare name }
     FHasAbstractMethods:    Boolean; { True when any vtable slot is abstract (no impl) }
     FClassAttributes:       TStringList; { resolved attribute type names e.g. 'ThreadedAttribute' }
     FIsPacked:              Boolean; { True for `packed record` — skip per-field
@@ -447,6 +452,11 @@ type
       result means this class does not declare AName (walk to Parent). }
     procedure AddMethodSym(const AName, AEmitName: string);
     function  FindMethodSym(const AName: string): string;
+    { Record / find a static var, member constant or nested type this type
+      itself declares; nil when it declares none of the name. }
+    procedure AddMember(const AName: string; ASym: TSymbol);
+    function  FindMember(const AName: string): TSymbol;
+    property Members: TOrderedDictionary<string, TSymbol> read FMembers;
     function  FindVTableSlot(const AMethodName: string): Int;
     function  AddVTableSlot(const AMethodName, AImplName: string): Int;
     procedure OverrideVTableSlot(ASlot: Int; const AImplName: string);
@@ -796,6 +806,8 @@ type
       through ShadowedBuiltin.  FShadowedBuiltinsKeep owns the symbols. }
     FShadowedBuiltins: TStringList;
     FShadowedBuiltinsKeep: TObjectList;
+    { owns the members that gave up their flat slot (DefineMember) }
+    FDisplacedMembers: TObjectList;
     { the names of System's routines (RegisterBuiltins), which a unit's or
       program's own routine may shadow (ADR-0147) }
     FBuiltinRoutines: TStringList;
@@ -858,6 +870,13 @@ type
 
     { Symbol management — owns ASymbol on success; caller must free on False }
     function Define(ASymbol: TSymbol): Boolean;
+    { Define static var, member constant or nested type ASym ('TFoo.Name') of
+      AOwner, whose member AName it becomes.  Another unit's symbol of that
+      qualified name -- its type shares AOwner's name -- gives up the flat
+      slot, and stays reachable through its own type.  False when AOwner's
+      unit defined the name already: the caller frees ASym. }
+    function DefineMember(AOwner: TRecordTypeDesc; const AName: string;
+      ASym: TSymbol): Boolean;
     { Define in global (outermost) scope regardless of current push depth. }
     function DefineGlobal(ASymbol: TSymbol): Boolean;
     { Detach a symbol from the current scope without freeing it (see
@@ -1345,10 +1364,12 @@ begin
   FProperties := TObjectList.Create(True);   { owned TPropertyInfo }
   FClassAttributes := TStringList.Create();
   FMethodSyms := TDictionary<string, string>.Create();
+  FMembers := TOrderedDictionary<string, TSymbol>.Create();
 end;
 
 destructor TRecordTypeDesc.Destroy;
 begin
+  FMembers.Free();
   FMethodSyms.Free();
   FClassAttributes.Free();
   FProperties.Free();
@@ -1589,6 +1610,17 @@ function TRecordTypeDesc.FindMethodSym(const AName: string): string;
 begin
   if not FMethodSyms.TryGetValue(LowerCase(AName), Result) then
     Result := '';
+end;
+
+procedure TRecordTypeDesc.AddMember(const AName: string; ASym: TSymbol);
+begin
+  FMembers.SetItem(LowerCase(AName), ASym);
+end;
+
+function TRecordTypeDesc.FindMember(const AName: string): TSymbol;
+begin
+  if not FMembers.TryGetValue(LowerCase(AName), Result) then
+    Result := nil;
 end;
 
 procedure TRecordTypeDesc.CopyVTableFrom(AParent: TRecordTypeDesc);
@@ -2205,6 +2237,7 @@ begin
   FShadowedBuiltins.Sorted := True;
   FShadowedBuiltins.CaseSensitive := False;
   FShadowedBuiltinsKeep := TObjectList.Create(True);
+  FDisplacedMembers := TObjectList.Create(True);
   FBuiltinRoutines := TStringList.Create();
   FBuiltinRoutines.Sorted := True;
   FBuiltinRoutines.CaseSensitive := False;
@@ -2225,6 +2258,7 @@ destructor TSymbolTable.Destroy;
 begin
   FShadowedBuiltins.Free();
   FShadowedBuiltinsKeep.Free();
+  FDisplacedMembers.Free();
   FBuiltinRoutines.Free();
   FLeakedDeps.Free();
   FImportedDecls.Free();
@@ -3131,6 +3165,25 @@ begin
      and not IsAliasSymbol(ASymbol) then
     ASymbol.TypeDesc.OwningUnit := ASymbol.OwningUnit;
   Result := CurrentScope.Define(ASymbol);
+end;
+
+function TSymbolTable.DefineMember(AOwner: TRecordTypeDesc;
+  const AName: string; ASym: TSymbol): Boolean;
+var
+  Prev: TSymbol;
+begin
+  if ASym.OwningUnit = '' then
+    ASym.OwningUnit := Self.GetDefineOwningUnit();
+  Prev := CurrentScope.LookupLocal(ASym.Name);
+  if (Prev <> nil) and (Prev.OwningUnit <> '') and
+     not SameText(Prev.OwningUnit, ASym.OwningUnit) then
+  begin
+    CurrentScope.ExtractLocal(ASym.Name);
+    FDisplacedMembers.Add(Prev);
+  end;
+  Result := Self.Define(ASym);
+  if Result then
+    AOwner.AddMember(AName, ASym);
 end;
 
 function ShadowsBuiltin(ASym: TSymbol): Boolean;

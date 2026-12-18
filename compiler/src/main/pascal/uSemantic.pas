@@ -179,7 +179,7 @@ type
     FEnumNameRoutines:     TStringList;
     FDeferredConsts:       TObjectList;  { not owned: scalar TConstDecls that wait for
                                            the block's types (FoldScalarConst) }
-    { frames of bare static-var names BindInstanceStaticVars bound, innermost
+    { frames of bare static-var names BindTypeStaticVars bound, innermost
       last (owned TBoundStaticFrame); hidden while a nested instantiation's
       bodies are analysed }
     FBoundStatics: TObjectList;
@@ -1093,7 +1093,7 @@ type
     function  AnalysedRecvIdent(const AName: string;
       ALine, ACol: Int): TASTExpr;
     function  StorageName(ASym: TSymbol; ALine, ACol: Int): string;
-    function  IsStaticVarOf(const ATypeName, AName: string): Boolean;
+    function  IsStaticVarOf(AType: TTypeDesc; const AName: string): Boolean;
     function  BuildStaticSetterCall(AOwner: TRecordTypeDesc; AProp: TPropertyInfo;
       AIndex, AValue: TASTExpr; ANode: TASTNode): TASTStmt;
     procedure LowerStaticPropWrite(AAssign: TFieldAssignment;
@@ -1402,12 +1402,16 @@ type
     { IFoo(X): a checked conversion, accepted where X converts to IFoo }
     procedure AnalyseInterfaceCast(AExpr: TFuncCallExpr; AIntf: TTypeDesc);
     procedure UseSiteError(const AMsg: string);
-    procedure BindInstanceStaticVars(const AInstName: string;
-      AFields: TObjectList);
-    procedure UnbindInstanceStaticVars;
+    { Bind the bare names of the static vars of AType and its ancestors in the
+      current scope, around a method body.  A static var is otherwise defined
+      under its bare name once for the program, and of several that share a
+      name that is the first -- a method of TB wrote TA's Count.  Paired with
+      UnbindTypeStaticVars. }
+    procedure BindTypeStaticVars(AType: TRecordTypeDesc);
+    procedure UnbindTypeStaticVars;
     function  HideBoundStatics: TObjectList;
     procedure RestoreBoundStatics(AHidden: TObjectList);
-    procedure DefineGenericStaticVar(const AInstName: string;
+    procedure DefineGenericStaticVar(AInst: TRecordTypeDesc;
       AFDecl: TFieldDecl; const AFldName: string; AType: TTypeDesc;
       const ADeclUnit: string);
     procedure RegisterGenericInstanceMembers(const AInstName, ADeclUnit: string;
@@ -1708,7 +1712,11 @@ type
     { True when '<ATypeName>.<AMemberName>' names a registered const member.
       Lets a qualified member-const read be told apart from a constructor
       call on a non-class type, which otherwise share a syntax. }
-    function IsTypeConstMember(const ATypeName, AMemberName: string): Boolean;
+    function IsTypeConstMember(AType: TTypeDesc; const AMemberName: string): Boolean;
+    { The static var, member constant or nested type AName that AType itself
+      declares, or nil.  Found through the type, not by the name 'TFoo.Name':
+      another unit's type may share that name. }
+    function MemberOf(AType: TTypeDesc; const AName: string): TSymbol;
 
     { Resolve a bare const member name against AFromClass and its ancestors,
       returning the symbol registered under the qualified key, or nil.  Member
@@ -1836,7 +1844,7 @@ type
     without side effects; never escapes ArrowBodyFits. }
   EArrowTrialAbort = class(Exception);
 
-  { The bare static-var names BindInstanceStaticVars defined in one scope
+  { The bare static-var names BindTypeStaticVars defined in one scope
     (Syms not owned: the scope owns them while they are defined in it). }
   TBoundStaticFrame = class
   public
@@ -2957,7 +2965,7 @@ end;
   type defines the slot (weak, so the linker keeps one), exactly as the
   instance's methods are (BUG-004).  Reachable bare inside the instance's
   methods and qualified as TCnt<Int>.Count, like a plain class's. }
-procedure TSemanticAnalyser.DefineGenericStaticVar(const AInstName: string;
+procedure TSemanticAnalyser.DefineGenericStaticVar(AInst: TRecordTypeDesc;
   AFDecl: TFieldDecl; const AFldName: string; AType: TTypeDesc;
   const ADeclUnit: string);
 var
@@ -2965,68 +2973,70 @@ var
   Sym: TSymbol;
   Owner: string;
 begin
-  EmitName := 'gsv_' + CodegenMangle(AInstName) + '_' + AFldName;
+  EmitName := 'gsv_' + CodegenMangle(AInst.Name) + '_' + AFldName;
   FTable.NoteClassVarEmit(EmitName);
   AFDecl.ClassVarEmitName := EmitName;
   if (ADeclUnit <> '') and (ADeclUnit <> '<program>') then
     Owner := ADeclUnit
   else
     Owner := FCurrentUnitName;
-  Sym := TSymbol.Create(AInstName + '.' + AFldName, skVariable, AType);
+  Sym := TSymbol.Create(AInst.Name + '.' + AFldName, skVariable, AType);
   Sym.IsGlobal := True;
   Sym.IsClassVar := True;
   Sym.GlobalEmitName := EmitName;
   Sym.Visibility := AFDecl.Visibility;
-  Sym.OwnerTypeName := AInstName;
+  Sym.OwnerTypeName := AInst.Name;
   Sym.OwningUnit := Owner;
-  if not FTable.DefineGlobal(Sym) then
+  if FTable.DefineGlobal(Sym) then
+    AInst.AddMember(AFldName, Sym)
+  else
     Sym.Free();
 end;
 
-{ Bind the bare names of a generic instance's static vars in the current
-  (type-parameter) scope while its method bodies are analysed, so Count,
-  O.N := V, D[0] := V and every other bare-name path reach the instance's
-  one slot, as a plain class's bare static-var symbol does -- without a
-  global bare name that two instances (TCnt<Int>, TCnt<string>) would
-  share. }
-procedure TSemanticAnalyser.BindInstanceStaticVars(const AInstName: string;
-  AFields: TObjectList);
+procedure TSemanticAnalyser.BindTypeStaticVars(AType: TRecordTypeDesc);
 var
-  I, K: Int;
-  F: TFieldDecl;
-  QSym, Sym: TSymbol;
+  I: Int;
+  Walk: TRecordTypeDesc;
+  Member, Sym: TSymbol;
   Frame: TBoundStaticFrame;
 begin
-  { one frame per call, even when empty: UnbindInstanceStaticVars pops it }
+  { one frame per call, even when empty: UnbindTypeStaticVars pops it }
   Frame := TBoundStaticFrame.Create();
   Frame.Scope := FTable.CurrentScope;
   FBoundStatics.Add(Frame);
-  if AFields = nil then Exit;
-  for I := 0 to AFields.Count - 1 do
+  Walk := AType;
+  while Walk <> nil do
   begin
-    F := TFieldDecl(AFields.Items[I]);
-    if not F.IsClassVar then Continue;
-    for K := 0 to F.Names.Count - 1 do
+    for I := 0 to Walk.Members.Count - 1 do
     begin
-      QSym := FTable.Lookup(AInstName + '.' + F.Names.Strings[K]);
-      if (QSym = nil) or not QSym.IsClassVar then Continue;
-      Sym := TSymbol.Create(F.Names.Strings[K], skVariable, QSym.TypeDesc);
+      Member := Walk.Members.Values[I];
+      if not Member.IsClassVar then Continue;
+      Sym := TSymbol.Create(StrCopyTail(Member.Name, Length(Walk.Name) + 1),
+        skVariable, Member.TypeDesc);
       Sym.IsGlobal := True;
       Sym.IsClassVar := True;
-      Sym.GlobalEmitName := QSym.GlobalEmitName;
-      Sym.Visibility := QSym.Visibility;
-      Sym.OwnerTypeName := QSym.OwnerTypeName;
-      Sym.OwningUnit := QSym.OwningUnit;
+      Sym.GlobalEmitName := Member.GlobalEmitName;
+      Sym.Visibility := Member.Visibility;
+      Sym.OwnerTypeName := Member.OwnerTypeName;
+      Sym.OwningUnit := Member.OwningUnit;
+      { refused when a descendant's static var of the name is bound already }
       if FTable.Define(Sym) then
-        Frame.Syms.Add(Sym)
+      begin
+        Frame.Syms.Add(Sym);
+        { an inherited instance's slot: this unit must list the instance, so
+          it defines the slot weak and registers it }
+        if Walk.GenericInst <> nil then
+          Self.NoteInstanceUse(Walk.GenericInst);
+      end
       else
         Sym.Free();
     end;
+    Walk := Walk.Parent;
   end;
 end;
 
 { The innermost frame's bare names go with its scope, popped right after. }
-procedure TSemanticAnalyser.UnbindInstanceStaticVars;
+procedure TSemanticAnalyser.UnbindTypeStaticVars;
 begin
   if FBoundStatics.Count > 0 then
     FBoundStatics.Delete(FBoundStatics.Count - 1);
@@ -4696,7 +4706,7 @@ begin
   Walk := AOwner;
   while Walk <> nil do
   begin
-    Sym := FTable.Lookup(Walk.Name + '.' + N);
+    Sym := Self.MemberOf(Walk, N);
     if (Sym <> nil) and (Sym.Kind in [skConstant, skVariable]) then
     begin
       U := Sym.OwningUnit;
@@ -5774,12 +5784,24 @@ begin
       ALine, ACol);
 end;
 
-function TSemanticAnalyser.IsTypeConstMember(const ATypeName,
-                                             AMemberName: string): Boolean;
+function TSemanticAnalyser.MemberOf(AType: TTypeDesc;
+                                    const AName: string): TSymbol;
+begin
+  Result := nil;
+  if not (AType is TRecordTypeDesc) then Exit;
+  Result := TRecordTypeDesc(AType).FindMember(AName);
+  { a generic instance's are defined globally under the instance's name,
+    which one type in the program has }
+  if (Result = nil) and (StrPos('<', AType.Name) >= 0) then
+    Result := FTable.Lookup(AType.Name + '.' + AName);
+end;
+
+function TSemanticAnalyser.IsTypeConstMember(AType: TTypeDesc;
+                                             const AMemberName: string): Boolean;
 var
   Sym: TSymbol;
 begin
-  Sym := FTable.Lookup(ATypeName + '.' + AMemberName);
+  Sym := Self.MemberOf(AType, AMemberName);
   Result := (Sym <> nil) and (Sym.Kind = skConstant);
 end;
 
@@ -5798,7 +5820,7 @@ begin
     RT := FCurrentMethodOwner;
   while RT <> nil do
   begin
-    Result := FTable.Lookup(RT.Name + '.' + AName);
+    Result := Self.MemberOf(RT, AName);
     if (Result <> nil) and (Result.Kind = skVariable) and Result.IsClassVar then
     begin
       { a generic instance's slot reached from a descendant (TSub =
@@ -5827,7 +5849,7 @@ begin
     RT := FCurrentMethodOwner;
   while RT <> nil do
   begin
-    Result := FTable.Lookup(RT.Name + '.' + AName);
+    Result := Self.MemberOf(RT, AName);
     if (Result <> nil) and (Result.Kind = skConstant) then
       Exit;
     Result := nil;
@@ -5865,7 +5887,7 @@ begin
     RT := FNestedTypeOwner;
   while RT <> nil do
   begin
-    Result := FTable.Lookup(RT.Name + '.' + AName);
+    Result := Self.MemberOf(RT, AName);
     if (Result <> nil) and (Result.Kind = skType) then
       Exit;
     Result := nil;
@@ -6292,14 +6314,13 @@ begin
             Viewed := EnterGenericView(GRI.DefUnitName, GRI.TypeName, False,
               Hidden);
             { another instance's bound static-var names must not leak into these
-              bodies (BindInstanceStaticVars) }
+              bodies (BindTypeStaticVars) }
             HiddenStatics := Self.HideBoundStatics();
             FTable.PushScope();
             for K := 0 to ParamNames.Count - 1 do
               FActiveTypeParams.Add(ParamNames.Strings[K]);
             try
               BindTypeParams(ParamNames, Args);
-              Self.BindInstanceStaticVars(GRI.TypeName, GRI.RecordDef.Fields);
               for J := 0 to RepairedIndices.Count - 1 do
               begin
                 MIdx := StrToInt(RepairedIndices.Strings[J]);
@@ -6310,7 +6331,6 @@ begin
             finally
               for K := 0 to ParamNames.Count - 1 do
                 FActiveTypeParams.Delete(FActiveTypeParams.Count - 1);
-              Self.UnbindInstanceStaticVars();
               FTable.PopScope();
               Self.RestoreBoundStatics(HiddenStatics);
               if Viewed then
@@ -6375,14 +6395,13 @@ begin
             Viewed := EnterGenericView(GI.DefUnitName, GI.TypeName, False,
               Hidden);
             { another instance's bound static-var names must not leak into these
-              bodies (BindInstanceStaticVars) }
+              bodies (BindTypeStaticVars) }
             HiddenStatics := Self.HideBoundStatics();
             FTable.PushScope();
             for K := 0 to ParamNames.Count - 1 do
               FActiveTypeParams.Add(ParamNames.Strings[K]);
             try
               BindTypeParams(ParamNames, Args);
-              Self.BindInstanceStaticVars(GI.TypeName, GI.ClassDef.Fields);
               for J := 0 to RepairedIndices.Count - 1 do
               begin
                 MIdx := StrToInt(RepairedIndices.Strings[J]);
@@ -6393,7 +6412,6 @@ begin
             finally
               for K := 0 to ParamNames.Count - 1 do
                 FActiveTypeParams.Delete(FActiveTypeParams.Count - 1);
-              Self.UnbindInstanceStaticVars();
               FTable.PopScope();
               Self.RestoreBoundStatics(HiddenStatics);
               if Viewed then
@@ -7931,7 +7949,7 @@ begin
         FldName := NewFDecl.Names.Strings[K];
         if NewFDecl.IsClassVar then
         begin
-          Self.DefineGenericStaticVar(ATypeName, NewFDecl, FldName, FldType,
+          Self.DefineGenericStaticVar(RT, NewFDecl, FldName, FldType,
             Templ.DefUnitName);
           Continue;
         end;
@@ -8080,14 +8098,13 @@ begin
       Push type-param bindings (T=Integer etc.) so that SizeOf(T) and
       local var declarations like 'var P: ^T' resolve to concrete types. }
     { another instance's bound static-var names must not leak into these
-      bodies (BindInstanceStaticVars) }
+      bodies (BindTypeStaticVars) }
     HiddenStatics := Self.HideBoundStatics();
     FTable.PushScope();
     for K := 0 to Templ.ParamNames.Count - 1 do
       FActiveTypeParams.Add(Templ.ParamNames.Strings[K]);
     try
       BindTypeParams(Templ.ParamNames, Args);
-      Self.BindInstanceStaticVars(ATypeName, ClonedCD.Fields);
       for J := 0 to ClonedCD.Methods.Count - 1 do
       begin
         NewMDecl := TMethodDecl(ClonedCD.Methods.Items[J]);
@@ -8097,7 +8114,6 @@ begin
     finally
       for K := 0 to Templ.ParamNames.Count - 1 do
         FActiveTypeParams.Delete(FActiveTypeParams.Count - 1);
-      Self.UnbindInstanceStaticVars();
       FTable.PopScope();
       Self.RestoreBoundStatics(HiddenStatics);
     end;
@@ -8290,7 +8306,7 @@ begin
         FldName := NewFDecl.Names.Strings[K];
         if NewFDecl.IsClassVar then
         begin
-          Self.DefineGenericStaticVar(ATypeName, NewFDecl, FldName, FldType,
+          Self.DefineGenericStaticVar(RT, NewFDecl, FldName, FldType,
             Templ.DefUnitName);
           Continue;
         end;
@@ -8385,14 +8401,13 @@ begin
     end;
 
     { another instance's bound static-var names must not leak into these
-      bodies (BindInstanceStaticVars) }
+      bodies (BindTypeStaticVars) }
     HiddenStatics := Self.HideBoundStatics();
     FTable.PushScope();
     for K := 0 to Templ.ParamNames.Count - 1 do
       FActiveTypeParams.Add(Templ.ParamNames.Strings[K]);
     try
       BindTypeParams(Templ.ParamNames, Args);
-      Self.BindInstanceStaticVars(ATypeName, ClonedRD.Fields);
       for J := 0 to ClonedRD.Methods.Count - 1 do
       begin
         NewMDecl := TMethodDecl(ClonedRD.Methods.Items[J]);
@@ -8402,7 +8417,6 @@ begin
     finally
       for K := 0 to Templ.ParamNames.Count - 1 do
         FActiveTypeParams.Delete(FActiveTypeParams.Count - 1);
-      Self.UnbindInstanceStaticVars();
       FTable.PopScope();
       Self.RestoreBoundStatics(HiddenStatics);
     end;
@@ -8789,7 +8803,7 @@ begin
       TBox<T>.Create(), SizeOf(T) and T(X) resolve to the concrete type --
       without them TBox<T> was instantiated over a literal T. }
     { another instance's bound static-var names must not leak into these
-      bodies (BindInstanceStaticVars) }
+      bodies (BindTypeStaticVars) }
     { The body is analysed where the template is declared, not where this
       instantiation was written: the instantiating routine's scopes, its
       type (a bare name bound to that type's member, an instance method's
@@ -9083,7 +9097,7 @@ begin
       body references like TList<R>.Create() canonicalise to the concrete
       instantiation — mirrors InstantiateGeneric's body-analysis block. }
     { another instance's bound static-var names must not leak into these
-      bodies (BindInstanceStaticVars) }
+      bodies (BindTypeStaticVars) }
     HiddenStatics := Self.HideBoundStatics();
     FTable.PushScope();
     for I := 0 to Templ.TypeParams.Count - 1 do
@@ -11555,7 +11569,7 @@ begin
     Sym.Visibility := ND.Visibility;
     Sym.OwnerTypeName := AOwnerName;
     Sym.OwningUnit := FCurrentUnitName;
-    if not FTable.Define(Sym) then
+    if not FTable.DefineMember(FNestedTypeOwner, ND.Name, Sym) then
       Sym.Free();
     ND.ResolvedDesc := AliasDesc;
   end;
@@ -11589,7 +11603,7 @@ begin
       Sym.Visibility := ND.Visibility;
       Sym.OwnerTypeName := AOwnerName;
       Sym.OwningUnit := FCurrentUnitName;
-      if not FTable.Define(Sym) then
+      if not FTable.DefineMember(FNestedTypeOwner, ND.Name, Sym) then
         Sym.Free();
       ND.ResolvedDesc := AliasDesc;
       Progress := True;
@@ -12519,7 +12533,7 @@ begin
           Sym.GlobalEmitName := ClassVarEmit;
           Sym.Visibility     := FDecl.Visibility;
           Sym.OwnerTypeName  := TD.Name;
-          if not FTable.Define(Sym) then Sym.Free();
+          if not FTable.DefineMember(RT, FldName, Sym) then Sym.Free();
         end
         else
         begin
@@ -12692,7 +12706,7 @@ begin
         begin
           if (RT.FindField(PropDecl.ReadName) <> nil) or
              (PropDecl.IsStatic and
-              IsStaticVarOf(TD.Name, PropDecl.ReadName)) then
+              IsStaticVarOf(RT, PropDecl.ReadName)) then
             PropInfo.ReadField := PropDecl.ReadName
           else
             PropInfo.ReadMethod := DeclaredMethodCase(
@@ -12702,7 +12716,7 @@ begin
         begin
           if (RT.FindField(PropDecl.WriteName) <> nil) or
              (PropDecl.IsStatic and
-              IsStaticVarOf(TD.Name, PropDecl.WriteName)) then
+              IsStaticVarOf(RT, PropDecl.WriteName)) then
             PropInfo.WriteField := PropDecl.WriteName
           else
             PropInfo.WriteMethod := DeclaredMethodCase(
@@ -12800,7 +12814,7 @@ begin
           Sym.ConstArray := TStringList.Create();
           for K := 0 to CD.ArrayElements.Count - 1 do
             Sym.ConstArray.Add(CD.ArrayElements[K]);
-          if not FTable.Define(Sym) then
+          if not FTable.DefineMember(RT, CD.Name, Sym) then
             Sym.Free();
         end
         else
@@ -12832,7 +12846,7 @@ begin
           Sym.Visibility := CD.Visibility;
           Sym.OwnerTypeName := TD.Name;
           Sym.OwningUnit := FCurrentUnitName;
-          if not FTable.Define(Sym) then
+          if not FTable.DefineMember(RT, CD.Name, Sym) then
             Sym.Free();
         end;
       end;
@@ -13015,6 +13029,9 @@ begin
     and instance methods alike, so a strict-private member is reachable from its
     own type's methods regardless of static-ness. }
   FCurrentMethodOwner := AClassType;
+  { outside the scope of the parameters, which hide a static var }
+  FTable.PushScope();
+  Self.BindTypeStaticVars(AClassType);
   FTable.PushScope();
   Inc(FScopeDepth);
   try
@@ -13072,6 +13089,8 @@ begin
       AnalyseBlock(AMethod.Body);
   finally
     Dec(FScopeDepth);
+    FTable.PopScope();
+    Self.UnbindTypeStaticVars();
     FTable.PopScope();
     FCurrentClass := SavedClass;
     FCurrentEnclosingDecl := SavedEnclosing;
@@ -13506,13 +13525,13 @@ begin
   end;
 end;
 
-{ True when AName is a static (class-level) var declared by type ATypeName:
-  registered under the qualified key 'TFoo.Name'. }
-function TSemanticAnalyser.IsStaticVarOf(const ATypeName, AName: string): Boolean;
+{ True when AName is a static (class-level) var declared by AType. }
+function TSemanticAnalyser.IsStaticVarOf(AType: TTypeDesc;
+  const AName: string): Boolean;
 var
   Sym: TSymbol;
 begin
-  Sym := FTable.Lookup(ATypeName + '.' + AName);
+  Sym := Self.MemberOf(AType, AName);
   Result := (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsClassVar;
 end;
 
@@ -13640,7 +13659,7 @@ begin
     { the store to the static var itself -- annotated here rather than
       re-analysed as TFoo.FVar := V, so a private backing var is not
       re-checked from outside its unit (the property's visibility governs) }
-    Sym := FTable.Lookup(AOwner.Name + '.' + AProp.WriteField);
+    Sym := Self.MemberOf(AOwner, AProp.WriteField);
     if (Sym = nil) or not Sym.IsClassVar then
       SemanticError(Format('Static property ''%s.%s'' writes ''%s'', which ' +
         'is not a static var of the type', [AOwner.Name, AProp.Name,
@@ -14673,6 +14692,12 @@ begin
     FCurrentClass := nil;
     FCurrentMethodOwner := TRecordTypeDesc(ADecl.StaticOwnerType);
   end;
+  { a closure's body is analysed at module level, outside its method's scopes }
+  if ADecl.IsAnonThunk then
+  begin
+    FTable.PushScope();
+    Self.BindTypeStaticVars(FCurrentMethodOwner);
+  end;
   FTable.PushScope();
   Inc(FScopeDepth);
   try
@@ -14745,6 +14770,11 @@ begin
   finally
     Dec(FScopeDepth);
     FTable.PopScope();
+    if ADecl.IsAnonThunk then
+    begin
+      Self.UnbindTypeStaticVars();
+      FTable.PopScope();
+    end;
     FCurrentEnclosingDecl := SavedEncl;
     FCurrentClass := SavedClass;
     FCurrentMethodOwner := SavedOwner;
@@ -17666,7 +17696,7 @@ begin
       as the expression form lowers it (AnalyseMethodCallExpr) }
     if FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), ACall.Name) = nil then
     begin
-      VarSym := FTable.Lookup(RT.Name + '.' + ACall.Name);
+      VarSym := Self.MemberOf(RT, ACall.Name);
       if (VarSym <> nil) and (VarSym.Kind = skVariable) and
          VarSym.IsClassVar and (VarSym.TypeDesc <> nil) and
          (VarSym.TypeDesc.Kind = tyProcedural) then
@@ -19904,10 +19934,7 @@ begin
     'StaticVar := V' form a static method writes. }
   if RecSym.Kind = skType then
   begin
-    VarSym := FTable.Lookup(AAssign.RecordName + '.' + AAssign.FieldName);
-    { TCnt<Int>.Count := V: the instance's key is its canonical name }
-    if (VarSym = nil) and (RecSym.TypeDesc <> nil) then
-      VarSym := FTable.Lookup(RecSym.TypeDesc.Name + '.' + AAssign.FieldName);
+    VarSym := Self.MemberOf(RecSym.TypeDesc, AAssign.FieldName);
     if (VarSym <> nil) and (VarSym.Kind = skVariable) and VarSym.IsClassVar then
     begin
       AssertStaticVarVisible(VarSym.Visibility, VarSym.OwningUnit,
@@ -24495,7 +24522,7 @@ begin
       args are analysed, so they are typed once, against P's signature. }
     if FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name) = nil then
     begin
-      VarSym := FTable.Lookup(ObjSym.TypeDesc.Name + '.' + AExpr.Name);
+      VarSym := Self.MemberOf(ObjSym.TypeDesc, AExpr.Name);
       if (VarSym <> nil) and (VarSym.Kind = skVariable) and
          VarSym.IsClassVar and (VarSym.TypeDesc <> nil) and
          (VarSym.TypeDesc.Kind = tyProcedural) then
@@ -25441,7 +25468,7 @@ begin
     { the read of the static var itself -- annotated here, not re-analysed
       as TFoo.FVar: the property's own visibility governs the access, and a
       private backing var must not be re-checked from outside its unit }
-    Sym := FTable.Lookup(Owner.Name + '.' + AProp.ReadField);
+    Sym := Self.MemberOf(Owner, AProp.ReadField);
     if (Sym = nil) or not Sym.IsClassVar then
       SemanticError(Format('Static property ''%s.%s'' reads ''%s'', which ' +
         'is not a static var of the type', [Owner.Name, AProp.Name,
@@ -25639,7 +25666,7 @@ begin
     if BaseType.Kind = tyMetaClass then
     begin
       RT  := TRecordTypeDesc(TMetaClassTypeDesc(BaseType).BaseClass);
-      Sym := FTable.Lookup(RT.Name + '.' + AAccess.FieldName);
+      Sym := Self.MemberOf(RT, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsClassVar then
       begin
         AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
@@ -25809,7 +25836,7 @@ begin
             [AAccess.FieldName]),
           AAccess.Line, AAccess.Col);
       { Class-level constant (scalar or array): look up ClassName.ConstName }
-      Sym := FTable.Lookup(BaseType.Name + '.' + AAccess.FieldName);
+      Sym := Self.MemberOf(BaseType, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skConstant) then
       begin
         AAccess.IsConstant := True;
@@ -26033,9 +26060,9 @@ begin
       constructor on non-class type' (GH #175 Stage 0). }
     { ... or a static var or static property of a RECORD (TVec.Count) }
     if (RecSym.TypeDesc.Kind <> tyClass) and
-       not IsTypeConstMember(AAccess.RecordName, AAccess.FieldName) and
+       not IsTypeConstMember(RecSym.TypeDesc, AAccess.FieldName) and
        not ((RecSym.TypeDesc.Kind = tyRecord) and
-            (IsStaticVarOf(RecSym.Name, AAccess.FieldName) or
+            (IsStaticVarOf(RecSym.TypeDesc, AAccess.FieldName) or
              ((TRecordTypeDesc(RecSym.TypeDesc).FindProperty(AAccess.FieldName) <> nil) and
               TRecordTypeDesc(RecSym.TypeDesc).FindProperty(AAccess.FieldName).IsStatic))) then
       SemanticError(
@@ -26045,7 +26072,7 @@ begin
     if not SameText(AAccess.FieldName, 'Create') then
     begin
       { Check for a class-level constant registered as TypeName.ConstName }
-      Sym := FTable.Lookup(AAccess.RecordName + '.' + AAccess.FieldName);
+      Sym := Self.MemberOf(RecSym.TypeDesc, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skConstant) then
       begin
         { Member consts are visibility-checked like any other member: a
@@ -26312,7 +26339,7 @@ begin
       end;
     end;
     { Class-level constant (scalar or array) via instance: T.Const }
-    Sym := FTable.Lookup(RT.Name + '.' + AAccess.FieldName);
+    Sym := Self.MemberOf(RT, AAccess.FieldName);
     if (Sym <> nil) and (Sym.Kind = skConstant) then
     begin
       AAccess.IsConstant := True;

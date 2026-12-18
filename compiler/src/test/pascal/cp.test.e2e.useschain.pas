@@ -164,6 +164,12 @@ type
     { A class or record of the program and one of a used unit share a name:
       each receiver reaches the methods of its own type, in every call form. }
     procedure TestRun_SameNamedTypes_MethodsOfOwnType;
+    { ... and the static vars, constants and nested types of its own type. }
+    procedure TestRun_SameNamedTypes_MembersOfOwnType;
+    { Two classes of ONE program each with a static var of a name: a method
+      reaches its own class's by the bare name, also inherited, in a nested
+      routine, in a closure and in a generic class. }
+    procedure TestRun_StaticVarsOfOneName_BareInMethods;
   end;
 
 implementation
@@ -2335,6 +2341,149 @@ begin
     'u.TD u.M 2' + LE + 'u.O int' + LE + 'u.Show 3' + LE + '1003' + LE +
     'p.TE u.M 4' + LE + 'u.O int' + LE + 'u.O str' + LE + '11 12 104' + LE,
     Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_SameNamedTypes_MembersOfOwnType;
+const
+  UnitSrc = '''
+    unit samememb;
+    interface
+    type
+      TA = class
+        static var Cnt: Int;
+        public const Lim = 10;
+        type TIn = record X: Int; end;
+        static procedure Show();
+      end;
+    implementation
+    static procedure TA.Show(); begin Cnt := Cnt + 1; WriteLn('u ', Cnt, ' ', Lim, ' ', SizeOf(TIn)) end;
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses samememb;
+    type
+      TA = class
+        static var Cnt: Int;
+        public const Lim = 20;
+        type TIn = record X, Y, Z: Int; end;
+        static procedure Show();
+      end;
+      TE = class(samememb.TA)
+        static procedure K();
+      end;
+    static procedure TA.Show(); begin WriteLn('p ', Cnt, ' ', Lim, ' ', SizeOf(TIn)) end;
+    static procedure TE.K();
+    begin
+      Cnt := Cnt + 100;
+      WriteLn('e ', Cnt, ' ', Lim, ' ', SizeOf(TIn))
+    end;
+    begin
+      TA.Cnt := 5;
+      TA.Show();
+      TE.K();
+      TE.Show();
+      WriteLn(TA.Cnt, ' ', samememb.TA.Cnt, ' ', TA.Lim, ' ', samememb.TA.Lim)
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output,
+    CompileAndRunWithUnit('samememb', UnitSrc, Prog, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('p 5 20 ' + IntToStr(3 * SizeOf(Int)) + LE +
+    'e 100 10 ' + IntToStr(SizeOf(Int)) + LE +
+    'u 101 10 ' + IntToStr(SizeOf(Int)) + LE +
+    '5 101 20 10' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_StaticVarsOfOneName_BareInMethods;
+const
+  Plain = '''
+    program P;
+    type
+      TA = class
+        static var Cnt: Int;
+        static var Sa: array[0..1] of Int;
+        static procedure Show();
+      end;
+      TB = class
+        static var Cnt: Int;
+        static var Sa: array[0..1] of Int;
+        static procedure Show();
+        procedure I();
+      end;
+    static procedure TA.Show(); begin Cnt := 1; Sa[0] := 3; WriteLn('A ', Cnt, ' ', Sa[0]) end;
+    static procedure TB.Show(); begin Cnt := 2; Sa[0] := 4; Inc(Cnt); WriteLn('B ', Cnt, ' ', Sa[0]) end;
+    procedure TB.I(); begin Cnt := Cnt + 5; Sa[0] := 9; WriteLn('I ', Cnt, ' ', Sa[0]) end;
+    var B: TB;
+    begin
+      TA.Show(); TB.Show(); WriteLn(TA.Cnt, ' ', TB.Cnt, ' ', TA.Sa[0], ' ', TB.Sa[0]);
+      B := TB.Create(); B.I(); WriteLn(TA.Cnt, ' ', TB.Cnt, ' ', TA.Sa[0], ' ', TB.Sa[0])
+    end.
+    ''';
+  Scopes = '''
+    program P;
+    uses generics.collections;
+    type
+      TProc = reference to procedure;
+      TA = class
+        static var N: Int;
+        static var S: string;
+        static procedure Run();
+      end;
+      TB = class(TA)
+        static var N: Int;
+        procedure M(S: string);
+        procedure Nest();
+        procedure Clo();
+        static procedure Par(N: Int);
+      end;
+      TG<T> = class
+        static var N: Int;
+        procedure Bump();
+      end;
+      TGS = class(TG<Int>)
+        procedure K();
+      end;
+      TC = class
+        static var N: Int;
+        static procedure G();
+      end;
+    static procedure TA.Run(); begin N := 1; S := 'a' end;
+    procedure TB.M(S: string); begin N := 2; WriteLn(S, ' ', N, ' ', TA.N, ' ', TA.S) end;
+    procedure TB.Nest();
+      procedure In1();
+      begin N := N + 10; S := S + 'x' end;
+    begin In1(); WriteLn(N, ' ', S) end;
+    procedure TB.Clo();
+    var P: TProc;
+    begin P := procedure begin N := N + 100 end; P(); WriteLn(N) end;
+    static procedure TB.Par(N: Int); begin WriteLn('par ', N, ' ', TB.N) end;
+    procedure TG<T>.Bump(); begin N := N + 1 end;
+    procedure TGS.K(); begin N := N + 5; WriteLn('K ', N) end;
+    static procedure TC.G();
+    var X: TG<string>; L: TList<Int>;
+    begin N := 50; X := TG<string>.Create(); X.Bump(); L := TList<Int>.Create(); L.Add(N); Inc(N); WriteLn(N, ' ', TG<string>.N, ' ', L[0]) end;
+    var B: TB; GS: TGS;
+    begin
+      TA.Run(); B := TB.Create(); B.M('p'); B.Nest(); B.Clo(); TB.Par(7); TC.G();
+      GS := TGS.Create(); GS.Bump(); GS.K();
+      WriteLn(TA.N, ' ', TB.N, ' ', TC.N, ' ', TG<Int>.N, ' ', TA.S)
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output, CompileAndRun(Plain, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('A 1 3' + LE + 'B 3 4' + LE + '1 3 3 4' + LE + 'I 8 9' + LE +
+    '1 8 3 9' + LE, Output);
+  AssertTrue('compile+run: ' + Output, CompileAndRun(Scopes, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('p 2 1 a' + LE + '12 ax' + LE + '112' + LE + 'par 7 112' + LE +
+    '51 1 50' + LE + 'K 6' + LE + '1 112 51 6 ax' + LE, Output);
 end;
 
 initialization

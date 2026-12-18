@@ -404,8 +404,8 @@ end;
   DECODED value, never recompute it — the importing unit's own prefix
   differs, so re-deriving would produce a label that does not match the data
   slot the exporting unit emitted. }
-procedure RegisterImportedClassVar(const ATypeName, AFieldName,
-                                   AEmitName: string;
+procedure RegisterImportedClassVar(AOwner: TRecordTypeDesc;
+                                   const AFieldName, AEmitName: string;
                                    AFieldType: TTypeDesc;
                                    ATable: TSymbolTable);
 var
@@ -419,11 +419,11 @@ begin
   Sym.GlobalEmitName := AEmitName;
   if not ATable.Define(Sym) then Sym.Free();
   { Qualified name — usable as TFoo.Name from anywhere. }
-  Sym := TSymbol.Create(ATypeName + '.' + AFieldName, skVariable, AFieldType);
+  Sym := TSymbol.Create(AOwner.Name + '.' + AFieldName, skVariable, AFieldType);
   Sym.IsGlobal       := True;
   Sym.IsClassVar     := True;
   Sym.GlobalEmitName := AEmitName;
-  if not ATable.Define(Sym) then Sym.Free();
+  if not ATable.DefineMember(AOwner, AFieldName, Sym) then Sym.Free();
 end;
 
 { Register class/record-level `static const` declarations imported from a
@@ -434,7 +434,7 @@ end;
   from a cached interface.  Array consts are out of scope here (the
   within-unit path supports them, but no cached consumer needs them yet);
   only scalar int/string consts are imported. }
-procedure RegisterImportedTypeConsts(const ATypeName: string;
+procedure RegisterImportedTypeConsts(AOwner: TRecordTypeDesc;
                                      AConstDecls: TObjectList;
                                      ATable: TSymbolTable;
                                      const AUnitName: string);
@@ -474,13 +474,13 @@ begin
       Before GH #175 Stage 0 this path defined both names with no visibility,
       so a warm-cache rebuild silently accepted an access that a cold build
       correctly rejected. }
-    Sym := TSymbol.Create(ATypeName + '.' + CD.Name, skConstant, Par);
+    Sym := TSymbol.Create(AOwner.Name + '.' + CD.Name, skConstant, Par);
     Sym.ConstValue  := CD.IntVal;
     Sym.ConstString := CD.StrVal;
     Sym.Visibility := CD.Visibility;
-    Sym.OwnerTypeName := ATypeName;
+    Sym.OwnerTypeName := AOwner.Name;
     Sym.OwningUnit := AUnitName;
-    if not ATable.Define(Sym) then Sym.Free();
+    if not ATable.DefineMember(AOwner, CD.Name, Sym) then Sym.Free();
   end;
 end;
 
@@ -525,7 +525,7 @@ begin
     Result := Sym.TypeDesc;
 end;
 
-procedure RegisterImportedNestedTypes(const ATypeName: string;
+procedure RegisterImportedNestedTypes(AOwner: TRecordTypeDesc;
                                       ANested: TObjectList;
                                       ATable: TSymbolTable;
                                       const AUnitName: string);
@@ -549,7 +549,7 @@ begin
   for J := 0 to ANested.Count - 1 do
   begin
     ND    := TTypeDecl(ANested.Items[J]);
-    QName := ATypeName + '.' + ND.Name;
+    QName := AOwner.Name + '.' + ND.Name;
     Desc  := nil;
     if ND.Def is TRecordTypeDef then
       Desc := ATable.NewRecordType(QName)
@@ -567,9 +567,9 @@ begin
     if Desc = nil then Continue;
     Sym := TSymbol.Create(QName, skType, Desc);
     Sym.Visibility := ND.Visibility;
-    Sym.OwnerTypeName := ATypeName;
+    Sym.OwnerTypeName := AOwner.Name;
     Sym.OwningUnit := AUnitName;
-    if not ATable.Define(Sym) then Sym.Free();
+    if not ATable.DefineMember(AOwner, ND.Name, Sym) then Sym.Free();
     ND.ResolvedDesc := Desc;
   end;
   { Phase A2 — plain aliases, mirroring uSemantic.RegisterNestedTypes: the
@@ -584,13 +584,13 @@ begin
         Continue;
       AD := TTypeAliasDef(ND.Def);
       if AD.IsSubrange then Continue;
-      Desc := ResolveNestedAliasTarget(AD.TypeName, ATypeName, ATable);
+      Desc := ResolveNestedAliasTarget(AD.TypeName, AOwner.Name, ATable);
       if Desc = nil then Continue;
-      Sym := TSymbol.Create(ATypeName + '.' + ND.Name, skType, Desc);
+      Sym := TSymbol.Create(AOwner.Name + '.' + ND.Name, skType, Desc);
       Sym.Visibility := ND.Visibility;
-      Sym.OwnerTypeName := ATypeName;
+      Sym.OwnerTypeName := AOwner.Name;
       Sym.OwningUnit := AUnitName;
-      if not ATable.Define(Sym) then Sym.Free();
+      if not ATable.DefineMember(AOwner, ND.Name, Sym) then Sym.Free();
       ND.ResolvedDesc := Desc;
       Progress := True;
     end;
@@ -613,7 +613,7 @@ begin
       else
       begin
         { A sibling nested type is registered qualified only. }
-        FldSym := ATable.Lookup(ATypeName + '.' + FDecl.TypeName);
+        FldSym := ATable.Lookup(AOwner.Name + '.' + FDecl.TypeName);
         if (FldSym <> nil) and (FldSym.Kind = skType) then
           FldType := FldSym.TypeDesc;
       end;
@@ -964,7 +964,7 @@ begin
   { Nested `type` section, BEFORE own fields — a field may be declared with
     a nested type, and until GH #175 Stage 3 that raised "field type X
     unresolved" on the warm path for source a cold build accepted. }
-  RegisterImportedNestedTypes(AEntry.Name, ClassDef.NestedTypeDecls,
+  RegisterImportedNestedTypes(RT, ClassDef.NestedTypeDecls,
     ATable, AUnitName);
 
   { Own fields. }
@@ -987,7 +987,7 @@ begin
         DECODED emit label.  Multi-name static-var decls are not produced by
         the parser (ClassVarEmitName is only set for single-name decls), so
         the single decoded label applies to FldDecl.Names[0]. }
-      RegisterImportedClassVar(AEntry.Name, FldDecl.Names.Strings[0],
+      RegisterImportedClassVar(RT, FldDecl.Names.Strings[0],
         FldDecl.ClassVarEmitName, FldType, ATable)
     else
       for J := 0 to FldDecl.Names.Count - 1 do
@@ -1054,7 +1054,7 @@ begin
     AUnitName, AEntry.Name);
 
   { Class-level `static const` declarations — reachable bare and qualified. }
-  RegisterImportedTypeConsts(AEntry.Name, ClassDef.ConstDecls, ATable, AUnitName);
+  RegisterImportedTypeConsts(RT, ClassDef.ConstDecls, ATable, AUnitName);
 
   { Class attributes.  uSemanticExport currently copies the raw
     attribute names ('Threaded', not 'ThreadedAttribute') — but
@@ -1116,7 +1116,7 @@ begin
   RecDesc.IsPacked := RecDef.IsPacked;
 
   { Nested `type` section, BEFORE own fields — see the class path. }
-  RegisterImportedNestedTypes(AEntry.Name, RecDef.NestedTypeDecls,
+  RegisterImportedNestedTypes(RecDesc, RecDef.NestedTypeDecls,
     ATable, AUnitName);
 
   for I := 0 to RecDef.Fields.Count - 1 do
@@ -1133,7 +1133,7 @@ begin
         [AEntry.Name, FldDecl.TypeName]);
     if FldDecl.IsClassVar then
       { record-level `static var`: shared global, not an instance field. }
-      RegisterImportedClassVar(AEntry.Name, FldDecl.Names.Strings[0],
+      RegisterImportedClassVar(RecDesc, FldDecl.Names.Strings[0],
         FldDecl.ClassVarEmitName, FldType, ATable)
     else
       for J := 0 to FldDecl.Names.Count - 1 do
@@ -1171,7 +1171,7 @@ begin
     end;
 
   { record-level `static const` declarations — reachable bare and qualified. }
-  RegisterImportedTypeConsts(AEntry.Name, RecDef.ConstDecls, ATable, AUnitName);
+  RegisterImportedTypeConsts(RecDesc, RecDef.ConstDecls, ATable, AUnitName);
 
   finally
     GNestedTypeOwner := SavedOwner;
