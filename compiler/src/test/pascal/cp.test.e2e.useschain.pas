@@ -161,6 +161,9 @@ type
       units, so a later unit's global and local of that spelling are one
       type (Classes.JoinParkedThreads, built after such a unit). }
     procedure TestRun_ImplSectionAnonArrayType_SharedWithLaterUnits;
+    { A class or record of the program and one of a used unit share a name:
+      each receiver reaches the methods of its own type, in every call form. }
+    procedure TestRun_SameNamedTypes_MethodsOfOwnType;
   end;
 
 implementation
@@ -2221,6 +2224,117 @@ begin
     CompileAndRunWithUnits(UFirst, ULater, Prog, Output, RCode));
   AssertEquals('exit 0', 0, RCode);
   AssertEquals('2' + LE + '9223372036854775807' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_SameNamedTypes_MethodsOfOwnType;
+const
+  UnitSrc = '''
+    unit samemeth;
+    interface
+    type
+      TA = class
+        procedure M(A: Int);
+        procedure O(A: Int); overload;
+        procedure O(const A: string); overload;
+        function F(): Int;
+        static function S(): Int;
+        function GetI(I: Int): Int;
+        property Items[I: Int]: Int read GetI; default;
+      end;
+      TD = class(TA)
+        procedure M(A: Int);
+      end;
+      TR = record
+        V: Int;
+        procedure Show();
+        function Sum(): Int;
+      end;
+    implementation
+    procedure TA.M(A: Int); begin WriteLn('u.M ', A) end;
+    procedure TA.O(A: Int); begin WriteLn('u.O int') end;
+    procedure TA.O(const A: string); begin WriteLn('u.O str') end;
+    function TA.F(): Int; begin Result := 11 end;
+    static function TA.S(): Int; begin Result := 12 end;
+    function TA.GetI(I: Int): Int; begin Result := 100 + I end;
+    procedure TD.M(A: Int); begin Write('u.TD '); inherited M(A) end;
+    procedure TR.Show(); begin WriteLn('u.Show ', V) end;
+    function TR.Sum(): Int; begin Result := V + 1000 end;
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses samemeth;
+    type
+      TA = class
+        procedure M(A: Int);
+        procedure O(A: Int); overload;
+        procedure O(const A: string); overload;
+        function F(): Int;
+        static function S(): Int;
+        function GetI(I: Int): Int;
+        property Items[I: Int]: Int read GetI; default;
+      end;
+      TD = class(TA)
+        procedure M(A: Int);
+      end;
+      TE = class(samemeth.TA)
+        procedure M(A: Int);
+        procedure K();
+      end;
+      TR = record
+        W, V: Int;
+        procedure Show();
+        function Sum(): Int;
+      end;
+    procedure TA.M(A: Int); begin WriteLn('p.M ', A) end;
+    procedure TA.O(A: Int); begin WriteLn('p.O int') end;
+    procedure TA.O(const A: string); begin WriteLn('p.O str') end;
+    function TA.F(): Int; begin Result := 21 end;
+    static function TA.S(): Int; begin Result := 22 end;
+    function TA.GetI(I: Int): Int; begin Result := 200 + I end;
+    procedure TD.M(A: Int); begin Write('p.TD '); inherited M(A) end;
+    procedure TE.M(A: Int); begin Write('p.TE '); inherited M(A) end;
+    procedure TE.K();
+    begin
+      O(1);
+      Self.O('a');
+      WriteLn(F(), ' ', S(), ' ', Self[4])
+    end;
+    procedure TR.Show(); begin WriteLn('p.Show ', V) end;
+    function TR.Sum(): Int; begin Result := V + 2000 end;
+    procedure Run();
+    var
+      A: TA; D: TD; R: TR;
+      UA: samemeth.TA; UD: samemeth.TD; UR: samemeth.TR;
+      E: TE;
+    begin
+      A := TA.Create(); A.M(1); A.O(1); A.O('a');
+      WriteLn(A.F(), ' ', TA.S(), ' ', A[3]);
+      D := TD.Create(); D.M(2); D.O(2);
+      R.V := 3; R.Show(); WriteLn(R.Sum());
+      UA := samemeth.TA.Create(); UA.M(1); UA.O(1); UA.O('a');
+      WriteLn(UA.F(), ' ', samemeth.TA.S(), ' ', UA[3]);
+      UD := samemeth.TD.Create(); UD.M(2); UD.O(2);
+      UR.V := 3; UR.Show(); WriteLn(UR.Sum());
+      E := TE.Create(); E.M(4); E.K()
+    end;
+    begin
+      Run()
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + Output,
+    CompileAndRunWithUnit('samemeth', UnitSrc, Prog, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals(
+    'p.M 1' + LE + 'p.O int' + LE + 'p.O str' + LE + '21 22 203' + LE +
+    'p.TD p.M 2' + LE + 'p.O int' + LE + 'p.Show 3' + LE + '2003' + LE +
+    'u.M 1' + LE + 'u.O int' + LE + 'u.O str' + LE + '11 12 103' + LE +
+    'u.TD u.M 2' + LE + 'u.O int' + LE + 'u.Show 3' + LE + '1003' + LE +
+    'p.TE u.M 4' + LE + 'u.O int' + LE + 'u.O str' + LE + '11 12 104' + LE,
+    Output);
 end;
 
 initialization

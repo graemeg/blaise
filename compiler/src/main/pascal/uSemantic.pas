@@ -51,9 +51,8 @@ type
     FTable:                TSymbolTable;
     FProg:                 TProgram;      { current program being analysed; set in Analyse }
     FCurrentUnit:          TUnit;        { current unit being analysed; nil during program analysis }
-    FMethodIndex:          TStringList;  { 'TypeName.MethodName' → TMethodDecl (not owned) }
     FProcIndex:            TStringList;  { 'ProcName' → TMethodDecl (not owned) }
-    { Overload groups: same keys as FProcIndex/FMethodIndex, but each entry's
+    { Overload groups: same keys as FProcIndex, or 'Type.Method'; each entry's
       Object is a TObjectList(False) holding EVERY decl registered under that
       key, in insertion order.  Lets per-call-site overload resolution fetch
       all candidates with one hashed IndexOf instead of a full scan of the
@@ -248,13 +247,6 @@ type
       the first call that omits it, but its names are in the declaring
       file, so none is recorded at the call. }
     FXrefSuspended:        Int;
-    FMethodOwnerHint:      string;       { receiver owning-unit hint for the NEXT
-                                           ResolveMethodOverload call, consumed and
-                                           cleared at its start.  Disambiguates a
-                                           method on a cross-unit same-named type to
-                                           the receiver's actual unit.  A field, not
-                                           a parameter, to keep ResolveMethodOverload
-                                           within the 6-register call ABI. }
     FCurrentEnclosingDecl: TMethodDecl;  { the innermost standalone proc/func currently being analysed;
                                            nil at program level.  Used to set EnclosingDecl on nested procs. }
     FUnitIfaces:           TStringList;  { owned list (case-insensitive) — keys are unit
@@ -356,7 +348,7 @@ type
     function BenignDuplicateExternal(ANew: TMethodDecl): Boolean;
 
     { Overload-group plumbing (see FProcGroups/FMethodGroups).  Every
-      FProcIndex/FMethodIndex AddObject must go through the Add*GroupEntry
+      FProcIndex AddObject must go through the Add*GroupEntry
       sibling so the groups stay complete; FProcIndex.Objects[] rewrites go
       through ReplaceProcIndexObject so the group sees the swap. }
     procedure AddGroupEntry(AGroups: TStringList; const AKey: string;
@@ -478,11 +470,12 @@ type
       TMethodDecl (with ResolvedEmitName set), or nil if not a generic method. }
     function  InstantiateGenericMethod(const AOwnerType, AInstName: string): TMethodDecl;
     { The instance of generic method AInstName ('Pick<Int>') reached through
-      type ATypeName: the template is looked up on ATypeName and then on each
+      AType: the template is looked up on AType and then on each
       ancestor, and instantiated on the type that declares it.  nil when
       AInstName carries no type arguments or no type in the chain declares
       such a generic method. }
-    function  GenericMethodInstanceVia(const ATypeName, AInstName: string): TMethodDecl;
+    function  GenericMethodInstanceVia(AType: TRecordTypeDesc;
+      const AInstName: string): TMethodDecl;
 
     procedure AnalyseBlock(ABlock: TBlock; AIsProgramTop: Boolean = False);
     function FoldScalarConst(CD: TConstDecl): TTypeDesc;
@@ -846,8 +839,8 @@ type
       on no-match or ambiguity.  AArgs may be nil to fall back to
       first-name-match (used by paths that need the decl before args
       are analysed, e.g. zero-arg lookups). }
-    function  ResolveMethodOverload(const ATypeName, AMethodName: string;
-      AArgs: TObjectList; ALine, ACol: Int): TMethodDecl;
+    function  ResolveMethodOverload(AType: TRecordTypeDesc;
+      const AMethodName: string; AArgs: TObjectList; ALine, ACol: Int): TMethodDecl;
     { Score a pre-gathered arity-matched candidate list against AArgs and
       apply the tie-breakers (highest summed score, then fewer defaulted
       slots, then more exact matches).  Shared by ResolveMethodOverload and
@@ -865,9 +858,9 @@ type
     function  ResolveOperatorOverload(AKind: TOperatorKind;
       ALType, ARType: TTypeDesc; AArgs: TObjectList;
       ALine, ACol: Int): TMethodDecl;
-    { Append every `class operator` of AKind declared on ATypeName or an
+    { Append every `class operator` of AKind declared on AType or an
       ancestor to ACandidates, skipping nodes already present. }
-    procedure GatherOperatorCandidates(const ATypeName: string;
+    procedure GatherOperatorCandidates(AType: TRecordTypeDesc;
       AKind: TOperatorKind; ACandidates: TObjectList);
     { Operator fallback for AnalyseBinaryExpr.  Runs only after every built-in
       rule has declined and at least one operand is a record or class.  On a
@@ -1293,7 +1286,16 @@ type
 
     procedure AnalyseCompoundBody(ABody: TCompoundStmt);
     procedure LowerUnitSection(AUnit: TUnit; AFinal: Boolean);
-    function  FindMethodDecl(const ATypeName, AMethodName: string): TMethodDecl;
+    { The methods named AMethodName that AType itself declares.  Methods are
+      indexed by the type's name, so those of another unit's type of that
+      name are left out. }
+    function  MethodsDeclaredBy(AType: TRecordTypeDesc;
+      const AMethodName: string): TObjectList;
+    { The first method AMethodName of AType or its nearest ancestor that has
+      one.  AType is the type itself, not its name, which another unit's type
+      may share; the same goes for the other lookups of a receiver's methods. }
+    function  FindMethodDecl(AType: TRecordTypeDesc;
+      const AMethodName: string): TMethodDecl;
     { Walks ART's class hierarchy upward and returns the class that actually
       declares accessor AMethodName (ART itself when none does, e.g. an
       abstract or forward accessor).  Property accessors are mangled as
@@ -1305,10 +1307,11 @@ type
     function  PropAccessorOwnerDesc(ART: TRecordTypeDesc;
       const AMethodName: string): TRecordTypeDesc;
     { Returns the vtable slot of property accessor AMethodName as seen from
-      the static receiver type ATypeName, or -1 when the accessor is not
+      the static receiver type AType, or -1 when the accessor is not
       virtual (a static call).  A virtual accessor must dispatch through the
       vtable so an overridden getter/setter is reached. }
-    function  PropAccessorVSlot(const ATypeName, AMethodName: string): Int;
+    function  PropAccessorVSlot(AType: TRecordTypeDesc;
+      const AMethodName: string): Int;
     { Attribute helpers.  AttrMatches performs the Delphi-style suffix-drop
       lookup: [Weak] and [WeakAttribute] both resolve to the recognised
       attribute 'Weak'.  HasWeakAttribute scans an attribute list for
@@ -1622,8 +1625,9 @@ type
     function EnumArgHint(const AName: string; AArity, APos: Int;
                          const AMember: string): TTypeDesc;
     { Like EnumArgHint but walks the method overload set up the inheritance
-      chain of ATypeName (mirrors ResolveMethodOverload's candidate walk). }
-    function EnumMethodArgHint(const ATypeName, AMethodName: string;
+      chain of AType (mirrors ResolveMethodOverload's candidate walk). }
+    function EnumMethodArgHint(AType: TRecordTypeDesc;
+                               const AMethodName: string;
                                AArity, APos: Int;
                                const AMember: string): TTypeDesc;
     { True if AArg is a bare identifier that names an enum member and is not a
@@ -1636,8 +1640,9 @@ type
       Foo's parameter enum even when meVal is shared by several enums, and
       keeps the no-warning path for an otherwise-ambiguous bare member. }
     procedure HintBareEnumArgs(const AName: string; AArgs: TObjectList);
-    { As HintBareEnumArgs, for a method call on a receiver of type ATypeName. }
-    procedure HintBareEnumMethodArgs(const ATypeName, AMethodName: string;
+    { As HintBareEnumArgs, for a method call on a receiver of type AType. }
+    procedure HintBareEnumMethodArgs(AType: TRecordTypeDesc;
+                                     const AMethodName: string;
                                      AArgs: TObjectList);
 
     { Reserve a module name in the current scope (issue #84).  Defines
@@ -2084,8 +2089,6 @@ begin
   inherited Create();
   FBoundStatics := TObjectList.Create(True);
   FTable                := TSymbolTable.Create();
-  FMethodIndex          := TStringList.Create();
-  FMethodIndex.CaseSensitive := False;
   FProcIndex            := TStringList.Create();
   FProcIndex.CaseSensitive := False;
   FProcGroups           := TStringList.Create();
@@ -2205,7 +2208,6 @@ begin
   FProcGroups.Free();
   FMethodGroups.Free();
   FProcIndex.Free();
-  FMethodIndex.Free();
   FTable.Free();
   inherited Destroy();
 end;
@@ -2708,53 +2710,40 @@ begin
   Result := Found;
 end;
 
-function TSemanticAnalyser.EnumMethodArgHint(const ATypeName, AMethodName: string;
-  AArity, APos: Int; const AMember: string): TTypeDesc;
+function TSemanticAnalyser.EnumMethodArgHint(AType: TRecordTypeDesc;
+  const AMethodName: string; AArity, APos: Int;
+  const AMember: string): TTypeDesc;
 var
-  CurrName: string;
-  Sym:      TSymbol;
-  RT:       TRecordTypeDesc;
-  Grp:      TObjectList;
+  Walk:     TRecordTypeDesc;
+  Methods:  TObjectList;
   K:        Int;
-  Cand:     TMethodDecl;
   Enum:     TTypeDesc;
-  Found:    TTypeDesc;
   SawHiding: Boolean;
 begin
-  Result   := nil;
-  Found    := nil;
-  CurrName := ATypeName;
+  Result := nil;
+  Walk := AType;
   { Walk the inheritance chain exactly as ResolveMethodOverload does: a
     non-`overload` method at a level hides inherited same-named methods. }
-  while CurrName <> '' do
+  while Walk <> nil do
   begin
-    Grp := GroupOf(FMethodGroups, CurrName + '.' + AMethodName);
+    Methods := MethodsDeclaredBy(Walk, AMethodName);
     SawHiding := False;
-    if Grp <> nil then
-      for K := 0 to Grp.Count - 1 do
-      begin
-        Cand := TMethodDecl(Grp.Items[K]);
-        if not Cand.IsOverload then SawHiding := True;
-        Enum := EnumOfParamAccepting(Cand, AArity, APos, AMember);
-        if Enum <> nil then
-        begin
-          if Found = nil then
-            Found := Enum
-          else if Found <> Enum then
-            Exit(nil);
-        end;
-      end;
-    if SawHiding then Break;
-    Sym := FTable.Lookup(CurrName);
-    if (Sym <> nil) and (Sym.TypeDesc is TRecordTypeDesc) then
+    for K := 0 to Methods.Count - 1 do
     begin
-      RT := TRecordTypeDesc(Sym.TypeDesc);
-      if RT.Parent <> nil then CurrName := RT.Parent.Name else Break;
-    end
-    else
-      Break;
+      if not TMethodDecl(Methods.Items[K]).IsOverload then SawHiding := True;
+      Enum := EnumOfParamAccepting(TMethodDecl(Methods.Items[K]), AArity, APos,
+        AMember);
+      if Enum <> nil then
+      begin
+        if Result = nil then
+          Result := Enum
+        else if Result <> Enum then
+          Exit(nil);
+      end;
+    end;
+    if SawHiding then Break;
+    Walk := Walk.Parent;
   end;
-  Result := Found;
 end;
 
 function TSemanticAnalyser.BareEnumArgCandidate(AArg: TASTExpr): Boolean;
@@ -2788,8 +2777,8 @@ begin
   end;
 end;
 
-procedure TSemanticAnalyser.HintBareEnumMethodArgs(const ATypeName,
-  AMethodName: string; AArgs: TObjectList);
+procedure TSemanticAnalyser.HintBareEnumMethodArgs(AType: TRecordTypeDesc;
+  const AMethodName: string; AArgs: TObjectList);
 var
   I:    Int;
   Arg:  TASTExpr;
@@ -2800,7 +2789,7 @@ begin
   begin
     Arg := TASTExpr(AArgs.Items[I]);
     if not BareEnumArgCandidate(Arg) then Continue;
-    Hint := EnumMethodArgHint(ATypeName, AMethodName, AArgs.Count, I,
+    Hint := EnumMethodArgHint(AType, AMethodName, AArgs.Count, I,
       TIdentExpr(Arg).Name);
     if Hint <> nil then
       TryResolveBareEnumIdent(Arg, Hint);
@@ -4748,7 +4737,7 @@ begin
         Exit;
       end;
     end;
-    M := FindMethodDecl(FCurrentClass.Name, AName);
+    M := FindMethodDecl(FCurrentClass, AName);
     if M <> nil then
     begin
       U := FCurrentClass.OwningUnit;
@@ -5231,7 +5220,6 @@ end;
 procedure TSemanticAnalyser.RegisterImportedMethod(const ATypeName: string;
                                                     ADecl: TMethodDecl);
 begin
-  FMethodIndex.AddObject(ATypeName + '.' + ADecl.Name, ADecl);
   AddGroupEntry(FMethodGroups, ATypeName + '.' + ADecl.Name, ADecl);
 end;
 
@@ -7967,7 +7955,6 @@ begin
         registers the template below. }
       if NewMDecl.TypeParams <> nil then Continue;
       Key      := ATypeName + '.' + NewMDecl.Name;
-      FMethodIndex.AddObject(Key, NewMDecl);
       AddGroupEntry(FMethodGroups, Key, NewMDecl);
       { Pin the emitted symbol now so the def and call sites agree.  The
         instance's type symbol inherits OwningUnit from the analysing
@@ -8318,7 +8305,6 @@ begin
     begin
       NewMDecl := TMethodDecl(ClonedRD.Methods.Items[J]);
       Key      := ATypeName + '.' + NewMDecl.Name;
-      FMethodIndex.AddObject(Key, NewMDecl);
       AddGroupEntry(FMethodGroups, Key, NewMDecl);
       NewMDecl.OwningUnit      := Sym.OwningUnit;
       { Bare, like class instances — see InstantiateGeneric (BUG-004). }
@@ -8925,19 +8911,16 @@ begin
     FGenericMethodTemplates.AddObject(Key, AMethod);
 end;
 
-function TSemanticAnalyser.GenericMethodInstanceVia(
-  const ATypeName, AInstName: string): TMethodDecl;
+function TSemanticAnalyser.GenericMethodInstanceVia(AType: TRecordTypeDesc;
+  const AInstName: string): TMethodDecl;
 var
-  Sym: TSymbol;
   Walk: TRecordTypeDesc;
   Base: string;
 begin
   Result := nil;
   if StrPos('<', AInstName) < 0 then Exit;
   Base := GenericTypeBaseName(AInstName);
-  Sym := FTable.Lookup(ATypeName);
-  if (Sym = nil) or not (Sym.TypeDesc is TRecordTypeDesc) then Exit;
-  Walk := TRecordTypeDesc(Sym.TypeDesc);
+  Walk := AType;
   while Walk <> nil do
   begin
     if FGenericMethodTemplates.IndexOf(Walk.Name + '.' + Base) >= 0 then
@@ -9572,7 +9555,7 @@ var
 begin
   MD := nil;
   if (AType <> nil) and (AType is TRecordTypeDesc) then
-    MD := FindMethodDecl(TRecordTypeDesc(AType).Name, AName);
+    MD := FindMethodDecl(TRecordTypeDesc(AType), AName);
   if MD <> nil then
     Result := MD.IsConstructor
   else
@@ -9587,14 +9570,14 @@ var
   I: Int;
 begin
   RT := TRecordTypeDesc(TMetaClassTypeDesc(AMeta).BaseClass);
-  HintBareEnumMethodArgs(RT.Name, ACall.Name, ACall.Args);
+  HintBareEnumMethodArgs(RT, ACall.Name, ACall.Args);
   for I := 0 to ACall.Args.Count - 1 do
     Self.AnalyseArgSlot(ACall.Args, I);
-  MDecl := ResolveMethodOverload(RT.Name, ACall.Name, ACall.Args,
+  MDecl := ResolveMethodOverload(RT, ACall.Name, ACall.Args,
     ACall.Line, ACall.Col);
   ResolveDeferredArrowArgs(ACall.Args, MDecl);
   if MDecl = nil then
-    MDecl := FindMethodDecl(RT.Name, ACall.Name);
+    MDecl := FindMethodDecl(RT, ACall.Name);
   if MDecl <> nil then
   begin
     { as the expression form: a defaulted parameter is filled in here, or
@@ -9618,13 +9601,13 @@ var
   I: Int;
 begin
   RT := TRecordTypeDesc(TMetaClassTypeDesc(AMeta).BaseClass);
-  HintBareEnumMethodArgs(RT.Name, AExpr.Name, AExpr.Args);
+  HintBareEnumMethodArgs(RT, AExpr.Name, AExpr.Args);
   for I := 0 to AExpr.Args.Count - 1 do
     Self.AnalyseArgSlot(AExpr.Args, I);
-  MDecl := ResolveMethodOverload(RT.Name, AExpr.Name,
+  MDecl := ResolveMethodOverload(RT, AExpr.Name,
     AExpr.Args, AExpr.Line, AExpr.Col);
   if MDecl = nil then
-    MDecl := FindMethodDecl(RT.Name, AExpr.Name);
+    MDecl := FindMethodDecl(RT, AExpr.Name);
   FinishArrowArgs(AExpr.Args, MDecl);
   if MDecl <> nil then
   begin
@@ -9666,7 +9649,7 @@ var
   RT: TRecordTypeDesc;
 begin
   RT := TRecordTypeDesc(TMetaClassTypeDesc(AMeta).BaseClass);
-  Result := ResolveMethodOverload(RT.Name, AName, AArgs, ALine, ACol);
+  Result := ResolveMethodOverload(RT, AName, AArgs, ALine, ACol);
   if Result = nil then
     SemanticError(
       Format('Class ''%s'' has no method ''%s''', [RT.Name, AName]),
@@ -12611,7 +12594,7 @@ begin
         end;
 
         { Reject duplicate-without-overload at registration time.  Walk
-          existing FMethodIndex entries for this (TypeName.Name) — if
+          existing FMethodGroups entries for this (TypeName.Name) — if
           any sibling has IsOverload=False or the new MDecl lacks
           IsOverload, this is a duplicate-identifier error. }
         if (MDecl.OwningUnit = '') and (FCurrentUnitName <> '') then
@@ -12646,7 +12629,6 @@ begin
               ReportDuplicateOverload(MDecl, TMethodDecl(Grp.Items[K]),
                 TD.Name + '.' + MDecl.Name);
           end;
-        FMethodIndex.AddObject(Key, MDecl);
         AddGroupEntry(FMethodGroups, Key, MDecl);
         if SameText(MDecl.Name, 'Destroy') then
         begin
@@ -13098,88 +13080,53 @@ begin
   end;
 end;
 
-function TSemanticAnalyser.FindMethodDecl(
-  const ATypeName, AMethodName: string): TMethodDecl;
+function TSemanticAnalyser.MethodsDeclaredBy(AType: TRecordTypeDesc;
+  const AMethodName: string): TObjectList;
 var
-  CurrName: string;
-  Idx, K:   Int;
-  Key:      string;
-  Sym:      TSymbol;
-  RT:       TRecordTypeDesc;
-  OwnerUnit: string;
-  Grp:      TObjectList;
-  Walk:     TRecordTypeDesc;
+  Grp: TObjectList;
+  K: Int;
+  Cand: TMethodDecl;
+begin
+  Result := TObjectList.Create(False);
+  Grp := GroupOf(FMethodGroups, AType.Name + '.' + AMethodName);
+  if Grp = nil then Exit;
+  for K := 0 to Grp.Count - 1 do
+  begin
+    Cand := TMethodDecl(Grp.Items[K]);
+    if (AType.OwningUnit = '') or (Cand.OwningUnit = '') or
+       SameText(Cand.OwningUnit, AType.OwningUnit) then
+      Result.Add(Cand);
+  end;
+  { A generic instance's methods may name another of the units that made it.
+    A type that declares no method of this name gets none: a program TGauge
+    without a Create bound TGauge.Create to a used unit's TGauge.Create,
+    whose vtable slot lay past the end of the program class's vtable. }
+  if (Result.Count = 0) and (AType.FindMethodSym(AMethodName) <> '') then
+    for K := 0 to Grp.Count - 1 do
+      Result.Add(Grp.Items[K]);
+end;
+
+function TSemanticAnalyser.FindMethodDecl(AType: TRecordTypeDesc;
+  const AMethodName: string): TMethodDecl;
+var
+  Methods: TObjectList;
+  Walk:    TRecordTypeDesc;
 begin
   { Pick<Int>: a generic method's instance, never in the method index }
   if StrPos('<', AMethodName) >= 0 then
-    Exit(Self.GenericMethodInstanceVia(ATypeName, AMethodName));
-  Walk := nil;
-  CurrName := ATypeName;
-  while CurrName <> '' do
+    Exit(Self.GenericMethodInstanceVia(AType, AMethodName));
+  { Visibility is NOT enforced here: FindMethodDecl is also used to resolve
+    property getters/setters, Free/Create existence probes, and inherited
+    lookups, where the access is legitimate regardless of the member's
+    declared visibility.  Enforcement happens at the user-written call /
+    member-access sites (EnforceMethodVisible / AssertMemberVisibleV). }
+  Walk := AType;
+  while Walk <> nil do
   begin
-    Key := CurrName + '.' + AMethodName;
-    Idx := FMethodIndex.IndexOf(Key);
-    if Idx >= 0 then
-    begin
-      Result := TMethodDecl(FMethodIndex.Objects[Idx]);
-      { Visibility is NOT enforced here: FindMethodDecl is also used to resolve
-        property getters/setters, Free/Create existence probes, and inherited
-        lookups, where the access is legitimate regardless of the member's
-        declared visibility.  Enforcement happens at the user-written call /
-        member-access sites (EnforceMethodVisible / AssertMemberVisibleV). }
-      { Cross-unit last-wins: two used units may export a same-named type, so
-        the group holds both their methods under one key.  FMethodIndex returns
-        the first-registered, which may belong to the OTHER unit; bind instead
-        to the method on the type that actually resolved (its owning unit). }
-      OwnerUnit := '';
-      Sym := nil;
-      if Walk <> nil then
-        OwnerUnit := Walk.OwningUnit
-      else
-      begin
-        Sym := FTable.Lookup(CurrName);
-        if Sym <> nil then OwnerUnit := Sym.OwningUnit;
-      end;
-      if (OwnerUnit <> '') and not SameText(Result.OwningUnit, OwnerUnit) then
-      begin
-        Grp := GroupOf(FMethodGroups, Key);
-        if Grp <> nil then
-          for K := 0 to Grp.Count - 1 do
-            if SameText(TMethodDecl(Grp.Items[K]).OwningUnit, OwnerUnit) then
-            begin
-              Result := TMethodDecl(Grp.Items[K]);
-              Break;
-            end;
-        { Only the namesake declares it: a program TGauge without a Create
-          bound TGauge.Create to a used unit's TGauge.Create, whose vtable
-          slot lay past the end of the program class's vtable.  The resolved
-          type's own descriptor records every method it declares, so when
-          it has none of this name, look in its parent instead. }
-        if Walk <> nil then
-          RT := Walk
-        else if (Sym <> nil) and (Sym.TypeDesc is TRecordTypeDesc) then
-          RT := TRecordTypeDesc(Sym.TypeDesc)
-        else
-          RT := nil;
-        if not SameText(Result.OwningUnit, OwnerUnit) and (RT <> nil) and
-           (RT.FindMethodSym(AMethodName) = '') then
-          Result := nil;
-      end;
-      if Result <> nil then
-        Exit;
-    end;
-    { Walk to parent: by descriptor once the receiver is resolved, so an
-      ancestor from a unit the caller does not use is still found. }
-    if Walk = nil then
-    begin
-      Sym := FTable.Lookup(CurrName);
-      if (Sym <> nil) and (Sym.TypeDesc is TRecordTypeDesc) then
-        Walk := TRecordTypeDesc(Sym.TypeDesc);
-    end;
-    if (Walk = nil) or (Walk.Parent = nil) then
-      Break;
+    Methods := MethodsDeclaredBy(Walk, AMethodName);
+    if Methods.Count > 0 then
+      Exit(TMethodDecl(Methods.Items[0]));
     Walk := Walk.Parent;
-    CurrName := Walk.Name;
   end;
   Result := nil;
 end;
@@ -13192,35 +13139,25 @@ begin
   Walk := ART;
   while Walk <> nil do
   begin
-    if FMethodIndex.IndexOf(Walk.Name + '.' + AMethodName) >= 0 then
+    if MethodsDeclaredBy(Walk, AMethodName).Count > 0 then
       Exit(Walk);
     Walk := Walk.Parent;
   end;
   Result := ART;
 end;
 
-function TSemanticAnalyser.PropAccessorVSlot(
-  const ATypeName, AMethodName: string): Int;
-var
-  TDesc: TTypeDesc;
+function TSemanticAnalyser.PropAccessorVSlot(AType: TRecordTypeDesc;
+  const AMethodName: string): Int;
 begin
-  Result := -1;
-  TDesc := LookupDeclaredType(ATypeName);
-  if TDesc is TRecordTypeDesc then
-    Result := TRecordTypeDesc(TDesc).FindVTableSlot(AMethodName);
+  Result := AType.FindVTableSlot(AMethodName);
 end;
 
-function TSemanticAnalyser.ResolveMethodOverload(
-  const ATypeName, AMethodName: string;
-  AArgs: TObjectList; ALine, ACol: Int): TMethodDecl;
+function TSemanticAnalyser.ResolveMethodOverload(AType: TRecordTypeDesc;
+  const AMethodName: string; AArgs: TObjectList;
+  ALine, ACol: Int): TMethodDecl;
 var
-  CurrName:    string;
-  Sym:         TSymbol;
-  RT:          TRecordTypeDesc;
-  Key:         string;
-  OwnerHint:   string;
   Cand:        TMethodDecl;
-  Grp:         TObjectList;
+  Methods:     TObjectList;
   ArityMatch:  TObjectList;
   K:           Int;
   Best:        TMethodDecl;
@@ -13228,35 +13165,28 @@ var
   TotalCnt:    Int;
   Arity:       Int;
   SawHiding:   Boolean;
-  LevelSym:    TSymbol;
-  LevelDesc:   TRecordTypeDesc;
   Walk:        TRecordTypeDesc;
-  LevelOwner:  string;
-  HasOwn:      Boolean;
   AllGeneric:  Boolean;
 begin
   Result    := nil;
   AllGeneric := True;
-  { Consume the one-shot receiver owner hint set by the caller. }
-  OwnerHint := FMethodOwnerHint;
-  FMethodOwnerHint := '';
   { Pick<Int>(..): explicit type arguments name exactly one instance (a
     generic method is not overloaded); it matches when the arguments fit }
   if StrPos('<', AMethodName) >= 0 then
   begin
-    Cand := Self.GenericMethodInstanceVia(ATypeName, AMethodName);
+    Cand := Self.GenericMethodInstanceVia(AType, AMethodName);
     if (Cand = nil) or (AArgs = nil) then Exit(Cand);
     if (AArgs.Count < MinArity(Cand)) or (AArgs.Count > Cand.Params.Count) then
       SemanticError(
         Format('Method ''%s.%s'' expects %d argument(s) but got %d',
-          [ATypeName, AMethodName, Cand.Params.Count, AArgs.Count]),
+          [AType.Name, AMethodName, Cand.Params.Count, AArgs.Count]),
         ALine, ACol);
     if AArgs.Count = 0 then Exit(Cand);
     ArityMatch := TObjectList.Create(False);
     try
       ArityMatch.Add(Cand);
       if Self.PickBestCandidate(ArityMatch, AArgs, Ambiguous) = nil then
-        Self.RejectCallArgs(ArityMatch, AArgs, ATypeName + '.' + AMethodName,
+        Self.RejectCallArgs(ArityMatch, AArgs, AType.Name + '.' + AMethodName,
           ALine, ACol);
     finally
       ArityMatch.Free();
@@ -13267,88 +13197,33 @@ begin
   TotalCnt  := 0;
   ArityMatch := TObjectList.Create(False);
   try
-    Walk := nil;
-    CurrName := ATypeName;
-    while CurrName <> '' do
+    { by descriptor, so an ancestor from a unit the caller does not use is
+      still found }
+    Walk := AType;
+    while Walk <> nil do
     begin
-      Key := CurrName + '.' + AMethodName;
-      Grp := GroupOf(FMethodGroups, Key);
+      Methods := MethodsDeclaredBy(Walk, AMethodName);
       SawHiding := False;
-      { The group is keyed by type NAME, so it also holds the methods of a
-        same-named type in another unit (a program TGauge and a used unit's
-        TGauge).  Keep only the candidates of the type this level resolves
-        to: its own unit's, or -- when it declares no method of this name --
-        none at all, so the walk moves on to its parent.  At the receiver's
-        own level an owner hint is authoritative (a qualified tcb.TShape is
-        not the flat-table TShape), and the hint filter below applies. }
-      LevelOwner := '';
-      HasOwn := False;
-      LevelSym := nil;
-      LevelDesc := nil;
-      if Walk <> nil then
+      for K := 0 to Methods.Count - 1 do
       begin
-        LevelDesc := Walk;
-        LevelOwner := Walk.OwningUnit;
-      end
-      else
-      begin
-        if not ((OwnerHint <> '') and SameText(CurrName, ATypeName)) then
-          LevelSym := FTable.Lookup(CurrName);
-        if LevelSym <> nil then
-        begin
-          LevelOwner := LevelSym.OwningUnit;
-          if LevelSym.TypeDesc is TRecordTypeDesc then
-            LevelDesc := TRecordTypeDesc(LevelSym.TypeDesc);
-        end;
+        Cand := TMethodDecl(Methods.Items[K]);
+        Inc(TotalCnt);
+        if Cand.TypeParams = nil then AllGeneric := False;
+        { A method declared WITHOUT `overload` hides all inherited methods of
+          the same name — once seen at this (more-derived) level, the parent
+          chain is not consulted.  Methods WITH `overload` merge with the
+          inherited overload set, so the walk continues to the parent. }
+        if not Cand.IsOverload then SawHiding := True;
+        if (Arity < 0) or
+           ((Arity >= MinArity(Cand)) and (Arity <= Cand.Params.Count)) then
+          ArityMatch.Add(Cand);
       end;
-      if (Grp <> nil) and (LevelOwner <> '') then
-        for K := 0 to Grp.Count - 1 do
-          if SameText(TMethodDecl(Grp.Items[K]).OwningUnit, LevelOwner) then
-            HasOwn := True;
-      if Grp <> nil then
-        for K := 0 to Grp.Count - 1 do
-        begin
-          Cand := TMethodDecl(Grp.Items[K]);
-          if (LevelOwner <> '') and (Cand.OwningUnit <> '') and
-             not SameText(Cand.OwningUnit, LevelOwner) and
-             (HasOwn or ((LevelDesc <> nil) and
-               (LevelDesc.FindMethodSym(AMethodName) = ''))) then
-            Continue;
-          { Cross-unit last-wins: at the receiver's OWN type level the group can
-            also hold a same-named method on another used unit's same-named type.
-            Bind to the receiver's actual unit (the hint) — a name re-lookup
-            would pick the flat-table winner instead. }
-          if (OwnerHint <> '') and SameText(CurrName, ATypeName) and
-             (Cand.OwningUnit <> '') and
-             not SameText(Cand.OwningUnit, OwnerHint) then
-            Continue;
-          Inc(TotalCnt);
-          if Cand.TypeParams = nil then AllGeneric := False;
-          { A method declared WITHOUT `overload` hides all inherited methods of
-            the same name — once seen at this (more-derived) level, the parent
-            chain is not consulted.  Methods WITH `overload` merge with the
-            inherited overload set, so the walk continues to the parent. }
-          if not Cand.IsOverload then SawHiding := True;
-          if (Arity < 0) or
-             ((Arity >= MinArity(Cand)) and (Arity <= Cand.Params.Count)) then
-            ArityMatch.Add(Cand);
-        end;
       { Delphi overload semantics: derived `overload` methods MERGE with the
         inherited overload set (walk continues), but a non-`overload` method at
         this level hides the inherited ones (stop).  Stop too once any class in
         the chain actually declares the name without `overload`. }
       if SawHiding then Break;
-      { Walk to parent by descriptor (see FindMethodDecl). }
-      if Walk = nil then
-      begin
-        Sym := FTable.Lookup(CurrName);
-        if (Sym <> nil) and (Sym.TypeDesc is TRecordTypeDesc) then
-          Walk := TRecordTypeDesc(Sym.TypeDesc);
-      end;
-      if (Walk = nil) or (Walk.Parent = nil) then
-        Break;
       Walk := Walk.Parent;
-      CurrName := Walk.Name;
     end;
 
     if TotalCnt = 0 then Exit;  { caller treats nil as "no method on class" }
@@ -13363,12 +13238,12 @@ begin
       if (AArgs = nil) or (ArityMatch.Count <> 1) then
         SemanticError(
           Format('''%s.%s'' is a generic method: give its type arguments ' +
-            'explicitly, as %s<T>(...)', [ATypeName, AMethodName, AMethodName]),
+            'explicitly, as %s<T>(...)', [AType.Name, AMethodName, AMethodName]),
           ALine, ACol);
       Cand := TMethodDecl(ArityMatch.Items[0]);
-      Exit(Self.ResolveMethodOverload(ATypeName,
+      Exit(Self.ResolveMethodOverload(AType,
         Self.InferGenericTypeArgs(Cand, AMethodName,
-          Format('generic method ''%s.%s''', [ATypeName, AMethodName]),
+          Format('generic method ''%s.%s''', [AType.Name, AMethodName]),
           AArgs, ALine, ACol),
         AArgs, ALine, ACol));
     end;
@@ -13376,7 +13251,7 @@ begin
     if ArityMatch.Count = 0 then
       SemanticError(
         Format('No matching overload for ''%s.%s'' with %d argument(s)',
-          [ATypeName, AMethodName, Arity]),
+          [AType.Name, AMethodName, Arity]),
         ALine, ACol);
 
     if (AArgs = nil) or (Arity = 0) then
@@ -13391,7 +13266,7 @@ begin
     Best := Self.PickBestCandidate(ArityMatch, AArgs, Ambiguous);
 
     if Best = nil then
-      Self.RejectCallArgs(ArityMatch, AArgs, ATypeName + '.' + AMethodName,
+      Self.RejectCallArgs(ArityMatch, AArgs, AType.Name + '.' + AMethodName,
         ALine, ACol);
     if Ambiguous then
     begin
@@ -13402,9 +13277,9 @@ begin
     if Ambiguous then
       SemanticError(
         Format('Ambiguous overload of ''%s.%s'' — multiple candidates match equally',
-          [ATypeName, AMethodName]),
+          [AType.Name, AMethodName]),
         ALine, ACol);
-    Self.CheckArgConventions(Best, AArgs, ATypeName + '.' + AMethodName,
+    Self.CheckArgConventions(Best, AArgs, AType.Name + '.' + AMethodName,
       ALine, ACol);
     Result := Best;
   finally
@@ -13510,53 +13385,29 @@ begin
   Result     := Best;
 end;
 
-procedure TSemanticAnalyser.GatherOperatorCandidates(const ATypeName: string;
+procedure TSemanticAnalyser.GatherOperatorCandidates(AType: TRecordTypeDesc;
   AKind: TOperatorKind; ACandidates: TObjectList);
 var
-  CurrName: string;
-  Key:      string;
-  Grp:      TObjectList;
-  Sym:      TSymbol;
-  RT:       TRecordTypeDesc;
-  Cand:     TMethodDecl;
-  I, K:     Int;
-  Dup:      Boolean;
+  Walk:    TRecordTypeDesc;
+  Methods: TObjectList;
+  Cand:    TMethodDecl;
+  K:       Int;
 begin
-  CurrName := ATypeName;
-  while CurrName <> '' do
+  { an operator declared on a base class applies to its descendants }
+  Walk := AType;
+  while Walk <> nil do
   begin
-    Key := CurrName + '.' + OperatorKindName(AKind);
-    Grp := GroupOf(FMethodGroups, Key);
-    if Grp <> nil then
-      for K := 0 to Grp.Count - 1 do
-      begin
-        Cand := TMethodDecl(Grp.Items[K]);
-        if not (Cand.IsOperator and (Cand.OperatorKind = AKind)) then Continue;
-        if Cand.Params.Count <> OperatorKindArity(AKind) then Continue;
-        { De-dup by node identity: a same-type binary operator is reachable
-          from both operand types. }
-        Dup := False;
-        for I := 0 to ACandidates.Count - 1 do
-          if TObject(ACandidates.Items[I]) = TObject(Cand) then
-          begin
-            Dup := True;
-            Break;
-          end;
-        if not Dup then ACandidates.Add(Cand);
-      end;
-    { Walk the inheritance chain — an operator declared on a base record or
-      class applies to its descendants. }
-    Sym := FTable.Lookup(CurrName);
-    if (Sym <> nil) and (Sym.TypeDesc is TRecordTypeDesc) then
+    Methods := MethodsDeclaredBy(Walk, OperatorKindName(AKind));
+    for K := 0 to Methods.Count - 1 do
     begin
-      RT := TRecordTypeDesc(Sym.TypeDesc);
-      if RT.Parent <> nil then
-        CurrName := RT.Parent.Name
-      else
-        Break;
-    end
-    else
-      Break;
+      Cand := TMethodDecl(Methods.Items[K]);
+      { a same-type binary operator is reachable from both operand types }
+      if Cand.IsOperator and (Cand.OperatorKind = AKind) and
+         (Cand.Params.Count = OperatorKindArity(AKind)) and
+         (ACandidates.IndexOf(Cand) < 0) then
+        ACandidates.Add(Cand);
+    end;
+    Walk := Walk.Parent;
   end;
 end;
 
@@ -13576,10 +13427,10 @@ begin
   Cands := TObjectList.Create(False);
   try
     if (ALType <> nil) and (ALType.Kind in [tyRecord, tyClass]) then
-      Self.GatherOperatorCandidates(ALType.Name, AKind, Cands);
+      Self.GatherOperatorCandidates(TRecordTypeDesc(ALType), AKind, Cands);
     if (ARType <> nil) and (ARType.Kind in [tyRecord, tyClass]) and
-       ((ALType = nil) or not SameText(ALType.Name, ARType.Name)) then
-      Self.GatherOperatorCandidates(ARType.Name, AKind, Cands);
+       (ARType <> ALType) then
+      Self.GatherOperatorCandidates(TRecordTypeDesc(ARType), AKind, Cands);
     if Cands.Count = 0 then Exit;
     Result := Self.PickBestCandidate(Cands, AArgs, Ambiguous);
     if Ambiguous then
@@ -13706,7 +13557,7 @@ begin
   if (ARecv.ResolvedType = nil) or
      not (ARecv.ResolvedType.Kind in [tyClass, tyRecord]) then
     Exit;
-  MDecl := FindMethodDecl(TRecordTypeDesc(ARecv.ResolvedType).Name,
+  MDecl := FindMethodDecl(TRecordTypeDesc(ARecv.ResolvedType),
     AProp.WriteMethod);
   if MDecl = nil then
     Exit;
@@ -13757,7 +13608,7 @@ begin
   Result := nil;
   if (AOwner = nil) or (AProp = nil) or (AProp.WriteMethod = '') then
     Exit;
-  MDecl := FindMethodDecl(AOwner.Name, AProp.WriteMethod);
+  MDecl := FindMethodDecl(AOwner, AProp.WriteMethod);
   if (MDecl = nil) or not MDecl.IsStatic then
     Exit;
   Call := TMethodCallStmt.Create();
@@ -16572,7 +16423,7 @@ begin
   EnumType := nil;
   if ACollType.Kind in [tyRecord, tyClass] then
   begin
-    GetE := FindMethodDecl(TRecordTypeDesc(ACollType).Name, 'GetEnumerator');
+    GetE := FindMethodDecl(TRecordTypeDesc(ACollType), 'GetEnumerator');
     if GetE <> nil then
       EnumType := GetE.ResolvedReturnType;
   end
@@ -16989,7 +16840,7 @@ begin
       { ---- Class enumerator protocol path ---- }
       CollRT := TRecordTypeDesc(CollType);
 
-      GetEnumDecl := FindMethodDecl(CollRT.Name, 'GetEnumerator');
+      GetEnumDecl := FindMethodDecl(CollRT, 'GetEnumerator');
       if GetEnumDecl = nil then
         SemanticError(
           Format('class ''%s'' does not have a GetEnumerator method',
@@ -17004,7 +16855,7 @@ begin
           ForInS.Line, ForInS.Col);
       EnumRT := TRecordTypeDesc(EnumType);
 
-      MNDecl := FindMethodDecl(EnumRT.Name, 'MoveNext');
+      MNDecl := FindMethodDecl(EnumRT, 'MoveNext');
       if MNDecl = nil then
         SemanticError(
           Format('enumerator class ''%s'' does not have a MoveNext method',
@@ -17035,7 +16886,7 @@ begin
             [EnumRT.Name]),
           ForInS.Line, ForInS.Col);
 
-      CurDecl := FindMethodDecl(EnumRT.Name, CurProp.ReadMethod);
+      CurDecl := FindMethodDecl(EnumRT, CurProp.ReadMethod);
       if CurDecl = nil then
         SemanticError(
           Format('getter ''%s'' for Current on ''%s'' not found',
@@ -17612,7 +17463,7 @@ begin
        not TFuncCallExpr(ACall.ObjExpr).IsIndirectCall and
        (TFuncCallExpr(ACall.ObjExpr).Args.Count = 1) and
        (ObjType <> nil) and (ObjType.Kind = tyClass) and
-       (FindMethodDecl(TRecordTypeDesc(ObjType).Name, 'Free') = nil) then
+       (FindMethodDecl(TRecordTypeDesc(ObjType), 'Free') = nil) then
     begin
       ObjSym := FTable.Lookup(TFuncCallExpr(ACall.ObjExpr).Name);
       RecvExpr := TASTExpr(TFuncCallExpr(ACall.ObjExpr).Args.Items[0]);
@@ -17643,7 +17494,7 @@ begin
     if SameText(ACall.Name, 'Free') and (ACall.Args.Count = 0) and
        (ACall.ObjExpr is TAsExpr) and
        (ObjType <> nil) and (ObjType.Kind = tyClass) and
-       (FindMethodDecl(TRecordTypeDesc(ObjType).Name, 'Free') = nil) then
+       (FindMethodDecl(TRecordTypeDesc(ObjType), 'Free') = nil) then
     begin
       RecvExpr := TAsExpr(ACall.ObjExpr).Obj;
       if (RecvExpr <> nil) and (RecvExpr.ResolvedType <> nil) and
@@ -17718,7 +17569,7 @@ begin
     end;
     RT := TRecordTypeDesc(ObjType);
     if SameText(ACall.Name, 'Free') and (ACall.Args.Count = 0) and
-       (FindMethodDecl(RT.Name, 'Free') = nil) then
+       (FindMethodDecl(RT, 'Free') = nil) then
     begin
       ACall.ResolvedClassType := RT;
       ACall.ResolvedMethod    := nil;
@@ -17738,7 +17589,7 @@ begin
     FldInfo := CallField(RT, ACall.Name, ACall.Line, ACall.Col);
     if (FldInfo <> nil) and (FldInfo.TypeDesc <> nil) and
        (FldInfo.TypeDesc.Kind = tyProcedural) and
-       (FindMethodDecl(RT.Name, ACall.Name) = nil) then
+       (FindMethodDecl(RT, ACall.Name) = nil) then
     begin
       AnalyseProcTypeCallArgs(ACall.Args, TProceduralTypeDesc(FldInfo.TypeDesc),
         ACall.Name, ACall.Line, ACall.Col);
@@ -17749,10 +17600,10 @@ begin
       ACall.ResolvedMethod    := nil;
       Exit;
     end;
-    HintBareEnumMethodArgs(RT.Name, ACall.Name, ACall.Args);
+    HintBareEnumMethodArgs(RT, ACall.Name, ACall.Args);
     for I := 0 to ACall.Args.Count - 1 do
       Self.AnalyseArgSlot(ACall.Args, I);
-    MDecl := ResolveMethodOverload(RT.Name, ACall.Name, ACall.Args,
+    MDecl := ResolveMethodOverload(RT, ACall.Name, ACall.Args,
       ACall.Line, ACall.Col);
     ResolveDeferredArrowArgs(ACall.Args, MDecl);
     if MDecl = nil then
@@ -17813,7 +17664,7 @@ begin
     end;
     { TFoo.P(args); -- P a procedural STATIC VAR: a call through its value,
       as the expression form lowers it (AnalyseMethodCallExpr) }
-    if FindMethodDecl(ObjSym.Name, ACall.Name) = nil then
+    if FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), ACall.Name) = nil then
     begin
       VarSym := FTable.Lookup(RT.Name + '.' + ACall.Name);
       if (VarSym <> nil) and (VarSym.Kind = skVariable) and
@@ -17842,7 +17693,7 @@ begin
     end;
     for I := 0 to ACall.Args.Count - 1 do
       Self.AnalyseArgSlot(ACall.Args, I);
-    MDecl := ResolveMethodOverload(RT.Name, ACall.Name, ACall.Args,
+    MDecl := ResolveMethodOverload(RT, ACall.Name, ACall.Args,
       ACall.Line, ACall.Col);
     ResolveDeferredArrowArgs(ACall.Args, MDecl);
     if MDecl = nil then
@@ -17930,7 +17781,7 @@ begin
       end;
       RT := TRecordTypeDesc(ACall.ImplicitBaseInfo.TypeDesc);
       if SameText(ACall.Name, 'Free') and (ACall.Args.Count = 0) and
-         (FindMethodDecl(RT.Name, 'Free') = nil) then
+         (FindMethodDecl(RT, 'Free') = nil) then
       begin
         ACall.ResolvedClassType := RT;
         ACall.ResolvedMethod    := nil;
@@ -17959,7 +17810,7 @@ begin
       FldInfo := CallField(RT, ACall.Name, ACall.Line, ACall.Col);
       if (FldInfo <> nil) and (FldInfo.TypeDesc <> nil) and
          (FldInfo.TypeDesc.Kind = tyProcedural) and
-         (FindMethodDecl(RT.Name, ACall.Name) = nil) then
+         (FindMethodDecl(RT, ACall.Name) = nil) then
       begin
         RecvIdent := TIdentExpr.Create();
         RecvIdent.Line := ACall.Line;
@@ -17972,10 +17823,10 @@ begin
         Self.AnalyseMethodCall(ACall);
         Exit;
       end;
-      HintBareEnumMethodArgs(RT.Name, ACall.Name, ACall.Args);
+      HintBareEnumMethodArgs(RT, ACall.Name, ACall.Args);
       for I := 0 to ACall.Args.Count - 1 do
         Self.AnalyseArgSlot(ACall.Args, I);
-      MDecl := ResolveMethodOverload(RT.Name, ACall.Name, ACall.Args,
+      MDecl := ResolveMethodOverload(RT, ACall.Name, ACall.Args,
         ACall.Line, ACall.Col);
       ResolveDeferredArrowArgs(ACall.Args, MDecl);
       if MDecl = nil then
@@ -18063,7 +17914,7 @@ begin
   RT := TRecordTypeDesc(ObjSym.TypeDesc);
   { Free is a built-in: if Self <> nil then free(Self). No user-defined method needed. }
   if SameText(ACall.Name, 'Free') and (ACall.Args.Count = 0) and
-     (FindMethodDecl(RT.Name, 'Free') = nil) then
+     (FindMethodDecl(RT, 'Free') = nil) then
   begin
     ACall.ResolvedClassType := RT;
     ACall.ResolvedMethod    := nil;
@@ -18091,7 +17942,7 @@ begin
   FldInfo := CallField(RT, ACall.Name, ACall.Line, ACall.Col);
   if (FldInfo <> nil) and (FldInfo.TypeDesc <> nil) and
      (FldInfo.TypeDesc.Kind = tyProcedural) and
-     (FindMethodDecl(RT.Name, ACall.Name) = nil) then
+     (FindMethodDecl(RT, ACall.Name) = nil) then
   begin
     AnalyseProcTypeCallArgs(ACall.Args, TProceduralTypeDesc(FldInfo.TypeDesc),
       ACall.Name, ACall.Line, ACall.Col);
@@ -18105,11 +17956,11 @@ begin
     Exit;
   end;
 
-  HintBareEnumMethodArgs(RT.Name, ACall.Name, ACall.Args);
+  HintBareEnumMethodArgs(RT, ACall.Name, ACall.Args);
   for I := 0 to ACall.Args.Count - 1 do
     Self.AnalyseArgSlot(ACall.Args, I);
 
-  MDecl := ResolveMethodOverload(RT.Name, ACall.Name, ACall.Args,
+  MDecl := ResolveMethodOverload(RT, ACall.Name, ACall.Args,
     ACall.Line, ACall.Col);
   if MDecl = nil then
     SemanticError(
@@ -18824,7 +18675,7 @@ begin
     Exit;
   end;
 
-  MDecl := FindMethodDecl(ParentType.Name, ACall.Name);
+  MDecl := FindMethodDecl(ParentType, ACall.Name);
   if MDecl = nil then
   begin
     { Constructor/destructor chaining: if the parent doesn't explicitly declare
@@ -19526,7 +19377,7 @@ begin
       ACall.Line, ACall.Col);
 
   ParentType := FCurrentClass.Parent;
-  MDecl := FindMethodDecl(ParentType.Name, ACall.Name);
+  MDecl := FindMethodDecl(ParentType, ACall.Name);
   if MDecl = nil then
     SemanticError(
       Format('Parent class ''%s'' has no method ''%s''',
@@ -19773,7 +19624,7 @@ begin
   AAssign.PropWriteInfo     := DefProp;
   AAssign.PropOwnerType     := PropAccessorOwnerDesc(DefRT, DefProp.WriteMethod).Name;
   AAssign.PropOwnerDesc := PropAccessorOwnerDesc(DefRT, DefProp.WriteMethod);
-  AAssign.PropAccessorVSlot := PropAccessorVSlot(DefRT.Name, DefProp.WriteMethod);
+  AAssign.PropAccessorVSlot := PropAccessorVSlot(DefRT, DefProp.WriteMethod);
   IdxType := Self.AnalyseExprSlot(AAssign.PropIndexExpr);
   if DefProp.IndexTypeDesc <> nil then
     CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'default property index',
@@ -19885,7 +19736,7 @@ begin
           PropAccessorOwnerDesc(RT, PropInfo.WriteMethod).Name;
         AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
         AAssign.PropAccessorVSlot :=
-          PropAccessorVSlot(RT.Name, PropInfo.WriteMethod);
+          PropAccessorVSlot(RT, PropInfo.WriteMethod);
         ExprType := Self.AnalyseValueSlot(AAssign.Expr,
           PropInfo.TypeDesc);
         CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
@@ -19998,7 +19849,7 @@ begin
               PropAccessorOwnerDesc(RT, PropInfo.WriteMethod).Name;
             AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
             AAssign.PropAccessorVSlot :=
-              PropAccessorVSlot(RT.Name, PropInfo.WriteMethod);
+              PropAccessorVSlot(RT, PropInfo.WriteMethod);
             ExprType := Self.AnalyseValueSlot(AAssign.Expr,
           PropInfo.TypeDesc);
             CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
@@ -20180,7 +20031,7 @@ begin
           PropAccessorOwnerDesc(RT, PropInfo.WriteMethod).Name;
         AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
         AAssign.PropAccessorVSlot :=
-          PropAccessorVSlot(RT.Name, PropInfo.WriteMethod);
+          PropAccessorVSlot(RT, PropInfo.WriteMethod);
         ExprType := Self.AnalyseValueSlot(AAssign.Expr,
           PropInfo.TypeDesc);
         CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
@@ -22192,18 +22043,18 @@ begin
       (Sym.IsGlobal) or
       not (Sym.Kind in [skVariable, skParameter, skVarParameter])) then
   begin
-    MDecl := FindMethodDecl(BareOwner.Name, ACall.Name);
+    MDecl := FindMethodDecl(BareOwner, ACall.Name);
     if MDecl <> nil then
     begin
       { Analyse args first so overload resolution can score by type
         ('->' lambda args are deferred and scored by shape — Phase 9b). }
-      HintBareEnumMethodArgs(BareOwner.Name, ACall.Name, ACall.Args);
+      HintBareEnumMethodArgs(BareOwner, ACall.Name, ACall.Args);
       for I := 0 to ACall.Args.Count - 1 do
         Self.AnalyseArgSlot(ACall.Args, I);
       { Use overload resolution so the correct variant is chosen when
         multiple overloads exist (e.g. AssertEquals(string,string,string)
         vs AssertEquals(string,Integer,Integer)). }
-      MDecl := ResolveMethodOverload(BareOwner.Name, ACall.Name,
+      MDecl := ResolveMethodOverload(BareOwner, ACall.Name,
         ACall.Args, ACall.Line, ACall.Col);
       if MDecl = nil then
         SemanticError(
@@ -22947,7 +22798,7 @@ begin
      (TMethodDecl(Result.Decl).EnclosingDecl = nil) then
     Exit(nil);
   BareOwner := BareMemberOwner();
-  if (BareOwner <> nil) and (FindMethodDecl(BareOwner.Name, AName) <> nil) then
+  if (BareOwner <> nil) and (FindMethodDecl(BareOwner, AName) <> nil) then
     Result := nil;
 end;
 
@@ -23048,7 +22899,7 @@ begin
   { an implicit-Self method of the name still comes first }
   BareOwner := BareMemberOwner();
   if (BareOwner <> nil) and (AQualUnit = '') and
-     (FindMethodDecl(BareOwner.Name, AName) <> nil) then
+     (FindMethodDecl(BareOwner, AName) <> nil) then
     Exit;
   if not Self.HasVisibleStandalone(AName, AQualUnit) then
     Exit;
@@ -23383,15 +23234,15 @@ begin
       (Sym.IsGlobal) or
       not (Sym.Kind in [skVariable, skParameter, skVarParameter])) then
   begin
-    MDecl := FindMethodDecl(BareOwner.Name, AExpr.Name);
+    MDecl := FindMethodDecl(BareOwner, AExpr.Name);
     if MDecl <> nil then
     begin
       { Analyse args first so overload resolution can score by type
         ('->' lambda args are deferred and scored by shape — Phase 9b). }
-      HintBareEnumMethodArgs(BareOwner.Name, AExpr.Name, AExpr.Args);
+      HintBareEnumMethodArgs(BareOwner, AExpr.Name, AExpr.Args);
       for I := 0 to AExpr.Args.Count - 1 do
         Self.AnalyseArgSlot(AExpr.Args, I);
-      MDecl := ResolveMethodOverload(BareOwner.Name, AExpr.Name,
+      MDecl := ResolveMethodOverload(BareOwner, AExpr.Name,
         AExpr.Args, AExpr.Line, AExpr.Col);
       if MDecl = nil then
         SemanticError(
@@ -23895,7 +23746,8 @@ begin
       Self.AnalyseListSlot(AExpr.Args, I);
     Result := TMetaClassTypeDesc(TASTExpr(AExpr.Args.Items[0]).ResolvedType).BaseClass;
     AExpr.ResolvedType := Result;
-    AExpr.ResolvedDecl := FindMethodDecl(Result.Name, 'Create');
+    if Result is TRecordTypeDesc then
+      AExpr.ResolvedDecl := FindMethodDecl(TRecordTypeDesc(Result), 'Create');
     Exit;
   end;
 
@@ -24377,7 +24229,7 @@ begin
     FldInfo := CallField(RT, AExpr.Name, AExpr.Line, AExpr.Col);
     if (FldInfo <> nil) and (FldInfo.TypeDesc <> nil) and
        (FldInfo.TypeDesc.Kind = tyProcedural) and
-       (FindMethodDecl(RT.Name, AExpr.Name) = nil) then
+       (FindMethodDecl(RT, AExpr.Name) = nil) then
     begin
       AnalyseProcTypeCallArgs(AExpr.Args, TProceduralTypeDesc(FldInfo.TypeDesc),
         AExpr.Name, AExpr.Line, AExpr.Col);
@@ -24394,11 +24246,10 @@ begin
     end;
     { Analyse args first so overload resolution can score by type
       ('->' lambda args are deferred and scored by shape — Phase 9b). }
-    HintBareEnumMethodArgs(RT.Name, AExpr.Name, AExpr.Args);
+    HintBareEnumMethodArgs(RT, AExpr.Name, AExpr.Args);
     for I := 0 to AExpr.Args.Count - 1 do
       Self.AnalyseArgSlot(AExpr.Args, I);
-    FMethodOwnerHint := RT.OwningUnit;
-      MDecl := ResolveMethodOverload(RT.Name, AExpr.Name, AExpr.Args,
+      MDecl := ResolveMethodOverload(RT, AExpr.Name, AExpr.Args,
         AExpr.Line, AExpr.Col);
     { Built-in TObject.ToString: virtual dispatch via vtable slot 1, when
       the class declares no ToString of its own.  A declared one -- an
@@ -24560,7 +24411,7 @@ begin
       FldInfo := CallField(RT, AExpr.Name, AExpr.Line, AExpr.Col);
       if (FldInfo <> nil) and (FldInfo.TypeDesc <> nil) and
          (FldInfo.TypeDesc.Kind = tyProcedural) and
-         (FindMethodDecl(RT.Name, AExpr.Name) = nil) then
+         (FindMethodDecl(RT, AExpr.Name) = nil) then
       begin
         AnalyseProcTypeCallArgs(AExpr.Args, TProceduralTypeDesc(FldInfo.TypeDesc),
           AExpr.Name, AExpr.Line, AExpr.Col);
@@ -24575,11 +24426,10 @@ begin
         Exit;
       end;
       { Analyse args first so overload resolution can score by type. }
-      HintBareEnumMethodArgs(RT.Name, AExpr.Name, AExpr.Args);
+      HintBareEnumMethodArgs(RT, AExpr.Name, AExpr.Args);
       for I := 0 to AExpr.Args.Count - 1 do
         Self.AnalyseArgSlot(AExpr.Args, I);
-      FMethodOwnerHint := RT.OwningUnit;
-        MDecl := ResolveMethodOverload(RT.Name, AExpr.Name, AExpr.Args,
+        MDecl := ResolveMethodOverload(RT, AExpr.Name, AExpr.Args,
           AExpr.Line, AExpr.Col);
       FinishArrowArgs(AExpr.Args, MDecl);
       if MDecl = nil then
@@ -24643,7 +24493,7 @@ begin
       a call through the value it holds -- the indirect call on the
       qualified read, as F := TFoo.P; F(args) does.  Checked before the
       args are analysed, so they are typed once, against P's signature. }
-    if FindMethodDecl(ObjSym.Name, AExpr.Name) = nil then
+    if FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name) = nil then
     begin
       VarSym := FTable.Lookup(ObjSym.TypeDesc.Name + '.' + AExpr.Name);
       if (VarSym <> nil) and (VarSym.Kind = skVariable) and
@@ -24669,10 +24519,10 @@ begin
     end;
     for I := 0 to AExpr.Args.Count - 1 do
       Self.AnalyseArgSlot(AExpr.Args, I);
-    MDecl := ResolveMethodOverload(ObjSym.Name, AExpr.Name, AExpr.Args,
+    MDecl := ResolveMethodOverload(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name, AExpr.Args,
       AExpr.Line, AExpr.Col);
     if MDecl = nil then
-      MDecl := FindMethodDecl(ObjSym.Name, AExpr.Name);
+      MDecl := FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name);
     FinishArrowArgs(AExpr.Args, MDecl);
     if MDecl = nil then
       SemanticError(
@@ -24710,26 +24560,17 @@ begin
       SemanticError(
         Format('Cannot instantiate abstract class ''%s''', [ObjSym.Name]),
         AExpr.Line, AExpr.Col);
-    HintBareEnumMethodArgs(TRecordTypeDesc(ObjSym.TypeDesc).Name,
+    HintBareEnumMethodArgs(TRecordTypeDesc(ObjSym.TypeDesc),
       AExpr.Name, AExpr.Args);
     for I := 0 to AExpr.Args.Count - 1 do
       Self.AnalyseArgSlot(AExpr.Args, I);
     { Try to find a user-defined constructor method for type checking.
       Use overload resolution so the correct variant is chosen when multiple
-      constructors with the same name (e.g. Create) are declared.  Look up
-      on the type descriptor's CANONICAL class name, not ObjSym.Name: for a
-      type alias (type TAlias = TThing) the symbol is named 'TAlias', which
-      has no method table, so the lookup silently missed the user ctor and
-      TAlias.Create() allocated WITHOUT running the constructor body.
-      Generic instances are unaffected (their symbol and descriptor names
-      agree).  The owner hint binds to the descriptor's own unit, not to a
-      same-named class elsewhere (a program TGauge without a constructor
-      took a used unit's TGauge.Create). }
-    FMethodOwnerHint := TRecordTypeDesc(ObjSym.TypeDesc).OwningUnit;
-    MDecl := ResolveMethodOverload(TRecordTypeDesc(ObjSym.TypeDesc).Name,
+      constructors with the same name (e.g. Create) are declared. }
+    MDecl := ResolveMethodOverload(TRecordTypeDesc(ObjSym.TypeDesc),
       AExpr.Name, AExpr.Args, AExpr.Line, AExpr.Col);
     if MDecl = nil then
-      MDecl := FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc).Name, AExpr.Name);
+      MDecl := FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name);
     { CreateFmt(fmt, [args]) with no declared CreateFmt method desugars to
       Create(Format(fmt, [args])): move the two args into a synthesized
       Format call and re-resolve as a plain Create.  Without this the args
@@ -24753,11 +24594,10 @@ begin
         Format node is new — analyse it so its string ResolvedType is set
         before overload resolution matches it against Create(string) }
       AnalyseExpr(FmtCall);
-      FMethodOwnerHint := TRecordTypeDesc(ObjSym.TypeDesc).OwningUnit;
-      MDecl := ResolveMethodOverload(TRecordTypeDesc(ObjSym.TypeDesc).Name,
+      MDecl := ResolveMethodOverload(TRecordTypeDesc(ObjSym.TypeDesc),
         'Create', AExpr.Args, AExpr.Line, AExpr.Col);
       if MDecl = nil then
-        MDecl := FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc).Name, 'Create');
+        MDecl := FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), 'Create');
     end;
     { Any remaining undeclared Create* variant WITH args is an error — a
       silent arg-drop (as CreateFmt did before the desugar above) is never
@@ -24884,7 +24724,7 @@ begin
   FldInfo := CallField(RT, AExpr.Name, AExpr.Line, AExpr.Col);
   if (FldInfo <> nil) and (FldInfo.TypeDesc <> nil) and
      (FldInfo.TypeDesc.Kind = tyProcedural) and
-     (FindMethodDecl(RT.Name, AExpr.Name) = nil) then
+     (FindMethodDecl(RT, AExpr.Name) = nil) then
   begin
     AnalyseProcTypeCallArgs(AExpr.Args, TProceduralTypeDesc(FldInfo.TypeDesc),
       AExpr.Name, AExpr.Line, AExpr.Col);
@@ -24907,7 +24747,7 @@ begin
     directly (it is not part of the overload set). }
   if StrPos('<', AExpr.Name) >= 0 then
   begin
-    MDecl := GenericMethodInstanceVia(RT.Name, AExpr.Name);
+    MDecl := GenericMethodInstanceVia(RT, AExpr.Name);
     if MDecl = nil then
       SemanticError(Format('Class ''%s'' has no generic method ''%s''',
         [RT.Name, AExpr.Name]), AExpr.Line, AExpr.Col);
@@ -24939,11 +24779,10 @@ begin
     AExpr.ResolvedType := Result;
     Exit;
   end;
-  FMethodOwnerHint := RT.OwningUnit;
-    MDecl := ResolveMethodOverload(RT.Name, AExpr.Name, AExpr.Args,
+    MDecl := ResolveMethodOverload(RT, AExpr.Name, AExpr.Args,
       AExpr.Line, AExpr.Col);
   if MDecl = nil then
-    MDecl := FindMethodDecl(RT.Name, AExpr.Name);
+    MDecl := FindMethodDecl(RT, AExpr.Name);
   ResolveDeferredArrowArgs(AExpr.Args, MDecl);
   { Built-in TObject.ToString: virtual dispatch yielding string.
     Every class inherits this from TObject (vtable slot 1). }
@@ -25193,7 +25032,7 @@ begin
       end;
       { Bare zero-arg method reference — error: mandatory () required.  A
         property of the name hides an inherited method, so it reads. }
-      if (FindMethodDecl(FCurrentClass.Name, TIdentExpr(AExpr).Name) <> nil) and
+      if (FindMethodDecl(FCurrentClass, TIdentExpr(AExpr).Name) <> nil) and
          (FCurrentClass.FindProperty(TIdentExpr(AExpr).Name) = nil) then
         SemanticError(
           Format('Bare reference to ''%s'' requires () for a call',
@@ -25214,7 +25053,7 @@ begin
         if PropInfo.ReadMethod <> '' then
         begin
           TIdentExpr(AExpr).ImplicitMethodDecl :=
-            FindMethodDecl(FCurrentClass.Name, PropInfo.ReadMethod);
+            FindMethodDecl(FCurrentClass, PropInfo.ReadMethod);
           if TIdentExpr(AExpr).ImplicitMethodDecl <> nil then
           begin
             if PropInfo.IndexParamName = '' then
@@ -25629,7 +25468,7 @@ begin
   if AProp.ReadMethod = '' then
     SemanticError(Format('Static property ''%s.%s'' is write-only',
       [Owner.Name, AProp.Name]), AAccess.Line, AAccess.Col);
-  MDecl := FindMethodDecl(Owner.Name, AProp.ReadMethod);
+  MDecl := FindMethodDecl(Owner, AProp.ReadMethod);
   if (MDecl = nil) or not MDecl.IsStatic then
     SemanticError(
       Format('Static property ''%s.%s'' getter ''%s'' is not a static method',
@@ -25826,7 +25665,7 @@ begin
             Format('Static property ''%s.%s'' has no readable static getter',
               [RT.Name, AAccess.FieldName]),
             AAccess.Line, AAccess.Col);
-        MDecl := FindMethodDecl(RT.Name, PropInfo.ReadMethod);
+        MDecl := FindMethodDecl(RT, PropInfo.ReadMethod);
         if (MDecl = nil) or not MDecl.IsStatic then
           SemanticError(
             Format('Static property ''%s.%s'' getter ''%s'' is not a static method',
@@ -25844,7 +25683,7 @@ begin
       { TFoo.Method without () names a routine: say so, as for an instance
         method, rather than sending the reader looking for a typo
         (BUG-20261128-static-noparen-diagnostic) }
-      if FindMethodDecl(RT.Name, AAccess.FieldName) <> nil then
+      if FindMethodDecl(RT, AAccess.FieldName) <> nil then
         SemanticError(
           Format('Bare reference to ''%s'' requires () for a call',
             [AAccess.FieldName]),
@@ -25950,14 +25789,14 @@ begin
           PropAccessorOwnerDesc(RT, PropInfo.ReadMethod).Name;
         AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.ReadMethod);
         AAccess.PropAccessorVSlot :=
-          PropAccessorVSlot(RT.Name, PropInfo.ReadMethod);
-        AAccess.PropReadDecl := FindMethodDecl(RT.Name, PropInfo.ReadMethod);
+          PropAccessorVSlot(RT, PropInfo.ReadMethod);
+        AAccess.PropReadDecl := FindMethodDecl(RT, PropInfo.ReadMethod);
         Result := PropInfo.TypeDesc;
         AAccess.ResolvedType := Result;
         Exit;
       end;
       { Zero-arg method call via field access: Obj.Method (no parens) — error }
-      if FindMethodDecl(RT.Name, AAccess.FieldName) <> nil then
+      if FindMethodDecl(RT, AAccess.FieldName) <> nil then
         SemanticError(
           Format('Bare reference to ''%s'' requires () for a call',
             [AAccess.FieldName]),
@@ -26102,10 +25941,10 @@ begin
                 PropAccessorOwnerDesc(RT, PropInfo.ReadMethod).Name;
               AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.ReadMethod);
               AAccess.PropAccessorVSlot :=
-                PropAccessorVSlot(RT.Name, PropInfo.ReadMethod);
+                PropAccessorVSlot(RT, PropInfo.ReadMethod);
               { as on the leaf and chained arms: the native aggregate-result
                 (sret) paths key on PropReadDecl }
-              AAccess.PropReadDecl := FindMethodDecl(RT.Name,
+              AAccess.PropReadDecl := FindMethodDecl(RT,
                 PropInfo.ReadMethod);
               Result := PropInfo.TypeDesc;
               AAccess.ResolvedType := Result;
@@ -26113,7 +25952,7 @@ begin
             end;
           end;
           { Zero-arg method on the implicit-Self field — error: mandatory () }
-          if FindMethodDecl(RT.Name, AAccess.FieldName) <> nil then
+          if FindMethodDecl(RT, AAccess.FieldName) <> nil then
             SemanticError(
               Format('Bare reference to ''%s'' requires () for a call',
                 [AAccess.FieldName]),
@@ -26276,7 +26115,7 @@ begin
             Format('Static property ''%s.%s'' has no readable static getter',
               [AAccess.RecordName, AAccess.FieldName]),
             AAccess.Line, AAccess.Col);
-        MDecl := FindMethodDecl(TRecordTypeDesc(RecSym.TypeDesc).Name, PropInfo.ReadMethod);
+        MDecl := FindMethodDecl(TRecordTypeDesc(RecSym.TypeDesc), PropInfo.ReadMethod);
         if (MDecl = nil) or not MDecl.IsStatic then
           SemanticError(
             Format('Static property ''%s.%s'' getter ''%s'' is not a static method',
@@ -26293,7 +26132,7 @@ begin
         Exit(MDecl.ResolvedReturnType);
       end;
       { TFoo.Method without (): see BUG-20261128-static-noparen-diagnostic }
-      if FindMethodDecl(TRecordTypeDesc(RecSym.TypeDesc).Name,
+      if FindMethodDecl(TRecordTypeDesc(RecSym.TypeDesc),
            AAccess.FieldName) <> nil then
         SemanticError(
           Format('Bare reference to ''%s'' requires () for a call',
@@ -26309,7 +26148,7 @@ begin
         Format('Cannot instantiate abstract class ''%s''', [AAccess.RecordName]),
         AAccess.Line, AAccess.Col);
     AAccess.IsConstructorCall := True;
-    AAccess.ResolvedMethod    := FindMethodDecl(TRecordTypeDesc(RecSym.TypeDesc).Name, 'Create');
+    AAccess.ResolvedMethod    := FindMethodDecl(TRecordTypeDesc(RecSym.TypeDesc), 'Create');
     Exit(RecSym.TypeDesc);
   end;
 
@@ -26367,7 +26206,7 @@ begin
     RT := TRecordTypeDesc(TMetaClassTypeDesc(RecSym.TypeDesc).BaseClass);
     if (RT <> nil) and
        (SameText(AAccess.FieldName, 'Create') or
-        (FindMethodDecl(RT.Name, AAccess.FieldName) <> nil)) then
+        (FindMethodDecl(RT, AAccess.FieldName) <> nil)) then
       SemanticError(
         Format('Bare reference to ''%s'' requires () for a call',
           [AAccess.FieldName]),
@@ -26410,7 +26249,7 @@ begin
   begin
     { Zero-arg method call via field access: Obj.Method (no parens) — error;
       a property of the name hides an inherited method, so it reads }
-    if (FindMethodDecl(RT.Name, AAccess.FieldName) <> nil) and
+    if (FindMethodDecl(RT, AAccess.FieldName) <> nil) and
        (RT.FindProperty(AAccess.FieldName) = nil) then
       SemanticError(
         Format('Bare reference to ''%s'' requires () for a call',
@@ -26465,8 +26304,8 @@ begin
           PropAccessorOwnerDesc(RT, PropInfo.ReadMethod).Name;
         AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.ReadMethod);
         AAccess.PropAccessorVSlot :=
-          PropAccessorVSlot(RT.Name, PropInfo.ReadMethod);
-        AAccess.PropReadDecl := FindMethodDecl(RT.Name, PropInfo.ReadMethod);
+          PropAccessorVSlot(RT, PropInfo.ReadMethod);
+        AAccess.PropReadDecl := FindMethodDecl(RT, PropInfo.ReadMethod);
         Result := PropInfo.TypeDesc;
         AAccess.ResolvedType := Result;
         Exit;
@@ -26599,7 +26438,7 @@ begin
         TRecordTypeDesc(AFldType), PropInfo.ReadMethod).Name;
       AAccess.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(AFldType), PropInfo.ReadMethod);
       AAccess.PropAccessorVSlot := PropAccessorVSlot(
-        TRecordTypeDesc(AFldType).Name, PropInfo.ReadMethod);
+        TRecordTypeDesc(AFldType), PropInfo.ReadMethod);
       { Resolve the getter DECL too, not just the property.  The native
         record-return path keys on PropReadDecl (PropRead alone is not
         enough): without it a getter returning a RECORD is emitted with no
@@ -26608,7 +26447,7 @@ begin
         becomes the index and the callee dereferences it.  Reading
         Obj.ListField[I] where the element is a record segfaulted. }
       AAccess.PropReadDecl := FindMethodDecl(
-        TRecordTypeDesc(AFldType).Name, PropInfo.ReadMethod);
+        TRecordTypeDesc(AFldType), PropInfo.ReadMethod);
       Result := PropInfo.TypeDesc;
     end;
   end
@@ -28949,7 +28788,7 @@ begin
   PI := ART.FindProperty(AName);
   if (PI = nil) or (PI.TypeDesc = nil) or (PI.TypeDesc.Kind <> tyProcedural) or
      (PI.IndexParamName <> '') or PI.IsStatic or
-     (FindMethodDecl(ART.Name, AName) <> nil) then
+     (FindMethodDecl(ART, AName) <> nil) then
     Exit;
   AssertMemberVisibleV(PI.Visibility, PI.DeclaringUnit, PI.DeclaringType,
     AName, ALine, ACol);
@@ -28975,7 +28814,7 @@ begin
      (Result.TypeDesc.Kind <> tyProcedural) or
      (Result.IndexParamName <> '') or Result.IsStatic or
      (Result.ReadMethod = '') or (Result.ReadField <> '') or
-     (FindMethodDecl(ART.Name, AName) <> nil) then
+     (FindMethodDecl(ART, AName) <> nil) then
     Exit(nil);
   AssertMemberVisibleV(Result.Visibility, Result.DeclaringUnit,
     Result.DeclaringType, AName, ALine, ACol);
@@ -29004,8 +28843,8 @@ begin
   FA.PropRead := AProp;
   FA.PropOwnerType := PropAccessorOwnerDesc(ART, AProp.ReadMethod).Name;
   FA.PropOwnerDesc := PropAccessorOwnerDesc(ART, AProp.ReadMethod);
-  FA.PropAccessorVSlot := PropAccessorVSlot(ART.Name, AProp.ReadMethod);
-  FA.PropReadDecl := FindMethodDecl(ART.Name, AProp.ReadMethod);
+  FA.PropAccessorVSlot := PropAccessorVSlot(ART, AProp.ReadMethod);
+  FA.PropReadDecl := FindMethodDecl(ART, AProp.ReadMethod);
   FA.ResolvedType := AProp.TypeDesc;
   PT := TProceduralTypeDesc(AProp.TypeDesc);
   Result := TIndirectFuncCallExpr.Create();
@@ -29278,7 +29117,7 @@ begin
   begin
     IdentExpr := TIdentExpr(AExpr.Expr);
     FSym := FTable.Lookup(IdentExpr.Name);
-    MD := FindMethodDecl(FCurrentClass.Name, IdentExpr.Name);
+    MD := FindMethodDecl(FCurrentClass, IdentExpr.Name);
     if (FSym = nil) and (MD <> nil) and MD.IsStatic then
       SemanticError(Format('''%s'' is a static method: it has no receiver, ' +
         'so it cannot be bound into a method pointer',
@@ -29346,7 +29185,7 @@ begin
       BaseType := Self.AnalyseExprSlot(FldExpr.Base);
     if (BaseType <> nil) and (BaseType.Kind = tyClass) then
     begin
-      MD := FindMethodDecl(TRecordTypeDesc(BaseType).Name, FldExpr.FieldName);
+      MD := FindMethodDecl(TRecordTypeDesc(BaseType), FldExpr.FieldName);
       if (MD <> nil) and MD.IsStatic then
         SemanticError(Format('''%s'' is a static method: it has no receiver, ' +
           'so it cannot be bound into a method pointer',
@@ -30015,7 +29854,7 @@ begin
             TRecordTypeDesc(BaseInfo.TypeDesc), DefProp.WriteMethod).Name;
           AStmt.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(BaseInfo.TypeDesc), DefProp.WriteMethod);
           AStmt.PropAccessorVSlot := PropAccessorVSlot(
-            TRecordTypeDesc(BaseInfo.TypeDesc).Name, DefProp.WriteMethod);
+            TRecordTypeDesc(BaseInfo.TypeDesc), DefProp.WriteMethod);
           IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
           if DefProp.IndexTypeDesc <> nil then
             CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'default property index',
@@ -30094,7 +29933,7 @@ begin
         PropAccessorOwnerDesc(TRecordTypeDesc(Sym.TypeDesc), DefProp.WriteMethod).Name;
       AStmt.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(Sym.TypeDesc), DefProp.WriteMethod);
       AStmt.PropAccessorVSlot :=
-        PropAccessorVSlot(TRecordTypeDesc(Sym.TypeDesc).Name, DefProp.WriteMethod);
+        PropAccessorVSlot(TRecordTypeDesc(Sym.TypeDesc), DefProp.WriteMethod);
       IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
       if (DefProp.IndexTypeDesc <> nil) then
         CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'default property index',
