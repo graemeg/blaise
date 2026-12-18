@@ -27,6 +27,13 @@ type
     procedure TestGroup_AllChildrenRunAndJoin;
     procedure TestGroup_FirstFailureCancelsSiblings;
     procedure TestGroup_DeadlineCancelsStragglers;
+    { Free returned while cancelled children still ran, on a group and on
+      locals that had gone }
+    procedure TestGroup_FreeWaitsForStragglers;
+    procedure TestGroup_SpawnAfterCancelIsCancelled;
+    { GH #280: the last child and the deadline watchdog used the group after
+      the fiber waiting for it had freed it }
+    procedure TestGroup_ManyShortGroupsWithDeadline;
   end;
 
 implementation
@@ -178,6 +185,124 @@ begin
   AssertEquals('all stragglers cancelled at the deadline', 6, GTgCancelled);
   AssertTrue('the deadline fired well before the 10 s sleeps',
     Elapsed < Int64(5000000000));
+end;
+
+{ --- Free joins ------------------------------------------------------------ }
+
+var
+  GTgLog: string;
+
+{ Cancelled, it still takes a while to clean up. }
+procedure TgTidyChild(Arg: Pointer);
+begin
+  try
+    FiberSleep(10000);
+  except
+    on E: EFiberCancelled do
+    begin
+      FiberYield();
+      FiberYield();
+      GTgLog := GTgLog + 'tidied ';
+    end;
+  end;
+end;
+
+procedure TgFreeRunner(Arg: Pointer);
+var
+  G: TTaskGroup;
+begin
+  G := TTaskGroup.Create(0);
+  G.Spawn(@TgTidyChild, nil);
+  FiberYield();
+  G.Free();
+  GTgLog := GTgLog + 'freed ';
+end;
+
+procedure TTaskGroupTests.TestGroup_FreeWaitsForStragglers;
+begin
+  GTgLog := '';
+  SpawnFiber(@TgFreeRunner, nil);
+  RunScheduler();
+  ResetScheduler();
+  AssertEquals('Free returned after the child had ended', 'tidied freed ',
+    GTgLog);
+end;
+
+procedure TgLateSpawnRunner(Arg: Pointer);
+var
+  G: TTaskGroup;
+begin
+  G := TTaskGroup.Create(0);
+  G.Spawn(@TgFailingChild, nil);
+  G.Wait();
+  G.Spawn(@TgLongChild, nil);
+  G.Wait();
+  G.Free();
+end;
+
+procedure TTaskGroupTests.TestGroup_SpawnAfterCancelIsCancelled;
+var
+  Started: Int64;
+begin
+  GTgRan := 0;
+  GTgCancelled := 0;
+  Started := MonotonicNowNs();
+  SpawnFiber(@TgLateSpawnRunner, nil);
+  RunScheduler();
+  ResetScheduler();
+  AssertEquals('the late child was cancelled', 1, GTgCancelled);
+  AssertTrue('it did not sleep its 10 s out',
+    MonotonicNowNs() - Started < Int64(5000000000));
+end;
+
+procedure TgTinyChild(Arg: Pointer);
+begin
+  _AtomicAddInt32(@GTgRan, 1);
+end;
+
+procedure TgOneShortGroup(AStep: Int);
+var
+  G: TTaskGroup;
+  I: Int;
+begin
+  G := TTaskGroup.Create(20000);
+  try
+    for I := 0 to 3 do
+      G.Spawn(@TgTinyChild, nil);
+    G.Spawn(procedure
+      begin
+        _AtomicAddInt32(@GTgRan, AStep);
+      end);
+    if not G.Wait() then
+      _AtomicAddInt32(@GTgCancelled, 1);
+  finally
+    G.Free();
+  end;
+end;
+
+procedure TgManyRunner(Arg: Pointer);
+var
+  I: Int;
+begin
+  for I := 1 to 500 do
+    TgOneShortGroup(1);
+end;
+
+procedure TTaskGroupTests.TestGroup_ManyShortGroupsWithDeadline;
+var
+  I: Int;
+  Started: Int64;
+begin
+  GTgRan := 0;
+  GTgCancelled := 0;
+  Started := MonotonicNowNs();
+  for I := 1 to 8 do
+    SpawnFiber(@TgManyRunner, nil);
+  RunSchedulerMC(4);
+  AssertEquals('every child ran', 8 * 500 * 5, GTgRan);
+  AssertEquals('no group failed', 0, GTgCancelled);
+  AssertTrue('no watchdog held the run back',
+    MonotonicNowNs() - Started < Int64(15000000000));
 end;
 
 initialization
