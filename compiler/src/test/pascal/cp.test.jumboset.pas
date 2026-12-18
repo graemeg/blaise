@@ -105,7 +105,7 @@ const
 begin
   AssertEquals('memcpy into the address the var slot holds', '',
     AsmMissing(Src,
-      #9'movq -32(%rbp), %rdi'#10#9'movq $32, %rdx'#10#9'callq memcpy',
+      #9'movq -8(%rbp), %rdi'#10#9'movq $32, %rdx'#10#9'callq memcpy',
       #9'ldur x0, [x29, #-8]'#10#9'movz x2, #32'#10#9'bl _memcpy'));
 end;
 

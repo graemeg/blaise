@@ -45,6 +45,9 @@ type
     { a record type without fields has size 0: as a global, local, field,
       element, static var, threadvar, parameter and result }
     procedure TestRun_Record_WithoutFields;
+    { ... and by var, out and const, in routines, methods, generics, nested
+      routines and through a procedural type }
+    procedure TestRun_Record_WithoutFields_ByReference;
     procedure TestRun_Record_StmtMethodCall_ImplicitSelf;
     procedure TestRun_Record_StmtMethodCall_Result;
     procedure TestRun_Record_AddrOfImplicitSelf;
@@ -960,6 +963,95 @@ begin
   AssertRunsOnAll(SrcEverywhere,
     '7 7 5 0' + LE + '8 7' + LE + '7 7 8 9 10' + LE + '1 2 7' + LE +
     '9 7 7' + LE + '3 7' + LE + '7' + LE, 0);
+end;
+
+procedure TE2ERecordsTests.TestRun_Record_WithoutFields_ByReference;
+const
+  Src =
+    '''
+    program w;
+    type
+      TE = record
+        function N(K: Int32): Int32;
+        procedure Nest(var A: TE; out B: TE; const C: TE; D: TE; K: Int32);
+      end;
+      TC = class
+        function M(var A: TE; out B: TE; const C: TE; D: TE; K: Int32): TE;
+      end;
+      TBox<T> = class
+        function Get(var A: T; B: T; const C: T; K: Int32): Int32;
+      end;
+      TFn = function(var A: TE; B: TE; K: Int32): Int32;
+    var
+      G: TE;
+      X: Int32;
+    function TE.N(K: Int32): Int32;
+    begin
+      Result := K;
+    end;
+    procedure TE.Nest(var A: TE; out B: TE; const C: TE; D: TE; K: Int32);
+      procedure Inner(var Z: TE);
+      begin
+        WriteLn(K, ' ', A.N(1), B.N(2), C.N(3), D.N(4), Z.N(5));
+      end;
+    begin
+      Inner(A);
+    end;
+    function TC.M(var A: TE; out B: TE; const C: TE; D: TE; K: Int32): TE;
+    begin
+      B := A;
+      Result := C;
+      WriteLn(K);
+    end;
+    function TBox<T>.Get(var A: T; B: T; const C: T; K: Int32): Int32;
+    var
+      L: T;
+    begin
+      L := A;
+      A := B;
+      Result := K;
+    end;
+    function F(var A: TE; B: TE; K: Int32): Int32;
+    begin
+      Result := K;
+    end;
+    function Many(var A, B, C, D, E, F, G, H: TE; K: Int32): Int32;
+    begin
+      Result := K;
+    end;
+    function Op(const A: array of TE; K: Int32): Int32;
+    begin
+      Result := Length(A) * 10 + K;
+    end;
+    var
+      C: TC;
+      B: TBox<TE>;
+      P: TFn;
+      Arr: array[0..2] of TE;
+      Ptr: ^TE;
+      E: TE;
+    begin
+      X := 42;
+      G.Nest(G, E, G, E, 11);
+      C := TC.Create();
+      E := C.M(G, E, G, E, 12);
+      B := TBox<TE>.Create();
+      WriteLn(B.Get(G, E, E, 13));
+      P := @F;
+      WriteLn(P(G, E, 14));
+      WriteLn(Many(G, G, G, G, G, G, G, G, 15));
+      WriteLn(Op(Arr, 6));
+      Ptr := @G;
+      WriteLn(Ptr^.N(16), ' ', X);
+      for E in Arr do
+        X := X + E.N(1);
+      WriteLn(X);
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    '11 12345' + LE + '12' + LE + '13' + LE + '14' + LE + '15' + LE +
+    '36' + LE + '16 42' + LE + '45' + LE, 0);
 end;
 
 procedure TE2ERecordsTests.TestRun_Record_StmtMethodCall_ImplicitSelf;

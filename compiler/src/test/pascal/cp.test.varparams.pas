@@ -36,6 +36,10 @@ type
       inherited, generic class); an alias of the parameter's type is
       accepted }
     procedure TestSemantic_VarArgWidth_MustMatch;
+    { x86-64: a var parameter's slot is a pointer, whatever its type: an
+      empty record's was 0 bytes and lay on the saved %rbp, an array's was
+      the size of the array }
+    procedure TestCodegen_VarParamSlot_IsPointerSized;
     { ------------------------------------------------------------------ }
     { Parser                                                               }
     { ------------------------------------------------------------------ }
@@ -593,6 +597,23 @@ begin
       'procedure TC.Call; var X: Int64; begin inherited Put2(X) end;' +
       Tail + 'begin end.')) > 0);
   Rejects('generic class method', 'G := TG<Int32>.Create(); G.Put3(L)');
+end;
+
+procedure TVarParamTests.TestCodegen_VarParamSlot_IsPointerSized;
+const
+  Head = 'program P; type TE = record procedure M; end; ' +
+    'TA = array[0..99999] of Int32; procedure TE.M; begin end; ';
+var
+  AsmT: string;
+begin
+  AsmT := GenAsm(Head + 'procedure F(var X: TE); begin end; var G: TE; ' +
+    'begin F(G) end.', TargetX86_64);
+  AssertTrue('the pointer is spilled', Pos('movq %rdi, -8(%rbp)', AsmT) >= 0);
+  AssertTrue('never over the saved %rbp', Pos(', -0(%rbp)', AsmT) < 0);
+  AsmT := GenAsm(Head + 'procedure F(var X: TA; out Y: TA); begin end; ' +
+    'var G: TA; begin F(G, G) end.', TargetX86_64);
+  AssertTrue('first array', Pos('movq %rdi, -8(%rbp)', AsmT) >= 0);
+  AssertTrue('second array', Pos('movq %rsi, -16(%rbp)', AsmT) >= 0);
 end;
 
 initialization

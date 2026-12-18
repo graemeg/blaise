@@ -912,9 +912,10 @@ type
       _WeakAssign), and an owned (+1) value has no other owner, so it is
       released.  The named-receiver path's rule, shared. }
     procedure EmitNonOwningFieldStore(AFA: TFieldAssignment; const ABaseReg: string);
-    { Reserve an 8-byte-aligned frame slot for AName:AType, advancing AOffset. }
+    { Reserve an 8-byte-aligned frame slot for AName:AType, advancing AOffset.
+      AByRef: the slot holds the address of an AType, not a value of it. }
     procedure AddSlot(const AName: string; AType: TTypeDesc;
-                      var AOffset: Int);
+                      var AOffset: Int; AByRef: Boolean = False);
     { Build FFrame for a function: assign offsets to params, Result, locals. }
     procedure BuildFrame(ADecl: TMethodDecl);
     { Tear down the current frame. }
@@ -7218,14 +7219,17 @@ end;
 
 { Reserve a slot for AName of type AType in the current frame, advancing
   AOffset by the slot size (8 bytes for scalars/pointers; TotalSize rounded
-  up to the next 8-byte boundary for records).  Stores the offset as a
+  up to the next 8-byte boundary for records).  With AByRef the slot holds
+  the address of such a value, so it is pointer-sized.  Stores the offset as a
   negative integer so VarOperand emits -N(%rbp). }
 procedure TX86_64Backend.AddSlot(const AName: string; AType: TTypeDesc;
-                                 var AOffset: Int);
+                                 var AOffset: Int; AByRef: Boolean = False);
 var
   Sz: Int;
 begin
-  if ((AType <> nil) and (AType.Kind in [tyRecord, tyStaticArray])) or
+  if AByRef then
+    Sz := 8    { the address of a value of AType }
+  else if ((AType <> nil) and (AType.Kind in [tyRecord, tyStaticArray])) or
      IsJumboSet(AType) then
     Sz := (AType.RawSize() + 7) and (-8)   { full inline aggregate slot }
   else if (AType <> nil) and (AType.Kind = tyInterface) then
@@ -7510,7 +7514,10 @@ begin
       else
       begin
         if IntIdx2 < 6 then
-          Self.AddSlot(P.ParamName, P.ResolvedType, Offset)
+          { a var / out param's slot holds the argument's address, whatever
+            the type: sized by the type, the slot of an empty record was the
+            saved %rbp, and that of a large array a copy's worth of stack }
+          Self.AddSlot(P.ParamName, P.ResolvedType, Offset, P.IsVarParam)
         else if IsMethodPtrType(P.ResolvedType) and not P.IsVarParam and not P.IsOpenArray then
         begin
           { Stack-passed closure: the caller's word at +StackOff(%rbp) is a

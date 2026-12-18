@@ -668,7 +668,7 @@ begin
     itself as the first element }
   AssertEquals('the var parameter''s pointer is passed', '',
     AsmMissing(Src,
-      #9'movq %rdi, -16(%rbp)'#10#9'movq -16(%rbp), %rax'#10#9'pushq %rax'#10 +
+      #9'movq %rdi, -8(%rbp)'#10#9'movq -8(%rbp), %rax'#10#9'pushq %rax'#10 +
         #9'pushq $2',
       #9'bl _Show'#10));
 end;
