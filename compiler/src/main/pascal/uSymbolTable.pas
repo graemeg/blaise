@@ -80,6 +80,11 @@ type
       vtable, _FieldCleanup, itab) with this owner so two used units exporting a
       same-named type emit distinct, non-colliding symbols. }
     OwningUnit: string;
+    { The program-wide name of a type declared inside a routine ('TRec$1'),
+      which TypeKeyName returns; empty for any other type.  Two routines may
+      declare different types of one name, so the bare name does not identify
+      a local type.  Set by TSymbolTable.KeyLocalType. }
+    LocalKey: string;
     { True when this descriptor was created for a NAMED integer subrange
       (type TIdx = lo..hi;).  Layout/Kind/RawSize remain those of the narrowest
       fitting standard integer type — the value behaves as an ordinary unchecked
@@ -812,6 +817,7 @@ type
                                        garbage.  Set by the native
                                        backends around Generate/GenerateUnit. }
 
+    FLocalTypeCount: Int;            { numbers the keys of KeyLocalType }
     FDefineOwningUnit: string;       { auto-applied to Sym.OwningUnit on Define
                                        when the symbol has no explicit value;
                                        set by AnalyseUnit/AnalyseUnitForExport
@@ -1007,11 +1013,24 @@ type
       of the shape -- a variable, a type alias, a constant, an imported
       unit's declaration -- is the same descriptor.  Types are compared by
       identity: a site that made its own copy got "expected 'array[0..1] of
-      string' but got 'array[0..1] of string'" (GH #287).  Two routines may
-      each declare an element type of one name; the element's identity is
-      compared, so each gets its own array type. }
+      string' but got 'array[0..1] of string'" (GH #287). }
     function StaticArrayTypeFor(AElementType: TTypeDesc;
       ALow, AHigh: Int): TStaticArrayTypeDesc;
+    { The one types 'array of AElementType', '^ABase' and 'set of ABase' (ABase
+      an enum, Byte or Boolean), found or created as for StaticArrayTypeFor.
+      The importer of a cached unit uses them too: a 'TPcm = array of Int16'
+      it built for itself was another type than the 'array of Int16' of a
+      TDictionary<string, TPcm> (GH #258). }
+    function DynArrayTypeFor(AElementType: TTypeDesc): TDynArrayTypeDesc;
+    function PointerTypeFor(ABase: TTypeDesc): TPointerTypeDesc;
+    function SetTypeFor(ABase: TTypeDesc): TSetTypeDesc;
+    { ASymbol names a type declared inside a routine of unit AUnit: give its
+      descriptor a LocalKey, and register it globally under that key.  The
+      key makes the types built from it ('array of TRec$1', 'TList<TRec$1>')
+      distinct from those built from another routine's TRec, and lets code
+      analysed outside the routine -- a generic instance's body -- find the
+      type by name.  '$' keeps the key out of reach of source text. }
+    procedure KeyLocalType(ASymbol: TSymbol; const AUnit: string);
 
     { Creates a dynamic array type descriptor. Registered in FAllTypes. }
     function NewDynArrayType(AElementType: TTypeDesc): TDynArrayTypeDesc;
@@ -1067,9 +1086,14 @@ type
   (generic instances, dynamic and static arrays, pointers, sets).  A record,
   class, interface or enum declared in a unit is qualified with the unit
   (ua.TOutcome), so two units' same-named types make distinct instances and
-  every spelling and scope names the same one; any other type is its Name.
+  every spelling and scope names the same one; a type declared inside a
+  routine is its LocalKey, for the same reason; any other type is its Name.
   BUG-20261103-generic-arg-same-name-cross-unit. }
 function TypeKeyName(AType: TTypeDesc): string;
+
+{ AText, a diagnostic, with each local type's key written as its name:
+  'array of TRec$1' reads 'array of TRec'. }
+function WithoutLocalKeys(const AText: string): string;
 
 var
   { The program being compiled: its own types are not qualified by
@@ -2327,7 +2351,6 @@ function TSymbolTable.StaticArrayTypeFor(AElementType: TTypeDesc;
   ALow, AHigh: Int): TStaticArrayTypeDesc;
 var
   Found: TTypeDesc;
-  I: Int;
 begin
   Found := Self.FindType(Format('array[%d..%d] of %s',
     [ALow, AHigh, TypeKeyName(AElementType)]));
@@ -2337,19 +2360,72 @@ begin
     Self.DefineGlobal(TSymbol.Create(Result.Name, skType, Result));
     Exit;
   end;
-  if TStaticArrayTypeDesc(Found).ElementType = AElementType then
-    Exit(TStaticArrayTypeDesc(Found));
-  { the registered type is over another, same-named element type }
-  for I := 0 to FAllTypes.Count - 1 do
+  Result := TStaticArrayTypeDesc(Found);
+end;
+
+function TSymbolTable.DynArrayTypeFor(AElementType: TTypeDesc): TDynArrayTypeDesc;
+begin
+  Result := TDynArrayTypeDesc(Self.FindType(
+    'array of ' + TypeKeyName(AElementType)));
+  if Result = nil then
   begin
-    Found := TTypeDesc(FAllTypes.Items[I]);
-    if (Found.Kind = tyStaticArray) and
-       (TStaticArrayTypeDesc(Found).ElementType = AElementType) and
-       (TStaticArrayTypeDesc(Found).LowBound = ALow) and
-       (TStaticArrayTypeDesc(Found).HighBound = AHigh) then
-      Exit(TStaticArrayTypeDesc(Found));
+    Result := Self.NewDynArrayType(AElementType);
+    Self.DefineGlobal(TSymbol.Create(Result.Name, skType, Result));
   end;
-  Result := Self.NewStaticArrayType(AElementType, ALow, AHigh);
+end;
+
+function TSymbolTable.PointerTypeFor(ABase: TTypeDesc): TPointerTypeDesc;
+var
+  CanonName: string;
+begin
+  CanonName := '^' + TypeKeyName(ABase);
+  Result := TPointerTypeDesc(Self.FindType(CanonName));
+  if Result = nil then
+  begin
+    Result := Self.NewPointerType(CanonName, ABase);
+    Self.DefineGlobal(TSymbol.Create(CanonName, skType, Result));
+  end;
+end;
+
+function TSymbolTable.SetTypeFor(ABase: TTypeDesc): TSetTypeDesc;
+var
+  CanonName: string;
+begin
+  CanonName := 'set of ' + TypeKeyName(ABase);
+  Result := TSetTypeDesc(Self.FindType(CanonName));
+  if Result = nil then
+  begin
+    case ABase.Kind of
+      tyEnum:    Result := Self.NewSetType(CanonName, TEnumTypeDesc(ABase));
+      tyBoolean: Result := Self.NewOrdinalSetType(CanonName, ABase, 2);
+    else
+      Result := Self.NewOrdinalSetType(CanonName, ABase, 256);
+    end;
+    Self.DefineGlobal(TSymbol.Create(CanonName, skType, Result));
+  end;
+end;
+
+procedure TSymbolTable.KeyLocalType(ASymbol: TSymbol; const AUnit: string);
+var
+  I: Int;
+  Key: string;
+begin
+  if ASymbol.TypeDesc.LocalKey <> '' then Exit;
+  { the unit is part of the key: a generic instance over the type is a weak
+    symbol, which another unit's must not match.  Its dots become '$', as a
+    dotted name reads as a qualified one. }
+  Key := ASymbol.Name + '$';
+  for I := 0 to Length(AUnit) - 1 do
+    if StrAt(AUnit, I) = Ord('.') then
+      Key := Key + '$'
+    else
+      Key := Key + Chr(StrAt(AUnit, I));
+  if AUnit <> '' then
+    Key := Key + '$';
+  Inc(FLocalTypeCount);
+  ASymbol.TypeDesc.LocalKey := Key + IntToStr(FLocalTypeCount);
+  Self.DefineGlobal(TSymbol.Create(ASymbol.TypeDesc.LocalKey, skType,
+    ASymbol.TypeDesc));
 end;
 
 function TSymbolTable.NewDynArrayType(AElementType: TTypeDesc): TDynArrayTypeDesc;
@@ -3418,8 +3494,43 @@ begin
   end;
 end;
 
+function IsIdentByte(C: Int): Boolean;
+begin
+  Result := ((C >= Ord('A')) and (C <= Ord('Z'))) or
+    ((C >= Ord('a')) and (C <= Ord('z'))) or
+    ((C >= Ord('0')) and (C <= Ord('9'))) or (C = Ord('_'));
+end;
+
+function WithoutLocalKeys(const AText: string): string;
+var
+  I, Start: Int;
+begin
+  if StrPos('$', AText) < 0 then
+    Exit(AText);
+  Result := '';
+  Start := 0;
+  I := 1;
+  while I < Length(AText) do
+  begin
+    { a key's '$' follows the type's name; any other ('$FF') does not follow
+      an identifier }
+    if (StrAt(AText, I) = Ord('$')) and IsIdentByte(StrAt(AText, I - 1)) then
+    begin
+      Result := Result + Copy(AText, Start, I - Start);
+      while (I < Length(AText)) and
+            ((StrAt(AText, I) = Ord('$')) or IsIdentByte(StrAt(AText, I))) do
+        Inc(I);
+      Start := I;
+    end;
+    Inc(I);
+  end;
+  Result := Result + StrCopyTail(AText, Start);
+end;
+
 function TypeKeyName(AType: TTypeDesc): string;
 begin
+  if AType.LocalKey <> '' then
+    Exit(AType.LocalKey);
   Result := AType.Name;
   if (AType.OwningUnit = '') or SameText(AType.OwningUnit, 'System') or (AType.OwningUnit = '<program>') or
     SameText(AType.OwningUnit, GProgramOwner) then

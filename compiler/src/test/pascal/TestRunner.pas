@@ -193,6 +193,8 @@ uses
   cp.test.e2e.rterrorhooks,
   cp.test.nestedshadow,
   cp.test.e2e.nestedshadow,
+  cp.test.localtypes,
+  cp.test.e2e.localtypes,
   cp.test.afterconstruction,
   cp.test.e2e.afterconstruction,
   cp.test.platformlayout.freebsd,

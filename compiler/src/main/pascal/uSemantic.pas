@@ -370,6 +370,7 @@ type
     procedure BuildUsesChain(AUsedUnits: TStringList);
 
     { Generic type instantiation: resolves 'TBox<Integer>' on demand. }
+    function  FindDerivedType(const AName: string): TTypeDesc;
     function  FindTypeOrInstantiate(const AName: string): TTypeDesc;
     { The 'class of' metaclass descriptor for the class ABase, created on
       first use.  Keyed on the descriptor, not the name: a program class
@@ -2278,7 +2279,7 @@ var
   Msg: string;
   View: TGenericViewFrame;
 begin
-  Msg := AMsg;
+  Msg := WithoutLocalKeys(AMsg);
   { A name that failed only because its unit is not in the uses clause (GH
     #248): say which unit declares it.  A classic name hidden in
     ClassicPascalTypes gets the D11 hint instead, which names that unit; one
@@ -2302,7 +2303,7 @@ begin
   begin
     View := TGenericViewFrame(FGenericViews.Items[AViewDepth - 1]);
     Msg := Format('%s at line %d col %d in %s (instantiated as %s',
-      [Msg, ALine, ACol, View.DeclUnit, View.InstName]);
+      [Msg, ALine, ACol, View.DeclUnit, WithoutLocalKeys(View.InstName)]);
     if FCurrentUnitName <> '' then
       Msg := Msg + ' in ' + FCurrentUnitName;
     raise ESemanticError.Create(Msg + ')');
@@ -2374,9 +2375,10 @@ var
 begin
   if FCurrentUnitName <> '' then
     Full := Format('Warning: %s at line %d col %d in %s',
-      [AMsg, ALine, ACol, FCurrentUnitName])
+      [WithoutLocalKeys(AMsg), ALine, ACol, FCurrentUnitName])
   else
-    Full := Format('Warning: %s at line %d col %d', [AMsg, ALine, ACol]);
+    Full := Format('Warning: %s at line %d col %d',
+      [WithoutLocalKeys(AMsg), ALine, ACol]);
   FWarnings.Add(Full);
   if not GQuietWarnings then
     WriteLn(StdErr, Full);
@@ -5188,8 +5190,9 @@ end;
 function TSemanticAnalyser.LookupDeclaredType(const AName: string): TTypeDesc;
 begin
   if StrPos('<', AName) >= 0 then
-    Result := FindTypeOrInstantiate(AName)
-  else
+    Exit(FindTypeOrInstantiate(AName));
+  Result := Self.FindDerivedType(AName);
+  if Result = nil then
     Result := FTable.FindType(AName);
 end;
 
@@ -6952,86 +6955,28 @@ begin
   Result := Sym.TypeDesc;
 end;
 
-function TSemanticAnalyser.FindTypeOrInstantiate(const AName: string): TTypeDesc;
+{ The type a derived spelling ('array of E', 'array[L..H] of E', '^E',
+  'class of E', 'set of E') names, created on first use; nil for any other
+  name, or when E is unknown.  E is resolved here, in the current scope, and its identity names
+  the result: the spelling alone does not, as 'array of T' is a different type
+  under T=string and T=TObject, and 'array of TRec' in two routines that each
+  declare a TRec. }
+function TSemanticAnalyser.FindDerivedType(const AName: string): TTypeDesc;
 var
   BaseName: string;
   BaseType: TTypeDesc;
-  PT:       TPointerTypeDesc;
-  Sym:      TSymbol;
   DDotPos, RBrPos, OfPos: Int;
   LStr, HStr, ElemName, IdxName: string;
-  CanonName: string;
   LVal, HVal: Int;
   IdxTD: TTypeDesc;
-  DAT: TDynArrayTypeDesc;
-  I, LtPos, DotPos: Int;
 begin
-  { Inline procedural type 'procedure(...)' / 'function(...):T' (GH #222).
-    First, because the encoding may hold '.' and '<' (qualified or generic
-    parameter types) that the qualified-name scan below would misread. }
-  if Self.IsInlineProcTypeName(AName) then
-    Exit(Self.InstantiateInlineProcType(AName));
-  { Unit-qualified type 'Unit.TypeName' — resolve against that specific unit's
-    own exports FIRST, before the flat FindType below (which strips the
-    qualifier and binds the tail through the uses chain, i.e. to the cross-unit
-    last-wins winner).  Only short-circuits on a directed hit; a miss (the
-    common single-definition case, or a dotted stdlib qualifier the per-unit
-    cache has not harvested) falls through to the existing resolution. }
-  LtPos := StrPos('<', AName);
-  if LtPos < 0 then LtPos := Length(AName);
-  DotPos := -1;
-  for I := 0 to LtPos - 1 do
-    if StrAt(AName, I) = Ord('.') then DotPos := I;
-  if DotPos >= 0 then
-  begin
-    { A qualifier naming a unit this code does not use resolves nothing --
-      every fallback below would strip it and bind the bare tail (GH #248). }
-    if IsHiddenUnitQualifier(Copy(AName, 0, DotPos)) then
-    begin
-      FTable.NoteHidden(StrCopyTail(AName, DotPos + 1), Copy(AName, 0, DotPos));
-      Exit(nil);
-    end;
-    Sym := ResolveQualified(Copy(AName, 0, DotPos),
-                            StrCopyTail(AName, DotPos + 1));
-    if (Sym <> nil) and (Sym.Kind = skType) and (Sym.TypeDesc <> nil) then
-      Exit(Sym.TypeDesc);
-  end;
-  { A generic instance is found under its canonical name below: the bare
-    spelling may name another unit's same-named argument type. }
-  if StrPos('<', AName) < 0 then
-  begin
-    Result := FTable.FindType(AName);
-    if Result <> nil then Exit;
-  end;
-  { A bare nested-type name, reached from inside the enclosing type (its own
-    body, its methods, or a descendant's).  Registered qualified-only, so the
-    flat lookup above cannot see it; nil when there is no enclosing type,
-    which keeps the bare name rejected at program scope (GH #175 Stage 3).
-    This must live HERE rather than in AnalyseVarDecls, because the same bare
-    spelling has to serve parameter types (ResolveParamType) and return types
-    as well as local var declarations. }
-  Sym := LookupMemberType(FCurrentClass, AName);
-  if (Sym <> nil) and (Sym.TypeDesc <> nil) then
-    Exit(Sym.TypeDesc);
-  { Dynamic array: 'array of TypeName' — create on demand.  Key cache by
-    the canonical element-type name so 'array of T' under T=String and
-    T=TObject do not collide. }
+  { Dynamic array: 'array of TypeName' — create on demand. }
   if (Length(AName) > 9) and (StrHead(AName, 9) = 'array of ') then
   begin
     ElemName := StrCopyTail(AName, 9);
     BaseType := FindTypeOrInstantiate(ElemName);
     if BaseType <> nil then
-    begin
-      CanonName := 'array of ' + TypeKeyName(BaseType);
-      Result    := FTable.FindType(CanonName);
-      if Result = nil then
-      begin
-        DAT := FTable.NewDynArrayType(BaseType);
-        Sym := TSymbol.Create(CanonName, skType, DAT);
-        FTable.DefineGlobal(Sym);
-        Result := DAT;
-      end;
-    end;
+      Result := FTable.DynArrayTypeFor(BaseType);
     Exit;
   end;
   { Ordinal-indexed static array: 'array[@TEnum] of TypeName'.  A single bare
@@ -7087,27 +7032,13 @@ begin
     end;
     Exit;
   end;
-  { Typed pointer: '^TypeName' — create on demand.  When TypeName resolves
-    to a concrete type (e.g. T → String inside a generic method body), key
-    the cache by the canonical '^String' rather than the unsubstituted
-    '^T' — otherwise a second instantiation that binds T to a different
-    concrete type re-uses the stale '^T' → '^String' entry. }
+  { Typed pointer: '^TypeName' — create on demand. }
   if (Length(AName) > 1) and (StrAt(AName, 0) = Ord('^')) then
   begin
     BaseName := StrCopyTail(AName, 1);
     BaseType := FindTypeOrInstantiate(BaseName);
     if BaseType <> nil then
-    begin
-      CanonName := '^' + TypeKeyName(BaseType);
-      Result    := FTable.FindType(CanonName);
-      if Result = nil then
-      begin
-        PT  := FTable.NewPointerType(CanonName, BaseType);
-        Sym := TSymbol.Create(CanonName, skType, PT);
-        FTable.DefineGlobal(Sym);
-        Result := PT;
-      end;
-    end;
+      Result := FTable.PointerTypeFor(BaseType);
     Exit;
   end;
   { Metaclass: 'class of TypeName' — create on demand. }
@@ -7121,9 +7052,8 @@ begin
   end;
   { Inline set type: 'set of TypeName' — create on demand.  The element type
     must be an enum (up to 256 members) or a small ordinal type (Byte,
-    Boolean).  The canonical name 'set of <Base>' matches the inferred-set-
-    constant path, so identical inline and named sets share one descriptor
-    (set types compare structurally regardless). }
+    Boolean).  An inferred set constant has the same descriptor (set types
+    compare structurally regardless). }
   if (Length(AName) > 7) and (StrHead(AName, 7) = 'set of ') then
   begin
     BaseName := StrCopyTail(AName, 7);
@@ -7146,40 +7076,75 @@ begin
     if (BaseType <> nil) and (BaseType.Kind = tyEnum) then
     begin
       Self.CheckEnumSetBase(TEnumTypeDesc(BaseType), BaseType.Name, 0, 0);
-      CanonName := 'set of ' + TypeKeyName(BaseType);
-      Result    := FTable.FindType(CanonName);
-      if Result = nil then
-      begin
-        Result := FTable.NewSetType(CanonName, TEnumTypeDesc(BaseType));
-        FTable.DefineGlobal(TSymbol.Create(CanonName, skType, Result));
-      end;
+      Result := FTable.SetTypeFor(BaseType);
     end
-    else if (BaseType <> nil) and (BaseType.Kind = tyByte) then
-    begin
-      CanonName := 'set of ' + TypeKeyName(BaseType);
-      Result    := FTable.FindType(CanonName);
-      if Result = nil then
-      begin
-        Result := FTable.NewOrdinalSetType(CanonName, BaseType, 256);
-        FTable.DefineGlobal(TSymbol.Create(CanonName, skType, Result));
-      end;
-    end
-    else if (BaseType <> nil) and (BaseType.Kind = tyBoolean) then
-    begin
-      CanonName := 'set of ' + TypeKeyName(BaseType);
-      Result    := FTable.FindType(CanonName);
-      if Result = nil then
-      begin
-        Result := FTable.NewOrdinalSetType(CanonName, BaseType, 2);
-        FTable.DefineGlobal(TSymbol.Create(CanonName, skType, Result));
-      end;
-    end
+    else if (BaseType <> nil) and (BaseType.Kind in [tyByte, tyBoolean]) then
+      Result := FTable.SetTypeFor(BaseType)
     else if BaseType <> nil then
       SemanticError(Format(
         'Set base type ''%s'' must be an enumeration, Byte, or Boolean',
         [BaseType.Name]), 0, 0);
     Exit;
   end;
+end;
+
+function TSemanticAnalyser.FindTypeOrInstantiate(const AName: string): TTypeDesc;
+var
+  Sym:      TSymbol;
+  CanonName: string;
+  I, LtPos, DotPos: Int;
+begin
+  { Inline procedural type 'procedure(...)' / 'function(...):T' (GH #222).
+    First, because the encoding may hold '.' and '<' (qualified or generic
+    parameter types) that the qualified-name scan below would misread. }
+  if Self.IsInlineProcTypeName(AName) then
+    Exit(Self.InstantiateInlineProcType(AName));
+  { Before any lookup by name: a derived spelling may be registered over
+    another scope's element type of the same name. }
+  Result := Self.FindDerivedType(AName);
+  if Result <> nil then Exit;
+  { Unit-qualified type 'Unit.TypeName' — resolve against that specific unit's
+    own exports FIRST, before the flat FindType below (which strips the
+    qualifier and binds the tail through the uses chain, i.e. to the cross-unit
+    last-wins winner).  Only short-circuits on a directed hit; a miss (the
+    common single-definition case, or a dotted stdlib qualifier the per-unit
+    cache has not harvested) falls through to the existing resolution. }
+  LtPos := StrPos('<', AName);
+  if LtPos < 0 then LtPos := Length(AName);
+  DotPos := -1;
+  for I := 0 to LtPos - 1 do
+    if StrAt(AName, I) = Ord('.') then DotPos := I;
+  if DotPos >= 0 then
+  begin
+    { A qualifier naming a unit this code does not use resolves nothing --
+      every fallback below would strip it and bind the bare tail (GH #248). }
+    if IsHiddenUnitQualifier(Copy(AName, 0, DotPos)) then
+    begin
+      FTable.NoteHidden(StrCopyTail(AName, DotPos + 1), Copy(AName, 0, DotPos));
+      Exit(nil);
+    end;
+    Sym := ResolveQualified(Copy(AName, 0, DotPos),
+                            StrCopyTail(AName, DotPos + 1));
+    if (Sym <> nil) and (Sym.Kind = skType) and (Sym.TypeDesc <> nil) then
+      Exit(Sym.TypeDesc);
+  end;
+  { A generic instance is found under its canonical name below: the bare
+    spelling may name another unit's same-named argument type. }
+  if StrPos('<', AName) < 0 then
+  begin
+    Result := FTable.FindType(AName);
+    if Result <> nil then Exit;
+  end;
+  { A bare nested-type name, reached from inside the enclosing type (its own
+    body, its methods, or a descendant's).  Registered qualified-only, so the
+    flat lookup above cannot see it; nil when there is no enclosing type,
+    which keeps the bare name rejected at program scope (GH #175 Stage 3).
+    This must live HERE rather than in AnalyseVarDecls, because the same bare
+    spelling has to serve parameter types (ResolveParamType) and return types
+    as well as local var declarations. }
+  Sym := LookupMemberType(FCurrentClass, AName);
+  if (Sym <> nil) and (Sym.TypeDesc <> nil) then
+    Exit(Sym.TypeDesc);
   { Qualified type name 'UnitName.TypeName' — the unit qualifier may itself be
     dotted (System.SysUtils.TFormatSettings).  A type is a single identifier,
     so strip everything up to the final '.' that precedes any generic '<...>'
@@ -10702,8 +10667,6 @@ var
   EnumDesc:  TEnumTypeDesc;
   SetDesc:   TSetTypeDesc;
   DeclTD:    TTypeDesc;
-  CanonName: string;
-  ExistTD:   TTypeDesc;
   Ords:      TStringList;
   Ord, BIdx, NB, BVal: Int;
   DotPos, Lo, Hi: Int;
@@ -10781,15 +10744,7 @@ begin
   begin
     Self.CheckEnumSetBase(EnumDesc, EnumDesc.Name, ACD.Line, ACD.Col);
     { Inferred set type: find or create the canonical 'set of <Enum>'. }
-    CanonName := 'set of ' + TypeKeyName(EnumDesc);
-    ExistTD   := FTable.FindType(CanonName);
-    if (ExistTD <> nil) and (ExistTD.Kind = tySet) then
-      SetDesc := TSetTypeDesc(ExistTD)
-    else
-    begin
-      SetDesc := FTable.NewSetType(CanonName, EnumDesc);
-      FTable.DefineGlobal(TSymbol.Create(CanonName, skType, SetDesc));
-    end;
+    SetDesc := FTable.SetTypeFor(EnumDesc);
   end
   else
   begin
@@ -11169,6 +11124,18 @@ begin
   end;
 end;
 
+{ True when ATypeDecl declares a type of its own rather than another name for
+  an existing one. }
+function MakesNewType(ATypeDecl: TTypeDecl): Boolean;
+var
+  Alias: TTypeAliasDef;
+begin
+  if not (ATypeDecl.Def is TTypeAliasDef) then
+    Exit(True);
+  Alias := TTypeAliasDef(ATypeDecl.Def);
+  Result := Alias.IsSubrange or (StrHead(Alias.TypeName, 1) = '^');
+end;
+
 procedure TSemanticAnalyser.DefineTypeLastWins(ASym: TSymbol;
   ATypeDecl: TTypeDecl; ALine, ACol: Int);
 var
@@ -11181,6 +11148,9 @@ begin
     own type even after a same-named type from another used unit wins the flat
     slot (extracted below). }
   ATypeDecl.ResolvedDesc := ASym.TypeDesc;
+  if ((FCurrentEnclosingDecl <> nil) or (FCurrentMethodDecl <> nil)) and
+     MakesNewType(ATypeDecl) then
+    FTable.KeyLocalType(ASym, FCurrentUnitName);
   { a System constant of the same name is shadowed, as a constant does }
   FTable.DisplaceBuiltin(AName);
   if not FTable.Define(ASym) then
@@ -12008,21 +11978,13 @@ begin
       else
       begin
         { Simple alias or constructed alias (array[L..H] of T, etc.).
-          Try direct lookup first; fall through to FindTypeOrInstantiate
-          for names the symbol table doesn't hold yet (e.g. array types
-          that are created on demand). }
-        BaseSym := FTable.Lookup(AliasName);
-        if (BaseSym <> nil) and (BaseSym.Kind = skType) then
-          AliasDesc := BaseSym.TypeDesc
-        else
+          A constructed type is created on demand. }
+        AliasDesc := FindTypeOrInstantiate(AliasName);
+        if AliasDesc = nil then
         begin
-          AliasDesc := FindTypeOrInstantiate(AliasName);
-          if AliasDesc = nil then
-          begin
-            SemanticError(Format('Unknown type ''%s'' in type alias', [AliasName]),
-              TD.Line, TD.Col);
-            Continue;
-          end;
+          SemanticError(Format('Unknown type ''%s'' in type alias', [AliasName]),
+            TD.Line, TD.Col);
+          Continue;
         end;
       end;
       Sym := TSymbol.Create(TD.Name, skType, AliasDesc);
@@ -20126,6 +20088,7 @@ function TSemanticAnalyser.MangleTypeCode(AType: TTypeDesc;
   AVarParam: Boolean): string;
 var
   Base: string;
+  Own:  string;
   PT:   TPointerTypeDesc;
   SA:   TStaticArrayTypeDesc;
 begin
@@ -20133,6 +20096,10 @@ begin
   begin
     Exit('?');
   end;
+  { a local type by its key: 'P(R: TRec)' of two TRecs are two overloads }
+  Own := AType.LocalKey;
+  if Own = '' then
+    Own := AType.Name;
   case AType.Kind of
     tyInteger:  Base := 'i';
     tyInt64:    Base := 'l';
@@ -20147,10 +20114,10 @@ begin
     tySingle:   Base := 's';
     tyString:   Base := 'S';
     tyPChar:    Base := 'C';
-    tyEnum:     Base := 'E' + AType.Name;
-    tyRecord:   Base := 'R' + AType.Name;
+    tyEnum:     Base := 'E' + Own;
+    tyRecord:   Base := 'R' + Own;
     tyClass:    Base := 'K' + AType.Name;
-    tyInterface:Base := 'I' + AType.Name;
+    tyInterface:Base := 'I' + Own;
     tyPointer:
       begin
         PT := TPointerTypeDesc(AType);
@@ -20161,8 +20128,8 @@ begin
       end;
     tyOpenArray: Base := 'A' + MangleTypeCode(
                           TOpenArrayTypeDesc(AType).ElementType, False);
-    tySet:       Base := 'T' + AType.Name;
-    tyProcedural:Base := 'F' + AType.Name;
+    tySet:       Base := 'T' + Own;
+    tyProcedural:Base := 'F' + Own;
     { Array types are structural -- two declared names of one shape are the
       same type, and the descriptor's name is the shape ('array[0..1] of
       Integer', not label-safe) -- so the code spells the shape.  A negative
@@ -29055,7 +29022,6 @@ end;
 function TSemanticAnalyser.AnalyseAddrOfExpr(AExpr: TAddrOfExpr): TTypeDesc;
 var
   InnerType: TTypeDesc;
-  PtrName: string;
   PT: TPointerTypeDesc;
   Sym, FSym: TSymbol;
   IdentExpr: TIdentExpr;
@@ -29277,15 +29243,7 @@ begin
       AExpr.BorrowedStr := Self.IsBorrowedSlot(AExpr.Expr);
     InnerType := FTable.TypeByte;
   end;
-  PtrName := '^' + TypeKeyName(InnerType);
-  Result := FindTypeOrInstantiate(PtrName);
-  if Result = nil then
-  begin
-    PT := FTable.NewPointerType(PtrName, InnerType);
-    Sym := TSymbol.Create(PtrName, skType, PT);
-    FTable.DefineGlobal(Sym);
-    Result := PT;
-  end;
+  Result := FTable.PointerTypeFor(InnerType);
   AExpr.ResolvedType := Result;
 end;
 

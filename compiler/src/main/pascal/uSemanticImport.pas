@@ -97,32 +97,6 @@ begin
   Result := ATable.FindType(ATypeName);
 end;
 
-{ An anonymous array type is INTERNED under its canonical spelling
-  ('array of Int16', 'array[0..3] of Int16'), exactly as the source path's
-  TSemanticAnalyser.FindTypeOrInstantiate does: it looks the canonical name up
-  first and, on a miss, defines a global symbol for the descriptor it creates.
-  Array types are compared by descriptor identity (CheckTypesMatch), so every
-  later resolution of the same spelling -- a generic argument re-resolved by
-  name while an instance is built, a parameter, a variable -- must reach this
-  one descriptor.  The importer used to build a fresh, unregistered descriptor
-  instead, so on a warm --unit-cache build a named 'TPcm = array of Int16'
-  from a cached unit and the 'array of Int16' a TDictionary<string, TPcm>
-  instance resolved were two types, and Add rejected a TPcm argument with
-  "expected 'array of Int16' but got 'array of Int16'" (GH #258). }
-function InternArrayType(ATable: TSymbolTable; ADesc: TTypeDesc): TTypeDesc;
-begin
-  ATable.DefineGlobal(TSymbol.Create(ADesc.Name, skType, ADesc));
-  Result := ADesc;
-end;
-
-function InternedDynArrayType(ATable: TSymbolTable;
-                              AElem: TTypeDesc): TTypeDesc;
-begin
-  Result := ATable.FindType('array of ' + AElem.Name);
-  if Result = nil then
-    Result := InternArrayType(ATable, ATable.NewDynArrayType(AElem));
-end;
-
 { Resolve an inline type name that is not a registered symbol.
   Handles:
     - '^BaseName'         → pointer to BaseName
@@ -182,7 +156,7 @@ begin
     ElemName := StrCopyTail(ATypeName, 9);
     ElemSym := ATable.Lookup(ElemName);
     if (ElemSym <> nil) and (ElemSym.Kind = skType) then
-      Result := InternedDynArrayType(ATable, ElemSym.TypeDesc);
+      Result := ATable.DynArrayTypeFor(ElemSym.TypeDesc);
     Exit;
   end;
 
@@ -539,14 +513,7 @@ begin
       FindTypeOrInstantiate does: an anonymous pointer named a generic
       instance over it 'TList<>' (TList<TBox.PNode>). }
     if Base <> nil then
-    begin
-      Result := ATable.FindType('^' + Base.Name);
-      if Result = nil then
-      begin
-        Result := ATable.NewPointerType('^' + Base.Name, Base);
-        ATable.DefineGlobal(TSymbol.Create(Result.Name, skType, Result));
-      end;
-    end;
+      Result := ATable.PointerTypeFor(Base);
     Exit;
   end;
   { Bare first, then the owner's sibling: the cold path's order, so a cold
