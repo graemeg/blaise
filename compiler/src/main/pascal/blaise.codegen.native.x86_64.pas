@@ -17589,6 +17589,21 @@ var
   I, J:         Int;
   BranchLabels: TStringList;
   CaseSelMark:  Int;
+
+  { The selector's last use is the dispatch: an owned string (a call result,
+    a concatenation) is disposed on the way into every branch body and the
+    else block, before a body that can leave by Exit, Break, Continue or a
+    raise.  It sits in %r10; 16 bytes keep %rsp alignment unchanged. }
+  procedure DropSelector;
+  begin
+    if not (AStmt.IsStringCase and
+            ArcBuiltinStrArgOwnsRef(AStmt.Selector)) then Exit;
+    Self.Emit(#9'subq $16, %rsp');
+    Self.Emit(#9'movq %r10, (%rsp)');
+    Self.EmitStrDisposeFromSlot(AStmt.Selector, '(%rsp)');
+    Self.Emit(#9'addq $16, %rsp');
+  end;
+
 begin
   { Evaluate selector once, keep in %rax, save to %r10 (caller-saved scratch). }
   CaseSelMark := FPendingRelCount;
@@ -17671,12 +17686,14 @@ begin
     Branch    := TCaseBranch(AStmt.Branches.Items[I]);
     BranchLbl := BranchLabels.Strings[I];
     Self.Emit(BranchLbl + ':');
+    DropSelector();
     Self.EmitStmt(Branch.Stmt);
     Self.Emit(#9'jmp ' + EndLbl);
   end;
 
   { Else block }
   Self.Emit(ElseLbl + ':');
+  DropSelector();
   if AStmt.ElseStmt <> nil then
     Self.EmitStmt(AStmt.ElseStmt);
   Self.Emit(#9'jmp ' + EndLbl);

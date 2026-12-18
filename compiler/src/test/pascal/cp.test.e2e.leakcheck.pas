@@ -63,6 +63,11 @@ type
     { a string-returning function called as a statement releases the result
       it discards (x86-64 released only a class result) }
     procedure TestDebug_DiscardedStringResult_NoLeak;
+    { GH #280: a case over an owned string (a call result) releases it whether
+      a branch matches, the else block runs, or the body leaves by Exit,
+      Continue or a raise.  x86-64 never released it; arm64 missed the early
+      exits. }
+    procedure TestDebug_CaseOnOwnedString_NoLeak;
     { P3 owned-transient corners, each leaked or was NotYet:
       ClassName / ClassType / Supports / is-free `as` and hard casts of a
       call result; a constructor result as a receiver; Free of a getter read
@@ -5801,6 +5806,56 @@ begin
     'big1 7' + LineEnding +
     'big1' + LineEnding +
     '3' + LineEnding, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_CaseOnOwnedString_NoLeak;
+begin
+  AssertLeakFreeOnAll(
+    '''
+    program P;
+    uses SysUtils;
+    function Pick(N: Int): string;
+    begin
+      Result := 'v' + IntToStr(N)
+    end;
+    function Leave(N: Int): Int;
+    begin
+      Result := 0;
+      case Pick(N) of
+        'v1': Exit(10);
+        'v2': raise Exception.Create('two');
+      else
+        Result := 1;
+      end;
+    end;
+    procedure Run;
+    var
+      I, T: Int;
+    begin
+      T := 0;
+      for I := 0 to 4 do
+      begin
+        case Pick(I) of
+          'v0': T := T + 1;
+          'v1', 'v3': Continue;
+        end;
+        case Pick(I) + 'x' of
+          'v4x': T := T + 100;
+        end;
+      end;
+      for I := 0 to 2 do
+        try
+          T := T + Leave(I);
+        except
+          on E: Exception do
+            T := T + 1000;
+        end;
+      WriteLn('total ', T);
+    end;
+    begin
+      Run();
+    end.
+    ''', 'total 1112');
 end;
 
 initialization
