@@ -1008,6 +1008,30 @@ begin
       'line 3: declared (Int32), implemented (Byte)', Out_) >= 0);
   AssertTrue('points at the implementation: ' + Out_,
     Pos('at line 5 col 1 in uimpl215', Out_) >= 0);
+
+  { the parameter names are repeated too (GH #289) }
+  WriteFile(UnitDir + 'uimpl215.pas',
+    'unit uimpl215;' + LineEnding +
+    'interface' + LineEnding +
+    'procedure Foo(X, Y: Int32);' + LineEnding +
+    'implementation' + LineEnding +
+    'procedure Foo(Y, X: Int32);' + LineEnding +
+    'begin' + LineEnding +
+    '  WriteLn(X)' + LineEnding +
+    'end;' + LineEnding +
+    'end.');
+  EC := RunCompiler([
+    '--source', Src,
+    '--unit-path', UnitDir,
+    '--unit-path', FRTLPath,
+    '--unit-path', FStdlibPath,
+    '--output', FScratch + 'cli_impl215_bin'
+  ], Out_);
+  AssertTrue('swapped names fail the compile: ' + Out_, EC <> 0);
+  AssertTrue('names the parameter: ' + Out_,
+    Pos('Implementation of ''Foo'' does not match its declaration at ' +
+      'line 3: parameter 1 is declared as ''X'', implemented as ''Y''',
+      Out_) >= 0);
 end;
 
 procedure TCLIContractTests.TestEmitTokens;

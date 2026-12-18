@@ -613,6 +613,9 @@ ExternalDirective
  *   class operator TFoo.Add(const A, B: TFoo): TFoo; begin ... end;
  * It is matched to its in-type declaration by full signature, exactly as an
  * overloaded static method is. *)
+(* The implementation of a method, a forward routine or a unit-interface
+ * routine repeats the declaration's parameter types, modes and names, and its
+ * result type (checked semantically; ADR-0120). *)
 StandaloneDecl
     = ClassOperatorDecl
     | [ STATIC ]

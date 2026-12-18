@@ -128,6 +128,7 @@ type
       names may differ and a result alias is the same type.  Overloaded
       methods in a generic type get a clear "not supported yet". }
     procedure TestSemantic_ImplMustMatchDeclaration;
+    procedure TestSemantic_ImplMustRepeatParameterNames;
     { an except handler, an attribute use and a getter call carry the class
       descriptor they resolved to, so codegen never re-resolves the name
       (a program type would capture a used unit's namesake) }
@@ -1925,16 +1926,63 @@ begin
     'begin end.', 'declared <X>(X; Int32): X, implemented <X>(X; Byte): X');
   Accepted('program P; type TI = Int32; T = class ' +
     'procedure M(A: Int32; const S: string); function F: Int32; end; ' +
-    'procedure T.M(X: Int32; const Y: string); begin end; ' +
+    'procedure T.M(a: Int32; const s: string); begin end; ' +
     'function T.F: TI; begin Result := 1 end; ' +
     'procedure Foo(X: Int32); forward; ' +
-    'procedure Foo(Y: Int32); begin end; begin Foo(1) end.');
+    'procedure Foo(x: Int32); begin end; begin Foo(1) end.');
   { each overload's body links to its own declaration
     (BUG-20261022-generic-type-method-overloads) }
   Accepted('program P; type T<X> = class ' +
     'procedure M(A: X; B: Int32); overload; procedure M(A: X); ' +
     'overload; end; procedure T<X>.M(A: X; B: Int32); begin end; ' +
     'procedure T<X>.M(A: X); begin end; var V: T<Byte>; begin end.');
+end;
+
+procedure TClassTests.TestSemantic_ImplMustRepeatParameterNames;
+
+  procedure Rejected(const ASrc, AWant: string);
+  var
+    Err: string;
+  begin
+    Err := SemanticError(ASrc);
+    AssertTrue(ASrc + ' -> ' + Err,
+      Pos('does not match its declaration at line 1: ' + AWant, Err) >= 0);
+  end;
+
+const
+  Swapped = 'parameter 1 is declared as ''A'', implemented as ''B''';
+begin
+  { GH #289: the misspelled constructor parameter }
+  Rejected('program P; type T = class constructor Create(AMisp: Byte); end; ' +
+    'constructor T.Create(AMis: Byte); begin end; begin end.',
+    'parameter 1 is declared as ''AMisp'', implemented as ''AMis''');
+  { two same-typed parameters swapped, in every kind of routine }
+  Rejected('program P; type T = class procedure M(A, B: Int32); end; ' +
+    'procedure T.M(B, A: Int32); begin end; begin end.', Swapped);
+  Rejected('program P; type T = class procedure M(A, B: Int32); overload; ' +
+    'procedure M(S: string); overload; end; ' +
+    'procedure T.M(B, A: Int32); begin end; ' +
+    'procedure T.M(S: string); begin end; begin end.', Swapped);
+  Rejected('program P; type R = record X: Int32; procedure M(A, B: Int32); ' +
+    'end; procedure R.M(B, A: Int32); begin end; begin end.', Swapped);
+  Rejected('program P; type R = record X: Int32; ' +
+    'class operator Add(A, B: R): R; end; ' +
+    'class operator R.Add(B, A: R): R; begin end; begin end.', Swapped);
+  Rejected('program P; type T<X> = class procedure M(A, B: X); end; ' +
+    'procedure T<X>.M(B, A: X); begin end; begin end.', Swapped);
+  Rejected('program P; type T = class procedure M<X>(A, B: X); end; ' +
+    'procedure T.M<X>(B, A: X); begin end; begin end.', Swapped);
+  Rejected('program P; procedure F(A, B: Int32); forward; ' +
+    'procedure F(B, A: Int32); begin end; begin F(1, 2) end.', Swapped);
+  Rejected('program P; procedure F(A, B: Int32); overload; forward; ' +
+    'procedure F(S: string); overload; begin end; ' +
+    'procedure F(B, A: Int32); begin end; begin F(1, 2) end.', Swapped);
+  Rejected('program P; procedure F<X>(A, B: X); forward; ' +
+    'procedure F<X>(B, A: X); begin end; begin F<Int32>(1, 2) end.', Swapped);
+  Rejected('program P; procedure Outer(); ' +
+    'procedure F(A, B: Int32); forward; ' +
+    'procedure F(B, A: Int32); begin end; ' +
+    'begin F(1, 2) end; begin Outer() end.', Swapped);
 end;
 
 initialization

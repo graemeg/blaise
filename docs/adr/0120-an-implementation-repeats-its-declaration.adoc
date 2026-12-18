@@ -6,7 +6,8 @@
 
 == Status
 
-Accepted, 2026-10-22.
+Accepted, 2026-10-22.  Amended 2026-12-18: the parameter names are repeated
+too (GH #289); until then they were allowed to differ.
 
 Moved from `docs/language-rationale.adoc`, section "An Implementation Repeats Its Declaration", on 2026-12-09.
 
@@ -18,15 +19,20 @@ type:
 
 * the same number of parameters, with the same types and the same modes
   (`var`, `out`, `const`, open array);
+* the same parameter names, in the same order, ignoring letter case;
 * the same result type for a function (an alias of it is the same type), and
   no result for a procedure.
 
-Parameter names may differ, and default values are written only in the
-declaration.  A mismatch is a compile-time error naming both lists:
+Default values are written only in the declaration.  A mismatch is a
+compile-time error naming both lists, or the first parameter whose name
+differs:
 
 ----
 Implementation of 'Tcl.methodOne' does not match its declaration at line 5:
   declared (Int; Byte), implemented (Byte; Int)
+
+Implementation of 'Tcl.Create' does not match its declaration at line 4:
+  parameter 1 is declared as 'AMispelledsp', implemented as 'Amispelled'
 ----
 
 Generic methods are compared as written, since their parameter types name
@@ -46,6 +52,41 @@ anyway, through the declaration.
 FPC's `objfpc` mode reports the same error ("function header doesn't match
 any method of this class").
 
+=== Why the names count
+
+The types cannot catch two parameters of the same type that change places:
+
+[source,pascal]
+----
+type
+  TLog = class
+    procedure Move(AFrom, ATo: Int32);
+  end;
+
+procedure TLog.Move(ATo, AFrom: Int32);   // swapped
+begin
+  WriteLn(AFrom, ' ', ATo);
+end;
+----
+
+A caller reads the declaration and writes `Move(1, 2)`, meaning from 1 to 2.
+The reader of the body sees a header that says the first argument is `ATo`.
+One of them is wrong, whichever names the body is compiled with, and nothing
+in the types says so.
+
+Allowing the names to differ had also left the two kinds of routine
+disagreeing.  A method body saw the declaration's names, so the program
+above printed `1 2`, and a body using a name from its own header was told
+the identifier was undeclared (GH #289).  A `forward` or unit-interface
+routine saw the implementation's names, so the same swap there printed `2 1`.
+
+Requiring the names leaves one answer: the header above the body is the
+declaration, as written, and a misspelling is reported where it was made.
+
+FPC 3.2.2 has the same rule, in its `objfpc` and `delphi` modes ("function
+header doesn't match forward : var name changes AFrom => ATo").  Letter case
+is ignored, as it is for every identifier.
+
 == Alternatives Rejected
 
 * *Delphi's short form*, an implementation with no parameter list at all
@@ -53,6 +94,11 @@ any method of this class").
   (decision 2026-10-22): it is a second spelling of the same implementation,
   and it hides the parameters a body uses from anyone reading it.  It now gets
   the mismatch error, which shows the list to write.
-* *Requiring the same parameter names.*  Not needed for correctness: the
-  names are the implementation's own, and the declaration's names document the
-  interface.
+* *Letting the parameter names differ*, with the body using the names of its
+  own header.  This was the first decision (2026-10-22), on the grounds that
+  the names are not needed to call the routine correctly.  It is sound only
+  if the two headers are read separately; a swap of same-typed parameters, or
+  a misspelling, then passes without a message.
+* *A warning, or a Blaise Guard rule, instead of an error.*  There is no
+  useful program that needs the names to differ, and a swap is a defect, so
+  it should not depend on a tool being run.

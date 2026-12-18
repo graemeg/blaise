@@ -35,6 +35,11 @@ explains it.
 | `Obj.Free()`, `List.Clear()`, `Create()`
 | xref:syntax[]
 
+| An implementation without its parameter list, or with other parameter names
+| The implementation repeats the declaration
+| The declaration's parameter list, names included
+| xref:syntax[]
+
 | A unit's bare `+begin ... end.+` block
 | Not accepted
 | `initialization`

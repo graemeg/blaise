@@ -912,6 +912,9 @@ type
     function  InstanceMethodKey(AMethods: TObjectList; AIndex: Int): string;
     procedure CheckImplMatchesDecl(AImpl, ADecl: TMethodDecl;
       const AImplSig: string);
+    { Reject an implementation that renames or reorders the parameters of its
+      declaration; the two already have the same parameter count. }
+    procedure CheckImplParamNames(AImpl, ADecl: TMethodDecl);
     function  ImplSpellingMatches(AImpl, ADecl: TMethodDecl): Boolean;
     procedure ReportImplSpellingMismatch(AImpl, ADecl: TMethodDecl);
     { Two overloads of one name whose parameters are the same types (an alias
@@ -6019,6 +6022,7 @@ begin
           Decl.Line, Decl.Col);
       if not ImplSpellingMatches(Decl, Match) then
         ReportImplSpellingMismatch(Decl, Match);
+      CheckImplParamNames(Decl, Match);
       if Match.Body <> nil then
         SemanticError(
           Format('Generic method ''%s.%s'' already has an inline body',
@@ -6119,6 +6123,7 @@ begin
         Format('Method ''%s.%s'' already has an inline body',
           [Decl.OwnerTypeName, Decl.Name]),
         Decl.Line, Decl.Col);
+    CheckImplParamNames(Decl, Match);
     { Transfer the body; after this, AnalyseMethodBodies will find and analyse it }
     Match.Body := Decl.Body;
     Decl.Body  := nil;
@@ -6212,6 +6217,7 @@ begin
         Format('Method ''%s'' is not declared in generic type ''%s''',
           [Decl.Name, Decl.OwnerTypeName]),
         Decl.Line, Decl.Col);
+    CheckImplParamNames(Decl, MDecl);
     if MDecl.Body <> nil then
       SemanticError(
         Format('Method ''%s.%s'' already has a body',
@@ -14346,6 +14352,7 @@ begin
   if (ABody.TypeParams.Count <> ADecl.TypeParams.Count) or
      not ImplSpellingMatches(ABody, ADecl) then
     ReportImplSpellingMismatch(ABody, ADecl);
+  CheckImplParamNames(ABody, ADecl);
   TransferDefaultValues(ADecl, ABody);
   { The body need not repeat the declaration's constraints (function F<T>(...)
     after F<T: IShape>), but it is the template, so it inherits them: without
@@ -14642,6 +14649,7 @@ begin
       if J >= 0 then
       begin
         Fwd := TMethodDecl(FProcIndex.Objects[J]);
+        CheckImplParamNames(ADecl, Fwd);
         ADecl.IsOverload := True;
         ADecl.ResolvedEmitName := Fwd.ResolvedEmitName;
         TransferDefaultValues(Fwd, ADecl);
@@ -20482,6 +20490,33 @@ begin
         'at line %d: declared %s%s, implemented %s%s',
         [QualName, ADecl.Line, ParamList(ADecl), ResultText(ADecl),
          ParamList(AImpl), ResultText(AImpl)]),
+      AImpl.Line, AImpl.Col);
+  end;
+  CheckImplParamNames(AImpl, ADecl);
+end;
+
+{ The parameter names are part of what an implementation repeats (ADR-0120;
+  FPC: "function header doesn't match forward : var name changes"): two
+  same-typed parameters swapped between declaration and implementation pass
+  every type check, and callers read the declaration's names (GH #289). }
+procedure TSemanticAnalyser.CheckImplParamNames(AImpl, ADecl: TMethodDecl);
+var
+  I: Int;
+  QualName, ImplName, DeclName: string;
+begin
+  if AImpl.Params.Count <> ADecl.Params.Count then Exit;
+  for I := 0 to AImpl.Params.Count - 1 do
+  begin
+    ImplName := TMethodParam(AImpl.Params.Items[I]).ParamName;
+    DeclName := TMethodParam(ADecl.Params.Items[I]).ParamName;
+    if SameText(ImplName, DeclName) then Continue;
+    QualName := AImpl.Name;
+    if AImpl.OwnerTypeName <> '' then
+      QualName := AImpl.OwnerTypeName + '.' + QualName;
+    SemanticError(
+      Format('Implementation of ''%s'' does not match its declaration at ' +
+        'line %d: parameter %d is declared as ''%s'', implemented as ''%s''',
+        [QualName, ADecl.Line, I + 1, DeclName, ImplName]),
       AImpl.Line, AImpl.Col);
   end;
 end;

@@ -30,6 +30,28 @@ calling it: `@Obj.Method`.
 Porting is mechanical: add `()` to each call the compiler reports.
 Properties are not calls, and keep their plain form: `List.Count`.
 
+[#syntax-implementation-header]
+=== An implementation repeats its declaration
+
+The implementation of a method, a `forward` routine or a routine declared in
+a unit's interface has the same parameters as the declaration: the same
+types, the same `const`, `var` and `out`, the same names, and the same result
+type (ADR-0120).  Letter case does not matter.
+
+Delphi's short form, which leaves the parameter list out of the
+implementation, is not accepted; copy the list from the declaration.  Names
+that differ are rejected as well, as in Free Pascal, because two swapped
+parameters of the same type would otherwise go unnoticed:
+
+[source,blaise,indent=0,role=rejected]
+----
+include::../examples/04-syntax/swapped-names.pas[lines=2..-1]
+----
+
+The message is `+Implementation of 'TLog.Move' does not match its
+declaration at line 7: parameter 1 is declared as 'AFrom', implemented as
+'ATo'+`.
+
 [#syntax-text-blocks]
 === Text blocks
 
