@@ -123,16 +123,6 @@ begin
     Result := InternArrayType(ATable, ATable.NewDynArrayType(AElem));
 end;
 
-function InternedStaticArrayType(ATable: TSymbolTable; AElem: TTypeDesc;
-                                 ALo, AHi: Int): TTypeDesc;
-begin
-  Result := ATable.FindType(Format('array[%d..%d] of %s',
-                                   [ALo, AHi, AElem.Name]));
-  if Result = nil then
-    Result := InternArrayType(ATable,
-                              ATable.NewStaticArrayType(AElem, ALo, AHi));
-end;
-
 { Resolve an inline type name that is not a registered symbol.
   Handles:
     - '^BaseName'         → pointer to BaseName
@@ -175,14 +165,14 @@ begin
     Hi := StrToInt(HighStr);
     ElemSym := ATable.Lookup(ElemName);
     if (ElemSym <> nil) and (ElemSym.Kind = skType) then
-      Result := InternedStaticArrayType(ATable, ElemSym.TypeDesc, Lo, Hi)
+      Result := ATable.StaticArrayTypeFor(ElemSym.TypeDesc, Lo, Hi)
     else
     begin
       { an array of arrays (array[1..8] of array[0..2] of Integer): the
         element is itself an inline type with no symbol of its own }
       ElemType := ResolveInlineTypeName(ElemName, ATable);
       if ElemType <> nil then
-        Result := InternedStaticArrayType(ATable, ElemType, Lo, Hi);
+        Result := ATable.StaticArrayTypeFor(ElemType, Lo, Hi);
     end;
     Exit;
   end;

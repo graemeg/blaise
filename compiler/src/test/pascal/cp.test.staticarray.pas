@@ -26,6 +26,12 @@ type
       source analysed cleanly. }
     function SemanticErrMsg(const ASrc: string): string;
   published
+    { GH #287: an array constant declared with an inline type has the one
+      type of its shape -- it was given a copy of its own, so assigning it
+      read "expected 'array[0..1] of string' but got 'array[0..1] of
+      string'" }
+    procedure TestSemantic_InlineArrayConst_HasTheSharedType;
+    procedure TestSemantic_InlineArrayConst_OtherShapeRejected;
     { BUG-20261203-member-multidim-const-outer-index: TK.KG[I, J] on a
       member const array[0..1, 0..2] scales the outer index by the row's
       24 bytes; arm64 dropped it, x86-64 loaded the row's first element as
@@ -1174,6 +1180,65 @@ begin
   finally
     P.Free();
   end;
+end;
+
+procedure TStaticArrayTests.TestSemantic_InlineArrayConst_HasTheSharedType;
+begin
+  AssertEquals('unbounded constant', '', SemanticErrMsg('''
+    program P;
+    const C: array of string = ('a', 'b');
+    type T = array[0..1] of string;
+    var V: T;
+    begin V := C end.
+    '''));
+  AssertEquals('range constant', '', SemanticErrMsg('''
+    program P;
+    const C: array[1..2] of Int = (1, 2);
+    var V: array[1..2] of Int;
+    begin V := C end.
+    '''));
+  AssertEquals('multi-dimensional constant and its row', '', SemanticErrMsg('''
+    program P;
+    const C: array[0..1, 0..2] of Int = ((1, 2, 3), (4, 5, 6));
+    var V: array[0..1, 0..2] of Int; R: array[0..2] of Int;
+    begin V := C; R := C[1] end.
+    '''));
+  AssertEquals('enum- and Boolean-indexed constants', '', SemanticErrMsg('''
+    program P;
+    type TE = (eA, eB, eC);
+    const C: array[TE] of Int = (1, 2, 3);
+      B: array[Boolean] of string = ('n', 'y');
+    var V: array[TE] of Int; W: array[Boolean] of string;
+    begin V := C; W := B end.
+    '''));
+  AssertEquals('member constant', '', SemanticErrMsg('''
+    program P;
+    type
+      TE = (eA, eB);
+      TK = class
+      public
+        const C: array[0..1] of Int = (1, 2);
+        const E: array[TE] of Int = (1, 2);
+      end;
+    var V: array[0..1] of Int; W: array[TE] of Int;
+    begin V := TK.C; W := TK.E end.
+    '''));
+end;
+
+procedure TStaticArrayTests.TestSemantic_InlineArrayConst_OtherShapeRejected;
+begin
+  AssertTrue('length', Pos('Type mismatch', SemanticErrMsg('''
+    program P;
+    const C: array of Int = (1, 2, 3);
+    var V: array[0..1] of Int;
+    begin V := C end.
+    ''')) >= 0);
+  AssertTrue('element type', Pos('Type mismatch', SemanticErrMsg('''
+    program P;
+    const C: array of Int = (1, 2);
+    var V: array[0..1] of Byte;
+    begin V := C end.
+    ''')) >= 0);
 end;
 
 procedure TStaticArrayTests.TestSemantic_ConstIndex_Write_AboveHigh_Raises;

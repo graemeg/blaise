@@ -1002,6 +1002,17 @@ type
     function NewStaticArrayType(AElementType: TTypeDesc;
       ALow, AHigh: Int): TStaticArrayTypeDesc;
 
+    { The one type 'array[ALow..AHigh] of AElementType': created on first use
+      and registered globally under its canonical spelling, so every mention
+      of the shape -- a variable, a type alias, a constant, an imported
+      unit's declaration -- is the same descriptor.  Types are compared by
+      identity: a site that made its own copy got "expected 'array[0..1] of
+      string' but got 'array[0..1] of string'" (GH #287).  Two routines may
+      each declare an element type of one name; the element's identity is
+      compared, so each gets its own array type. }
+    function StaticArrayTypeFor(AElementType: TTypeDesc;
+      ALow, AHigh: Int): TStaticArrayTypeDesc;
+
     { Creates a dynamic array type descriptor. Registered in FAllTypes. }
     function NewDynArrayType(AElementType: TTypeDesc): TDynArrayTypeDesc;
 
@@ -2310,6 +2321,35 @@ begin
   Result.LowBound    := ALow;
   Result.HighBound   := AHigh;
   FAllTypes.Add(Result);
+end;
+
+function TSymbolTable.StaticArrayTypeFor(AElementType: TTypeDesc;
+  ALow, AHigh: Int): TStaticArrayTypeDesc;
+var
+  Found: TTypeDesc;
+  I: Int;
+begin
+  Found := Self.FindType(Format('array[%d..%d] of %s',
+    [ALow, AHigh, TypeKeyName(AElementType)]));
+  if Found = nil then
+  begin
+    Result := Self.NewStaticArrayType(AElementType, ALow, AHigh);
+    Self.DefineGlobal(TSymbol.Create(Result.Name, skType, Result));
+    Exit;
+  end;
+  if TStaticArrayTypeDesc(Found).ElementType = AElementType then
+    Exit(TStaticArrayTypeDesc(Found));
+  { the registered type is over another, same-named element type }
+  for I := 0 to FAllTypes.Count - 1 do
+  begin
+    Found := TTypeDesc(FAllTypes.Items[I]);
+    if (Found.Kind = tyStaticArray) and
+       (TStaticArrayTypeDesc(Found).ElementType = AElementType) and
+       (TStaticArrayTypeDesc(Found).LowBound = ALow) and
+       (TStaticArrayTypeDesc(Found).HighBound = AHigh) then
+      Exit(TStaticArrayTypeDesc(Found));
+  end;
+  Result := Self.NewStaticArrayType(AElementType, ALow, AHigh);
 end;
 
 function TSymbolTable.NewDynArrayType(AElementType: TTypeDesc): TDynArrayTypeDesc;

@@ -24,6 +24,12 @@ type
   protected
     procedure SetUp; override;
   published
+    { GH #287: constants of inline array types assigned to variables, passed
+      by value, returned and stored in fields, in every constant form; the
+      copy is the variable's own }
+    procedure TestRun_InlineArrayConsts_AssignedAndPassed;
+    { two routines' own element types of one name keep their own arrays }
+    procedure TestRun_InlineArrayConsts_SameNamedLocalElementTypes;
     { BUG-20261203-member-multidim-const-outer-index: a multi-dimensional
       const array declared in a class or record honours every subscript --
       the outer one was ignored (arm64) or its row loaded as a pointer
@@ -3000,6 +3006,93 @@ const
 begin
   AssertRunsOnAll(Src, '7 9' + #10 + '4 6 cd' + #10 + '2 ab' + #10 +
     '8' + #10, 0);
+end;
+
+procedure TE2EStaticArrayTests.TestRun_InlineArrayConsts_AssignedAndPassed;
+const
+  Src = '''
+    program P;
+    const
+      Names: array of string = ('One', 'Two', 'Three');
+      Bytes: array[1..3] of Byte = (7, 8, 255);
+      Grid: array[0..1, 0..1] of Int = ((1, 2), (3, 4));
+      Reals: array of Float32 = (0.5, 1.5);
+      Flags: array[Boolean] of string = ('no', 'yes');
+    type
+      TNames = array[0..2] of string;
+      TGrid = array[0..1, 0..1] of Int;
+      TRec = record
+        N: TNames;
+      end;
+    var
+      N: TNames; B: array[1..3] of Byte; G: TGrid; R: TRec;
+      F: array[0..1] of Float32; W: array[Boolean] of string;
+    procedure Show(A: TNames);
+    begin
+      A[0] := A[0] + '!';
+      WriteLn(A[0], A[1], A[2]);
+    end;
+    function Make: TNames;
+    begin
+      Result := Names;
+    end;
+    procedure Local;
+    const L: array of string = ('x', 'y', 'z');
+    var V: TNames;
+    begin
+      V := L;
+      V[1] := V[1] + '?';
+      WriteLn(V[0], V[1], V[2], L[1]);
+    end;
+    begin
+      N := Names;
+      N[0] := N[0] + ' changed';
+      WriteLn(N[0], ' ', Names[0]);
+      Show(Names);
+      N := Make();
+      WriteLn(N[0], N[2]);
+      R.N := Names;
+      WriteLn(R.N[1]);
+      B := Bytes;
+      WriteLn(B[1], ' ', B[3]);
+      G := Grid;
+      WriteLn(G[1, 0], G[1][1]);
+      F := Reals;
+      if F[1] = 1.5 then WriteLn('real');
+      W := Flags;
+      WriteLn(W[True]);
+      Local();
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src, 'One changed One' + #10 + 'One!TwoThree' + #10 +
+    'OneThree' + #10 + 'Two' + #10 + '7 255' + #10 + '34' + #10 + 'real' +
+    #10 + 'yes' + #10 + 'xy?zy' + #10, 0);
+end;
+
+procedure TE2EStaticArrayTests.TestRun_InlineArrayConsts_SameNamedLocalElementTypes;
+const
+  Src = '''
+    program P;
+    procedure A;
+    type TE = (a1, a2);
+    const C: array[0..1] of TE = (a1, a2);
+    begin
+      WriteLn(Ord(C[1]));
+    end;
+    procedure B;
+    type TE = (b1, b2, b3);
+    const C: array[0..1] of TE = (b1, b3);
+    begin
+      WriteLn(Ord(C[1]), ' ', C[1] = b3);
+    end;
+    begin
+      A();
+      B();
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src, '1' + #10 + '2 True' + #10, 0);
 end;
 
 initialization

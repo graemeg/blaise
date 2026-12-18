@@ -6929,7 +6929,6 @@ var
   CanonName: string;
   LVal, HVal: Int;
   IdxTD: TTypeDesc;
-  SAT: TStaticArrayTypeDesc;
   DAT: TDynArrayTypeDesc;
   I, LtPos, DotPos: Int;
 begin
@@ -7030,15 +7029,7 @@ begin
       if (IdxTD.Kind = tyEnum) and not IdxTD.IsSubrange then
         Self.WarnIfEnumIndexSparse(IdxTD,
           Format('array[%s]', [IdxTD.Name]), 0, 0);
-      CanonName := Format('array[%d..%d] of %s', [LVal, HVal, TypeKeyName(BaseType)]);
-      Result    := FTable.FindType(CanonName);
-      if Result = nil then
-      begin
-        SAT := FTable.NewStaticArrayType(BaseType, LVal, HVal);
-        Sym := TSymbol.Create(CanonName, skType, SAT);
-        FTable.DefineGlobal(Sym);
-        Result := SAT;
-      end;
+      Result := FTable.StaticArrayTypeFor(BaseType, LVal, HVal);
     end;
     Exit;
   end;
@@ -7058,15 +7049,7 @@ begin
     begin
       LVal := ResolveArrayBound(LStr);
       HVal := ResolveArrayBound(HStr);
-      CanonName := Format('array[%d..%d] of %s', [LVal, HVal, TypeKeyName(BaseType)]);
-      Result    := FTable.FindType(CanonName);
-      if Result = nil then
-      begin
-        SAT := FTable.NewStaticArrayType(BaseType, LVal, HVal);
-        Sym := TSymbol.Create(CanonName, skType, SAT);
-        FTable.DefineGlobal(Sym);
-        Result := SAT;
-      end;
+      Result := FTable.StaticArrayTypeFor(BaseType, LVal, HVal);
     end;
     Exit;
   end;
@@ -11234,7 +11217,7 @@ begin
     begin
       Lo := ResolveArrayBound(ACD.ArrayDimLows.Strings[D]);
       Hi := ResolveArrayBound(ACD.ArrayDimHighs.Strings[D]);
-      Inner := FTable.NewStaticArrayType(Inner, Lo, Hi);
+      Inner := FTable.StaticArrayTypeFor(Inner, Lo, Hi);
     end;
     Result := TStaticArrayTypeDesc(Inner);
     Exit;
@@ -11252,7 +11235,7 @@ begin
       [ACD.Name, ACD.ArrayElements.Count, ACD.ArrayLowBound,
        ACD.ArrayHighBound, Expected]),
       ACD.Line, ACD.Col);
-  Result := FTable.NewStaticArrayType(AElemTD, ACD.ArrayLowBound,
+  Result := FTable.StaticArrayTypeFor(AElemTD, ACD.ArrayLowBound,
     ACD.ArrayHighBound);
 end;
 
@@ -11349,7 +11332,7 @@ begin
               'Array const ''%s'' has %d element(s) but index type ''%s'' has %d member(s)',
               [CD.Name, CD.ArrayElements.Count, CD.ArrayIndexType, Expected]),
               CD.Line, CD.Col);
-          ArrTD := FTable.NewStaticArrayType(ElemTD, 0, Expected - 1);
+          ArrTD := FTable.StaticArrayTypeFor(ElemTD, 0, Expected - 1);
         end
         else
         begin
@@ -11376,7 +11359,7 @@ begin
             [CD.Name, CD.ArrayElements.Count, CD.ArrayIndexType,
              ELo, EHi, Expected]),
             CD.Line, CD.Col);
-        ArrTD := FTable.NewStaticArrayType(ElemTD, ELo, EHi);
+        ArrTD := FTable.StaticArrayTypeFor(ElemTD, ELo, EHi);
         end;
       end;
     end;
@@ -12767,7 +12750,7 @@ begin
                   [CD.Name, CD.ArrayElements.Count, CD.ArrayIndexType,
                    ELo, EHi, Expected]),
                   CD.Line, CD.Col);
-              ArrTD := FTable.NewStaticArrayType(ElemTD, ELo, EHi);
+              ArrTD := FTable.StaticArrayTypeFor(ElemTD, ELo, EHi);
             end;
           end;
           if ArrTD is TStaticArrayTypeDesc then
