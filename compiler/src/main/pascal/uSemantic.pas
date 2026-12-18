@@ -129,7 +129,6 @@ type
                                            '__closure_<n>' thunk names }
     FArrowTrialDepth:     Int;       { > 0 while ArrowBodyFits type-checks
                                            a '->' body against one overload }
-    FGenericMethodTemplates: TStringList; { 'OwnerType.Method' → TMethodDecl template (not owned) — generic methods with method-level <T> }
     FLoopDepth:            Int;      { depth of enclosing while/for — Break only legal if > 0 }
     FScopeDepth:           Int;      { mirrors FTable scope depth; used to detect main-level globals }
     FCurrentClass:         TRecordTypeDesc;  { class being analysed (set in AnalyseMethodDecl) }
@@ -383,7 +382,8 @@ type
     function  InstantiateGenericInterfaceCore(const ATypeName: string): TInterfaceTypeDesc;
     function  InstantiateGenericProcTypeCore(const ATypeName: string): TProceduralTypeDesc;
     function  InstantiateGenericFuncCore(const AInstName: string): TMethodDecl;
-    function  InstantiateGenericMethodCore(const AOwnerType, AInstName: string): TMethodDecl;
+    function  InstantiateGenericMethodCore(AOwner: TRecordTypeDesc;
+                                           const AInstName: string): TMethodDecl;
     { Record the uses chain AUnit's own implementation sees. }
     procedure RegisterUnitChain(const AUnit: string; AIntfUses, AImplUses: TStringList);
     { Make ADeclUnit's uses chain the active one and open a generic view of it
@@ -468,7 +468,8 @@ type
     { Generic method instantiation: resolves 'Pick<Integer>' on an owner class
       on demand, preserving the implicit Self.  Returns the monomorphised
       TMethodDecl (with ResolvedEmitName set), or nil if not a generic method. }
-    function  InstantiateGenericMethod(const AOwnerType, AInstName: string): TMethodDecl;
+    function  InstantiateGenericMethod(AOwner: TRecordTypeDesc;
+                                       const AInstName: string): TMethodDecl;
     { The instance of generic method AInstName ('Pick<Int>') reached through
       AType: the template is looked up on AType and then on each
       ancestor, and instantiated on the type that declares it.  nil when
@@ -2128,8 +2129,6 @@ begin
   FEnumOrderCounter     := 0;
   FGenericFuncTemplates := TStringList.Create();
   FGenericFuncTemplates.CaseSensitive := False;
-  FGenericMethodTemplates := TStringList.Create();
-  FGenericMethodTemplates.CaseSensitive := False;
   FCurrentUsesChain     := TStringList.Create();
   FCurrentUsesChain.CaseSensitive := False;
   FUnitChains           := TStringList.Create();
@@ -2224,7 +2223,6 @@ begin
   FUnitChains.Free();
   FCurrentUsesChain.Free();
   FGenericFuncTemplates.Free();
-  FGenericMethodTemplates.Free();
   { Releasing the keep-alive releases every group list; the group string
     lists themselves only hold raw pointers. }
   FGroupKeepAlive.Free();
@@ -6009,14 +6007,16 @@ begin
       onto it so InstantiateGenericMethod clones a complete template. }
     if Decl.TypeParams <> nil then
     begin
-      Key := Decl.OwnerTypeName + '.' + Decl.Name;
-      K   := FGenericMethodTemplates.IndexOf(Key);
-      if K < 0 then
+      Match := nil;
+      OwnerSym := FTable.Lookup(Decl.OwnerTypeName);
+      if (OwnerSym <> nil) and (OwnerSym.TypeDesc is TRecordTypeDesc) then
+        Match := TMethodDecl(
+          TRecordTypeDesc(OwnerSym.TypeDesc).FindGenericMethod(Decl.Name));
+      if Match = nil then
         SemanticError(
           Format('Generic method ''%s'' is not declared in class ''%s''',
             [Decl.Name, Decl.OwnerTypeName]),
           Decl.Line, Decl.Col);
-      Match := TMethodDecl(FGenericMethodTemplates.Objects[K]);
       if not ImplSpellingMatches(Decl, Match) then
         ReportImplSpellingMismatch(Decl, Match);
       if Match.Body <> nil then
@@ -7657,22 +7657,21 @@ begin
 end;
 
 function TSemanticAnalyser.InstantiateGenericMethod(
-  const AOwnerType, AInstName: string): TMethodDecl;
+  AOwner: TRecordTypeDesc; const AInstName: string): TMethodDecl;
 var
   Viewed, Hidden: Boolean;
-  TemplIdx: Int;
+  Templ: TMethodDecl;
   DeclUnit: string;
 begin
   DeclUnit := '';
-  TemplIdx := FGenericMethodTemplates.IndexOf(
-    AOwnerType + '.' + GenericTypeBaseName(AInstName));
-  if TemplIdx >= 0 then
-    DeclUnit := TMethodDecl(FGenericMethodTemplates.Objects[TemplIdx]).OwningUnit;
+  Templ := TMethodDecl(AOwner.FindGenericMethod(GenericTypeBaseName(AInstName)));
+  if Templ <> nil then
+    DeclUnit := Templ.OwningUnit;
   Viewed := EnterGenericView(DeclUnit, AInstName, True, Hidden);
   if Hidden then
     Exit(nil);
   try
-    Result := InstantiateGenericMethodCore(AOwnerType, AInstName);
+    Result := InstantiateGenericMethodCore(AOwner, AInstName);
   finally
     if Viewed then
       LeaveGenericView();
@@ -8981,16 +8980,14 @@ procedure TSemanticAnalyser.RegisterImportedGenericMethod(
   const AOwner: string; AMethod: TMethodDecl; const ADeclUnit: string);
 var
   Sym: TSymbol;
-  Key: string;
 begin
   AMethod.OwnerTypeName := AOwner;
   AMethod.OwningUnit := ADeclUnit;
   Sym := FTable.Lookup(AOwner);
   AMethod.IsRecordMethod := (Sym <> nil) and (Sym.TypeDesc <> nil) and
     (Sym.TypeDesc.Kind = tyRecord);
-  Key := AOwner + '.' + AMethod.Name;
-  if FGenericMethodTemplates.IndexOf(Key) < 0 then
-    FGenericMethodTemplates.AddObject(Key, AMethod);
+  if (Sym <> nil) and (Sym.TypeDesc is TRecordTypeDesc) then
+    TRecordTypeDesc(Sym.TypeDesc).AddGenericMethod(AMethod.Name, AMethod);
 end;
 
 function TSemanticAnalyser.GenericMethodInstanceVia(AType: TRecordTypeDesc;
@@ -9005,22 +9002,22 @@ begin
   Walk := AType;
   while Walk <> nil do
   begin
-    if FGenericMethodTemplates.IndexOf(Walk.Name + '.' + Base) >= 0 then
-      Exit(InstantiateGenericMethod(Walk.Name, CanonGenericArgs(AInstName)));
+    if Walk.FindGenericMethod(Base) <> nil then
+      Exit(InstantiateGenericMethod(Walk, CanonGenericArgs(AInstName)));
     Walk := Walk.Parent;
   end;
 end;
 
 function TSemanticAnalyser.InstantiateGenericMethodCore(
-  const AOwnerType, AInstName: string): TMethodDecl;
+  AOwner: TRecordTypeDesc; const AInstName: string): TMethodDecl;
 { AInstName is the method name with type args, e.g. 'Pick<Integer>'.  Mirrors
   InstantiateGenericFunc but preserves the implicit Self: the instance is
-  analysed as a method of AOwnerType and emitted as <Owner>_<Inst>. }
+  analysed as a method of AOwner and emitted as <Unit>_<Owner>_<Inst>. }
 var
   HiddenStatics: TObjectList;
   BaseName:    string;
   ArgsStr:     string;
-  TemplIdx:    Int;
+  OwnerKey:    string;
   BracPos:     Int;
   Templ:       TMethodDecl;
   Args:        TStringList;
@@ -9030,8 +9027,6 @@ var
   ParTypeName: string;
   RetTypeName: string;
   SubstType:   TTypeDesc;
-  OwnerSym:    TSymbol;
-  OwnerRT:     TRecordTypeDesc;
   GMI:         TGenericMethodInstance;
   I: Int;
 begin
@@ -9041,13 +9036,10 @@ begin
   BaseName := StrHead(AInstName, BracPos);
   ArgsStr  := StrCopyFrom(AInstName, BracPos + 1, Length(AInstName) - BracPos - 2);
 
-  TemplIdx := FGenericMethodTemplates.IndexOf(AOwnerType + '.' + BaseName);
-  if TemplIdx < 0 then Exit;  { not a known generic method on this owner }
-  Templ := TMethodDecl(FGenericMethodTemplates.Objects[TemplIdx]);
-
-  OwnerSym := FTable.Lookup(AOwnerType);
-  if (OwnerSym = nil) or not (OwnerSym.TypeDesc is TRecordTypeDesc) then Exit;
-  OwnerRT := TRecordTypeDesc(OwnerSym.TypeDesc);
+  Templ := TMethodDecl(AOwner.FindGenericMethod(BaseName));
+  if Templ = nil then Exit;  { not a known generic method on this owner }
+  { two units may each declare a type of the owner's name }
+  OwnerKey := TypeKeyName(AOwner);
 
   { Idempotent: a second call site with the same type args reuses the existing
     instance rather than emitting a duplicate symbol. }
@@ -9056,7 +9048,7 @@ begin
     for I := 0 to FCurrentUnit.GenericMethodInstances.Count - 1 do
     begin
       GMI := TGenericMethodInstance(FCurrentUnit.GenericMethodInstances.Items[I]);
-      if SameText(GMI.OwnerType, AOwnerType) and SameText(GMI.InstName, AInstName) then
+      if SameText(GMI.OwnerType, OwnerKey) and SameText(GMI.InstName, AInstName) then
         Exit(GMI.MethodDecl);
     end;
   end
@@ -9064,7 +9056,7 @@ begin
     for I := 0 to FProg.GenericMethodInstances.Count - 1 do
     begin
       GMI := TGenericMethodInstance(FProg.GenericMethodInstances.Items[I]);
-      if SameText(GMI.OwnerType, AOwnerType) and SameText(GMI.InstName, AInstName) then
+      if SameText(GMI.OwnerType, OwnerKey) and SameText(GMI.InstName, AInstName) then
         Exit(GMI.MethodDecl);
     end;
 
@@ -9075,18 +9067,18 @@ begin
     if Args.Count <> Templ.TypeParams.Count then
       SemanticError(
         Format('Generic method ''%s.%s'' expects %d type parameter(s) but got %d',
-          [AOwnerType, BaseName, Templ.TypeParams.Count, Args.Count]),
+          [AOwner.Name, BaseName, Templ.TypeParams.Count, Args.Count]),
         0, 0);
     for I := 0 to Args.Count - 1 do
       if (Templ.TypeParamConstraints <> nil) and
          (I < Templ.TypeParamConstraints.Count) then
         CheckTypeParamConstraint(Templ.TypeParams.Strings[I], Args.Strings[I],
           Templ.TypeParamConstraints.Strings[I],
-          Format('generic method ''%s.%s''', [AOwnerType, BaseName]));
+          Format('generic method ''%s.%s''', [AOwner.Name, BaseName]));
 
     NewMDecl              := TMethodDecl.Create();
     NewMDecl.Name         := AInstName;
-    NewMDecl.OwnerTypeName := AOwnerType;
+    NewMDecl.OwnerTypeName := AOwner.Name;
     NewMDecl.IsRecordMethod := Templ.IsRecordMethod;
     { a static generic method stays static: no Self is passed or received }
     NewMDecl.IsStatic     := Templ.IsStatic;
@@ -9098,10 +9090,11 @@ begin
     else
       NewMDecl.VisibilityUnit := Templ.OwningUnit;
     { Mangled symbol: <Owner>_<Method><args> -> CodegenMangle drops the <>
-      and joins with '_', e.g. TUtil_Pick_Integer.  Bare (no unit prefix):
+      and joins with '_', e.g. MyUnit_TUtil_Pick_Integer.  The prefix is that
+      of the owner's unit, not this one:
       monomorphised on demand by any consumer, deduped by weak linkage in
       per-unit mode — same rule as class instances (BUG-004). }
-    NewMDecl.ResolvedEmitName := AOwnerType + '_' + AInstName;
+    NewMDecl.ResolvedEmitName := OwnerKey + '_' + AInstName;
 
     if Templ.Body <> nil then
     begin
@@ -9129,7 +9122,7 @@ begin
       SubstType := FindTypeOrInstantiate(RetTypeName);
       if SubstType = nil then
         SemanticError(Format('Unknown type ''%s'' in generic method instance ''%s.%s''',
-          [RetTypeName, AOwnerType, AInstName]), 0, 0);
+          [RetTypeName, AOwner.Name, AInstName]), 0, 0);
       NewMDecl.ResolvedReturnType := SubstType;
     end;
 
@@ -9155,7 +9148,7 @@ begin
       SubstType := ResolveParamType(NewPar, 0, 0);
       if SubstType = nil then
         SemanticError(Format('Unknown type ''%s'' for parameter ''%s'' in ''%s.%s''',
-          [ParTypeName, NewPar.ParamName, AOwnerType, AInstName]), 0, 0);
+          [ParTypeName, NewPar.ParamName, AOwner.Name, AInstName]), 0, 0);
       NewPar.ResolvedType := SubstType;
       NewMDecl.Params.Add(NewPar);
     end;
@@ -9172,7 +9165,7 @@ begin
       FActiveTypeParams.Add(Templ.TypeParams.Strings[I]);
     try
       BindTypeParams(Templ.TypeParams, Args);
-      AnalyseMethodDecl(NewMDecl, OwnerRT);
+      AnalyseMethodDecl(NewMDecl, AOwner);
     finally
       for I := 0 to Templ.TypeParams.Count - 1 do
         FActiveTypeParams.Delete(FActiveTypeParams.Count - 1);
@@ -9181,7 +9174,7 @@ begin
     end;
 
     GMI            := TGenericMethodInstance.Create();
-    GMI.OwnerType  := AOwnerType;
+    GMI.OwnerType  := OwnerKey;
     GMI.InstName   := AInstName;
     GMI.MethodDecl := NewMDecl;
     if FCurrentUnit <> nil then
@@ -12278,8 +12271,7 @@ begin
           if MDecl.TypeParams <> nil then
           begin
             MDecl.OwnerTypeName := RT.Name;
-            if FGenericMethodTemplates.IndexOf(RT.Name + '.' + MDecl.Name) < 0 then
-              FGenericMethodTemplates.AddObject(RT.Name + '.' + MDecl.Name, MDecl);
+            RT.AddGenericMethod(MDecl.Name, MDecl);
             Continue;
           end;
           for K := 0 to MDecl.Params.Count - 1 do
@@ -12451,12 +12443,11 @@ begin
           MDecl := TMethodDecl(MethodList.Items[J]);
           { Generic method (method-level <T>): params/return reference the
             method's own type params, unknown until a call site instantiates it.
-            Register the template keyed by OwnerType.Method and skip resolution. }
+            Register the template with the type and skip resolution. }
           if MDecl.TypeParams <> nil then
           begin
             MDecl.OwnerTypeName := RT.Name;
-            if FGenericMethodTemplates.IndexOf(RT.Name + '.' + MDecl.Name) < 0 then
-              FGenericMethodTemplates.AddObject(RT.Name + '.' + MDecl.Name, MDecl);
+            RT.AddGenericMethod(MDecl.Name, MDecl);
             Continue;
           end;
           for K := 0 to MDecl.Params.Count - 1 do
@@ -13083,18 +13074,15 @@ var
   SavedMethodOwner: TRecordTypeDesc;
   SavedMethodDecl: TMethodDecl;
   SavedEnclosing: TMethodDecl;
-  TKey:       string;
 begin
   { Generic method (method-level <T>): its params/body reference the method's
     own type parameters, which are not in scope until a call site instantiates
-    it.  Register the template keyed by OwnerType.Method and defer analysis to
+    it.  Register the template with the type and defer analysis to
     InstantiateGenericMethod.  (A method of a generic CLASS uses OwnerTypeParams,
     not TypeParams, and is NOT skipped here.) }
   if AMethod.TypeParams <> nil then
   begin
-    TKey := AClassType.Name + '.' + AMethod.Name;
-    if FGenericMethodTemplates.IndexOf(TKey) < 0 then
-      FGenericMethodTemplates.AddObject(TKey, AMethod);
+    AClassType.AddGenericMethod(AMethod.Name, AMethod);
     AMethod.OwnerTypeName := AClassType.Name;
     Exit;
   end;

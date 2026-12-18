@@ -435,6 +435,7 @@ type
     FMembers: TOrderedDictionary<string, TSymbol>; { static vars, member constants and
                                        nested types this type declares, by
                                        lower-case bare name }
+    FGenericMethods: TStringList; { name -> template; nil until one is recorded }
     FHasAbstractMethods:    Boolean; { True when any vtable slot is abstract (no impl) }
     FClassAttributes:       TStringList; { resolved attribute type names e.g. 'ThreadedAttribute' }
     FIsPacked:              Boolean; { True for `packed record` — skip per-field
@@ -463,6 +464,11 @@ type
     procedure AddMember(const AName: string; ASym: TSymbol);
     function  FindMember(const AName: string): TSymbol;
     property Members: TOrderedDictionary<string, TSymbol> read FMembers;
+    { Record / find the template (a TMethodDecl, not owned) of a generic
+      method this type itself declares, by its name without '<T>'.  The first
+      one recorded under a name stays. }
+    procedure AddGenericMethod(const AName: string; ATemplate: TObject);
+    function  FindGenericMethod(const AName: string): TObject;
     function  FindVTableSlot(const AMethodName: string): Int;
     function  AddVTableSlot(const AMethodName, AImplName: string): Int;
     procedure OverrideVTableSlot(ASlot: Int; const AImplName: string);
@@ -1379,6 +1385,7 @@ end;
 destructor TRecordTypeDesc.Destroy;
 begin
   FMembers.Free();
+  FGenericMethods.Free();
   FMethodSyms.Free();
   FClassAttributes.Free();
   FProperties.Free();
@@ -1624,6 +1631,29 @@ end;
 procedure TRecordTypeDesc.AddMember(const AName: string; ASym: TSymbol);
 begin
   FMembers.SetItem(LowerCase(AName), ASym);
+end;
+
+procedure TRecordTypeDesc.AddGenericMethod(const AName: string;
+  ATemplate: TObject);
+begin
+  if FGenericMethods = nil then
+  begin
+    FGenericMethods := TStringList.Create();
+    FGenericMethods.CaseSensitive := False;
+  end;
+  if FGenericMethods.IndexOf(AName) < 0 then
+    FGenericMethods.AddObject(AName, ATemplate);
+end;
+
+function TRecordTypeDesc.FindGenericMethod(const AName: string): TObject;
+var
+  I: Int;
+begin
+  Result := nil;
+  if FGenericMethods = nil then Exit;
+  I := FGenericMethods.IndexOf(AName);
+  if I >= 0 then
+    Result := FGenericMethods.Objects[I];
 end;
 
 function TRecordTypeDesc.FindMember(const AName: string): TSymbol;

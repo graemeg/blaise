@@ -1542,7 +1542,7 @@ type
     Self and is emitted as OwnerType_Method_<args>. }
   TGenericMethodInstance = class
   public
-    OwnerType:  string;       { the class/record name }
+    OwnerType:  string;       { the class/record, as TypeKeyName gives it }
     InstName:   string;       { method name with type args, e.g. 'Pick<Integer>' }
     MethodDecl: TMethodDecl;  { owned — concrete method decl with substituted types }
     constructor Create;

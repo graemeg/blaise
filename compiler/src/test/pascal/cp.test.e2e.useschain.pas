@@ -178,6 +178,9 @@ type
       data label each, reached bare, qualified and through an instance, cold
       and from the unit cache. }
     procedure TestRun_MemberArrayConst_TwoUnits_ColdAndWarm;
+    { Generic methods of one name in same-named types of two units and the
+      program: each call runs, and each instance is, its own type's. }
+    procedure TestRun_GenericMethod_SameNamedTypes_ColdAndWarm;
   end;
 
 implementation
@@ -2626,6 +2629,93 @@ const
     ''';
   Expected = '2 4 4' + LE + 'a0 b1 a1' + LE + '12 34' + LE + '1 2' + LE +
     '2' + LE;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnits(UnitA, UnitB, Prog, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
+  AssertEquals('warm', Expected, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_GenericMethod_SameNamedTypes_ColdAndWarm;
+const
+  UnitA = '''
+    unit gma;
+    interface
+    type
+      TA = class
+        Tag: string;
+        function G<T>(const A: T): T;
+        static function S<T>(const A: T): string;
+      end;
+      TR = record
+        X: Int;
+        function G<T>(const A: T): string;
+      end;
+    function UseA(): string;
+    implementation
+    function TA.G<T>(const A: T): T; begin Tag := Tag + 'a'; Result := A end;
+    static function TA.S<T>(const A: T): string; begin Result := 'S' + 'a' end;
+    function TR.G<T>(const A: T): string; begin Result := 'R' + 'a' end;
+    function UseA(): string;
+    var O: TA;
+    begin O := TA.Create(); O.G<Int>(1); Result := O.Tag + TA.S<Int>(1) end;
+    end.
+    ''';
+  UnitB = '''
+    unit gmb;
+    interface
+    type
+      TA = class
+        Tag: string;
+        function G<T>(const A: T): T;
+        static function S<T>(const A: T): string;
+      end;
+      TR = record
+        X: Int;
+        function G<T>(const A: T): string;
+      end;
+    function UseB(): string;
+    implementation
+    function TA.G<T>(const A: T): T; begin Tag := Tag + 'b'; Result := A end;
+    static function TA.S<T>(const A: T): string; begin Result := 'S' + 'b' end;
+    function TR.G<T>(const A: T): string; begin Result := 'R' + 'b' end;
+    function UseB(): string;
+    var O: TA;
+    begin O := TA.Create(); O.G<Int>(1); Result := O.Tag + TA.S<Int>(1) end;
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses gma, gmb;
+    type
+      TA = class
+        Tag: string;
+        function G<T>(const A: T): T;
+      end;
+      TSub = class(gma.TA) end;
+    function TA.G<T>(const A: T): T; begin Tag := Tag + 'p'; Result := A end;
+    var
+      O: TA;
+      A: gma.TA;
+      B: gmb.TA;
+      S: TSub;
+      RA: gma.TR;
+      RB: gmb.TR;
+    begin
+      O := TA.Create(); A := gma.TA.Create(); B := gmb.TA.Create(); S := TSub.Create();
+      WriteLn(O.G<Int>(1) + A.G<Int>(2) + B.G<Int>(3));
+      S.G<Int>(4); S.G<string>('x');
+      WriteLn(O.Tag, ' ', A.Tag, ' ', B.Tag, ' ', S.Tag);
+      WriteLn(RA.G<Int>(1), ' ', RB.G<Int>(1));
+      WriteLn(gma.TA.S<Int>(1), ' ', gmb.TA.S<Int>(1));
+      WriteLn(UseA(), ' ', UseB())
+    end.
+    ''';
+  Expected = '6' + LE + 'p a b aa' + LE + 'Ra Rb' + LE + 'Sa Sb' + LE +
+    'aSa bSb' + LE;
 var Output: string; RCode: Int;
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
