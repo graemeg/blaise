@@ -36,6 +36,7 @@ type
   public
     Method: string;     { GET, POST, ... }
     Path:   string;     { decoded path, e.g. /fruit/apple.html }
+    Version: string;    { HTTP/1.1, HTTP/1.0; '' if the request named none }
     Query:  TOrderedDictionary<string, string>;
     RawHeaders: TList<string>;
     WebSocketKey: string;  { Sec-WebSocket-Key, '' if not an upgrade }
@@ -43,6 +44,10 @@ type
     destructor Destroy; override;
     function QueryParam(const AName: string): string;
     function IsWebSocketUpgrade: Boolean;
+    { The value of the header AName (in any case), '' when absent.  The values
+      of a header sent more than once are joined with a comma, which means the
+      same. }
+    function Header(const AName: string): string;
   end;
 
   { A response to send.  Body may be binary (treated as raw bytes). }
@@ -247,6 +252,25 @@ begin
   Result := WebSocketKey <> '';
 end;
 
+function THttpRequest.Header(const AName: string): string;
+var
+  I, Colon: Int;
+  Line, Wanted: string;
+begin
+  Result := '';
+  Wanted := LowerCase(AName);
+  for I := 0 to RawHeaders.Count - 1 do
+  begin
+    Line := RawHeaders.Get(I);
+    Colon := Pos(':', Line);
+    if (Colon < 0) or (LowerCase(Copy(Line, 0, Colon)) <> Wanted) then
+      Continue;
+    if Result <> '' then
+      Result := Result + ', ';
+    Result := Result + Trim(Copy(Line, Colon + 1, Length(Line) - Colon - 1));
+  end;
+end;
+
 { ---- THttpResponse ---- }
 
 constructor THttpResponse.Create;
@@ -365,6 +389,8 @@ begin
     Result.Method := Parts.Get(0);
     Target := Parts.Get(1);
   end;
+  if Parts.Count >= 3 then
+    Result.Version := Parts.Get(2);
   Parts.Free();
 
   { Split target into path and query. }
@@ -612,27 +638,20 @@ begin
   SB.Free();
 end;
 
-{ True if the request's Connection header (or HTTP/1.1 default) keeps the
-  connection alive. }
+{ True if the connection stays open after this request.  HTTP/1.1 keeps it
+  unless the client says "close"; an older client waits for the close that ends
+  the response, unless it asked for "keep-alive". }
 function WantsKeepAlive(AReq: THttpRequest): Boolean;
 var
-  I: Int;
-  H: string;
+  Options: string;
 begin
-  { HTTP/1.1 default is keep-alive unless "Connection: close" is present.  We
-    do not distinguish 1.0 here (the load path is 1.1); treat "close" as the
-    only opt-out. }
-  Result := True;
-  for I := 0 to AReq.RawHeaders.Count - 1 do
-  begin
-    H := LowerCase(AReq.RawHeaders.Get(I));
-    if StartsStr('connection:', H) then
-    begin
-      if ContainsStr(H, 'close') then
-        Result := False;
-      Exit;
-    end;
-  end;
+  Options := LowerCase(AReq.Header('Connection'));
+  if ContainsStr(Options, 'close') then
+    Result := False
+  else if AReq.Version = 'HTTP/1.1' then
+    Result := True
+  else
+    Result := ContainsStr(Options, 'keep-alive');
 end;
 
 { Build the response head for a keep-alive connection.  AKeepAlive controls the

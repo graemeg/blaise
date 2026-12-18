@@ -44,6 +44,9 @@ type
     { GH #280: head and body went out in two writes, and the second waited
       for the peer's delayed acknowledgement of the first, about 40 ms }
     procedure TestFiberHttpSequentialRequestsAreFast;
+    { an HTTP/1.0 client reads until the server closes: it was kept waiting
+      on a connection it had not asked to keep }
+    procedure TestFiberHttp10_ClosesUnlessAsked;
   end;
 
   { Serves a fixed body, whatever the request. }
@@ -559,6 +562,67 @@ begin
   { 50 delayed acknowledgements take 2 s }
   AssertTrue('50 requests took ' + IntToStr(GRawElapsedNs div 1000000) + ' ms',
     GRawElapsedNs < Int64(1000000000));
+end;
+
+{ Sends GRawRequest as it stands, then collects what the server sends until
+  it closes, or stays silent for half a second. }
+procedure RawClientFiber(AArg: Pointer);
+var
+  Cli: TTcpClient;
+  Conn: TTcpConn;
+  Chunk: string;
+  Started: Int64;
+begin
+  FiberSleep(2);
+  Cli := TTcpClient.Create();
+  Conn := Cli.Connect('127.0.0.1', GPort);
+  if Conn <> nil then
+  begin
+    Conn.ReadTimeoutMs := 500;
+    Started := MonotonicNowNs();
+    Conn.Write(GRawRequest);
+    repeat
+      Chunk := Conn.Read(65536);
+      GResult := GResult + Chunk;
+    until Chunk = '';
+    GRawElapsedNs := MonotonicNowNs() - Started;
+    Conn.Free();
+  end;
+  GHttpServer.Stop();
+end;
+
+{ Serve AHandler on APort to one RawClientFiber; returns what it received. }
+function RawExchange(APort: UInt16; AHandler: IRequestHandler;
+  const ARequest: string): string;
+begin
+  GHttpServer := THttpFiberServer.Create(APort);
+  if not GHttpServer.Start() then
+    Exit('cannot listen');
+  GHandler := AHandler;
+  GPort := APort;
+  GResult := '';
+  GRawRequest := ARequest;
+  SpawnFiber(@HttpServerFiber, nil);
+  SpawnFiber(@RawClientFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  GHttpServer.Free();
+  GHandler := nil;
+  Result := GResult;
+end;
+
+procedure THttpFiberTests.TestFiberHttp10_ClosesUnlessAsked;
+var
+  Resp: string;
+begin
+  Resp := RawExchange(29418, TPathHandler.Create(), 'GET /old HTTP/1.0'#13#10#13#10);
+  AssertTrue('served: ' + Resp, ContainsStr(Resp, 'path=/old'));
+  AssertTrue('told of the close: ' + Resp, ContainsStr(Resp, 'Connection: close'));
+  AssertTrue('closed at once', GRawElapsedNs < Int64(400000000));
+  Resp := RawExchange(29419, TPathHandler.Create(),
+    'GET /old HTTP/1.0'#13#10'connection: Keep-Alive'#13#10#13#10);
+  AssertTrue('kept when asked: ' + Resp,
+    ContainsStr(Resp, 'Connection: keep-alive'));
 end;
 
 initialization
