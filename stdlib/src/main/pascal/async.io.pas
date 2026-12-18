@@ -130,9 +130,13 @@ function c_getsockopt(AFd, ALevel, AOptName: Int32; AOptVal, AOptLen: Pointer): 
 function c_getpeername(AFd: Int32; AAddr, AAddrLen: Pointer): Int32;
   external name 'getpeername';
 
+function c_poll(AFds: Pointer; ANFds: Int64; ATimeout: Int32): Int32;
+  external name 'poll';
+
 const
   F_GETFL     = 3;
   F_SETFL     = 4;
+  POLLOUT     = $0004;
 
 { OS-divergent socket/fcntl constants from the per-target
   rtl.platform.layout.<os> seam (Linux/FreeBSD values differ for all four). }
@@ -161,6 +165,8 @@ function SO_ERROR_: Int32;     external name '_SoError';
 
 type
   PInteger = ^Int32;
+  PInt32 = ^Int32;
+  PInt16 = ^Int16;
 
 procedure SetNonBlocking(AFd: Int);
 var
@@ -395,9 +401,21 @@ begin
   Result := FiberAcceptT(AListenFd, 0);
 end;
 
+{ True when AFd is writable (or failed) at this moment. }
+function FdWritable(AFd: Int): Boolean;
+var
+  Pfd: array[0..7] of Byte;      { struct pollfd: fd, events, revents }
+begin
+  PInt32(@Pfd[0])^ := Int32(AFd);
+  PInt16(@Pfd[4])^ := POLLOUT;
+  PInt16(@Pfd[6])^ := 0;
+  Result := c_poll(@Pfd[0], 1, 0) <> 0;
+end;
+
 function FiberConnectT(AFd: Int; AAddr: Pointer; AAddrLen: Int; ADeadlineMs: Int64): Int;
 var
   Rc, SoErr, OptLen: Int;
+  Deadline, Left: Int64;
   WrOnly: TIoInterests;
   Peer: array[0..127] of Byte;
   PeerLen: Int32;
@@ -415,8 +433,21 @@ begin
     scheduler this waits in poll(2) -- before, a plain program gave up here on
     EINPROGRESS (BUG-20261106-http-client-plain-connect). }
   WrOnly := [ioWrite];
-  if not WaitForIo(AFd, WrOnly, ADeadlineMs) then
-    Exit(IO_ETIMEDOUT);
+  Left := ADeadlineMs;
+  Deadline := MonotonicNowNs() + ADeadlineMs * Int64(1000000);
+  { There is no operation to retry here, so ask whether the socket really is
+    writable: a wait may end without cause, and reading the outcome of a
+    connect still in progress took it for a failure. }
+  repeat
+    if not WaitForIo(AFd, WrOnly, Left) then
+      Exit(IO_ETIMEDOUT);
+    if ADeadlineMs > 0 then
+    begin
+      Left := (Deadline - MonotonicNowNs()) div Int64(1000000);
+      if Left <= 0 then
+        Left := 1;
+    end;
+  until FdWritable(AFd);
   SoErr := 0;
   OptLen := 4;
   if c_getsockopt(AFd, SOL_SOCKET_(), SO_ERROR_(), @SoErr, @OptLen) <> 0 then
@@ -446,6 +477,8 @@ function pthread_detach(Thread: Int64): Int32;
 function c_pipe(AFds: Pointer): Int32; external name 'pipe';
 function c_write(AFd: Int32; ABuf: Pointer; ALen: Int64): Int64;
   external name 'write';
+function c_read(AFd: Int32; ABuf: Pointer; ALen: Int64): Int64;
+  external name 'read';
 
 type
   { One lookup in flight.  Shared by the parked fiber and the helper thread;
@@ -490,6 +523,7 @@ var
   Fds: array[0..1] of Int32;
   Tid: Int64;
   Cancelled: Boolean;
+  B: Byte;
 begin
   if CurrentFiberTask() = nil then
     Exit(GResolveFunc(AHost, APort));
@@ -507,7 +541,9 @@ begin
   pthread_detach(Tid);
   Cancelled := False;
   try
-    ParkForIo(Fds[0], [ioRead], 0);
+    { until the helper's byte is there: a wait may end without cause }
+    while WouldBlock(c_read(Fds[0], @B, 1)) do
+      ParkForIo(Fds[0], [ioRead], 0);
   except
     Cancelled := True;
   end;

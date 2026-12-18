@@ -54,6 +54,9 @@ type
     procedure TestResolveInFiber;
     procedure TestResolveDoesNotStallOtherFibers;
     procedure TestConnectByNameInFiber;
+    { a fiber may be resumed without cause: the lookup still waits for its
+      answer }
+    procedure TestResolve_EarlyResumeKeepsWaiting;
   end;
 
   TLiveNetTests = class(TTestCase)
@@ -374,6 +377,23 @@ begin
     would run once or twice.  Offloaded, it runs for the whole lookup. }
   AssertTrue('other fibers ran during the lookup (' + IntToStr(GFibTicks) +
     ' ticks)', GFibTicks >= 10);
+end;
+
+procedure ResolveEarlyFiber(AArg: Pointer);
+begin
+  FiberResume(CurrentFiberTask());   { the next park returns at once }
+  GFibAddrs := ResolveHostFiber('localhost', 80);
+end;
+
+procedure TResolveFiberTests.TestResolve_EarlyResumeKeepsWaiting;
+begin
+  SetLength(GFibAddrs, 0);
+  GResolveFunc := @SlowResolver;
+  SpawnFiber(@ResolveEarlyFiber, nil);
+  RunScheduler();
+  ResetScheduler();
+  GResolveFunc := @ResolveHost;
+  AssertTrue('lookup result delivered', Length(GFibAddrs) > 0);
 end;
 
 procedure TResolveFiberTests.TestConnectByNameInFiber;
