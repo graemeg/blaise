@@ -11700,20 +11700,14 @@ begin
       if TClassTypeDef(TD.Def).IsForward then
       begin
         { Forward class: register a placeholder class type so intervening
-          declarations can name it.  A name already in the table — including a
-          prior forward — is a redeclaration; a System constant is shadowed. }
-        FTable.DisplaceBuiltin(TD.Name);
-        if FTable.Lookup(TD.Name) <> nil then
-        begin
-          if ForwardDecls.IndexOf(TD.Name) >= 0 then
-            SemanticError(Format('Duplicate forward type declaration ''%s''',
-              [TD.Name]), TD.Line, TD.Col)
-          else
-            SemanticError(Format('Duplicate type name ''%s''', [TD.Name]),
-              TD.Line, TD.Col);
-        end;
+          declarations can name it.  As for a full declaration, a used unit's
+          type of that name is hidden, and one this module declared already
+          is a redeclaration. }
+        if ForwardDecls.IndexOf(TD.Name) >= 0 then
+          SemanticError(Format('Duplicate forward type declaration ''%s''',
+            [TD.Name]), TD.Line, TD.Col);
         Sym := TSymbol.Create(TD.Name, skType, FTable.NewClassType(TD.Name));
-        FTable.Define(Sym);
+        DefineTypeLastWins(Sym, TD, TD.Line, TD.Col);
         ForwardDecls.AddObject(TD.Name, TD);
         Continue;
       end;
@@ -11790,20 +11784,12 @@ begin
     begin
       if TInterfaceTypeDef(TD.Def).IsForward then
       begin
-        { Forward interface: placeholder, completed later in scope.  A System
-          constant of the same name is shadowed. }
-        FTable.DisplaceBuiltin(TD.Name);
-        if FTable.Lookup(TD.Name) <> nil then
-        begin
-          if ForwardDecls.IndexOf(TD.Name) >= 0 then
-            SemanticError(Format('Duplicate forward type declaration ''%s''',
-              [TD.Name]), TD.Line, TD.Col)
-          else
-            SemanticError(Format('Duplicate type name ''%s''', [TD.Name]),
-              TD.Line, TD.Col);
-        end;
+        { Forward interface: placeholder, completed later in scope. }
+        if ForwardDecls.IndexOf(TD.Name) >= 0 then
+          SemanticError(Format('Duplicate forward type declaration ''%s''',
+            [TD.Name]), TD.Line, TD.Col);
         Sym := TSymbol.Create(TD.Name, skType, FTable.NewInterfaceType(TD.Name));
-        FTable.Define(Sym);
+        DefineTypeLastWins(Sym, TD, TD.Line, TD.Col);
         ForwardDecls.AddObject(TD.Name, TD);
         Continue;
       end;

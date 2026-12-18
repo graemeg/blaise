@@ -70,6 +70,9 @@ type
     procedure TestRun_MultiTypeBlock_BothClassesWork;
     procedure TestRun_ForwardClass_CaseDifferentSpelling_RunsClean;
     procedure TestRun_ForwardClass_InUnitImplementation_RunsClean;
+    { a forward class or interface hides a used unit's type of its name, as
+      a full declaration does ("Duplicate type name 'TNode'") }
+    procedure TestRun_ForwardTypes_HideAUsedUnitsTypes;
     { A const, var or type section straight after a method heading in a class
       is the class's, unless a `begin` follows it (an inline body's locals). }
     procedure TestRun_ClassSectionsAfterMethod_RunsClean;
@@ -1293,6 +1296,71 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertTrue('compile+run', CompileAndRun(SrcMultiTypeBlock, Output, RCode));
   AssertEquals('TCounter(3).Float64 = 6', '6', Trim(Output));
+end;
+
+procedure TE2EClasses2Tests.TestRun_ForwardTypes_HideAUsedUnitsTypes;
+const
+  UnitSrc = '''
+    unit forwardhideu;
+    interface
+    type
+      TNode = class X: Int; end;
+      IShow = interface procedure Hide(); end;
+    implementation
+    end.
+    ''';
+  Src = '''
+    program P;
+    uses forwardhideu;
+    type
+      IShow = interface;
+      TNode = class;
+      TView = class(TObject, IShow)
+        Node: TNode;
+        procedure Show();
+      end;
+      IShow = interface
+        procedure Show();
+      end;
+      TNode = class
+        A, B: Int;
+        View: TView;
+      end;
+
+    procedure TView.Show();
+    begin
+      WriteLn(Node.B);
+    end;
+
+    var
+      N: TNode;
+      S: IShow;
+      U: forwardhideu.TNode;
+    begin
+      N := TNode.Create();
+      N.View := TView.Create();
+      N.View.Node := TNode.Create();
+      N.View.Node.B := 5;
+      S := N.View;
+      S.Show();
+      U := forwardhideu.TNode.Create();
+      U.X := 7;
+      WriteLn(U.X);
+    end.
+    ''';
+var
+  Outp: string;
+  Code: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('no toolchain');
+    Exit;
+  end;
+  AssertTrue('compile', CompileAndRunWithUnit('forwardhideu', UnitSrc, Src,
+    Outp, Code));
+  AssertEquals('exit code', 0, Code);
+  AssertEquals('output', '5' + LineEnding + '7' + LineEnding, Outp);
 end;
 
 procedure TE2EClasses2Tests.TestRun_ForwardClass_CaseDifferentSpelling_RunsClean;
