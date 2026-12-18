@@ -406,25 +406,34 @@ end;
   differs, so re-deriving would produce a label that does not match the data
   slot the exporting unit emitted. }
 procedure RegisterImportedClassVar(AOwner: TRecordTypeDesc;
-                                   const AFieldName, AEmitName: string;
+                                   AField: TFieldDecl;
                                    AFieldType: TTypeDesc;
-                                   ATable: TSymbolTable);
+                                   ATable: TSymbolTable;
+                                   const AUnitName: string);
 var
+  FldName: string;
   Sym: TSymbol;
 begin
-  ATable.NoteClassVarEmit(AEmitName);
+  FldName := AField.Names.Strings[0];
+  ATable.NoteClassVarEmit(AField.ClassVarEmitName);
   { Bare name — usable unqualified inside the type's own methods. }
-  Sym := TSymbol.Create(AFieldName, skVariable, AFieldType);
+  Sym := TSymbol.Create(FldName, skVariable, AFieldType);
   Sym.IsGlobal       := True;
   Sym.IsClassVar     := True;
-  Sym.GlobalEmitName := AEmitName;
+  Sym.GlobalEmitName := AField.ClassVarEmitName;
+  Sym.Visibility     := AField.Visibility;
+  Sym.OwnerTypeName  := AOwner.Name;
+  Sym.OwningUnit     := AUnitName;
   if not ATable.Define(Sym) then Sym.Free();
   { Qualified name — usable as TFoo.Name from anywhere. }
-  Sym := TSymbol.Create(AOwner.Name + '.' + AFieldName, skVariable, AFieldType);
+  Sym := TSymbol.Create(AOwner.Name + '.' + FldName, skVariable, AFieldType);
   Sym.IsGlobal       := True;
   Sym.IsClassVar     := True;
-  Sym.GlobalEmitName := AEmitName;
-  if not ATable.DefineMember(AOwner, AFieldName, Sym) then Sym.Free();
+  Sym.GlobalEmitName := AField.ClassVarEmitName;
+  Sym.Visibility     := AField.Visibility;
+  Sym.OwnerTypeName  := AOwner.Name;
+  Sym.OwningUnit     := AUnitName;
+  if not ATable.DefineMember(AOwner, FldName, Sym) then Sym.Free();
 end;
 
 { Register class/record-level `static const` declarations imported from a
@@ -1005,8 +1014,7 @@ begin
         DECODED emit label.  Multi-name static-var decls are not produced by
         the parser (ClassVarEmitName is only set for single-name decls), so
         the single decoded label applies to FldDecl.Names[0]. }
-      RegisterImportedClassVar(RT, FldDecl.Names.Strings[0],
-        FldDecl.ClassVarEmitName, FldType, ATable)
+      RegisterImportedClassVar(RT, FldDecl, FldType, ATable, AUnitName)
     else
       for J := 0 to FldDecl.Names.Count - 1 do
       begin
@@ -1152,8 +1160,7 @@ begin
         [AEntry.Name, FldDecl.TypeName]);
     if FldDecl.IsClassVar then
       { record-level `static var`: shared global, not an instance field. }
-      RegisterImportedClassVar(RecDesc, FldDecl.Names.Strings[0],
-        FldDecl.ClassVarEmitName, FldType, ATable)
+      RegisterImportedClassVar(RecDesc, FldDecl, FldType, ATable, AUnitName)
     else
       for J := 0 to FldDecl.Names.Count - 1 do
       begin

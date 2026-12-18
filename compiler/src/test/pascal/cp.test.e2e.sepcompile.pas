@@ -1228,6 +1228,9 @@ const
       TLib = class
       strict private
         const Hidden = 99;
+        static var Slot: Int;
+      private
+        static var Count: Int;
       public
         const Shown = 1;
       end;
@@ -1263,9 +1266,10 @@ const
       O := Lib();
     ''';
   { by the type's name, through an instance, through an expression }
-  Bad: array[0..4] of string = ('WriteLn(TLib.Hidden)', 'WriteLn(O.Hidden)',
+  Bad: array[0..7] of string = ('WriteLn(TLib.Hidden)', 'WriteLn(O.Hidden)',
     'WriteLn(Lib().Hidden)', 'WriteLn(TRec.Hidden[0])',
-    'WriteLn(R.Hidden[1])');
+    'WriteLn(R.Hidden[1])', 'TLib.Slot := 1', 'TLib.Count := 1',
+    'WriteLn(TLib.Count)');
 var
   DepPas, DepObj, OkPas, OkBin, BadPas, BadBin: string;
   Captured: string;
@@ -1310,7 +1314,7 @@ begin
 
   { Step 4: the strict-private const must STILL be rejected.  Before the fix
     this compiled cleanly and printed 99. }
-  for I := 0 to 4 do
+  for I := 0 to 7 do
   begin
     WriteFile(BadPas, BadSrc + Bad[I] + #10 + 'end.' + #10);
     Rc := RunBlaise(['--source', BadPas, '--output', BadBin,
