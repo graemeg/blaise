@@ -42,6 +42,9 @@ type
       has a member of that name; cold and from the cache. }
     procedure TestRun_SetOfEnumSubrange_ColdAndWarm;
     procedure TestCompile_SetOfEnumSubrange_OutsideMember_Rejected;
+    { A range literal over an enum with explicit ordinals, against the set
+      constant of the same range; it crashed the compiler. }
+    procedure TestRun_RangeOverExplicitOrdinals;
     procedure TestRun_Sets_Combined;
     { I in [1, 2] with an integer left operand: constants, ranges and a
       variable element; values outside the literal -- negative, above 255,
@@ -1599,6 +1602,29 @@ begin
     AssertTrue(Bad[I] + ': ' + ToolOut,
       Pos('Constant 0 is out of range for ''TSub''', ToolOut) >= 0)
   end
+end;
+
+procedure TE2ESetOpsTests.TestRun_RangeOverExplicitOrdinals;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll('''
+    program P;
+    type
+      TEn = (eP = 5, eQ = 7, eR = 70);
+      TS = set of TEn;
+    const K: TS = [eP..eQ];
+    var
+      S: TS;
+      E: TEn;
+    begin
+      S := [eP..eQ];
+      for E in S do Write(Ord(E), ' ');
+      S := [eQ..eR];
+      E := eQ;
+      WriteLn(K = [eP..eQ], ' ', eP in S, ' ', eR in S, ' ',
+        E in [eP..eQ], ' ', E in [eR..eR])
+    end.
+    ''', '5 6 7 True False True True False' + LE, 0);
 end;
 
 initialization

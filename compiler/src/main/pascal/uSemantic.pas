@@ -30447,7 +30447,8 @@ end;
 procedure TSemanticAnalyser.ExpandSetRanges(AExpr: TArrayLiteralExpr;
   ABaseEnum: TEnumTypeDesc);
 { Replace every TSetRangeExpr element [lo..hi] with the individual member
-  idents lo, lo+1, ..., hi.  Constant ascending ranges only; a reversed
+  idents lo, lo+1, ..., hi.  With explicit ordinals the values between two
+  members are in the range too, as in a set constant or a case label.  Constant ascending ranges only; a reversed
   range is a compile-time error (not a silent empty set).  Runs before the
   element validation loop so the rest of the pipeline only ever sees plain
   member idents.  Issue #105. }
@@ -30503,7 +30504,7 @@ begin
         MemberId            := TIdentExpr.Create();
         MemberId.Line       := Range.Line;
         MemberId.Col        := Range.Col;
-        MemberId.Name       := ABaseEnum.Members.Strings[J];
+        MemberId.Name       := ABaseEnum.MemberAtOrdinal(J);
         MemberId.IsConstant := True;
         MemberId.ConstValue := J;
         MemberId.ResolvedType := ABaseEnum;

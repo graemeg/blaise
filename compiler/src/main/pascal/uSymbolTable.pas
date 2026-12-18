@@ -212,6 +212,8 @@ type
     { The name TEnum.NameOf gives the member at AIndex: its display name, or
       else its own name. }
     function    NameAt(AIndex: Int): string;
+    { The member of ordinal AOrdinal; '' where explicit ordinals leave a gap. }
+    function    MemberAtOrdinal(AOrdinal: Int): string;
     { The enumeration whose values this type has: HostEnum or itself. }
     function    Host: TEnumTypeDesc;
   end;
@@ -2063,6 +2065,16 @@ begin
     Result := DisplayNames.Strings[AIndex];
   if Result = '' then
     Result := Members.Strings[AIndex];
+end;
+
+function TEnumTypeDesc.MemberAtOrdinal(AOrdinal: Int): string;
+var
+  I: Int;
+begin
+  Result := '';
+  for I := 0 to Members.Count - 1 do
+    if Self.OrdinalAt(I) = AOrdinal then
+      Exit(Members.Strings[I]);
 end;
 
 function TEnumTypeDesc.Host: TEnumTypeDesc;
