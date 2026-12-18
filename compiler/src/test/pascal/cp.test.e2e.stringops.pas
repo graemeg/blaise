@@ -50,6 +50,9 @@ type
       GetCurrentDir, GetEnvironmentVariable, ListDir, ...) handed back a
       reference of their own that nothing released, so each call leaked. }
     procedure TestRun_StringBuiltinResults_HaveOneOwner;
+    { CurrentExceptionMessage had a symbol and a lowering but no type: every
+      use was "Cannot find declaration for function" }
+    procedure TestRun_CurrentExceptionMessage;
     procedure TestRun_StringBuiltins_Combined;
     procedure TestRun_StringOps_Length;
     procedure TestRun_StringOps_Pos;
@@ -1522,6 +1525,28 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'some text' + LE + '2.5 2.5 0.25!' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_CurrentExceptionMessage;
+const
+  Src = '''
+    program P;
+    uses SysUtils;
+    var
+      S: string;
+    begin
+      try
+        raise Exception.Create('first ' + IntToStr(1));
+      except
+        S := CurrentExceptionMessage();
+        WriteLn(CurrentExceptionMessage());
+      end;
+      WriteLn(S);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'first 1' + LE + 'first 1' + LE, 0);
 end;
 
 initialization

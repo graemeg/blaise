@@ -23757,6 +23757,16 @@ begin
     Exit;
   end;
 
+  if SameText(AExpr.Name, 'CurrentExceptionMessage') then
+  begin
+    if AExpr.Args.Count <> 0 then
+      SemanticError('CurrentExceptionMessage takes no arguments', AExpr.Line,
+        AExpr.Col);
+    Result := FTable.TypeString;
+    AExpr.ResolvedType := Result;
+    Exit;
+  end;
+
   if SameText(AExpr.Name, 'GetTempDir') then
   begin
     if AExpr.Args.Count <> 0 then
