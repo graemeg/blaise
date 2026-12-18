@@ -61,6 +61,10 @@ type
     procedure TestRun_IncDec_CapturedVar;
     procedure TestRun_ExitValue_ReturnsEarly;
     { case-label ranges (lo..hi) and Succ/Pred ordinal builtins. }
+    { a case body that leaves by Continue, Break or Exit, over a string and an
+      ordinal selector, in a loop: arm64 kept the selector on the stack while
+      the body ran, so each such exit lost 16 bytes and the loop crashed }
+    procedure TestRun_Case_BodyLeavesLoop_StackBalanced;
     procedure TestRun_Case_Ranges;
     procedure TestRun_Case_RangeMixedWithSingles;
     procedure TestRun_Case_EnumRange;
@@ -1301,6 +1305,53 @@ begin
     'Pool[G()].A sum=5 calls=1' + LineEnding +
     'abc 0' + LineEnding +
     'GetKeep().D sum=0 calls=1' + LineEnding, 0);
+end;
+
+procedure TE2EControlFlowTests.TestRun_Case_BodyLeavesLoop_StackBalanced;
+const
+  Src = '''
+    program P;
+    uses SysUtils;
+    function Pick(N: Int): string;
+    begin
+      Result := 'v' + IntToStr(N mod 3)
+    end;
+    function Leave(N: Int): Int;
+    begin
+      Result := 0;
+      case Pick(N) of
+        'v0': Exit(1);
+        'v1': begin Result := 2; Exit; end;
+      else
+        Exit(3);
+      end;
+    end;
+    var
+      I, J, T: Int;
+    begin
+      T := 0;
+      for I := 1 to 1200000 do
+      begin
+        T := T + 1;
+        case I mod 4 of
+          1: Continue;
+        end;
+        case Pick(I) of
+          'v0': Continue;
+          'v1': T := T + 1;
+        end;
+        for J := 0 to 3 do
+          case J of
+            2: Break;
+          end;
+        T := T + Leave(I) + J;
+      end;
+      WriteLn(T);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '4200000' + LineEnding, 0);
 end;
 
 initialization

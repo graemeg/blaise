@@ -13114,6 +13114,23 @@ var
   Br: TCaseBranch;
   EndL, NextL, BodyL, SkipL: string;
   CaseMark: Int;
+
+  { Every path out of the dispatch takes the selector off the stack and
+    disposes an owned string selector BEFORE a branch body runs: a body can
+    leave by Exit, Break, Continue or a raise, and one that did so from
+    inside the selector's bracket left 16 bytes of stack behind -- a loop of
+    Continues ran the stack out -- and leaked the string. }
+  procedure DropSelector;
+  begin
+    if AStmt.IsStringCase and ArcBuiltinStrArgOwnsRef(AStmt.Selector) then
+    begin
+      EmitPopTo('x0');
+      EmitStrDisposeX0(AStmt.Selector);
+    end
+    else
+      Self.Emit(#9'add sp, sp, #16');
+  end;
+
 begin
   { chained compares — selector evaluated ONCE and kept on the stack
     across the branch tests (a value expression can be a call).  Ordinal
@@ -13174,22 +13191,15 @@ begin
     end;
     Self.Emit(Format(#9'b %s', [NextL]));
     Self.Emit(BodyL + ':');
+    DropSelector();
     EmitStmt(Br.Stmt);
     Self.Emit(Format(#9'b %s', [EndL]));
     Self.Emit(NextL + ':');
   end;
+  DropSelector();
   if AStmt.ElseStmt <> nil then
     EmitStmt(AStmt.ElseStmt);
   Self.Emit(EndL + ':');
-  if AStmt.IsStringCase and ArcBuiltinStrArgOwnsRef(AStmt.Selector) then
-  begin
-    { transient selector (concat/call result): dispose by refcount shape
-      once dispatch is done — all branch bodies rejoin at EndL with the
-      selector bracket still live }
-    Self.Emit(#9'ldr x0, [sp]');
-    EmitStrDisposeX0(AStmt.Selector);
-  end;
-  Self.Emit(#9'add sp, sp, #16');   { drop the selector }
 end;
 
 procedure TArm64Backend.EmitExprToX0Aux(AExpr: TASTExpr);
