@@ -26,6 +26,9 @@ type
     function AnalyseUnit(const ASrc: string): TUnit;
     procedure AnalyseExpectError(const ASrc: string);
   published
+    { a second generic type of one name -- beside the first or inside another
+      routine -- was accepted, and every use bound the first }
+    procedure TestSemantic_DuplicateGenericType_Rejected;
     { member constants of a generic class or record: TCfg<Int>.Limit and a
       bare Limit inside the instance's methods (they were "Unknown class
       method 'Limit'" and "Undeclared identifier 'Limit'"); a static var
@@ -1820,6 +1823,35 @@ begin
       TTally<Int>.Total := TTally<Int>.Total + 1
     end.
     '''));
+end;
+
+procedure TGenericsTests.TestSemantic_DuplicateGenericType_Rejected;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    type
+      TBox<T> = record A: T; end;
+      TBox<T> = record B: T; end;
+    begin end.
+    ''');
+  AssertTrue('side by side, got: ' + Msg,
+    Pos('Duplicate generic type name ''TBox''', Msg) >= 0);
+  Msg := SemanticError('''
+    program P;
+    procedure A();
+    type TBox<T> = record A: T; end;
+    var B: TBox<Int>;
+    begin B.A := 1 end;
+    procedure C();
+    type TBox<T> = record Z, A: T; end;
+    var B: TBox<Int>;
+    begin B.Z := 1 end;
+    begin A(); C() end.
+    ''');
+  AssertTrue('in two routines, got: ' + Msg,
+    Pos('Duplicate generic type name ''TBox''', Msg) >= 0);
 end;
 
 initialization

@@ -2341,6 +2341,15 @@ begin
     CurUnit := FCurrentUnitName
   else
     CurUnit := '<program>';
+  { A second template of the name was registered and never found: every use
+    bound the first.  Templates have no scope of their own, so this includes
+    one declared inside another routine. }
+  if (FTable.FindGeneric(ATD.Name) <> nil) and
+     (FTable.FindGeneric(ATD.Name) <> ATD.Def) and
+     SameText(FTable.GenericDeclUnit(ATD.Name), CurUnit) then
+    SemanticError(Format('Duplicate generic type name ''%s'': a generic type ' +
+      'has one declaration in a unit or program, wherever it is declared; ' +
+      'rename one of them', [ATD.Name]), ATD.Line, ATD.Col);
   PrevUnit := FTable.RegisterGeneric(ATD.Name, ATD.Def, CurUnit);
   if PrevUnit <> '' then
     SemanticError(GenericCollisionMsg('Generic type', ATD.Name, PrevUnit, CurUnit),
