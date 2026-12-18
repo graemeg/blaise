@@ -191,6 +191,10 @@ type
       inner instance's comma split the outer argument list, and the
       declaration failed with 'Unknown type' }
     procedure TestRun_DictionaryOfDictionaries;
+    { A generic routine declared 'forward': a call did nothing, as the
+      declaration without a body stayed the template. }
+    procedure TestRun_ForwardGenericRoutine;
+    procedure TestRun_ForwardGenericRoutine_InUnit;
   end;
 
 implementation
@@ -2092,7 +2096,7 @@ begin
   AssertFalse('differing constraint: rejected',
     CompileAndRunWithUnitNative('cshape3', USrcDiffers, PSrcDiffers, Output, RCode));
   AssertTrue('differing constraint: reported: ' + Output,
-    Pos('differs from its interface declaration', Output) >= 0);
+    Pos('differs from its declaration', Output) >= 0);
 end;
 
 procedure TE2EGenericsTests.TestCompile_ConstraintError_UnitTemplate_NamesUseSite;
@@ -2543,6 +2547,73 @@ begin
   AssertRunsOnAll(Src,
     'global direct' + LE + '5' + LE + 'global direct' + LE + '5' + LE +
     'global direct' + LE + '5' + LE, 0);
+end;
+
+procedure TE2EGenericsTests.TestRun_ForwardGenericRoutine;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('native toolchain missing');
+    Exit;
+  end;
+  { the default value is the declaration's alone }
+  AssertRunsOnAll('''
+    program P;
+    function Pick<T>(const A: T; ACount: Int = 4): T; forward;
+    procedure Show<T>(const A: T); forward;
+    function Use(): Int;
+    begin
+      Show<string>('used');
+      Result := Pick<Int>(3)
+    end;
+    procedure Show<T>(const A: T);
+    begin WriteLn(A) end;
+    function Pick<T>(const A: T; ACount: Int): T;
+    begin
+      WriteLn(ACount);
+      Result := A
+    end;
+    begin
+      WriteLn(Use());
+      WriteLn(Pick<string>('abc', 5))
+    end.
+    ''', 'used' + LE + '4' + LE + '3' + LE + '5' + LE + 'abc' + LE, 0);
+end;
+
+procedure TE2EGenericsTests.TestRun_ForwardGenericRoutine_InUnit;
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('native toolchain missing');
+    Exit;
+  end;
+  AssertTrue('compiles', CompileAndRunWithUnit('ufwdgen', '''
+    unit ufwdgen;
+    interface
+    function Twice<T>(const A: T): T;
+    procedure Z();
+    implementation
+    function Twice<T>(const A: T): T; forward;
+    function Pick<T>(const A: T): T; forward;
+    procedure Z();
+    begin WriteLn(Pick<Int>(5)) end;
+    function Twice<T>(const A: T): T;
+    begin Result := A + A end;
+    function Pick<T>(const A: T): T;
+    begin Result := A end;
+    end.
+    ''', '''
+    program P;
+    uses ufwdgen;
+    begin
+      Z();
+      WriteLn(Twice<Int>(4))
+    end.
+    ''', Output, RCode));
+  AssertEquals('5' + LE + '8' + LE, Output);
 end;
 
 initialization

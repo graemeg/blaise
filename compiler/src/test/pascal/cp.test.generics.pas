@@ -34,6 +34,9 @@ type
     procedure TestSemantic_DuplicateGenericRoutineInUnit_Rejected;
     procedure TestSemantic_DuplicateGenericMethod_Rejected;
     procedure TestSemantic_GenericBesidePlainRoutine_Accepted;
+    { the body of a generic routine's 'forward' or interface declaration was
+      not checked against it }
+    procedure TestSemantic_GenericBodyDiffersFromDecl_Rejected;
     { a second generic type of one name -- beside the first or inside another
       routine -- was accepted, and every use bound the first }
     procedure TestSemantic_DuplicateGenericType_Rejected;
@@ -1996,6 +1999,43 @@ begin
       WriteLn(X.Pick(3) + X.Pick<Int>(3) + Pick(3) + Pick<Int>(3))
     end.
     '''));
+end;
+
+procedure TGenericsTests.TestSemantic_GenericBodyDiffersFromDecl_Rejected;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    function Pick<T>(const A: T): T; forward;
+    function Pick<T>(const A, B: T): T;
+    begin Result := B end;
+    begin end.
+    ''');
+  AssertTrue('forward, got: ' + Msg,
+    Pos('Implementation of ''Pick'' does not match its declaration at line 2: ' +
+      'declared <T>(const T): T, implemented <T>(const T; const T): T',
+      Msg) >= 0);
+  Msg := SemanticError('''
+    program P;
+    procedure Pick<T>(); forward;
+    procedure Pick<T, U>();
+    begin end;
+    begin end.
+    ''');
+  AssertTrue('type parameters, got: ' + Msg,
+    Pos('declared <T>(), implemented <T, U>()', Msg) >= 0);
+  Msg := UnitError('''
+    unit U;
+    interface
+    function Pick<T>(const A: T): T;
+    implementation
+    function Pick<T>(A: T): T;
+    begin Result := A end;
+    end.
+    ''');
+  AssertTrue('interface, got: ' + Msg,
+    Pos('declared <T>(const T): T, implemented <T>(T): T', Msg) >= 0);
 end;
 
 initialization

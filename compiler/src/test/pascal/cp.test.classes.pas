@@ -1922,7 +1922,7 @@ begin
     'declared (X; Int32), implemented (X; Byte)');
   Rejected('program P; type T = class function Pick<X>(A: X; B: Int32): X; ' +
     'end; function T.Pick<X>(A: X; B: Byte): X; begin Result := A end; ' +
-    'begin end.', 'declared (X; Int32): X, implemented (X; Byte): X');
+    'begin end.', 'declared <X>(X; Int32): X, implemented <X>(X; Byte): X');
   Accepted('program P; type TI = Int32; T = class ' +
     'procedure M(A: Int32; const S: string); function F: Int32; end; ' +
     'procedure T.M(X: Int32; const Y: string); begin end; ' +

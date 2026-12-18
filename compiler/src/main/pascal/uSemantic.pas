@@ -662,6 +662,10 @@ type
     procedure AnalyseMethodDecl(AMethod: TMethodDecl; AClassType: TRecordTypeDesc);
     procedure AnalyseStandaloneDecls(ABlock: TBlock);
     procedure RegisterGenericFuncTemplate(ADecl: TMethodDecl);
+    { Check generic routine ABody against ADecl, its interface or 'forward'
+      declaration, and give it what only ADecl says: constraints and default
+      values. }
+    procedure CompleteGenericDecl(ABody, ADecl: TMethodDecl);
     { Report ADecl, a second generic routine of its name.  AQualifier is
       '' or, for a method, its type's name and a dot. }
     procedure ReportDuplicateGenericRoutine(ADecl: TMethodDecl;
@@ -14371,6 +14375,42 @@ begin
   ABin.ResolvedType := Result;
 end;
 
+procedure TSemanticAnalyser.CompleteGenericDecl(ABody, ADecl: TMethodDecl);
+var
+  I: Int;
+begin
+  if (ABody.TypeParams.Count <> ADecl.TypeParams.Count) or
+     not ImplSpellingMatches(ABody, ADecl) then
+    ReportImplSpellingMismatch(ABody, ADecl);
+  TransferDefaultValues(ADecl, ABody);
+  { The body need not repeat the declaration's constraints (function F<T>(...)
+    after F<T: IShape>), but it is the template, so it inherits them: without
+    this an unsatisfied constraint went unchecked and the body failed
+    instead. }
+  if ADecl.TypeParamConstraints = nil then Exit;
+  if ABody.TypeParamConstraints = nil then
+    ABody.TypeParamConstraints := TStringList.Create();
+  while ABody.TypeParamConstraints.Count < ABody.TypeParams.Count do
+    ABody.TypeParamConstraints.Add('');
+  { '' = not written here: take the declaration's.  A constraint written on
+    both must agree. }
+  for I := 0 to ADecl.TypeParamConstraints.Count - 1 do
+    if I < ABody.TypeParamConstraints.Count then
+    begin
+      if ABody.TypeParamConstraints.Strings[I] = '' then
+        ABody.TypeParamConstraints.Strings[I] :=
+          ADecl.TypeParamConstraints.Strings[I]
+      else if (ADecl.TypeParamConstraints.Strings[I] <> '') and
+              not SameText(ABody.TypeParamConstraints.Strings[I],
+                ADecl.TypeParamConstraints.Strings[I]) then
+        SemanticError(
+          Format('Constraint of type parameter ''%s'' of ''%s'' ' +
+            'differs from its declaration',
+            [ABody.TypeParams.Strings[I], ABody.Name]),
+          ABody.Line, ABody.Col);
+    end;
+end;
+
 { Registers a generic free routine as a template for on-demand
   instantiation, mirrored on FTable so imported units (uSemanticImport)
   share the same lookup surface as in-unit templates. }
@@ -14378,45 +14418,10 @@ procedure TSemanticAnalyser.RegisterGenericFuncTemplate(ADecl: TMethodDecl);
 var
   CurUnit:  string;
   PrevUnit: string;
-  I, J:     Int;
+  I:        Int;
   Intf:     TMethodDecl;
+  Prev:     TMethodDecl;
 begin
-  { The implementation of a unit's generic routine need not repeat the
-    interface's constraints (function F<T>(...) after F<T: IShape>), but
-    the body decl is the template, so it inherits them: without this an
-    unsatisfied constraint went unchecked and the body failed instead. }
-  if (FCurrentUnit <> nil) and (FCurrentUnit.IntfBlock <> nil) then
-    for I := 0 to FCurrentUnit.IntfBlock.ProcDecls.Count - 1 do
-    begin
-      Intf := TMethodDecl(FCurrentUnit.IntfBlock.ProcDecls.Items[I]);
-      if (Intf = ADecl) or (Intf.TypeParams = nil) or
-         (Intf.TypeParamConstraints = nil) or
-         not SameText(Intf.Name, ADecl.Name) or
-         (Intf.TypeParams.Count <> ADecl.TypeParams.Count) then
-        Continue;
-      if ADecl.TypeParamConstraints = nil then
-        ADecl.TypeParamConstraints := TStringList.Create();
-      while ADecl.TypeParamConstraints.Count < ADecl.TypeParams.Count do
-        ADecl.TypeParamConstraints.Add('');
-      { '' = not written here: take the interface's.  A constraint written
-        on both must agree. }
-      for J := 0 to Intf.TypeParamConstraints.Count - 1 do
-        if J < ADecl.TypeParamConstraints.Count then
-        begin
-          if ADecl.TypeParamConstraints.Strings[J] = '' then
-            ADecl.TypeParamConstraints.Strings[J] :=
-              Intf.TypeParamConstraints.Strings[J]
-          else if (Intf.TypeParamConstraints.Strings[J] <> '') and
-                  not SameText(ADecl.TypeParamConstraints.Strings[J],
-                    Intf.TypeParamConstraints.Strings[J]) then
-            SemanticError(
-              Format('Constraint of type parameter ''%s'' of ''%s'' ' +
-                'differs from its interface declaration',
-                [ADecl.TypeParams.Strings[J], ADecl.Name]),
-              ADecl.Line, ADecl.Col);
-        end;
-      Break;
-    end;
   if FCurrentUnitName <> '' then
     CurUnit := FCurrentUnitName
   else
@@ -14424,10 +14429,32 @@ begin
   { A second template of the name was registered and never found: every call
     ran the first.  Instances are named by the routine's name and type
     arguments alone, so two templates cannot be told apart. }
-  if (FTable.FindGenericRoutine(ADecl.Name) <> nil) and
-     (FTable.FindGenericRoutine(ADecl.Name) <> ADecl) and
-     SameText(FTable.GenericRoutineDeclUnit(ADecl.Name), CurUnit) then
+  Prev := TMethodDecl(FTable.FindGenericRoutine(ADecl.Name));
+  if (Prev = ADecl) or
+     not SameText(FTable.GenericRoutineDeclUnit(ADecl.Name), CurUnit) then
+    Prev := nil;
+  if (Prev <> nil) and ((Prev.Body <> nil) or (ADecl.Body = nil)) then
     ReportDuplicateGenericRoutine(ADecl, '');
+  if (FCurrentUnit <> nil) and (FCurrentUnit.IntfBlock <> nil) then
+    for I := 0 to FCurrentUnit.IntfBlock.ProcDecls.Count - 1 do
+    begin
+      Intf := TMethodDecl(FCurrentUnit.IntfBlock.ProcDecls.Items[I]);
+      if (Intf = ADecl) or (Intf.TypeParams = nil) or
+         not SameText(Intf.Name, ADecl.Name) then
+        Continue;
+      CompleteGenericDecl(ADecl, Intf);
+      Break;
+    end;
+  if Prev <> nil then
+  begin
+    { ADecl is the body of a 'forward' declaration, which was the template
+      until now: a call cloned its missing body and did nothing }
+    CompleteGenericDecl(ADecl, Prev);
+    FGenericFuncTemplates.Objects[FGenericFuncTemplates.IndexOf(ADecl.Name)] :=
+      ADecl;
+    FTable.ReplaceGenericRoutine(ADecl.Name, ADecl);
+    Exit;
+  end;
   FGenericFuncTemplates.AddObject(ADecl.Name, ADecl);
   PrevUnit := FTable.RegisterGenericRoutine(ADecl.Name, ADecl, CurUnit);
   if PrevUnit <> '' then
@@ -20430,11 +20457,14 @@ end;
 
 procedure TSemanticAnalyser.ReportImplSpellingMismatch(AImpl,
   ADecl: TMethodDecl);
+var
+  QualName: string;
 
   function Spelled(AM: TMethodDecl): string;
   var
     I: Int;
     P: TMethodParam;
+    TP: string;
   begin
     Result := '';
     for I := 0 to AM.Params.Count - 1 do
@@ -20453,16 +20483,29 @@ procedure TSemanticAnalyser.ReportImplSpellingMismatch(AImpl,
       Result := Result + P.TypeName;
     end;
     Result := '(' + Result + ')';
+    if AM.TypeParams <> nil then
+    begin
+      TP := '';
+      for I := 0 to AM.TypeParams.Count - 1 do
+      begin
+        if I > 0 then
+          TP := TP + ', ';
+        TP := TP + AM.TypeParams.Strings[I];
+      end;
+      Result := '<' + TP + '>' + Result;
+    end;
     if AM.ReturnTypeName <> '' then
       Result := Result + ': ' + AM.ReturnTypeName;
   end;
 
 begin
+  QualName := AImpl.Name;
+  if AImpl.OwnerTypeName <> '' then
+    QualName := AImpl.OwnerTypeName + '.' + QualName;
   SemanticError(
-    Format('Implementation of ''%s.%s'' does not match its declaration at ' +
+    Format('Implementation of ''%s'' does not match its declaration at ' +
       'line %d: declared %s, implemented %s',
-      [AImpl.OwnerTypeName, AImpl.Name, ADecl.Line, Spelled(ADecl),
-       Spelled(AImpl)]),
+      [QualName, ADecl.Line, Spelled(ADecl), Spelled(AImpl)]),
     AImpl.Line, AImpl.Col);
 end;
 

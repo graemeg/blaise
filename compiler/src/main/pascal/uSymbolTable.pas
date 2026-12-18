@@ -1057,6 +1057,9 @@ type
     function  GenericDeclUnit(const AName: string): string;
     function  RegisterGenericRoutine(const AName: string; ATempl: TObject;
                                      const ADeclUnit: string): string;
+    { ATempl, the body of a 'forward' generic routine, takes the place of the
+      declaration registered under AName. }
+    procedure ReplaceGenericRoutine(const AName: string; ATempl: TObject);
     function  FindGenericRoutine(const AName: string): TObject;
     { Declaring unit of generic routine AName as registered ('' if unknown). }
     function  GenericRoutineDeclUnit(const AName: string): string;
@@ -2534,6 +2537,12 @@ begin
   end;
   FGenericRoutines.AddObject(AName, ATempl);
   FGenericRoutineDeclUnits.Add(ADeclUnit);
+end;
+
+procedure TSymbolTable.ReplaceGenericRoutine(const AName: string;
+  ATempl: TObject);
+begin
+  FGenericRoutines.Objects[FGenericRoutines.IndexOf(AName)] := ATempl;
 end;
 
 function GenericCollisionMsg(const AKind, AName, APrevUnit, ANewUnit: string): string;
