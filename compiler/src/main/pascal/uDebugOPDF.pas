@@ -391,7 +391,11 @@ begin
       Result := 'open array of ' +
                 CanonicalName(TOpenArrayTypeDesc(AType).ElementType);
   else
-    if AType.Name = '' then
+    { two routines may each declare a type of one name: the key tells their
+      records apart, and WithoutLocalKeys gives the name to show }
+    if AType.LocalKey <> '' then
+      Result := AType.LocalKey
+    else if AType.Name = '' then
       Result := 'Pointer'
     else
       Result := AType.Name;
@@ -488,7 +492,7 @@ begin
   else
     SubKind := SK_INTEGER; IsSigned := 0;
   end;
-  RecSize := 9 + Length(CName);
+  RecSize := 9 + Length(WithoutLocalKeys(CName));
 
   L('');
   L('    # recPrimitive: ' + CName);
@@ -497,7 +501,7 @@ begin
   L('    .byte ' + IntToStr(SzB) + '  # SizeInBytes');
   L('    .byte ' + IntToStr(IsSigned) + '  # IsSigned');
   L('    .byte ' + IntToStr(SubKind) + '  # SubKind');
-  EmitStrField(CName);
+  EmitStrField(WithoutLocalKeys(CName));
 end;
 
 procedure TOPDFEmitter.EmitUtf8Str;
@@ -533,7 +537,7 @@ var
   CName: string;
   RecSize, MembSize, I: Int;
 begin
-  CName := AType.Name;
+  CName := CanonicalName(AType);
   if HasBeenEmitted(CName) then Exit;
   MarkEmitted(CName);
 
@@ -541,7 +545,7 @@ begin
   for I := 0 to AType.Members.Count - 1 do
     MembSize := MembSize + 8 + 2 + Length(AType.Members.Strings[I]);
 
-  RecSize := 11 + Length(CName) + MembSize;
+  RecSize := 11 + Length(WithoutLocalKeys(CName)) + MembSize;
 
   L('');
   L('    # recEnum: ' + CName);
@@ -549,7 +553,7 @@ begin
   L('    .4byte ' + IntToStr(GetOrAllocTypeID(CName)) + '  # TypeID');
   L('    .byte 4                          # SizeInBytes');
   L('    .4byte ' + IntToStr(AType.Members.Count) + '  # MemberCount');
-  EmitStrField(CName);
+  EmitStrField(WithoutLocalKeys(CName));
   for I := 0 to AType.Members.Count - 1 do
   begin
     L('    # member: ' + AType.Members.Strings[I]);
@@ -567,7 +571,7 @@ var
   RecSize, I: Int;
   F: TFieldInfo;
 begin
-  CName := AType.Name;
+  CName := CanonicalName(AType);
   if HasBeenEmitted(CName) then Exit;
   MarkEmitted(CName);
 
@@ -578,7 +582,7 @@ begin
       EmitTypeDesc(F.TypeDesc);
   end;
 
-  RecSize := 14 + Length(CName) + FieldsPayloadSize(AType);
+  RecSize := 14 + Length(WithoutLocalKeys(CName)) + FieldsPayloadSize(AType);
 
   L('');
   L('    # recRecord: ' + CName);
@@ -586,7 +590,7 @@ begin
   L('    .4byte ' + IntToStr(GetOrAllocTypeID(CName)) + '  # TypeID');
   L('    .4byte ' + IntToStr(AType.Fields.Count) + '  # FieldCount');
   L('    .4byte ' + IntToStr(AType.TotalSize()) + '  # TotalSize');
-  EmitStrField(CName);
+  EmitStrField(WithoutLocalKeys(CName));
   EmitFields(AType);
   { record properties (Delphi/FPC advanced records), recorded exactly as a
     class's: field offset or getter/setter symbol }
@@ -658,7 +662,7 @@ var
   RecSize, I: Int;
   F: TFieldInfo;
 begin
-  CName := AType.Name;
+  CName := CanonicalName(AType);
   if HasBeenEmitted(CName) then Exit;
   MarkEmitted(CName);
 
@@ -681,7 +685,7 @@ begin
       EmitTypeDesc(F.TypeDesc);
   end;
 
-  RecSize := 26 + Length(CName) + FieldsPayloadSize(AType);
+  RecSize := 26 + Length(WithoutLocalKeys(CName)) + FieldsPayloadSize(AType);
 
   L('');
   L('    # recClass: ' + CName);
@@ -694,7 +698,7 @@ begin
     L('    .quad 0  # VMTAddress (no vtable)');
   L('    .4byte ' + IntToStr(AType.TotalSize()) + '  # InstanceSize');
   L('    .4byte ' + IntToStr(AType.Fields.Count) + '  # FieldCount');
-  EmitStrField(CName);
+  EmitStrField(WithoutLocalKeys(CName));
   EmitFields(AType);
   EmitProperties(AType);
 end;
@@ -1005,13 +1009,13 @@ begin
   else
     TargetID := 0;
 
-  RecSize := 10 + Length(CName);
+  RecSize := 10 + Length(WithoutLocalKeys(CName));
   L('');
   L('    # recPointer: ' + CName);
   EmitRecHdr(REC_POINTER, RecSize);
   L('    .4byte ' + IntToStr(GetOrAllocTypeID(CName)) + '  # TypeID');
   L('    .4byte ' + IntToStr(TargetID) + '  # TargetTypeID (0 = untyped)');
-  EmitStrField(CName);
+  EmitStrField(WithoutLocalKeys(CName));
 end;
 
 procedure TOPDFEmitter.EmitOpaquePointer(AType: TTypeDesc);
@@ -1026,13 +1030,13 @@ begin
   if HasBeenEmitted(CName) then Exit;
   MarkEmitted(CName);
 
-  RecSize := 10 + Length(CName);
+  RecSize := 10 + Length(WithoutLocalKeys(CName));
   L('');
   L('    # recPointer: ' + CName);
   EmitRecHdr(REC_POINTER, RecSize);
   L('    .4byte ' + IntToStr(GetOrAllocTypeID(CName)) + '  # TypeID');
   L('    .4byte 0  # TargetTypeID (0 = untyped)');
-  EmitStrField(CName);
+  EmitStrField(WithoutLocalKeys(CName));
 end;
 
 procedure TOPDFEmitter.EmitArray(AType: TTypeDesc);
@@ -1053,7 +1057,8 @@ begin
     ElemName := CanonicalName(SA.ElementType);
     ElemID   := GetOrAllocTypeID(ElemName);
     IsDyn    := 0;
-    RecSize  := 12 + Length(CName) + 16;  { 12 fixed + name + 1×TArrayBound (16 bytes) }
+    { 12 fixed + name + 1×TArrayBound (16 bytes) }
+    RecSize  := 12 + Length(WithoutLocalKeys(CName)) + 16;
     L('');
     L('    # recArray (static): ' + CName);
     EmitRecHdr(REC_ARRAY, RecSize);
@@ -1061,7 +1066,7 @@ begin
     L('    .4byte ' + IntToStr(ElemID) + '  # ElementTypeID');
     L('    .byte 1  # Dimensions');
     L('    .byte ' + IntToStr(IsDyn) + '  # IsDynamic');
-    EmitStrField(CName);
+    EmitStrField(WithoutLocalKeys(CName));
     L('    .quad ' + IntToStr(SA.LowBound) + '  # LowerBound');
     L('    .quad ' + IntToStr(SA.HighBound) + '  # UpperBound');
   end
@@ -1071,7 +1076,7 @@ begin
     ElemName := CanonicalName(TDynArrayTypeDesc(AType).ElementType);
     ElemID   := GetOrAllocTypeID(ElemName);
     IsDyn    := 1;
-    RecSize  := 12 + Length(CName);
+    RecSize  := 12 + Length(WithoutLocalKeys(CName));
     L('');
     L('    # recArray (dynamic): ' + CName);
     EmitRecHdr(REC_ARRAY, RecSize);
@@ -1079,7 +1084,7 @@ begin
     L('    .4byte ' + IntToStr(ElemID) + '  # ElementTypeID');
     L('    .byte 1  # Dimensions');
     L('    .byte ' + IntToStr(IsDyn) + '  # IsDynamic');
-    EmitStrField(CName);
+    EmitStrField(WithoutLocalKeys(CName));
   end
   else
   begin
@@ -1090,7 +1095,7 @@ begin
     EmitTypeDesc(TOpenArrayTypeDesc(AType).ElementType);
     ElemName := CanonicalName(TOpenArrayTypeDesc(AType).ElementType);
     ElemID   := GetOrAllocTypeID(ElemName);
-    RecSize  := 12 + Length(CName);
+    RecSize  := 12 + Length(WithoutLocalKeys(CName));
     L('');
     L('    # recArray (open): ' + CName);
     EmitRecHdr(REC_ARRAY, RecSize);
@@ -1098,7 +1103,7 @@ begin
     L('    .4byte ' + IntToStr(ElemID) + '  # ElementTypeID');
     L('    .byte 1  # Dimensions');
     L('    .byte 2  # ArrayKind');
-    EmitStrField(CName);
+    EmitStrField(WithoutLocalKeys(CName));
   end;
 end;
 
@@ -1108,16 +1113,19 @@ var
   BaseID: UInt32;
   SzB, RecSize: Int;
 begin
-  CName := AType.Name;
-  if CName = '' then CName := 'set of ' + AType.BaseType.Name;
+  if AType.Name = '' then
+    CName := 'set of ' + CanonicalName(AType.BaseType)
+  else
+    CName := CanonicalName(AType);
   if HasBeenEmitted(CName) then Exit;
   MarkEmitted(CName);
 
   EmitTypeDesc(AType.BaseType);
-  BaseID := GetOrAllocTypeID(AType.BaseType.Name);
+  BaseID := GetOrAllocTypeID(CanonicalName(AType.BaseType));
 
   SzB := AType.RawSize();
-  RecSize := 15 + Length(CName);  { 4(TypeID)+4(BaseTypeID)+1(SzB)+4(LBound)+2(NameLen) }
+  { 4(TypeID)+4(BaseTypeID)+1(SzB)+4(LBound)+2(NameLen) }
+  RecSize := 15 + Length(WithoutLocalKeys(CName));
 
   L('');
   L('    # recSet: ' + CName);
@@ -1126,7 +1134,7 @@ begin
   L('    .4byte ' + IntToStr(BaseID) + '  # BaseTypeID');
   L('    .byte ' + IntToStr(SzB) + '  # SizeInBytes');
   L('    .4byte 0  # LowerBound');
-  EmitStrField(CName);
+  EmitStrField(WithoutLocalKeys(CName));
 end;
 
 procedure TOPDFEmitter.EmitInterface(AType: TInterfaceTypeDesc);
@@ -1136,7 +1144,7 @@ var
   I, MethodRecSize, RecSize: Int;
   MName: string;
 begin
-  CName := AType.Name;
+  CName := CanonicalName(AType);
   if HasBeenEmitted(CName) then Exit;
   MarkEmitted(CName);
 
@@ -1152,7 +1160,7 @@ begin
   for I := 0 to AType.MethodCount() - 1 do
     MethodRecSize := MethodRecSize + 7 + Length(AType.MethodName(I));
 
-  RecSize := 31 + Length(CName) + MethodRecSize;
+  RecSize := 31 + Length(WithoutLocalKeys(CName)) + MethodRecSize;
   { 4(TypeID)+4(ParentID)+1(IntfType)+16(GUID)+4(MethodCount)+2(NameLen) = 31 }
 
   L('');
@@ -1163,7 +1171,7 @@ begin
   L('    .byte 0  # IntfType: itfCOM');
   L('    .byte 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0  # GUID (zeroed)');
   L('    .4byte ' + IntToStr(AType.MethodCount()) + '  # MethodCount');
-  EmitStrField(CName);
+  EmitStrField(WithoutLocalKeys(CName));
   for I := 0 to AType.MethodCount() - 1 do
   begin
     MName := AType.MethodName(I);

@@ -120,6 +120,9 @@ type
     procedure TestOPDF_Unit_GenericInstance_SymbolsDefined_Arm64;
     procedure TestOPDF_Unit_DottedUnitClass_SymbolsDefined_X86_64;
     procedure TestOPDF_Unit_DottedUnitClass_SymbolsDefined_Arm64;
+    { two routines' types of one name have a record each, under the name as
+      written; the second routine's variables were described by the first's }
+    procedure TestOPDF_SameNamedLocalTypes_EachDescribed;
   end;
 
 implementation
@@ -1522,6 +1525,69 @@ begin
   AssertEquals('unit OPDF references only defined symbols', '',
     UnitOPDFUndefinedSyms(ModuleVarsUnitSrc, ModuleVarsProgSrc, TargetArm64,
       True));
+end;
+
+procedure TOPDFTests.TestOPDF_SameNamedLocalTypes_EachDescribed;
+var
+  IR: string;
+  Pr: TProgram;
+  A:  TSemanticAnalyser;
+  E:  TOPDFEmitter;
+  Facts: TDbgFacts;
+  Routine: TMethodDecl;
+  V: TVarDecl;
+  I, J: Int;
+begin
+  A := TSemanticAnalyser.Create();
+  Pr := ParseProgram('''
+    program P;
+    procedure A();
+    type TRec = record AField: Int32; end; TEn = (a1, a2);
+    var R: TRec; D: array of TRec; E: TEn; S: set of TEn;
+    begin R.AField := 1; D := nil; E := a1; S := [] end;
+    procedure B();
+    type TRec = record BField: Int64; end; TEn = (b1, b2);
+    var R: TRec; D: array of TRec; E: TEn; S: set of TEn;
+    begin R.BField := 1; D := nil; E := b1; S := [] end;
+    begin A(); B() end.
+    ''');
+  Facts := TDbgFacts.Create();
+  try
+    A.Analyse(Pr);
+    { a local variable's type is described from the codegen's facts }
+    for I := 0 to Pr.Block.ProcDecls.Count - 1 do
+    begin
+      Routine := TMethodDecl(Pr.Block.ProcDecls.Items[I]);
+      for J := 0 to Routine.Body.Decls.Count - 1 do
+      begin
+        V := TVarDecl(Routine.Body.Decls.Items[J]);
+        Facts.BeginFunc(Routine.Name).AddVar(V.Names.Strings[0],
+          V.ResolvedType, -8);
+      end;
+    end;
+    E := TOPDFEmitter.Create(Pr, 'test.pas');
+    try
+      E.SetFacts(Facts);
+      IR := E.GetOutput();
+    finally
+      E.Free();
+    end;
+  finally
+    Facts.Free();
+    A.Free();
+    Pr.Free();
+  end;
+  AssertTrue('the first record', Contains(IR, '# field: AField'));
+  AssertTrue('the second record', Contains(IR, '# field: BField'));
+  AssertTrue('the first enum', Contains(IR, '# member: a2'));
+  AssertTrue('the second enum', Contains(IR, '# member: b2'));
+  AssertTrue('the name as written', Contains(IR, '.ascii "TRec"'));
+  AssertTrue('a derived name as written',
+    Contains(IR, '.ascii "array of TRec"') and
+    Contains(IR, '.ascii "set of TEn"'));
+  AssertFalse('no key in a name', Contains(IR, '.ascii "TRec$') or
+    Contains(IR, '.ascii "array of TRec$') or
+    Contains(IR, '.ascii "set of TEn$'));
 end;
 
 initialization
