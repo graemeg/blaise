@@ -1,0 +1,186 @@
+[#adr-0151]
+= ADR-0151: An Array Constant Converts to a Dynamic Array
+:status: Accepted
+:date: 2026-12-18
+:area: Arrays
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-18, by the project owner.
+
+== Context
+
+GH #287 reported that an array constant could be assigned neither to a
+static array nor to a dynamic one:
+
+[source,pascal]
+----
+const
+  Names: array of string = ('One', 'Two');
+var
+  Fixed: array[0..1] of string;
+  List: array of string;
+begin
+  Fixed := Names;   // 1
+  List := Names;    // 2
+end.
+----
+
+In Blaise `Names` is a *static* array whose bounds come from its value list
+(xref:0130-embedded-resources-embed-embedstr-not-fpc-s-r.adoc#adr-0130[ADR-0130]),
+here `array[0..1] of string`.  Assignment 1 is therefore between two values
+of one type.  Its rejection was a bug, fixed separately, and needs no
+decision.
+
+Assignment 2 is between two kinds of array.  A static array is storage: the
+variable holds its elements.  A dynamic array is a reference to elements
+held elsewhere, which other variables may share
+(xref:0057-dynamic-arrays-array-of-t.adoc#adr-0057[ADR-0057]).  Converting
+the first to the second has to allocate a new array and copy every element.
+
+Free Pascal and Delphi differ.  The Free Pascal columns were measured with
+version 3.2.2:
+
+[cols="4,2,2,2",options="header"]
+|===
+| Assignment to a dynamic array | FPC, default and `objfpc` modes | FPC, `delphi` mode | Blaise
+| from a static array constant indexed from 0 | copies | rejected | copies
+| from a static array variable indexed from 0 | copies | rejected | rejected
+| from a static array indexed from 1 | rejected | rejected | rejected
+| from `const C: array of T = (...)` | shares the constant's storage | syntax error | copies
+|===
+
+The last row gives a surprising result in Free Pascal.  There the constant
+is itself a dynamic array, so the assignment copies a reference, and a later
+write through the variable changes the constant:
+
+[source,pascal]
+----
+List := Names;
+List[0] := 'x';
+WriteLn(Names[0]);   // Free Pascal prints x; Blaise prints One
+----
+
+== Decision
+
+An array constant converts implicitly to a dynamic array of the same element
+type.  The value is a *new* array holding a copy of the constant's elements,
+as if they had been written as a literal:
+
+[source,pascal]
+----
+List := Names;               // as List := ['One', 'Two']
+List[0] := 'changed';        // Names[0] is still 'One'
+List := Names;               // another new array: 'One', 'Two'
+----
+
+. The conversion applies wherever a bracket literal can stand for a dynamic
+  array: an assignment to a variable, field, element or property, a `const`
+  or value argument, a function result, an element of an array literal, an
+  operand of `+`, and the value given to `Insert`.
+. The source is a constant, named directly: `Names`, `Unit.Names`, or a
+  member constant `TFoo.Names`.  A variable, a field, or one row of a
+  multi-dimensional constant does not convert.
+. The constant's index starts at 0, as a dynamic array's does.
+. The element types are the same type.  Elements are not converted.
+. A `var` or `out` argument still needs a variable.
+. In overload resolution the conversion ranks below an exact match, and
+  below passing the constant to an open array, which copies nothing.
+
+Any other static array given to a dynamic array is an error, whose message
+says what does convert.  The elements of a variable are copied explicitly:
+
+[source,pascal]
+----
+List := [Fixed[0], Fixed[1]];
+----
+
+== Rationale
+
+The objection to converting every static array is that the source would no
+longer show what happens:
+
+[source,pascal]
+----
+A := Fixed;         // would allocate, and copy every element
+Fixed[0] := 'two';  // A[0] would be unchanged: A is a copy
+
+B := A;             // shares: nothing is copied
+B[0] := 'x';        // A[0] is now 'x' too
+----
+
+* *The same syntax would behave in opposite ways.*  `A := Fixed` would copy
+  and `B := A` shares, so a reader would have to find the declarations of
+  both sides to know whether a later write to one is seen through the other.
+* *The cost would be hidden.*  A plain `:=` would allocate memory and copy
+  the whole array, which may be large or inside a loop.
+
+Assigning twice would not itself be unpredictable: each assignment would
+make a fresh copy.  The difficulty is telling, at each `:=`, which of the two
+behaviours applies.
+
+A constant makes a copy too, but the first objection does not arise.  A
+constant cannot change, so there is no later write to the source to wonder
+about, and a write to the array cannot reach it.  `List := Names` then reads
+as what it is: the same as writing the constant's value in its place, which
+was already allowed and already built a new array.  It also lets a common
+Free Pascal idiom compile.
+
+Copying rather than sharing is what keeps the constant constant.  Sharing its
+storage would cost nothing at run time, but gives the Free Pascal result
+shown above, and Blaise array constants are read-only
+(xref:0062-typed-constants.adoc#adr-0062[ADR-0062]).
+
+The index rule avoids renumbering elements silently: with a constant indexed
+from 1, the element written `Names[1]` would become `List[0]`.  Free Pascal
+has the same rule.
+
+== Alternatives rejected
+
+* *Convert any static array*, as Free Pascal's default mode does for arrays
+  indexed from 0.  Rejected for the reasons above.  It remains possible
+  later: it would accept more programs and change the meaning of none.
+* *No conversion*, as in Delphi.  It is the strictest rule, but the
+  constant's value can already be assigned when written out as a literal, so
+  refusing its name protects nothing.
+* *Share the constant's storage.*  A write through the variable would change
+  the constant, or fault if the constant were in read-only memory.
+* *Share it and copy on the first write.*  Element writes to a shared dynamic
+  array are seen by every holder (ADR-0057).  Making arrays that came from a
+  constant behave otherwise would add a third behaviour to `:=`.
+* *Make `array of T` constants dynamic arrays*, as in Free Pascal.  A
+  constant would need a reference and a heap block or a special header, and
+  its elements would be writable through any variable it was assigned to.
+
+== Consequences
+
+* Free Pascal code that assigns an array constant to a dynamic array compiles
+  unchanged.  Code that relied on writing the constant through the variable
+  behaves differently.
+* Free Pascal code that assigns a static array variable to a dynamic array
+  must copy the elements explicitly.
+* Each conversion allocates.  A routine that only reads the elements avoids
+  that with an open array parameter (`const A: array of T`), which takes the
+  constant without copying it.
+* The semantic pass replaces the constant with a call that no source can name
+  (`ARRAY_CONST_COPY_NAME`).  Both backends lower it to the runtime routine
+  `_DynArrayFromElems`, and the result is owned and released like a function
+  result.  No parse rule changes, so `docs/grammar.ebnf` is unchanged.
+
+== References
+
+* GH #287.
+* xref:0019-static-arrays-array-l-h-of-t.adoc#adr-0019[ADR-0019] (static
+  arrays),
+  xref:0017-open-array-parameters-const-a-array-of-t.adoc#adr-0017[ADR-0017]
+  (open array parameters),
+  xref:0057-dynamic-arrays-array-of-t.adoc#adr-0057[ADR-0057] (dynamic
+  arrays), xref:0062-typed-constants.adoc#adr-0062[ADR-0062] (typed
+  constants),
+  xref:0130-embedded-resources-embed-embedstr-not-fpc-s-r.adoc#adr-0130[ADR-0130]
+  (`array of T` constants).
+* Tests: the array constant tests of `TDynArrayTests` in
+  `compiler/src/test/pascal/cp.test.dynarray.pas` and of `TE2EDynArrayTests`
+  in `compiler/src/test/pascal/cp.test.e2e.dynarray.pas`.

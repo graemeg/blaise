@@ -917,6 +917,8 @@ type
     { x0 := Copy(A[, Index[, Count]]) / A + B on dynamic arrays: a fresh
       rc=1 array (_DynArrayCopy / _DynArrayConcat) }
     procedure EmitDynArrayCopyCall(ACall: TFuncCallExpr);
+    { x0 := a new dynamic array of an array constant's elements (ADR-0151) }
+    procedure EmitArrayConstCopy(ACall: TFuncCallExpr);
     procedure EmitDynArrayConcat(ABin: TBinaryExpr);
     { Delete(A, I, N) / Insert(Src, A, I) on a dynamic array: A :=
       _DynArrayDelete / _DynArrayInsert(A, ...), through A's address }
@@ -4448,6 +4450,17 @@ begin
     TDynArrayTypeDesc(ACall.ResolvedType).ElementType, 'x3', 'x4');
 end;
 
+procedure TArm64Backend.EmitArrayConstCopy(ACall: TFuncCallExpr);
+var
+  Src: TASTExpr;
+begin
+  Src := TASTExpr(ACall.Args.Items[0]);
+  Self.EmitExprToX0(Src);                             { the data's address }
+  EmitIntLiteral('x1', TStaticArrayTypeDesc(Src.ResolvedType).HighBound + 1);
+  EmitDynArrayRtlCall('_DynArrayFromElems',
+    TDynArrayTypeDesc(ACall.ResolvedType).ElementType, 'x2', 'x3');
+end;
+
 procedure TArm64Backend.EmitDynArrayConcat(ABin: TBinaryExpr);
 begin
   EmitDynArrayOperandToX0(ABin.Left);
@@ -7410,6 +7423,11 @@ begin
   if IsDynArrayCopyCall(AExpr) then
   begin
     EmitDynArrayCopyCall(TFuncCallExpr(AExpr));
+    Exit;
+  end;
+  if IsArrayConstCopy(AExpr) then
+  begin
+    EmitArrayConstCopy(TFuncCallExpr(AExpr));
     Exit;
   end;
   if IsDynArrayConcatExpr(AExpr) then

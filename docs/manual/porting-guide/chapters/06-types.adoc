@@ -245,6 +245,16 @@ there is no `Char`:
 include::../examples/06-types/sets.pas[tag=sets]
 ----
 
+=== Array constants and dynamic arrays
+
+An array constant can be assigned to a dynamic array, which gets a copy of
+its elements (ADR-0151).  There are two differences from Free Pascal.  There,
+a constant declared `array of T` is a dynamic array that the variable then
+shares, so writing an element through the variable changes the constant; in
+Blaise the constant keeps its value.  And Free Pascal also converts a static
+array _variable_, which Blaise and Delphi do not: copy its elements
+explicitly.
+
 === `Variant`
 
 There is no `Variant` or `OleVariant` (ADR-0106).  Its job is done by

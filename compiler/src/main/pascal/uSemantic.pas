@@ -868,6 +868,21 @@ type
       a TBinaryExpr in those slots would match none of it.  Use this wherever
       an expression slot can hold a record- or class-valued expression. }
     function  AnalyseExprSlot(var ASlot: TASTExpr): TTypeDesc;
+    { As AnalyseExprSlot, for a value bound for a variable, field or property
+      of type ATarget: an array constant given to a dynamic array becomes the
+      conversion that copies it (AdaptArrayConst). }
+    function  AnalyseValueSlot(var ASlot: TASTExpr;
+      ATarget: TTypeDesc): TTypeDesc;
+    { True when AExpr, analysed, names an array constant that converts to the
+      dynamic array type ATarget (ADR-0151): the same element type, and an
+      index that starts at 0 as a dynamic array's does. }
+    function  ArrayConstConverts(ATarget: TTypeDesc;
+      AExpr: TASTExpr): Boolean;
+    { Replace AExpr by its conversion to ATarget when ArrayConstConverts. }
+    procedure AdaptArrayConst(var AExpr: TASTExpr; ATarget: TTypeDesc);
+    { The same for argument AIdx of a call. }
+    procedure AdaptArrayConstArg(AArgs: TObjectList; AIdx: Int;
+      ATarget: TTypeDesc);
     { Rebind ASlot if it is a lowered TBinaryExpr; no-op otherwise. }
     procedure UnwrapLoweredOperator(var ASlot: TASTExpr);
     { AnalyseExprSlot for an element of an owned expression list (argument
@@ -2519,6 +2534,11 @@ begin
   CoerceRoutineToTarget(AExpr, AExpectedType);
   Result := AnalyseExprHintedNoUnwrap(AExpr, AExpectedType);
   Self.UnwrapLoweredOperator(AExpr);
+  if Self.ArrayConstConverts(AExpectedType, AExpr) then
+  begin
+    Self.AdaptArrayConst(AExpr, AExpectedType);
+    Result := AExpectedType;
+  end;
 end;
 
 function TSemanticAnalyser.AnalyseExprHintedNoUnwrap(AExpr: TASTExpr;
@@ -3490,6 +3510,19 @@ begin
     Result := Result + ' of object';
 end;
 
+{ The end of a type-mismatch message for a static array given to a dynamic
+  array of the same elements, which looks as if it should convert: what does
+  (ADR-0151).  '' for any other pair of types. }
+function StaticToDynArrayHint(AExpected, AActual: TTypeDesc): string;
+begin
+  Result := '';
+  if (AExpected.Kind = tyDynArray) and (AActual.Kind = tyStaticArray) and
+     (TDynArrayTypeDesc(AExpected).ElementType =
+      TStaticArrayTypeDesc(AActual).ElementType) then
+    Result := ': only an array constant whose index starts at 0 converts to ' +
+      'a dynamic array; copy a variable''s elements explicitly';
+end;
+
 procedure TSemanticAnalyser.CheckTypesMatch(AExpected, AActual: TTypeDesc;
   const AContext: string; ALine, ACol: Int);
 begin
@@ -3664,8 +3697,9 @@ begin
          TProceduralTypeDesc(AActual).RoutineName]),
       ALine, ACol);
   SemanticError(
-    Format('Type mismatch in %s: expected ''%s'' but got ''%s''',
-      [AContext, ShownTypeName(AExpected), ShownTypeName(AActual)]),
+    Format('Type mismatch in %s: expected ''%s'' but got ''%s''%s',
+      [AContext, ShownTypeName(AExpected), ShownTypeName(AActual),
+       StaticToDynArrayHint(AExpected, AActual)]),
     ALine, ACol);
 end;
 
@@ -13909,7 +13943,8 @@ begin
   if TryResolveBareEnumIdent(AAssign.Expr, PropInfo.TypeDesc) then
     ExprType := AAssign.Expr.ResolvedType
   else
-    ExprType := Self.AnalyseExprSlot(AAssign.Expr);
+    ExprType := Self.AnalyseValueSlot(AAssign.Expr,
+          PropInfo.TypeDesc);
   CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
     AAssign.Line, AAssign.Col);
   AAssign.FieldName := PropInfo.WriteMethod;
@@ -14208,6 +14243,69 @@ function TSemanticAnalyser.AnalyseExprSlot(var ASlot: TASTExpr): TTypeDesc;
 begin
   Result := AnalyseExpr(ASlot);
   Self.UnwrapLoweredOperator(ASlot);
+end;
+
+function TSemanticAnalyser.AnalyseValueSlot(var ASlot: TASTExpr;
+  ATarget: TTypeDesc): TTypeDesc;
+begin
+  Result := Self.AnalyseExprSlot(ASlot);
+  if not Self.ArrayConstConverts(ATarget, ASlot) then Exit;
+  Self.AdaptArrayConst(ASlot, ATarget);
+  Result := ATarget;
+end;
+
+function TSemanticAnalyser.ArrayConstConverts(ATarget: TTypeDesc;
+  AExpr: TASTExpr): Boolean;
+var
+  Src: TStaticArrayTypeDesc;
+begin
+  Result := False;
+  if (ATarget = nil) or (ATarget.Kind <> tyDynArray) or (AExpr = nil) or
+     (AExpr.ResolvedType = nil) or
+     (AExpr.ResolvedType.Kind <> tyStaticArray) then
+    Exit;
+  if AExpr is TIdentExpr then
+  begin
+    if TIdentExpr(AExpr).ConstArraySymbol = '' then
+      Exit;
+  end
+  else if AExpr is TFieldAccessExpr then
+  begin
+    { a member constant TK.C -- with an index it is a row of one }
+    if (TFieldAccessExpr(AExpr).ConstArraySymbol = '') or
+       (TFieldAccessExpr(AExpr).PropIndexExpr <> nil) then
+      Exit;
+  end
+  else
+    Exit;
+  Src := TStaticArrayTypeDesc(AExpr.ResolvedType);
+  Result := (Src.LowBound = 0) and
+    (Src.ElementType = TDynArrayTypeDesc(ATarget).ElementType);
+end;
+
+procedure TSemanticAnalyser.AdaptArrayConst(var AExpr: TASTExpr;
+  ATarget: TTypeDesc);
+var
+  Call: TFuncCallExpr;
+begin
+  if not Self.ArrayConstConverts(ATarget, AExpr) then Exit;
+  Call := TFuncCallExpr.Create();
+  Call.Name := ARRAY_CONST_COPY_NAME;
+  Call.Line := AExpr.Line;
+  Call.Col := AExpr.Col;
+  Call.Args.Add(AExpr);
+  Call.ResolvedType := ATarget;
+  AExpr := Call;
+end;
+
+procedure TSemanticAnalyser.AdaptArrayConstArg(AArgs: TObjectList; AIdx: Int;
+  ATarget: TTypeDesc);
+var
+  Slot: TASTExpr;
+begin
+  Slot := TASTExpr(AArgs.Items[AIdx]);
+  Self.AdaptArrayConst(Slot, ATarget);
+  AArgs.Items[AIdx] := Slot;
 end;
 
 function TSemanticAnalyser.AnalyseListSlot(AList: TObjectList;
@@ -18391,7 +18489,8 @@ begin
       if TryResolveBareEnumIdent(AAssign.Expr, FldInfo.TypeDesc) then
         ExprType := AAssign.Expr.ResolvedType
       else
-        ExprType := Self.AnalyseExprSlot(AAssign.Expr);
+        ExprType := Self.AnalyseValueSlot(AAssign.Expr,
+          FldInfo.TypeDesc);
       Self.CheckConstValueInRange(FldInfo.TypeDesc, AAssign.Expr,
         AAssign.Line, AAssign.Col);
       CheckValueMatches(FldInfo.TypeDesc, AAssign.Expr, ExprType, 'assignment', AAssign.Line, AAssign.Col);
@@ -18548,7 +18647,8 @@ begin
   if TryResolveBareEnumIdent(AAssign.Expr, VarSym.TypeDesc) then
     ExprType := AAssign.Expr.ResolvedType
   else
-    ExprType := Self.AnalyseExprSlot(AAssign.Expr);
+    ExprType := Self.AnalyseValueSlot(AAssign.Expr,
+          VarSym.TypeDesc);
   Self.CheckConstValueInRange(VarSym.TypeDesc, AAssign.Expr,
     AAssign.Line, AAssign.Col);
   CheckValueMatches(VarSym.TypeDesc, AAssign.Expr, ExprType, 'assignment', AAssign.Line, AAssign.Col);
@@ -18635,7 +18735,10 @@ begin
       ArgType := Self.AnalyseListSlot(ACall.Args, I);
       { [] and constant-integer literals take the formal's open-array type }
       RetypeBracketLiteralArg(TASTExpr(ACall.Args.Items[I]), Par.ResolvedType);
-      if TASTExpr(ACall.Args.Items[I]) is TArrayLiteralExpr then
+      if not Par.IsVarParam then
+        Self.AdaptArrayConstArg(ACall.Args, I, Par.ResolvedType);
+      if (TASTExpr(ACall.Args.Items[I]) is TArrayLiteralExpr) or
+         IsArrayConstCopy(TASTExpr(ACall.Args.Items[I])) then
         ArgType := TASTExpr(ACall.Args.Items[I]).ResolvedType;
     end;
     CheckValueMatches(Par.ResolvedType, TASTExpr(ACall.Args.Items[I]), ArgType,
@@ -19239,6 +19342,8 @@ begin
     ParT := Self.ResolveIntfParam(Info);
     if ParT = nil then
       Continue;
+    if not Info.IsVar then
+      Self.AdaptArrayConstArg(AArgs, I, ParT);
     Slot := TASTExpr(AArgs.Items[I]);
     RetypeBracketLiteralArg(Slot, ParT);
     { an open-array literal through an interface dispatch is built as a
@@ -19327,7 +19432,10 @@ begin
       ArgType := Self.AnalyseListSlot(ACall.Args, I);
       { [] and constant-integer literals take the formal's open-array type }
       RetypeBracketLiteralArg(TASTExpr(ACall.Args.Items[I]), Par.ResolvedType);
-      if TASTExpr(ACall.Args.Items[I]) is TArrayLiteralExpr then
+      if not Par.IsVarParam then
+        Self.AdaptArrayConstArg(ACall.Args, I, Par.ResolvedType);
+      if (TASTExpr(ACall.Args.Items[I]) is TArrayLiteralExpr) or
+         IsArrayConstCopy(TASTExpr(ACall.Args.Items[I])) then
         ArgType := TASTExpr(ACall.Args.Items[I]).ResolvedType;
     end;
     CheckValueMatches(Par.ResolvedType, TASTExpr(ACall.Args.Items[I]), ArgType,
@@ -19539,7 +19647,8 @@ begin
   if DefProp.IndexTypeDesc <> nil then
     CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'default property index',
       AAssign.Line, AAssign.Col);
-  ValType := Self.AnalyseExprSlot(AAssign.Expr);
+  ValType := Self.AnalyseValueSlot(AAssign.Expr,
+          DefProp.TypeDesc);
   CheckValueMatches(DefProp.TypeDesc, AAssign.Expr, ValType, 'default property assignment',
     AAssign.Line, AAssign.Col);
   AAssign.SetterCall := BuildSetterCall(AAssign.ObjExpr, DefProp,
@@ -19646,7 +19755,8 @@ begin
         AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
         AAssign.PropAccessorVSlot :=
           PropAccessorVSlot(RT.Name, PropInfo.WriteMethod);
-        ExprType := Self.AnalyseExprSlot(AAssign.Expr);
+        ExprType := Self.AnalyseValueSlot(AAssign.Expr,
+          PropInfo.TypeDesc);
         CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
           AAssign.Line, AAssign.Col);
         AAssign.SetterCall := BuildSetterCall(AAssign.ObjExpr, PropInfo,
@@ -19758,7 +19868,8 @@ begin
             AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
             AAssign.PropAccessorVSlot :=
               PropAccessorVSlot(RT.Name, PropInfo.WriteMethod);
-            ExprType := Self.AnalyseExprSlot(AAssign.Expr);
+            ExprType := Self.AnalyseValueSlot(AAssign.Expr,
+          PropInfo.TypeDesc);
             CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
               AAssign.Line, AAssign.Col);
             if BaseType.Kind in [tyClass, tyRecord] then
@@ -19846,7 +19957,8 @@ begin
         Exit;
       end;
       ResolveDiamond(AAssign.Expr, VarSym.TypeDesc);
-      ExprType := Self.AnalyseExprSlot(AAssign.Expr);
+      ExprType := Self.AnalyseValueSlot(AAssign.Expr,
+          VarSym.TypeDesc);
       Self.CheckConstValueInRange(VarSym.TypeDesc, AAssign.Expr,
         AAssign.Line, AAssign.Col);
       CheckValueMatches(VarSym.TypeDesc, AAssign.Expr, ExprType, 'static var assignment',
@@ -19938,7 +20050,8 @@ begin
         AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
         AAssign.PropAccessorVSlot :=
           PropAccessorVSlot(RT.Name, PropInfo.WriteMethod);
-        ExprType := Self.AnalyseExprSlot(AAssign.Expr);
+        ExprType := Self.AnalyseValueSlot(AAssign.Expr,
+          PropInfo.TypeDesc);
         CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
           AAssign.Line, AAssign.Col);
         if RecSym.TypeDesc.Kind in [tyClass, tyRecord] then
@@ -20003,7 +20116,8 @@ begin
   if TryResolveBareEnumIdent(AAssign.Expr, ATarget) then
     ExprType := AAssign.Expr.ResolvedType
   else
-    ExprType := Self.AnalyseExprSlot(AAssign.Expr);
+    ExprType := Self.AnalyseValueSlot(AAssign.Expr,
+          ATarget);
   Self.CheckConstValueInRange(ATarget, AAssign.Expr, AAssign.Line, AAssign.Col);
   CheckValueMatches(ATarget, AAssign.Expr, ExprType, 'field assignment', AAssign.Line, AAssign.Col);
 end;
@@ -20731,8 +20845,13 @@ begin
   if AMDecl.Params.Count < N then
     N := AMDecl.Params.Count;
   for I := 0 to N - 1 do
+  begin
     RetypeBracketLiteralArg(TASTExpr(AArgs.Items[I]),
       TMethodParam(AMDecl.Params.Items[I]).ResolvedType);
+    if not TMethodParam(AMDecl.Params.Items[I]).IsVarParam then
+      Self.AdaptArrayConstArg(AArgs, I,
+        TMethodParam(AMDecl.Params.Items[I]).ResolvedType);
+  end;
 end;
 
 function TSemanticAnalyser.LiteralHasRange(AExpr: TArrayLiteralExpr): Boolean;
@@ -21055,6 +21174,10 @@ begin
         TASTExpr(TArrayLiteralExpr(AArgExpr).Elements.Items[I]));
     Exit;
   end;
+  { copying an array constant into a dynamic array costs more than passing
+    it as an open array, which copies nothing }
+  if Self.ArrayConstConverts(AParam, AArgExpr) then
+    Exit(1);
   { An enum argument reaches an integer formal through the enum/integer
     ordinal crossover, and ranks as the signed 4-byte ordinal it is stored
     as, so F(Int32) beats F(Int64) and F(UInt32) for it (GH #268: without
@@ -21294,6 +21417,9 @@ begin
   if (AParam.Kind = tyOpenArray) and (AArgExpr is TArrayLiteralExpr) and
      Self.LiteralHasRange(TArrayLiteralExpr(AArgExpr)) then
     Exit(1);
+  { an array constant copied into a dynamic-array parameter }
+  if Self.ArrayConstConverts(AParam, AArgExpr) then
+    Exit(1);
   { Fall-through: probe full assignability via CheckTypesMatch.  This
     covers nil-literal, class subtypes, untyped-Pointer compatibility,
     enum/integer crossover, procedural-type signature compatibility,
@@ -21328,8 +21454,9 @@ begin
          (ArgMatchScore(Par.ResolvedType, Arg.ResolvedType, Arg) = 0) then
         SemanticError(
           Format('Type mismatch in argument %d of ''%s'': expected ''%s'' '
-                 + 'but got ''%s''',
-            [J + 1, AName, Par.ResolvedType.Name, Arg.ResolvedType.Name]),
+                 + 'but got ''%s''%s',
+            [J + 1, AName, Par.ResolvedType.Name, Arg.ResolvedType.Name,
+             StaticToDynArrayHint(Par.ResolvedType, Arg.ResolvedType)]),
           ALine, ACol);
     end;
   end;
@@ -21813,6 +21940,11 @@ begin
   else
     SrcType := Self.AnalyseExprHinted(Slot,
       TDynArrayTypeDesc(ArrType).ElementType);
+  if Self.ArrayConstConverts(ArrType, Slot) then
+  begin
+    Self.AdaptArrayConst(Slot, ArrType);
+    SrcType := ArrType;
+  end;
   if not DynArrayTypesMatch(SrcType, ArrType) then
   begin
     { an element: insert the literal [X], which checks X as an assignment
@@ -22788,6 +22920,9 @@ var
 begin
   { an index check this pass made (ADR-0144) is analysed already }
   if IsIndexCheck(AExpr) then
+    Exit(AExpr.ResolvedType);
+  { nor is a conversion of an array constant analysed again (ADR-0151) }
+  if IsArrayConstCopy(AExpr) then
     Exit(AExpr.ResolvedType);
   if SameText(AExpr.Name, '__WriteFmt') then
     Exit(Self.AnalyseWriteFmt(AExpr));
@@ -24708,6 +24843,10 @@ begin
     begin
       InferArrowFromTarget(TASTExpr(AExpr.Args.Items[I]), Par.ResolvedType);
       ArgType := Self.AnalyseListSlot(AExpr.Args, I);
+      if not Par.IsVarParam then
+        Self.AdaptArrayConstArg(AExpr.Args, I, Par.ResolvedType);
+      if IsArrayConstCopy(TASTExpr(AExpr.Args.Items[I])) then
+        ArgType := Par.ResolvedType;
     end;
     CheckValueMatches(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]), ArgType,
       Format('argument %d of ''%s''', [I + 1, AExpr.Name]),
@@ -26699,6 +26838,17 @@ begin
        ((LType = nil) or (LType.Kind = tyOpenArray)) then
       LType := Self.AnalyseArrayLiteralAs(TArrayLiteralExpr(ABin.Left),
         RType, True);
+    { an array constant joins as a copy of itself, like a literal }
+    if Self.ArrayConstConverts(LType, ABin.Right) then
+    begin
+      Self.AdaptArrayConst(ABin.Right, LType);
+      RType := LType;
+    end
+    else if Self.ArrayConstConverts(RType, ABin.Left) then
+    begin
+      Self.AdaptArrayConst(ABin.Left, RType);
+      LType := RType;
+    end;
     if ((LType <> nil) and (LType.Kind = tyDynArray)) or
        ((RType <> nil) and (RType.Kind = tyDynArray)) then
     begin

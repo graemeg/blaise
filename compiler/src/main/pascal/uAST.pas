@@ -1785,6 +1785,15 @@ const
     error when I is outside the bounds.  No source can name it. }
   INDEX_CHECK_NAME = '__IndexCheck';
 
+  { The conversion of an array constant to a dynamic array (ADR-0151):
+    __ArrayConstCopy(C), typed as the dynamic array.  Its value is a new
+    array (refcount 1) holding a copy of C's elements, which the consumer
+    owns as it owns a function's result.  No source can name it. }
+  ARRAY_CONST_COPY_NAME = '__ArrayConstCopy';
+
+{ AExpr is a conversion the semantic pass made (ARRAY_CONST_COPY_NAME). }
+function IsArrayConstCopy(AExpr: TASTExpr): Boolean;
+
 { AExpr is an index check the semantic pass made (INDEX_CHECK_NAME). }
 function IsIndexCheck(AExpr: TASTExpr): Boolean;
 
@@ -3724,6 +3733,14 @@ function IsBuiltinCall(ACall: TFuncCallExpr; const AName: string): Boolean;
 begin
   Result := not ACall.ResolvesToUserRoutine and not ACall.IsImplicitSelfMethod and
     not ACall.IsIndirectCall and SameText(ACall.Name, AName);
+end;
+
+function IsArrayConstCopy(AExpr: TASTExpr): Boolean;
+begin
+  Result := (AExpr is TFuncCallExpr) and
+    (TFuncCallExpr(AExpr).ResolvedDecl = nil) and
+    (TFuncCallExpr(AExpr).ResolvedType <> nil) and
+    IsBuiltinCall(TFuncCallExpr(AExpr), ARRAY_CONST_COPY_NAME);
 end;
 
 function IsIndexCheck(AExpr: TASTExpr): Boolean;

@@ -23,6 +23,14 @@ type
   protected
     procedure SetUp; override;
   published
+    { GH #287, ADR-0151: a dynamic array given an array constant holds a copy
+      of it, in every place one is expected: writing the array leaves the
+      constant as it was, and each assignment starts from the constant }
+    procedure TestRun_ArrayConst_CopiedIntoDynArray;
+    { the same for each element kind: widths, reals, enums and rows }
+    procedure TestRun_ArrayConst_CopiedIntoDynArray_ElementKinds;
+    { an open-array overload is preferred to the copying conversion }
+    procedure TestRun_ArrayConst_OverloadPrefersOpenArray;
     { BUG-20261017: F()[I] := V on a dynamic-array call result writes the
       shared array and releases the returned reference }
     procedure TestRun_WriteThroughCallResult_NoLeak;
@@ -1909,6 +1917,154 @@ begin
       WriteLn('done')
     end.
     ''', '102 10 70 5 41r 41r 6 3 38s 5 4 7' + #10 + 'done');
+end;
+
+procedure TE2EDynArrayTests.TestRun_ArrayConst_CopiedIntoDynArray;
+begin
+  AssertLeakFreeOnAll('''
+    program P;
+    type
+      TD = array of string;
+      TRec = record A: TD; end;
+      TObj = class
+      public
+        FA: TD;
+        procedure SetA(const V: TD);
+        procedure Fill;
+        property A: TD read FA write SetA;
+        const M: array[0..1] of string = ('m', 'n');
+      end;
+      TProc = procedure(const V: TD);
+      IShow = interface
+        procedure Show(const V: TD);
+      end;
+      TShow = class(TObject, IShow)
+        procedure Show(const V: TD);
+      end;
+    const
+      C: array of string = ('One', 'Two');
+    procedure Show(const V: TD);
+    var I: Int;
+    begin
+      for I := 0 to High(V) do Write(V[I], ' ');
+      WriteLn(Length(V));
+    end;
+    procedure Change(V: TD);
+    begin
+      V[0] := V[0] + '!';
+      Show(V);
+    end;
+    procedure TShow.Show(const V: TD); begin WriteLn(V[1]) end;
+    procedure TObj.SetA(const V: TD); begin FA := V end;
+    procedure TObj.Fill; begin FA := M; A[1] := A[1] + 'x' end;
+    function F: TD; begin Result := C end;
+    function G: TD; begin Exit(C) end;
+    procedure Run;
+    const L: array[0..2] of string = ('x', 'y', 'z');
+    var A, B: TD; R: TRec; O: TObj; N: array of TD; Pr: TProc; S: IShow;
+    begin
+      A := C;
+      A[0] := A[0] + ' changed';
+      WriteLn(A[0], ' ', C[0]);
+      B := A;
+      A := C;
+      WriteLn(A[0], ' ', B[0]);
+      Change(C);
+      Show(C);
+      Show(F());
+      Show(G());
+      R.A := C;
+      SetLength(R.A, 3);
+      Show(R.A);
+      O := TObj.Create();
+      O.A := C;
+      Show(O.A);
+      O.Fill();
+      Show(O.A);
+      Show(TObj.M);
+      N := [C, L];
+      N[0] := L;
+      Show(N[0]);
+      Show(N[1]);
+      Pr := @Show;
+      Pr(L);
+      S := TShow.Create();
+      S.Show(L);
+      A := A + C;
+      A := L + A;
+      Insert(C, A, 1);
+      Show(A);
+    end;
+    begin
+      Run();
+      WriteLn(C[0], C[1]);
+    end.
+    ''', 'One changed One' + #10 + 'One One changed' + #10 + 'One! Two 2' +
+    #10 + 'One Two 2' + #10 + 'One Two 2' + #10 + 'One Two 2' + #10 +
+    'One Two  3' + #10 + 'One Two 2' + #10 + 'm nx 2' + #10 + 'm n 2' +
+    #10 + 'x y z 3' + #10 + 'x y z 3' + #10 + 'x y z 3' + #10 + 'y' + #10 +
+    'x One Two y z One Two One Two 9' + #10 + 'OneTwo');
+end;
+
+procedure TE2EDynArrayTests.TestRun_ArrayConst_CopiedIntoDynArray_ElementKinds;
+begin
+  AssertLeakFreeOnAll('''
+    program P;
+    type
+      TE = (eA, eB, eC);
+      TRow = array[0..1] of Int;
+      TSRow = array[0..1] of string;
+    const
+      B: array of Byte = (1, 255);
+      I8: array of Int8 = (-1, 127);
+      W: array of Int16 = (-300, 300);
+      I4: array of Int32 = (-70000, 70000);
+      Q: array of Int64 = (-5000000000, 5000000000);
+      F4: array of Float32 = (0.5, 1.5);
+      F8: array of Float64 = (0.25, 2.5);
+      Bo: array of Boolean = (False, True);
+      E: array of TE = (eC, eB);
+      G: array[0..1, 0..1] of Int = ((1, 2), (3, 4));
+      GS: array[0..1, 0..1] of string = (('a', 'b'), ('c', 'd'));
+    var
+      DB: array of Byte; DI8: array of Int8; DW: array of Int16;
+      DI4: array of Int32; DQ: array of Int64; DF4: array of Float32;
+      DF8: array of Float64; DBo: array of Boolean; DE: array of TE;
+      DG: array of TRow; DS: array of TSRow;
+    begin
+      DB := B; WriteLn(DB[0], ' ', DB[1], ' ', Length(DB));
+      DI8 := I8; WriteLn(DI8[0], ' ', DI8[1]);
+      DW := W; WriteLn(DW[0], ' ', DW[1]);
+      DI4 := I4; WriteLn(DI4[0], ' ', DI4[1]);
+      DQ := Q; WriteLn(DQ[0], ' ', DQ[1]);
+      DF4 := F4; WriteLn(Trunc(DF4[0] * 2), ' ', Trunc(DF4[1] * 2));
+      DF8 := F8; WriteLn(Trunc(DF8[0] * 4), ' ', Trunc(DF8[1] * 4));
+      DBo := Bo; WriteLn(DBo[0], ' ', DBo[1]);
+      DE := E; WriteLn(Ord(DE[0]), ' ', Ord(DE[1]));
+      DG := G; DG[1][0] := 9; WriteLn(DG[1][0], DG[1][1], G[1, 0]);
+      DS := GS; DS[1][0] := DS[1][0] + '!'; WriteLn(DS[1][0], DS[0][1], GS[1, 0]);
+    end.
+    ''', '1 255 2' + #10 + '-1 127' + #10 + '-300 300' + #10 +
+    '-70000 70000' + #10 + '-5000000000 5000000000' + #10 + '1 3' + #10 +
+    '1 10' + #10 + 'False True' + #10 + '2 1' + #10 + '943' + #10 +
+    'c!bc');
+end;
+
+procedure TE2EDynArrayTests.TestRun_ArrayConst_OverloadPrefersOpenArray;
+begin
+  AssertRunsOnAll('''
+    program P;
+    type TD = array of Int;
+    const C: array of Int = (1, 2);
+    procedure Q(const A: TD); overload; begin WriteLn('dynamic') end;
+    procedure Q(const A: array of Int); overload; begin WriteLn('open') end;
+    procedure W(const A: TD); overload; begin WriteLn('dynamic') end;
+    procedure W(const S: string); overload; begin WriteLn('string') end;
+    begin
+      Q(C);
+      W(C);
+    end.
+    ''', 'open' + #10 + 'dynamic' + #10, 0);
 end;
 
 initialization

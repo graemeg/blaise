@@ -28,6 +28,13 @@ type
     function ParseSrc(const ASrc: string): TProgram;
     function AnalyseSrc(const ASrc: string): TProgram;
   published
+    { GH #287, ADR-0151: an array constant converts to a dynamic array of its
+      element type, as a fresh copy; a static array variable does not, nor
+      does a constant whose index starts elsewhere than at 0 }
+    procedure TestSemantic_ArrayConstToDynArray_Accepted;
+    procedure TestSemantic_StaticArrayToDynArray_Rejected;
+    procedure TestSemantic_ArrayConstToVarDynArrayParam_Rejected;
+    procedure TestCodegen_ArrayConstToDynArray_CopiesTheConstant;
     { a dynamic-array literal allocates a fresh array and retains a borrowed
       managed element (an owned one moves in) }
     procedure TestCodegen_DynArrayLiteral_FreshArrayRetainsBorrowed;
@@ -920,6 +927,101 @@ begin
   CheckAfter(A64, 'bl _GI', 'bl __Raise_RangeError', 'arm64 Int32');
   CheckAfter(A64, 'bl _GR', 'bl __Raise_RangeError', 'arm64 record call');
   CheckAfter(A64, 'bl _GX', 'bl __Raise_RangeError', 'arm64 interface');
+end;
+
+procedure TDynArrayTests.TestSemantic_ArrayConstToDynArray_Accepted;
+begin
+  AssertEquals('each place a dynamic array is expected', '', SemanticError('''
+    program P;
+    type
+      TD = array of string;
+      TRec = record A: TD; end;
+      TK = class
+      public
+        const M: array[0..1] of string = ('m', 'n');
+      end;
+    const
+      C: array of string = ('a', 'b');
+      D: array[0..1] of string = ('a', 'b');
+    var V: TD; R: TRec; N: array of array of string;
+    procedure P1(const A: TD); begin end;
+    function F: TD; begin Result := C end;
+    function G: TD; begin Exit(C) end;
+    begin
+      V := C;
+      V := D;
+      V := TK.M;
+      R.A := C;
+      N := [C, D];
+      N[0] := C;
+      P1(C);
+      V := V + C;
+      V := C + V;
+      Insert(C, V, 0)
+    end.
+    '''));
+end;
+
+procedure TDynArrayTests.TestSemantic_StaticArrayToDynArray_Rejected;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    var S: array[0..1] of string; V: array of string;
+    begin V := S end.
+    ''');
+  AssertTrue('a variable: ' + Msg, Pos('only an array constant', Msg) >= 0);
+  Msg := SemanticError('''
+    program P;
+    type TD = array of string;
+    var S: array[0..1] of string;
+    procedure Q(const A: TD); begin end;
+    begin Q(S) end.
+    ''');
+  AssertTrue('an argument: ' + Msg, Pos('only an array constant', Msg) >= 0);
+  Msg := SemanticError('''
+    program P;
+    const C: array[1..2] of string = ('a', 'b');
+    var V: array of string;
+    begin V := C end.
+    ''');
+  AssertTrue('indexed from 1: ' + Msg, Pos('starts at 0', Msg) >= 0);
+  Msg := SemanticError('''
+    program P;
+    const C: array[0..1, 0..1] of string = (('a', 'b'), ('c', 'd'));
+    var V: array of string;
+    begin V := C[0] end.
+    ''');
+  AssertTrue('a row of a constant: ' + Msg, Pos('Type mismatch', Msg) >= 0);
+  Msg := SemanticError('''
+    program P;
+    const C: array of Int = (1, 2);
+    var V: array of Byte;
+    begin V := C end.
+    ''');
+  AssertTrue('another element type: ' + Msg, Pos('Type mismatch', Msg) >= 0);
+end;
+
+procedure TDynArrayTests.TestSemantic_ArrayConstToVarDynArrayParam_Rejected;
+begin
+  AssertTrue('a var parameter needs a variable', SemanticError('''
+    program P;
+    type TD = array of string;
+    const C: array of string = ('a', 'b');
+    procedure Q(var A: TD); begin end;
+    begin Q(C) end.
+    ''') <> '');
+end;
+
+procedure TDynArrayTests.TestCodegen_ArrayConstToDynArray_CopiesTheConstant;
+begin
+  AssertEquals('the copy is made by the RTL', '', AsmMissing('''
+    program P;
+    const C: array of Int = (1, 2, 3);
+    var V: array of Int;
+    begin V := C end.
+    ''', 'callq _DynArrayFromElems', 'bl __DynArrayFromElems'));
 end;
 
 initialization

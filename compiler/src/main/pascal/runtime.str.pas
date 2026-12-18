@@ -154,6 +154,10 @@ function _DynArrayCopy(Src: Pointer; Index, Count: Int64; ElemSize: Int32;
   Hook: Pointer): Pointer;
 function _DynArrayConcat(A, B: Pointer; ElemSize: Int32;
   Hook: Pointer): Pointer;
+{ A new rc=1 array of the Count elements stored at Src, which is not itself a
+  dynamic array: the data of an array constant (ADR-0151). }
+function _DynArrayFromElems(Src: Pointer; Count: Int64; ElemSize: Int32;
+  Hook: Pointer): Pointer;
 function _DynArrayDelete(Ptr: Pointer; Index, Count: Int64; ElemSize: Int32;
   Hook: Pointer): Pointer;
 function _DynArrayInsert(Ptr, Src: Pointer; Index: Int64; ElemSize: Int32;
@@ -1974,6 +1978,14 @@ begin
   if Result = nil then Exit;
   At := DynArrayAppendRun(Result, 0, A, 0, LenA, ElemSize, Hook);
   DynArrayAppendRun(Result, At, B, 0, LenB, ElemSize, Hook);
+end;
+
+function _DynArrayFromElems(Src: Pointer; Count: Int64; ElemSize: Int32;
+  Hook: Pointer): Pointer;
+begin
+  Result := DynArrayNewBlock(Count, ElemSize, Hook);
+  if Result <> nil then
+    DynArrayAppendRun(Result, 0, Src, 0, Count, ElemSize, Hook);
 end;
 
 function _DynArrayDelete(Ptr: Pointer; Index, Count: Int64; ElemSize: Int32;

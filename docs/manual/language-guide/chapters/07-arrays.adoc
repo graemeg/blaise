@@ -128,6 +128,25 @@ this variable a new array, and the other keeps the original unchanged
 (ADR-0057).  `=` between dynamic arrays asks whether they are the same
 array, not whether their elements are equal.
 
+An array constant is a static array, even when it is declared without
+bounds.  Assigning one to a dynamic array makes a new array with a copy of
+its elements, as if they had been written as a bracketed list, so the
+constant cannot be changed through the variable (ADR-0151):
+
+[source,blaise,indent=0]
+----
+include::../examples/07-arrays/from-constant.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/07-arrays/from-constant.out[]
+----
+
+Only a constant converts in this way, and its index must start at 0.  To
+make a dynamic array from a static array variable, copy its elements
+explicitly.
+
 The elements are freed when the last variable referring to them goes, and
 strings, objects and other arrays held in them are released at the same
 time.  There is nothing to free by hand.

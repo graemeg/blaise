@@ -758,7 +758,8 @@ begin
     Exit(True);
   { so are A + B and Copy(A, ...) on dynamic arrays: _DynArrayConcat and
     _DynArrayCopy return a new rc=1 block }
-  if IsDynArrayConcatExpr(AExpr) or IsDynArrayCopyCall(AExpr) then
+  if IsDynArrayConcatExpr(AExpr) or IsDynArrayCopyCall(AExpr) or
+     IsArrayConstCopy(AExpr) then
     Exit(True);
   if AExpr is TIdentExpr then
   begin

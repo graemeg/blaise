@@ -41,6 +41,10 @@ Delphi: `A := nil` drops this variable's reference exactly as
 array is expected, and `A = nil` / `A <> nil` test for emptiness.  A static
 array is storage rather than a reference, so it still rejects `nil`.
 
+An array constant converts to a dynamic array as a copy of its elements; a
+static array variable does not convert
+(xref:0151-an-array-constant-converts-to-a-dynamic-array.adoc#adr-0151[ADR-0151]).
+
 Supported built-ins::
 * `SetLength(A, N)` — resize the array to `N` elements, keeping the first
   `min(old, N)`.  Shrinking releases the dropped elements; `SetLength(A, 0)`
