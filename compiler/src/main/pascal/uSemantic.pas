@@ -5251,7 +5251,8 @@ end;
   under its canonical name (FindTypeOrInstantiate), any other name as is. }
 function TSemanticAnalyser.LookupDeclaredType(const AName: string): TTypeDesc;
 begin
-  if StrPos('<', AName) >= 0 then
+  { Unit.TFoo too: the table knows the name after the dot only }
+  if (StrPos('<', AName) >= 0) or (StrPos('.', AName) >= 0) then
     Exit(FindTypeOrInstantiate(AName));
   Result := Self.FindDerivedType(AName);
   if Result = nil then
@@ -11734,6 +11735,7 @@ var
   HighRef:    TEnumMemberRef;
   SetDesc:    TSetTypeDesc;
   SetSubDesc: TSetTypeDesc;
+  SetBase:    TTypeDesc;
   SetDef:     TSetTypeDef;
   AttrIdx:    Int;
   RawAttr:    string;
@@ -11928,21 +11930,21 @@ begin
         DefineTypeLastWins(Sym, TD, TD.Line, TD.Col);
         Continue;
       end;
-      BaseSym  := FTable.Lookup(SetDef.BaseTypeName);
-      if (BaseSym = nil) or (BaseSym.Kind <> skType) then
+      SetBase := Self.LookupDeclaredType(SetDef.BaseTypeName);
+      if SetBase = nil then
         SemanticError(
           Format('Set base type ''%s'' is not a known type', [SetDef.BaseTypeName]),
           TD.Line, TD.Col);
-      if BaseSym.TypeDesc is TEnumTypeDesc then
+      if SetBase is TEnumTypeDesc then
       begin
-        Self.CheckEnumSetBase(TEnumTypeDesc(BaseSym.TypeDesc),
+        Self.CheckEnumSetBase(TEnumTypeDesc(SetBase),
           SetDef.BaseTypeName, TD.Line, TD.Col);
-        SetDesc := FTable.NewSetType(TD.Name, TEnumTypeDesc(BaseSym.TypeDesc));
+        SetDesc := FTable.NewSetType(TD.Name, TEnumTypeDesc(SetBase));
       end
-      else if BaseSym.TypeDesc.Kind = tyByte then
-        SetDesc := FTable.NewOrdinalSetType(TD.Name, BaseSym.TypeDesc, 256)
-      else if BaseSym.TypeDesc.Kind = tyBoolean then
-        SetDesc := FTable.NewOrdinalSetType(TD.Name, BaseSym.TypeDesc, 2)
+      else if SetBase.Kind = tyByte then
+        SetDesc := FTable.NewOrdinalSetType(TD.Name, SetBase, 256)
+      else if SetBase.Kind = tyBoolean then
+        SetDesc := FTable.NewOrdinalSetType(TD.Name, SetBase, 2)
       else
       begin
         SemanticError(

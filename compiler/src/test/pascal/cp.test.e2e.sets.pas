@@ -34,6 +34,9 @@ type
     { the compiler rejects WriteLn of a set with a diagnostic and exit 1
       (x86-64 used to print the raw bitmask; arm64 failed in codegen) }
     procedure TestCompile_WriteOfSet_Rejected;
+    { 'set of Unit.TEnum', named and inline, beside an enum of the program
+      and one of another unit with that name; cold and from the cache. }
+    procedure TestRun_SetOfQualifiedEnum_ColdAndWarm;
     procedure TestRun_Sets_Combined;
     { I in [1, 2] with an integer left operand: constants, ranges and a
       variable element; values outside the literal -- negative, above 255,
@@ -1424,6 +1427,73 @@ begin
   AssertEquals('compiler exit code (out: ' + ToolOut + ')', 1, Rc);
   AssertTrue('diagnostic names the set type: ' + ToolOut,
     Pos('Cannot pass a value of type ''TS'' to ''WriteLn''', ToolOut) >= 0);
+end;
+
+procedure TE2ESetOpsTests.TestRun_SetOfQualifiedEnum_ColdAndWarm;
+const
+  BaseSrc = '''
+    unit setbase;
+    interface
+    type
+      TEn = (eA, eB, eC);
+    implementation
+    end.
+    ''';
+  UserSrc = '''
+    unit setuser;
+    interface
+    uses setbase;
+    type
+      TEn = (uA);
+      TSet = set of setbase.TEn;
+    function All(): TSet;
+    implementation
+    function All(): TSet;
+    begin Result := [eA, eB, eC] end;
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses setbase, setuser;
+    type
+      TEn = (pA, pB);
+      TUnitSet = set of setbase.TEn;
+      TOwnSet = set of TEn;
+      TRec = record F: set of setbase.TEn; end;
+    var
+      U: TUnitSet;
+      O: TOwnSet;
+      V: set of setbase.TEn;
+      R: TRec;
+      E: setbase.TEn;
+    procedure Show(const S: TUnitSet);
+    var X: setbase.TEn;
+    begin
+      for X in S do Write(Ord(X), ' ');
+      WriteLn()
+    end;
+    begin
+      U := [eA, eC];
+      O := [pB];
+      V := U + [eB];
+      R.F := [eC];
+      E := eC;
+      Show(U);
+      Show(V);
+      Show(All());
+      WriteLn(E in U, ' ', eB in U, ' ', pB in O, ' ', eC in R.F)
+    end.
+    ''';
+  Expected = '0 2 ' + LE + '0 1 2 ' + LE + '0 1 2 ' + LE +
+    'True False True True' + LE;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnits(BaseSrc, UserSrc, Prog, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
+  AssertEquals('warm', Expected, Output);
 end;
 
 initialization

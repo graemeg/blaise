@@ -895,10 +895,9 @@ begin
       Exit('set of ' + Self.ParseAnonEnumName())
     else if Check(tkIdent) and (PeekKind() <> tkDotDot) then
     begin
-      { Named base type: 'set of Byte', 'set of Boolean', 'set of TEnum'. }
-      Result := 'set of ' + FCurrent.Value;
-      Advance();
-      Exit;
+      { Named base type: 'set of Byte', 'set of Boolean', 'set of TEnum',
+        'set of Unit.TEnum'. }
+      Exit('set of ' + Self.ParseTypeName());
     end
     else if Check(tkIntLit) or Check(tkIdent) then
     begin
@@ -2835,9 +2834,8 @@ begin
     Expect(tkOf);
     if Check(tkIdent) and (PeekKind() <> tkDotDot) then
     begin
-      { Named base type: set of Byte / Boolean / TEnum. }
-      Result.BaseTypeName := FCurrent.Value;
-      Advance();
+      { Named base type: set of Byte / Boolean / TEnum / Unit.TEnum. }
+      Result.BaseTypeName := Self.ParseTypeName();
     end
     else if Check(tkIntLit) or Check(tkIdent) then
     begin

@@ -1067,7 +1067,7 @@ EnumFormMember
  * The anonymous enum form synthesises an enum type whose members become
  * ordinary enum constants in scope. *)
 SetType
-    = SET OF ( IDENT | EnumDef | Subrange )
+    = SET OF ( QualIdent | EnumDef | Subrange )
     ;
 
 Subrange

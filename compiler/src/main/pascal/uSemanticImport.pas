@@ -291,10 +291,11 @@ begin
 end;
 
 procedure RegisterSet(AEntry: TTypeEntry; ATable: TSymbolTable;
-                      const AUnitName: string);
+                      const AUnitName: string;
+                      ASemantic: TSemanticAnalyser);
 var
   SetDef:   TSetTypeDef;
-  BaseSym:  TSymbol;
+  Base:     TTypeDesc;
   SetDesc:  TSetTypeDesc;
   Sym:      TSymbol;
   DDotPos:  Int;
@@ -320,19 +321,19 @@ begin
     DefineImportedType(Sym, ATable, AUnitName);
     Exit;
   end;
-  BaseSym := ATable.Lookup(SetDef.BaseTypeName);
-  if (BaseSym = nil) or (BaseSym.Kind <> skType) then
+  Base := ResolveImportTypeName(SetDef.BaseTypeName, ATable, ASemantic);
+  if Base = nil then
     raise EImportError.CreateFmt(
       'Set %s base ''%s'' is not a known type (import order?)',
       [AEntry.Name, SetDef.BaseTypeName]);
   { An enum base carries its own member count; Byte and Boolean are the
     ordinal bases the language allows (256 and 2 elements respectively). }
-  if BaseSym.TypeDesc is TEnumTypeDesc then
-    SetDesc := ATable.NewSetType(AEntry.Name, TEnumTypeDesc(BaseSym.TypeDesc))
-  else if BaseSym.TypeDesc.Kind = tyByte then
-    SetDesc := ATable.NewOrdinalSetType(AEntry.Name, BaseSym.TypeDesc, 256)
-  else if BaseSym.TypeDesc.Kind = tyBoolean then
-    SetDesc := ATable.NewOrdinalSetType(AEntry.Name, BaseSym.TypeDesc, 2)
+  if Base is TEnumTypeDesc then
+    SetDesc := ATable.NewSetType(AEntry.Name, TEnumTypeDesc(Base))
+  else if Base.Kind = tyByte then
+    SetDesc := ATable.NewOrdinalSetType(AEntry.Name, Base, 256)
+  else if Base.Kind = tyBoolean then
+    SetDesc := ATable.NewOrdinalSetType(AEntry.Name, Base, 2)
   else
     raise EImportError.CreateFmt(
       'Set %s base ''%s'' must be an enumeration, Byte, or Boolean',
@@ -1380,7 +1381,7 @@ begin
     if Entry.Def is TEnumTypeDef then
       RegisterEnum(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TSetTypeDef then
-      RegisterSet(Entry, ATable, AIface.Name)
+      RegisterSet(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TTypeAliasDef then
       RegisterAlias(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TInterfaceTypeDef then
