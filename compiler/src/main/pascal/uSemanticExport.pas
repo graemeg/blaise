@@ -419,10 +419,11 @@ begin
   Result.TypeRef := ResolveTypeRef(ASrc.TypeName, AIface, ADeps);
 end;
 
-{ Locate impl-section TMethodDecl whose name matches AName.
-  Returns nil if not found.  Used to pair interface-section forward
-  decls (which carry no body) with their implementation. }
-function FindImplBody(AUnit: TUnit; const AName: string): TMethodDecl;
+{ The implementation-section routine that gives interface routine ADecl its
+  body; nil if there is none.  An ordinary routine, a generic one and a
+  method may share a name, so it is the free routine that is generic exactly
+  when ADecl is, and not a 'forward' declaration of it. }
+function FindImplBody(AUnit: TUnit; ADecl: TMethodDecl): TMethodDecl;
 var
   I: Int;
   M: TMethodDecl;
@@ -432,7 +433,9 @@ begin
   for I := 0 to AUnit.ImplBlock.ProcDecls.Count - 1 do
   begin
     M := TMethodDecl(AUnit.ImplBlock.ProcDecls.Items[I]);
-    if SameText(M.Name, AName) then
+    if (M.OwnerTypeName = '') and (M.Body <> nil) and
+       ((M.TypeParams <> nil) = (ADecl.TypeParams <> nil)) and
+       SameText(M.Name, ADecl.Name) then
     begin
       Result := M;
       Exit;
@@ -650,9 +653,8 @@ begin
     if not Decl.IsInline then Continue;
     if Decl.TypeParams <> nil then Continue;  { generic handled below }
 
-    ImplDecl := FindImplBody(AUnit, Decl.Name);
+    ImplDecl := FindImplBody(AUnit, Decl);
     if ImplDecl = nil then Continue;
-    if ImplDecl.Body = nil then Continue;
 
     Body := TInlineBody.Create();
     Body.RoutineName := Decl.Name;
@@ -683,9 +685,8 @@ begin
     Decl := TMethodDecl(AUnit.IntfBlock.ProcDecls.Items[I]);
     if Decl.TypeParams = nil then Continue;
 
-    ImplDecl := FindImplBody(AUnit, Decl.Name);
+    ImplDecl := FindImplBody(AUnit, Decl);
     if ImplDecl = nil then Continue;
-    if ImplDecl.Body = nil then Continue;
 
     GBody := TGenericBody.Create();
     GBody.Name       := Decl.Name;
