@@ -1343,6 +1343,13 @@ type
       property need not be visible where it is used. }
     function  PropAccessorOwnerDesc(ART: TRecordTypeDesc;
       const AMethodName: string): TRecordTypeDesc;
+    { The method or field behind property AProp of AOwner reads and writes a
+      value of the property's type, and takes its index. }
+    procedure CheckPropertyAccessors(AOwner: TRecordTypeDesc;
+      AProp: TPropertyInfo; ALine, ACol: Int);
+    procedure CheckAccessorMethod(AOwner: TRecordTypeDesc;
+      AProp: TPropertyInfo; const AMethodName: string; AIsRead: Boolean;
+      ALine, ACol: Int);
     { Returns the vtable slot of property accessor AMethodName as seen from
       the static receiver type AType, or -1 when the accessor is not
       virtual (a static call).  A virtual accessor must dispatch through the
@@ -8234,6 +8241,7 @@ begin
       PropInfo.Visibility    := NewPDecl.Visibility;
       PropInfo.DeclaringUnit := FCurrentUnitName;
       PropInfo.DeclaringType := ATypeName;
+      Self.CheckPropertyAccessors(RT, PropInfo, NewPDecl.Line, NewPDecl.Col);
       RT.AddProperty(PropInfo);
     end;
 
@@ -8540,6 +8548,7 @@ begin
       RPInfo.Visibility    := RPDecl.Visibility;
       RPInfo.DeclaringUnit := FCurrentUnitName;
       RPInfo.DeclaringType := ATypeName;
+      Self.CheckPropertyAccessors(RT, RPInfo, RPDecl.Line, RPDecl.Col);
       RT.AddProperty(RPInfo);
     end;
 
@@ -13118,6 +13127,7 @@ begin
         PropInfo.Visibility    := PropDecl.Visibility;
         PropInfo.DeclaringUnit := FCurrentUnitName;
         PropInfo.DeclaringType := TD.Name;
+        Self.CheckPropertyAccessors(RT, PropInfo, PropDecl.Line, PropDecl.Col);
         RT.AddProperty(PropInfo);
       end;
 
@@ -13557,6 +13567,126 @@ begin
     Walk := Walk.Parent;
   end;
   Result := ART;
+end;
+
+{ An accessor is called with, or read as, the property's type with no
+  conversion in between, so the two must be one type. }
+function AccessorTypeMatches(A, B: TTypeDesc): Boolean;
+begin
+  if (A = nil) or (B = nil) then Exit(A = B);
+  if ProcParamTypesMatch(A, B) then Exit(True);
+  if A.Kind <> B.Kind then Exit(False);
+  case A.Kind of
+    tyEnum:
+      Result := SameEnumeration(A, B);
+    tyDynArray:
+      Result := DynArrayTypesMatch(A, B);
+    tySet:
+      Result := SameEnumeration(TSetTypeDesc(A).BaseType,
+        TSetTypeDesc(B).BaseType);
+    tyProcedural:
+      Result := TProceduralTypeDesc(A).IsCompatibleWith(TProceduralTypeDesc(B));
+    tyClass, tyInterface, tyRecord, tyStaticArray, tyOpenArray, tyPointer:
+      Result := False;
+  else
+    Result := True;
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckPropertyAccessors(AOwner: TRecordTypeDesc;
+  AProp: TPropertyInfo; ALine, ACol: Int);
+
+  procedure CheckField(const AFieldName: string);
+  var
+    Fld: TFieldInfo;
+  begin
+    Fld := AOwner.FindField(AFieldName);
+    { a static var of the type is checked where it is used }
+    if (Fld = nil) or AccessorTypeMatches(AProp.TypeDesc, Fld.TypeDesc) then
+      Exit;
+    SemanticError(Format(
+      'Property ''%s'' is ''%s'' but its field ''%s'' is ''%s''',
+      [AProp.Name, ShownTypeName(AProp.TypeDesc), AFieldName,
+       ShownTypeName(Fld.TypeDesc)]), ALine, ACol);
+  end;
+
+begin
+  if AProp.ReadField <> '' then
+    CheckField(AProp.ReadField);
+  if AProp.WriteField <> '' then
+    CheckField(AProp.WriteField);
+  if AProp.ReadMethod <> '' then
+    Self.CheckAccessorMethod(AOwner, AProp, AProp.ReadMethod, True, ALine, ACol);
+  if AProp.WriteMethod <> '' then
+    Self.CheckAccessorMethod(AOwner, AProp, AProp.WriteMethod, False, ALine,
+      ACol);
+end;
+
+procedure TSemanticAnalyser.CheckAccessorMethod(AOwner: TRecordTypeDesc;
+  AProp: TPropertyInfo; const AMethodName: string; AIsRead: Boolean;
+  ALine, ACol: Int);
+var
+  Decl: TMethodDecl;
+  Wanted: TObjectList;
+  Par: TMethodParam;
+  What, Expected: string;
+  I: Int;
+  Fits: Boolean;
+begin
+  if AIsRead then
+    What := 'read'
+  else
+    What := 'write';
+  Decl := Self.FindMethodDecl(AOwner, AMethodName);
+  if Decl = nil then
+  begin
+    { a method an imported type keeps to itself has no declaration here }
+    if AOwner.FindMethodSym(AMethodName) <> '' then Exit;
+    SemanticError(Format(
+      'Property ''%s'': %s accessor ''%s'' is not a field or method of ''%s''',
+      [AProp.Name, What, AMethodName, ShownTypeName(AOwner)]),
+      ALine, ACol);
+  end;
+  Wanted := TObjectList.Create(False);
+  if AProp.IndexParamName <> '' then
+    Wanted.Add(AProp.IndexTypeDesc);
+  if not AIsRead then
+    Wanted.Add(AProp.TypeDesc);
+  Fits := (Decl.Params.Count = Wanted.Count) and
+    (not AIsRead or
+     AccessorTypeMatches(AProp.TypeDesc, Decl.ResolvedReturnType));
+  I := 0;
+  while Fits and (I < Wanted.Count) do
+  begin
+    Par := TMethodParam(Decl.Params.Items[I]);
+    Fits := not Par.IsVarParam and
+      AccessorTypeMatches(TTypeDesc(Wanted.Items[I]), Par.ResolvedType);
+    I := I + 1;
+  end;
+  { the accessor is called by its plain name, which an overloaded method's
+    symbol is not }
+  if Decl.IsOverload and (Self.MethodsDeclaredBy(
+       Self.PropAccessorOwnerDesc(AOwner, AMethodName), AMethodName).Count > 1) then
+    SemanticError(Format(
+      'Property ''%s'': %s accessor ''%s'' is overloaded, which is not supported',
+      [AProp.Name, What, AMethodName]), ALine, ACol);
+  if Fits then Exit;
+  Expected := '';
+  for I := 0 to Wanted.Count - 1 do
+  begin
+    if I > 0 then
+      Expected := Expected + ', ';
+    Expected := Expected + ShownTypeName(TTypeDesc(Wanted.Items[I]));
+  end;
+  Expected := '(' + Expected + ')';
+  if AIsRead then
+    Expected := 'function' + Expected + ': ' +
+      ShownTypeName(AProp.TypeDesc)
+  else
+    Expected := 'procedure' + Expected;
+  SemanticError(Format(
+    'Property ''%s'': %s accessor ''%s'' does not match, expected ''%s''',
+    [AProp.Name, What, AMethodName, Expected]), ALine, ACol);
 end;
 
 function TSemanticAnalyser.PropAccessorVSlot(AType: TRecordTypeDesc;

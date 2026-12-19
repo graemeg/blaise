@@ -686,6 +686,11 @@ PropertyDecl
  *   property Items[I: Integer]: T read Get write Put; default;
  * Obj[I] then lowers to Obj.Items[I] (getter on read, setter on write). *)
 
+(* An accessor is a field or a method of the type or an ancestor, of the
+ * property's own types: the field's type and the getter's result type are the
+ * property's, and the parameters are the index, if any, and for a setter the
+ * value.  None is a var parameter.  An overloaded method is not accepted. *)
+
 (* "property", "read", "write" are contextual soft keywords; they may be used
  * as identifiers outside a class body. *)
 

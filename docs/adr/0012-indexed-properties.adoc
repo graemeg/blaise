@@ -47,10 +47,21 @@ the idiomatic subscript syntax the compiler source already uses.
   names in the declaration are more transparent and consistent with the
   existing non-indexed property design.
 
-== Type of the index
+== Types of the accessors and of the index
 
 The index expression is a value of the declared index type, checked as an
 argument of the accessor would be, wherever the property is reached.
+
+An accessor is called with no conversion between its types and the property's,
+so the two must agree, as in FPC and Delphi.  A field must have the property's
+type, a getter must return it, and the parameters must be the index type, for
+an indexed property, followed by the property's type for a setter.  No
+parameter may be a `var` parameter.  The check is made at the property's
+declaration (2026-12-19; until then a mismatch compiled and passed or returned
+a reinterpreted value).
+
+An accessor that is an overloaded method is reported as not supported.  FPC
+and Delphi select the overload that fits.
 
 == Element writes through an array-typed property
 

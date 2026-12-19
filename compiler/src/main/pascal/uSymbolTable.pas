@@ -1138,6 +1138,16 @@ function TypeKeyName(AType: TTypeDesc): string;
   'array of TRec$1' reads 'array of TRec'. }
 function WithoutLocalKeys(const AText: string): string;
 
+{ Do two procedural-signature params have the same type?  Identity, or one
+  of the STRUCTURAL equivalences that a fresh descriptor per declaration
+  site would otherwise defeat:
+    * pointers -- PSuite and ^TSuite share a BaseType;
+    * open arrays -- every 'array of T' param gets its own TOpenArrayTypeDesc,
+      so two are the same type when their element types are
+      (BUG-20260923-addr-of-openarray-proc; 'array of const' is an open
+      array of TVarRec and follows the same rule). }
+function ProcParamTypesMatch(A, B: TTypeDesc): Boolean;
+
 var
   { The program being compiled: its own types are not qualified by
     TypeKeyName (nothing can shadow them from outside). }
@@ -2176,14 +2186,6 @@ begin
   inherited Destroy();
 end;
 
-{ Do two procedural-signature params have the same type?  Identity, or one
-  of the STRUCTURAL equivalences that a fresh descriptor per declaration
-  site would otherwise defeat:
-    * pointers -- PSuite and ^TSuite share a BaseType;
-    * open arrays -- every 'array of T' param gets its own TOpenArrayTypeDesc,
-      so two are the same type when their element types are
-      (BUG-20260923-addr-of-openarray-proc; 'array of const' is an open
-      array of TVarRec and follows the same rule). }
 function ProcParamTypesMatch(A, B: TTypeDesc): Boolean;
 begin
   if A = B then Exit(True);

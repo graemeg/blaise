@@ -32,6 +32,11 @@ type
     { BUG-20261219-property-index-type-unchecked }
     procedure TestSem_IndexOfAnotherType_Rejected;
     procedure TestSem_IndexOfTheType_Accepted;
+    { BUG-20261219-property-accessor-unchecked: an accessor is a field or a
+      method that reads, writes and is indexed by the property's types }
+    procedure TestSem_AccessorMismatch_Rejected;
+    procedure TestSem_AccessorMatch_Accepted;
+    procedure TestSem_AccessorOfGeneric_Checked;
     { an indexed read whose index is a float or a record is the getter CALL
       (Obj.GetP(I)), so the index travels by its ABI class: the backends'
       getter paths carried it in one integer register (arm64 refused it,
@@ -1397,6 +1402,117 @@ begin
       'I := C.P[eB] + C[S] + N[dup] + R[dup] + TC.SP[dup] + C.P[1]; ' +
       'C.P[dup] := 1; C[dup] := 1; N[dup] := 1; R[dup] := 1; ' +
       'A[0][dup] := 1; H.R[dup] := 1; TC.SP[dup] := 1; C.P[I] := 1;'));
+end;
+
+const
+  AccessorDecls =
+    '''
+    program P;
+    type
+      TEn = (eA, eB);
+      TFn = function(I: Int32): Int32 of object;
+      TB = class
+        function Inherited1: Int32;
+      end;
+      TC = class(TB)
+        FI: Int32; FS: string; FF: TFn; FA: array of Int32;
+        FG: array[0..1] of Int32;
+        static var SI: Int32;
+        function GI: Int32;
+        function GS: string;
+        function GL: Int64;
+        function GE(I: TEn): Int32;
+        function GC: TC;
+        function Ov(I: Int32): Int32; overload;
+        function Ov(const S: string): Int32; overload;
+        procedure SetI(V: Int32);
+        procedure SetS(const V: string);
+        procedure SetE(I: TEn; V: Int32);
+        procedure SetVar(var V: Int32);
+
+    ''';
+  AccessorBodies =
+    '''
+
+      end;
+    function TB.Inherited1: Int32; begin Result := 0 end;
+    function TC.GI: Int32; begin Result := 0 end;
+    function TC.GS: string; begin Result := '' end;
+    function TC.GL: Int64; begin Result := 0 end;
+    function TC.GE(I: TEn): Int32; begin Result := 0 end;
+    function TC.GC: TC; begin Result := Self end;
+    function TC.Ov(I: Int32): Int32; begin Result := 0 end;
+    function TC.Ov(const S: string): Int32; begin Result := 0 end;
+    procedure TC.SetI(V: Int32); begin end;
+    procedure TC.SetS(const V: string); begin end;
+    procedure TC.SetE(I: TEn; V: Int32); begin end;
+    procedure TC.SetVar(var V: Int32); begin end;
+    begin
+    end.
+    ''';
+
+procedure TPropertyTests.TestSem_AccessorMismatch_Rejected;
+
+  procedure Check(const AProperty, AMessage: string);
+  var
+    Msg: string;
+  begin
+    Msg := SemanticError(AccessorDecls + 'property ' + AProperty + ';' +
+      AccessorBodies);
+    AssertTrue(AProperty + ': ' + Msg, Pos(AMessage, Msg) >= 0);
+  end;
+
+begin
+  Check('P: Int32 read Nope', 'read accessor ''Nope'' is not a field or method');
+  Check('P: Int32 write Nope', 'write accessor ''Nope'' is not a field or method');
+  Check('P: string read GI', 'expected ''function(): string''');
+  Check('P: Int32 read GS', 'expected ''function(): Int32''');
+  Check('P: Int32 read GL', 'expected ''function(): Int32''');
+  Check('P: Float64 read GI', 'expected ''function(): Float64''');
+  Check('P: TB read GC', 'expected ''function(): TB''');
+  Check('P: Int32 read SetI', 'expected ''function(): Int32''');
+  Check('P: Int32 read GE', 'expected ''function(): Int32''');
+  Check('P[I: TEn]: Int32 read GI', 'expected ''function(TEn): Int32''');
+  Check('P[I: string]: Int32 read GE', 'expected ''function(string): Int32''');
+  Check('P: string write SetI', 'expected ''procedure(string)''');
+  Check('P: Int32 write SetVar', 'expected ''procedure(Int32)''');
+  Check('P[I: TEn]: Int32 write SetI', 'expected ''procedure(TEn, Int32)''');
+  Check('P: Int32 read FS', 'is ''Int32'' but its field ''FS'' is ''string''');
+  Check('P: string write FI', 'is ''string'' but its field ''FI'' is ''Int32''');
+  Check('P[I: Int32]: Int32 read Ov', 'is overloaded');
+end;
+
+procedure TPropertyTests.TestSem_AccessorMatch_Accepted;
+begin
+  AssertEquals('', SemanticError(AccessorDecls +
+    'property P1: Int32 read GI write SetI;' +
+    'property P2: string read GS write SetS;' +
+    'property P3[I: TEn]: Int32 read GE write SetE;' +
+    'property P4: Int32 read FI write FI;' +
+    'property P5: Int32 read Inherited1;' +
+    'property P6: TFn read FF write FF;' +
+    'property P7: array of Int32 read FA write FA;' +
+    'property P8: TC read GC;' +
+    'static property P9: Int32 read SI write SI;' +
+    AccessorBodies));
+end;
+
+procedure TPropertyTests.TestSem_AccessorOfGeneric_Checked;
+
+  function ErrorFor(const AProperty: string): string;
+  begin
+    Result := SemanticError(
+      'program P; type TBox<T> = class FV: T; function G: T; ' +
+      'procedure S(const V: T); property P: ' + AProperty + '; end; ' +
+      'function TBox<T>.G: T; begin Result := FV end; ' +
+      'procedure TBox<T>.S(const V: T); begin FV := V end; ' +
+      'var B: TBox<string>; begin B := nil end.');
+  end;
+
+begin
+  AssertEquals('', ErrorFor('T read G write S'));
+  AssertTrue('mismatch', Pos('expected ''function(): Int32''',
+    ErrorFor('Int32 read G')) >= 0);
 end;
 
 initialization

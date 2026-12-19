@@ -140,7 +140,7 @@ type
     { Raw heap-array access (unordered) — used by the multicore worker loop to
       scan for cancelled sleepers.  0 <= AIdx < Count. }
     function HeapItem(AIdx: Int): TFiberTask;
-    property Count: Int32 read GetCount;
+    property Count: Int read GetCount;
   end;
 
   { Per-worker scheduler state.  L1 has exactly one worker, driven by
