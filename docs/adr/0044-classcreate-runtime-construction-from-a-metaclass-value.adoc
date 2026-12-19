@@ -29,12 +29,16 @@ end;
 ----
 
 The first argument is required and must be of type `tyMetaClass`.  Any
-remaining arguments are passed to the constructor on `Cls.BaseClass`.
+remaining arguments are passed to the constructor `Create` of
+`Cls.BaseClass`, resolved as in `Cls.Create(args)` (ADR-0045): among its
+overloads, with defaults filled in, and with the number and types of the
+arguments checked.  When the base class declares no `Create`, the implicit
+one takes no arguments, and passing any is an error.
 The result type is `Cls.BaseClass`, so the call expression assigns
 cleanly to a variable of the base class type.
 
 `ClassCreate` is the lower-level primitive; for most code the
-`MetaclassVar.Create(args)` syntax (see next section) is preferred.
+`MetaclassVar.Create(args)` syntax (ADR-0045) is preferred.
 
 == Rationale
 
@@ -52,12 +56,12 @@ the caller knowing the concrete class.  The helper reads the three
 additional typeinfo slots (totalsize, fieldcleanup, vtable) added in
 Step 11e for exactly this purpose.
 
-The constructor lookup is by name (`Create`).  Overload resolution on
-the constructor signature is not yet implemented; in practice the only
-two shapes used are `TObject.Create` (zero args) and `TTestCase.Create
-(AName: string)`, neither of which collide.  When a richer constructor
-mix appears, the resolution path can be widened without changing the
-ClassCreate surface.
+The constructor is always `Create`.  It is resolved on the static base
+class, since the run-time class is not known to the compiler, and the
+vtable slot of the overload found selects the most-derived override.
+Resolution was by name alone at first, which passed arguments a
+constructor did not take without a word; the `ClassCreate` surface is
+unchanged.
 
 == Alternatives rejected
 
