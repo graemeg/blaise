@@ -256,10 +256,15 @@ type
                                 const ABaseReg: string); virtual; abstract;
     { Restore the nested-base scratch register. }
     procedure ArcPopNestedBase; virtual; abstract;
-    { Clear a weak reference slot at ABaseReg+AOffset (call _WeakClear with
-      the SLOT ADDRESS). }
-    procedure EmitWeakClearAt(AOffset: Int;
-                              const ABaseReg: string); virtual; abstract;
+    { Drop the weak reference in the slot at ABaseReg+AOffset: zeroing the
+      slot (_WeakClear with the SLOT ADDRESS) when AZero is set, else leaving
+      its word for the copy that overwrites it (_WeakRelease). }
+    procedure EmitWeakReleaseAt(AOffset: Int; const ABaseReg: string;
+                                AZero: Boolean); virtual; abstract;
+    { Add a reference for the weak slot at ABaseReg+AOffset, whose word was
+      copied with the record around it (_WeakAddRef). }
+    procedure EmitWeakRetainAt(AOffset: Int;
+                               const ABaseReg: string); virtual; abstract;
     { Load the managed pointer at ABaseReg+AOffset, call the release helper
       AType selects (_StringRelease/_DynArrayRelease/_ClassRelease), and
       zero the slot when AZero is set. }
@@ -731,7 +736,7 @@ begin
       Continue;
     if F.IsWeak then
     begin
-      Self.EmitWeakClearAt(F.Offset, ABaseReg);
+      Self.EmitWeakReleaseAt(F.Offset, ABaseReg, AZero);
       Continue;
     end;
     { AZero: normally the released slot is zeroed (dtor, teardown, sret pre-
@@ -836,7 +841,13 @@ begin
       Continue;
     if F.IsUnretained then
       Continue;
-    if F.IsWeak then Continue;
+    { The slot's word is a counted reference to a weak box (runtime.weak),
+      which the copy shares. }
+    if F.IsWeak then
+    begin
+      Self.EmitWeakRetainAt(F.Offset, ABaseReg);
+      Continue;
+    end;
     Self.EmitRetainSlotAt(F.TypeDesc, F.Offset, ABaseReg);
   end;
 end;

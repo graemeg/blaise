@@ -54,7 +54,11 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 44; { v44: a VAR entry carries IsWeak and IsUnretained after
+  IFACE_VERSION = 45; { v45: the same format; a [Weak] slot holds a counted
+                          weak box, not the object's address, so objects
+                          compiled before cannot be linked with those
+                          compiled after.
+                        v44: a VAR entry carries IsWeak and IsUnretained after
                           IsTypedConst, so an importer's stores and reads of a
                           [Weak] or [Unretained] unit global stay non-owning
                           (they were strong: BUG-20261219-weak-unit-global).

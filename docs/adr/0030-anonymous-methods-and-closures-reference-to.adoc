@@ -123,9 +123,9 @@ does use `Self`.
 == `[Weak Self]` capture (Phase 5)
 
 `procedure [Weak Self] begin ... end` inside an instance method promotes
-the shared env's `Self` field as WEAK: stored via the weak registry
-(`_WeakAssign`, no refcount), auto-nil'd when the receiver dies
-(`_WeakZeroSlots`), and skipped by the env cleanup (`_WeakClear`) — all
+the shared env's `Self` field as WEAK: stored through `_WeakAssign`
+(no reference to the receiver), reading `nil` once the receiver dies
+(`_WeakZeroSlots`), and dropped by the env cleanup (`_WeakClear`) — all
 inherited from the `[Weak]` class-field machinery unchanged.  A weakly
 captured `Self` that has died reads back as `nil`; the closure body is
 responsible for the `nil` check (same contract as any `[Weak]` field).

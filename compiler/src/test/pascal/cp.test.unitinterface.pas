@@ -3070,8 +3070,8 @@ begin
   Iface := TUnitInterface.Create('U');
   try
     Buf := WriteUnitInterface(Iface);
-    { Blaise Pos is 0-based; match-at-start returns 0.  Version is 44 since
-      a VAR entry carries its [Weak] and [Unretained] flags; it was 43 since
+    { Blaise Pos is 0-based; match-at-start returns 0.  Version is 45 since
+      a [Weak] slot holds a weak box; it was 44 since a VAR entry carries its [Weak] and [Unretained] flags; it was 43 since
       a set constant over 64 members carries its data; 42 since
       a member array constant carries its type, label and elements; it was
       41 since
@@ -3111,7 +3111,7 @@ begin
       integer subranges, v7's LinkLibs, v6's `overload` directive, v5's member
       Visibility, v4's TRoutineSig.IsStatic, and v3's static-member facts). }
     AssertTrue('starts with magic',
-      Pos('BLAISE-IFACE 44', Buf) = 0);
+      Pos('BLAISE-IFACE 45', Buf) = 0);
   finally
     Iface.Free();
   end;

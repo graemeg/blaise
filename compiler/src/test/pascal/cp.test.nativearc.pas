@@ -1067,9 +1067,9 @@ procedure TNativeArcTests.TestOwnedIntoWeakInterface_Released;
 begin
   AssertEquals('[Weak] WI := MkI() registers, then releases the +1', '',
     AsmMissing(SrcOwnedCorners,
-      #9'callq _WeakAssign'#10#9'addq $8, %rsp'#10#9'popq %rdi'#10 +
+      #9'callq _WeakAssignIntf'#10#9'addq $8, %rsp'#10#9'popq %rdi'#10 +
         #9'callq _ClassRelease',
-      #9'bl __WeakAssign'#10#9'ldp x0, x1, [sp], #16'#10#9'bl __ClassRelease'));
+      #9'bl __WeakAssignIntf'#10#9'ldp x0, x1, [sp], #16'#10#9'bl __ClassRelease'));
 end;
 
 procedure TNativeArcTests.TestIntfCallOperand_SretAndReleased;

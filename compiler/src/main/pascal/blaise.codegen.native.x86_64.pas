@@ -657,8 +657,10 @@ type
     procedure ArcPushNestedBase(AOffset: Int;
                                 const ABaseReg: string); override;
     procedure ArcPopNestedBase; override;
-    procedure EmitWeakClearAt(AOffset: Int;
-                              const ABaseReg: string); override;
+    procedure EmitWeakReleaseAt(AOffset: Int; const ABaseReg: string;
+                                AZero: Boolean); override;
+    procedure EmitWeakRetainAt(AOffset: Int;
+                               const ABaseReg: string); override;
     procedure EmitReleaseSlotAt(AType: TTypeDesc; AOffset: Int;
                                 const ABaseReg: string;
                                 AZero: Boolean); override;
@@ -3219,7 +3221,7 @@ end;
   release, so a destructor that reads the variable sees nil), and the node
   _tvn_<Name> -- Next, Fini, Registered: runtime.mem's TThreadVarNode -- that
   every routine touching the variable arms on entry.  [Weak] slots are
-  cleared through the weak table; an [Unretained] one owns nothing and is
+  cleared through _WeakClear; an [Unretained] one owns nothing and is
   only nilled.  An interface's storage starts at its <Name>_obj label, with
   the itab 8 bytes in. }
 procedure TX86_64Backend.EmitThreadVarFini(const AName: string);
@@ -4522,8 +4524,8 @@ begin
   end;
   { Enclosing METHOD frame (Phase 3): snapshot Self into its env field with
     the env's own retain (the env cleanup releases it).  A [Weak Self]
-    capture (Phase 5) routes through _WeakAssign instead: registered in the
-    weak table, auto-nil'd when the receiver dies, no refcount taken. }
+    capture (Phase 5) routes through _WeakAssign instead: no reference to the
+    receiver, and nil once it dies. }
   if ADecl.EnvCaptured.IndexOf('Self') >= 0 then
   begin
     if (Env.FindField('Self') <> nil) and Env.FindField('Self').IsWeak then
@@ -4846,14 +4848,27 @@ begin
   Self.Emit(#9'popq %r14');
 end;
 
-procedure TX86_64Backend.EmitWeakClearAt(AOffset: Int;
-  const ABaseReg: string);
+procedure TX86_64Backend.EmitWeakReleaseAt(AOffset: Int;
+  const ABaseReg: string; AZero: Boolean);
 begin
+  if not AZero then
+  begin
+    Self.Emit(Format(#9'movq %d(%s), %%rdi', [AOffset, ABaseReg]));
+    Self.Emit(#9'callq _WeakRelease');
+    Exit;
+  end;
   if AOffset > 0 then
     Self.Emit(Format(#9'leaq %d(%s), %%rdi', [AOffset, ABaseReg]))
   else
     Self.Emit(Format(#9'movq %s, %%rdi', [ABaseReg]));
   Self.Emit(#9'callq _WeakClear');
+end;
+
+procedure TX86_64Backend.EmitWeakRetainAt(AOffset: Int;
+  const ABaseReg: string);
+begin
+  Self.Emit(Format(#9'movq %d(%s), %%rdi', [AOffset, ABaseReg]));
+  Self.Emit(#9'callq _WeakAddRef');
 end;
 
 procedure TX86_64Backend.EmitReleaseSlotAt(AType: TTypeDesc; AOffset: Int;
@@ -6225,13 +6240,15 @@ begin
       Exit;
     end;
     if AAsgn.IsWeakLhs then
-      Self.Emit(Format(#9'leaq %s, %%rdi', [ObjOp]))
-    else
-      Self.Emit(Format(#9'movq %s, %%rdi', [ObjOp]));
-    if AAsgn.IsWeakLhs then
-      Self.Emit(#9'callq _WeakClear')
-    else
-      Self.Emit(#9'callq _ClassRelease');
+    begin
+      Self.Emit(Format(#9'leaq %s, %%rdi', [ObjOp]));
+      Self.Emit(#9'xorq %rsi, %rsi');
+      Self.Emit(#9'xorq %rdx, %rdx');
+      Self.Emit(#9'callq _WeakAssignIntf');
+      Exit;
+    end;
+    Self.Emit(Format(#9'movq %s, %%rdi', [ObjOp]));
+    Self.Emit(#9'callq _ClassRelease');
     Self.Emit(Format(#9'movq $0, %s', [ObjOp]));
     Self.Emit(Format(#9'movq $0, %s', [ItabOp]));
     Exit;
@@ -6263,9 +6280,10 @@ begin
   { [Weak] F := <any interface source>: the arms below are all STRONG
     stores, so a weak target fed a call result or a class value was retained
     like a normal variable -- it never nilled and leaked the +1.  Evaluate the
-    pair as for an interface argument (obj, then itab on top), register the
-    obj half in the weak table, store the itab, and drop an owned +1: nothing
-    else holds it, so it dies and the slot is nilled (P3-6). }
+    pair as for an interface argument (obj, then itab on top), store it
+    through _WeakAssignIntf, so that a load on another thread sees a pair
+    that belongs together, and drop an owned +1: nothing else holds it, so
+    it dies and the slot is nilled (P3-6). }
   if AAsgn.IsWeakLhs then
   begin
     WeakPar := TMethodParam.Create();
@@ -6275,11 +6293,10 @@ begin
     finally
       WeakPar.Free();
     end;
-    Self.Emit(#9'popq %rax');                 { itab }
-    Self.Emit(Format(#9'movq %%rax, %s', [ItabOp]));
+    Self.Emit(#9'popq %rdx');                 { itab }
     Self.Emit(#9'movq (%rsp), %rsi');         { obj }
     Self.Emit(Format(#9'leaq %s, %%rdi', [ObjOp]));
-    Self.Emit(#9'callq _WeakAssign');
+    Self.Emit(#9'callq _WeakAssignIntf');
     Self.Emit(#9'popq %rdi');                 { obj }
     if NativeExprOwnsRef(AAsgn.Expr) or Self.IsIntfStackValue(AAsgn.Expr) or
        ((AAsgn.Expr is TMethodCallExpr) and
@@ -6386,11 +6403,11 @@ begin
   if AWeak or AUnretained then
   begin
     { a NON-OWNING interface slot (a field, or a [Weak] variable behind an
-      address) takes no reference and drops none: the
-      obj half is registered in the weak table ([Weak]) or stored plainly
-      ([Unretained]); the itab half is plain data.  An owned source has no
-      other owner, so it is released once stored -- as for a non-owning
-      class field.  The pair is (obj, itab) at (%rsp) in every arm. }
+      address) takes no reference and drops none: the pair goes through
+      _WeakAssignIntf ([Weak]) or is stored plainly ([Unretained]).  An
+      owned source has no other owner, so it is released once stored -- as
+      for a non-owning class field.  The pair is (obj, itab) at (%rsp) in
+      every arm. }
     if (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyClass) then
     begin
       Self.EmitExprToEax(AExpr);
@@ -6411,16 +6428,17 @@ begin
       Self.PushIntfBorrowPair(AExpr, False);
       Owned := False;
     end;
-    Self.Emit(#9'movq 8(%rsp), %rax');
-    Self.Emit(#9'movq %rax, 8(%r15)');      { itab }
     if AWeak then
     begin
       Self.Emit(#9'movq %r15, %rdi');
       Self.Emit(#9'movq (%rsp), %rsi');
-      Self.Emit(#9'callq _WeakAssign');
+      Self.Emit(#9'movq 8(%rsp), %rdx');
+      Self.Emit(#9'callq _WeakAssignIntf');
     end
     else
     begin
+      Self.Emit(#9'movq 8(%rsp), %rax');
+      Self.Emit(#9'movq %rax, 8(%r15)');    { itab }
       Self.Emit(#9'movq (%rsp), %rax');
       Self.Emit(#9'movq %rax, (%r15)');
     end;
@@ -6609,8 +6627,6 @@ end;
 
 procedure TX86_64Backend.PushIntfBorrowPair(AExpr: TASTExpr;
   AItabOnTop: Boolean);
-var
-  Lbl: string;
 begin
   if AExpr is TNilLiteral then
   begin
@@ -6620,25 +6636,16 @@ begin
   end;
   if IsWeakSlotRead(AExpr) then
   begin
-    { a [Weak] interface: the obj half through _WeakLoad (held to the end of
-      the statement, so still a borrow), the itab beside it -- or a nil pair
-      once the object is gone }
+    { a [Weak] interface: the pair through _WeakLoadIntf (the obj held to
+      the end of the statement, so still a borrow) -- or a nil pair once
+      the object is gone }
     Self.EmitVarArgAddrToRax(AExpr);          { &pair }
-    Self.Emit(#9'pushq %rax');
-    Self.Emit(#9'pushq %rax');
+    Self.Emit(#9'subq $16, %rsp');
     Self.Emit(#9'movq %rax, %rdi');
-    Self.Emit(#9'callq _WeakLoad');
+    Self.Emit(#9'leaq 8(%rsp), %rsi');        { the itab's place }
+    Self.Emit(#9'callq _WeakLoadIntf');
     Self.DeferNativeClassRelease();
-    Self.Emit(#9'popq %rcx');
-    Self.Emit(#9'popq %rcx');
-    Self.Emit(#9'movq 8(%rcx), %rcx');        { itab }
-    Lbl := Self.NewLabel('weakitab');
-    Self.Emit(#9'testq %rax, %rax');
-    Self.Emit(#9'jnz ' + Lbl);
-    Self.Emit(#9'xorq %rcx, %rcx');           { nil obj: nil itab }
-    Self.Emit(Lbl + ':');
-    Self.Emit(#9'pushq %rcx');                { itab }
-    Self.Emit(#9'pushq %rax');                { obj on top }
+    Self.Emit(#9'movq %rax, (%rsp)');         { (itab, obj on top) }
   end
   else if AExpr is TIdentExpr then
     Self.PushIntfIdentPair(TIdentExpr(AExpr))
@@ -7446,9 +7453,9 @@ begin
     if ADecl.IsAnonThunk and (ADecl.EnvCaptured.IndexOf('Self') >= 0) then
       Self.AddSlot('Self', nil, Offset);
     { A [Weak Self] thunk reads Self from that slot, which its prologue
-      filled and holds: the env field may still name a receiver that is
-      being destroyed (_WeakLoad refused it), or be zeroed under the body. }
-    if ThunkHoldsWeakSelf(ADecl) then
+      filled and holds, and the method around it from its own parameter:
+      the env field is a weak reference. }
+    if EnvHoldsWeakSelf(ADecl) then
       FMaterialisedCaps.Add('Self');
     { A promoted by-value record, static-array or jumbo-set parameter keeps
       its own slot, repointed at the env copy by EmitEnvPrologue, so the
@@ -10056,6 +10063,7 @@ var
   CastArg: TASTExpr;
   ScEndLbl: string;
   IsS: Boolean;
+  WeakNilL: string;
   DivOkLbl: string;
   HasImm: Boolean;
   ImmV: Int64;
@@ -10085,10 +10093,15 @@ begin
   end;
   if WeakNilTestOperand(AExpr) <> nil then
   begin
-    { W <> nil, Assigned(W): a plain load of the slot is enough (see
+    { W <> nil, Assigned(W): plain loads of the slot and its box (see
       WeakNilTestOperand) }
     Self.EmitVarArgAddrToRax(WeakNilTestOperand(AExpr));
-    Self.Emit(#9'movq (%rax), %rax');
+    Self.Emit(#9'movq (%rax), %rax');       { the weak box }
+    WeakNilL := Self.NewLabel('weaknil');
+    Self.Emit(#9'testq %rax, %rax');
+    Self.Emit(#9'jz ' + WeakNilL);
+    Self.Emit(#9'movq (%rax), %rax');       { its target }
+    Self.Emit(WeakNilL + ':');
     Self.Emit(#9'testq %rax, %rax');
     if (AExpr is TBinaryExpr) and (TBinaryExpr(AExpr).Op = boEQ) then
       Self.Emit(#9'sete %al')
@@ -14285,9 +14298,9 @@ procedure TX86_64Backend.EmitWeakLoadToRax(AExpr: TASTExpr);
 begin
   { A plain load and a retain are two steps: the object's last owner, on
     another thread, can free it in between, and the retain then lands on
-    freed memory.  _WeakLoad does both under the weak table's lock, which
-    the releasing thread takes to zero the slot before it frees the block,
-    and hands over a reference the statement end releases
+    freed memory.  _WeakLoad does both under a lock that the releasing thread
+    takes to empty the weak box before it frees the block, and hands over a
+    reference the statement end releases
     (BUG-20261219-weak-read-race). }
   Self.EmitVarArgAddrToRax(AExpr);
   Self.Emit(#9'movq %rax, %rdi');
@@ -19519,8 +19532,8 @@ begin
     else if (Asgn.ResolvedLhsType <> nil) and
             (Asgn.ResolvedLhsType.Kind = tyClass) and Asgn.IsWeakLhs then
     begin
-      { a [Weak] variable holds no reference: _WeakAssign registers the slot
-        in the weak table (nil just deregisters it).  An owned +1 value has
+      { a [Weak] variable holds no reference: _WeakAssign
+        stores its weak box (or nil).  An owned +1 value has
         no other owner, so it is released after the store, which frees it
         and nils the slot (BUG-20261007-x86-weak-var-assign). }
       if (not Self.IsLocal(Asgn.Name)) and not Self.IsCaptured(Asgn.Name) then

@@ -179,20 +179,20 @@ function ArcExprOwnsRef(AExpr: TASTExpr): Boolean;
   [Weak] field of Self, or a [Weak] field of an object (W, FParent,
   Node.Parent) of class or interface type.  Both backends read such a slot
   through _WeakLoad, which loads it and retains the object it names as one
-  step under the weak table's lock, and release that reference at the end of
-  the statement: a plain load followed by a retain can retain an object whose
+  step under a lock, and release that reference at the end of the statement: a plain load followed by a retain can retain an object whose
   last owner, on another thread, is freeing it (BUG-20261219-weak-read-race).
   The value is therefore a borrow to every consumer, like any variable's. }
 function IsWeakSlotRead(AExpr: TASTExpr): Boolean;
 
 { The [Weak] slot read a nil test reads -- W = nil, W <> nil, nil = W,
   Assigned(W) with IsWeakSlotRead(W) -- or nil for any other expression.  A
-  nil test reads the slot with a plain load, not _WeakLoad: it never
-  dereferences or retains what it read, an aligned 8-byte load is atomic, and
-  the answer is the same snapshot _WeakLoad would give (a slot that still
-  names an object being destroyed is zeroed before any code but the
-  releasing thread's runs on it, and on another thread either answer can be
-  stale by the next instruction). }
+  nil test reads the slot, and the target in the weak box it holds
+  (runtime.weak), with plain loads, not _WeakLoad: it never dereferences or
+  retains the target, a box's memory stays a box's for good, aligned 8-byte
+  loads are atomic, and the answer is the same snapshot _WeakLoad would give
+  (a box that still names an object being destroyed is emptied before any
+  code but the releasing thread's runs on it, and on another thread either
+  answer can be stale by the next instruction). }
 function WeakNilTestOperand(AExpr: TASTExpr): TASTExpr;
 
 { True for a closure thunk whose literal captured [Weak Self]: its prologue
@@ -200,6 +200,12 @@ function WeakNilTestOperand(AExpr: TASTExpr): TASTExpr;
   Self when the receiver is gone), and its epilogue releases it, so the
   receiver cannot die under the body however its owners are released. }
 function ThunkHoldsWeakSelf(ADecl: TMethodDecl): Boolean;
+
+{ True for a routine whose closure env holds Self as a [Weak] field: such a
+  thunk, or the method the literal is in.  Neither reads Self from the env,
+  whose word is a weak box: the thunk reads the slot its prologue filled, the
+  method its own parameter. }
+function EnvHoldsWeakSelf(ADecl: TMethodDecl): Boolean;
 
 { The dynamic-array intrinsics both backends lower to runtime.str calls:
   Copy(A[, Index[, Count]]) on a dynamic array (_DynArrayCopy), and A + B of
@@ -788,11 +794,16 @@ begin
 end;
 
 function ThunkHoldsWeakSelf(ADecl: TMethodDecl): Boolean;
+begin
+  Result := EnvHoldsWeakSelf(ADecl) and ADecl.IsAnonThunk;
+end;
+
+function EnvHoldsWeakSelf(ADecl: TMethodDecl): Boolean;
 var
   F: TFieldInfo;
 begin
   Result := False;
-  if (ADecl = nil) or not ADecl.IsAnonThunk or (ADecl.EnvCaptured = nil) or
+  if (ADecl = nil) or (ADecl.EnvCaptured = nil) or
      (ADecl.EnvCaptured.IndexOf('Self') < 0) or (ADecl.EnvType = nil) then
     Exit;
   F := TRecordTypeDesc(ADecl.EnvType).FindField('Self');

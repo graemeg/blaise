@@ -830,9 +830,9 @@ less Pascal-like, and a recommended order of implementation.
   children, and so on, on the releasing thread.  Dropping the root of a large
   graph frees every node at that moment, and a very deep chain can use a lot
   of stack.
-* *The weak table has one global lock.*  `runtime.weak.pas` is a single hash
-  table behind one pthread mutex; heavy cross-thread use of `[Weak]` would
-  serialise on it.
+* *A weak reference costs a lock.*  Each weak assignment or read takes one of
+  64 mutexes, chosen by the object's address; an assignment also looks the
+  object up in a hash table (`runtime.weak.pas`).
 * *The allocator already bump-allocates.*  `runtime.mem.pas` serves small
   blocks from per-thread 64 KB arenas, so the usual "tracing GCs allocate
   faster" argument does not apply; the difference is only in reclamation.
@@ -926,15 +926,15 @@ without a collector; early detection is cheap and catches most of them.
 
 ==== Side-table weak references and a safe `[Unowned]`
 
-*What.*  Replace the global mutex-protected weak table with Swift-style side
-tables: an object gets a side-table pointer in its header the first time a
-weak reference to it is taken, and weak reads and writes touch only that
-object.  Add a safe `[Unowned]` alongside `[Unretained]`: keep a strong count
+*What.*  A weak slot already holds a counted box that names its object
+(ADR-0014), found through a striped hash table.  Put the box's address in the
+object's header instead, as Swift does with its side tables, so that weak
+assignments touch only that object.  Add a safe `[Unowned]` alongside `[Unretained]`: keep a strong count
 and an unowned count; destroy the object when the strong count reaches zero
 but keep its memory until the unowned count does, so access to a dead object
 traps instead of reading freed memory.
 
-*Why it matters.*  Removes the global lock and the hash lookup, and closes the
+*Why it matters.*  Removes the shared locks and the hash lookup, and closes the
 dangling-pointer hole in `[Unretained]` for a few cycles per access.
 
 *Notes.*  Layout-changing (header field); stage-2 rebuild.  `[Unowned]` is a

@@ -472,7 +472,7 @@ per-fibre snapshot.  It allocates nothing and holds no managed values.
 | DYN    | `V := A^; A^ := nil; _DynArrayRelease(V)`
 | INTF   | `V := A^; A^ := nil; (A+8)^ := nil; _ClassRelease(V)` (obj half)
 | REFENV | `V := (A+8)^; (A+8)^ := nil; _ClassRelease(V)` (closure Env)
-| WEAK   | `_WeakClear(A)` (deregister the stack slot from the weak table)
+| WEAK   | `_WeakClear(A)` (drop the slot's weak reference)
 | AGG    | `Hook(A)`; the hook releases and zeroes every managed field
 |===
 

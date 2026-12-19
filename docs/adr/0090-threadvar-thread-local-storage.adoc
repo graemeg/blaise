@@ -51,7 +51,7 @@ registers the node and arms its thread's exit hook on entry; the hook runs all
 registered finalisers on the exiting thread, newest first.  The main thread
 ends with `exit()` rather than a thread exit, so the program releases its
 copies itself, before the unit finalization sections run, which is the order
-a worker sees.  `[Weak]` threadvars are cleared through the weak table and
+a worker sees.  `[Weak]` threadvars drop their weak reference and
 `[Unretained]` ones are only set to nil.
 
 A finaliser runs after the thread's start routine has returned.  A destructor
@@ -70,8 +70,7 @@ Alternatives considered:
 
 * Document the leak and require threads to clear their threadvars before
   finishing (the previous rule).  Rejected: a managed type is managed so that
-  no code has to remember this, and a `[Weak]` threadvar left registered in
-  the weak table points into a freed TLS block.
+  no code has to remember this.
 * Arm the hook when a thread first allocates.  Rejected: a thread can hold a
   reference it never allocated (`Held := Shared` only retains), and that
   reference would leak.

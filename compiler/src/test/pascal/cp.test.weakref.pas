@@ -85,6 +85,12 @@ type
     { the same for a weak interface: a value, a receiver, an argument, a
       cast to its class }
     procedure TestCodegen_WeakInterfaceReads_CallWeakLoad;
+    { a weak interface's (obj, itab) pair is stored by _WeakAssignIntf and
+      read by _WeakLoadIntf -- a variable, a field, nil -- never half by
+      half: a load on another thread could pair one object with another's
+      interface table.  Run-time coverage:
+      TE2EThreadingTests.TestRun_WeakInterfacePair_NeverMixed }
+    procedure TestCodegen_WeakInterfacePair_OneStep;
     { a weak variable read by a closure or a nested routine }
     procedure TestCodegen_CapturedWeakReads_CallWeakLoad;
     { a nil test (= nil, <> nil, Assigned) is a plain load of the slot; a
@@ -133,6 +139,12 @@ type
     procedure TestCodegen_WeakGenericRecordField_AssignAndLoad;
     { the attribute is checked against the instance's field type }
     procedure TestSemantic_WeakGenericRecordField_OnInteger_RaisesError;
+    { a copy of a record takes a reference to the weak box in each of its
+      [Weak] fields, class or interface, and drops the one it overwrites
+      without clearing the slot (R := R would lose it): a copy that shared
+      the bytes alone named freed memory once the target died.  Run-time
+      coverage: TE2EThreadingTests.TestRun_WeakRecordFields_* }
+    procedure TestCodegen_WeakRecordField_CopyAddsReference;
     { W.Free() on a [Weak] W clears the slot through the weak table and
       releases nothing; on an [Unretained] one it only stores nil
       (BUG-20261219-weak-free-overrelease) }
@@ -1077,6 +1089,41 @@ begin
   AnalyseExpectError(Src, 'can only be applied to class or interface');
 end;
 
+procedure TWeakRefTests.TestCodegen_WeakRecordField_CopyAddsReference;
+const
+  Src = '''
+    program P;
+    type
+      IThing = interface
+        procedure Go();
+      end;
+      TRec = record
+        [Weak] C: TObject;
+        [Weak] I: IThing;
+        [Unretained] U: TObject;
+      end;
+    procedure Keep(var D: TRec; const S: TRec);
+    begin
+      D := S;
+    end;
+    begin
+    end.
+    ''';
+var
+  X86, Arm: string;
+begin
+  X86 := GenAsm(Src, TargetX86_64);
+  Arm := GenAsm(Src, TargetArm64);
+  AssertEquals('weak fields of a copied record',
+    'x86-64 add 2 release 2 clear 0, arm64 add 2 release 2 clear 0',
+    Format('x86-64 add %d release %d clear %d, ' +
+      'arm64 add %d release %d clear %d',
+      [CountOf(X86, #9'callq _WeakAddRef'), CountOf(X86, #9'callq _WeakRelease'),
+       CountOf(X86, #9'callq _WeakClear'),
+       CountOf(Arm, #9'bl __WeakAddRef'), CountOf(Arm, #9'bl __WeakRelease'),
+       CountOf(Arm, #9'bl __WeakClear')]));
+end;
+
 procedure TWeakRefTests.TestCodegen_FreeOnNonOwningReference_ClearsOnly;
 const
   Src = '''
@@ -1315,6 +1362,61 @@ begin
       O(H);
       P0 := @H;
       '''));
+end;
+
+procedure TWeakRefTests.TestCodegen_WeakInterfacePair_OneStep;
+const
+  Src = '''
+    program P;
+    type
+      IThing = interface
+        procedure Go();
+      end;
+      THold = class
+        [Weak] FW: IThing;
+        procedure Keep(const X: IThing);
+      end;
+    var
+      [Weak] GW: IThing;
+    procedure THold.Keep(const X: IThing);
+    begin
+      FW := X;
+      FW := nil;
+    end;
+    procedure Use(H: THold; const X: IThing);
+    var
+      [Weak] W: IThing;
+      S: IThing;
+    begin
+      W := X;
+      W := nil;
+      GW := X;
+      H.FW := X;
+      S := W;
+      S := GW;
+      S := H.FW;
+      W.Go();
+    end;
+    begin
+    end.
+    ''';
+var
+  X86, Arm: string;
+begin
+  X86 := GenAsm(Src, TargetX86_64);
+  Arm := GenAsm(Src, TargetArm64);
+  AssertEquals('pairs stored and loaded whole',
+    'x86-64 store 6 load 4 halves 0, arm64 store 6 load 4 halves 0',
+    Format('x86-64 store %d load %d halves %d, ' +
+      'arm64 store %d load %d halves %d',
+      [CountOf(X86, #9'callq _WeakAssignIntf'),
+       CountOf(X86, #9'callq _WeakLoadIntf'),
+       CountOf(X86, #9'callq _WeakAssign'#10) +
+         CountOf(X86, #9'callq _WeakLoad'#10),
+       CountOf(Arm, #9'bl __WeakAssignIntf'),
+       CountOf(Arm, #9'bl __WeakLoadIntf'),
+       CountOf(Arm, #9'bl __WeakAssign'#10) +
+         CountOf(Arm, #9'bl __WeakLoad'#10)]));
 end;
 
 initialization
