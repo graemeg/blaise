@@ -46,7 +46,8 @@ build() {
   local rc=0
   "$bin" --source "$src" --output "$out" --unit-cache "$uc" "${COMMON[@]}" "$@" \
     > "$uc.log" 2>&1 || rc=$?
-  grep -a -v 'linker: note: binding' "$uc.log" | head -20 || true
+  # tail: the error is the last line, after any number of notes and warnings
+  grep -a -v 'linker: note: binding' "$uc.log" | tail -20 || true
   [ $rc -eq 0 ] || { echo "BUILD FAILED (exit $rc): $out"; exit 1; }
 }
 
