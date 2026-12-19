@@ -259,6 +259,13 @@ type
       released one (blaise-canvas-ui: every freed popup released the widget
       focused before it opened, and the third freed a combo box in use). }
     procedure TestWarmRebuild_ImportedWeakAndUnretainedFieldsStayNonOwning;
+    { [Weak] globals declared in a unit -- interface, implementation and
+      threadvar -- hold no reference and turn nil when their target dies,
+      and an [Unretained] one takes no reference, whether the program is
+      compiled against the unit's source or its cached interface.  All
+      were silently strong: the attribute was never resolved on a unit
+      global (BUG-20261219-weak-unit-global). }
+    procedure TestWarmRebuild_WeakUnitGlobalsZeroOnTargetDeath;
     { A class with no destructor of its own, whose ancestor (declared in
       another unit) has one: releasing an instance runs the ancestor's
       destructor whether that unit was compiled from source or loaded from
@@ -4057,6 +4064,105 @@ begin
   Rc := RunBinary(Dir + '/weakapp2', Captured);
   AssertEquals('warm rebuild: the imported fields still take no reference',
     '1 1' + #10, Captured)
+end;
+
+procedure TSepCompileTests.TestWarmRebuild_WeakUnitGlobalsZeroOnTargetDeath;
+const
+  UnitSrc =
+    '''
+    unit uweakg;
+    interface
+    type
+      TNode = class
+      public
+        destructor Destroy(); override;
+      end;
+    var
+      [Weak] UW: TNode;
+      [Unretained] UU: TObject;
+      Dtors: Int;
+    threadvar
+      [Weak] TW: TNode;
+    procedure StoreImpl(A: TNode);
+    function ImplIsNil(): Boolean;
+    implementation
+    var
+      [Weak] IW: TNode;
+    destructor TNode.Destroy();
+    begin
+      Dtors := Dtors + 1;
+      inherited Destroy();
+    end;
+    procedure StoreImpl(A: TNode);
+    begin
+      IW := A;
+    end;
+    function ImplIsNil(): Boolean;
+    begin
+      Result := IW = nil;
+    end;
+    end.
+    ''';
+  AppV1 =
+    '''
+    program WeakGApp;
+    uses uweakg;
+    type
+      PI32 = ^Int32;
+    function RC(P: Pointer): Int32;
+    begin
+      Result := PI32(P - 16)^
+    end;
+    var
+      S: TNode;
+      O: TObject;
+    begin
+      O := TObject.Create();
+      UU := O;
+      Write(RC(Pointer(O)), ' ');
+      S := TNode.Create();
+      UW := S;
+      TW := S;
+      StoreImpl(S);
+      Write(RC(Pointer(S)), ' ');
+      S := nil;
+      WriteLn(Dtors, ' ', UW = nil, ' ', TW = nil, ' ', ImplIsNil())
+    end.
+    ''';
+var
+  Dir, CacheDir, AppPas, Captured: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  Dir      := FScratch + '/weak_unit_globals';
+  ForceDirectories(Dir);
+  CacheDir := Dir + '/units';
+  ForceDirectories(CacheDir);
+  AppPas   := Dir + '/weakgapp.pas';
+  WriteFile(Dir + '/uweakg.pas', UnitSrc);
+  WriteFile(AppPas, AppV1);
+
+  Rc := RunBlaise(['--source', AppPas, '--output', Dir + '/weakgapp1',
+                   '--unit-cache', CacheDir, '--unit-path', Dir,
+                   '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
+  AssertEquals('cold build exit code (out: ' + Captured + ')', 0, Rc);
+  Rc := RunBinary(Dir + '/weakgapp1', Captured);
+  AssertEquals('cold build: no reference taken, every weak global nil',
+    '1 1 1 TRUE TRUE TRUE' + #10, UpperCase(Captured));
+
+  { the program, edited, now compiles against uweakg's cached interface }
+  WriteFile(AppPas, AppV1 + '{ edited }' + #10);
+  Rc := RunBlaise(['--source', AppPas, '--output', Dir + '/weakgapp2',
+                   '--unit-cache', CacheDir, '--unit-path', Dir,
+                   '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
+  AssertEquals('warm rebuild exit code (out: ' + Captured + ')', 0, Rc);
+  Rc := RunBinary(Dir + '/weakgapp2', Captured);
+  AssertEquals('warm rebuild: the imported globals stay weak / unretained',
+    '1 1 1 TRUE TRUE TRUE' + #10, UpperCase(Captured))
 end;
 
 procedure TSepCompileTests.TestWarmRebuild_InheritedDestructorOfImportedClassRuns;

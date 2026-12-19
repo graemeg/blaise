@@ -1532,6 +1532,8 @@ begin
     Sym.IsGlobal    := True;
     Sym.IsThreadVar := Entry.IsThreadVar;
     Sym.IsTypedConst := Entry.IsTypedConst;
+    Sym.IsWeak := Entry.IsWeak;
+    Sym.IsUnretained := Entry.IsUnretained;
     Sym.OwningUnit  := AIface.Name;
     if not ATable.Define(Sym) then
     begin

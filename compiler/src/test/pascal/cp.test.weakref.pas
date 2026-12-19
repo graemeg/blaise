@@ -90,6 +90,23 @@ type
     { a [Weak Self] closure loads Self through _WeakLoad once, on entry, and
       holds it for the call: its Self and field reads use that }
     procedure TestCodegen_WeakSelfClosure_HoldsSelfForTheCall;
+
+    { ------------------------------------------------------------------ }
+    { Unit-level globals (BUG-20261219-weak-unit-global): a [Weak] or      }
+    { [Unretained] global declared in a unit's interface or implementation }
+    { section, or a unit threadvar, was silently strong -- the attribute   }
+    { was never resolved there.  Run-time coverage:                        }
+    { TSepCompileTests.TestWarmRebuild_WeakUnitGlobalsZeroOnTargetDeath.   }
+    { ------------------------------------------------------------------ }
+    { the unit's own stores register each weak slot (_WeakAssign), its reads
+      go through _WeakLoad, and its finalization deregisters the globals }
+    procedure TestCodegen_WeakUnitGlobals_AssignLoadAndClear;
+    { a program storing to and reading a unit's weak global does the same }
+    procedure TestCodegen_WeakUnitGlobal_UsedFromProgram;
+    { an [Unretained] unit global is a plain store: no retain, no release }
+    procedure TestCodegen_UnretainedUnitGlobal_TakesNoReference;
+    { the attribute is checked on a unit global as on a program one }
+    procedure TestSemantic_WeakUnitGlobal_OnInteger_RaisesError;
   end;
 
 implementation
@@ -677,6 +694,147 @@ const
 begin
   AssertEquals('one held load on entry', 'x86-64 1, arm64 1',
     WeakLoadCalls(Src));
+end;
+
+{ ------------------------------------------------------------------ }
+{ Unit-level globals                                                    }
+{ ------------------------------------------------------------------ }
+
+{ The _WeakAssign, _WeakLoad and _WeakClear calls in AAsm on each ISA. }
+function WeakCalls(const AX86, AArm64: string): string;
+begin
+  Result := Format('x86-64 assign %d load %d clear %d, ' +
+    'arm64 assign %d load %d clear %d',
+    [CountOf(AX86, #9'callq _WeakAssign'), CountOf(AX86, #9'callq _WeakLoad'),
+     CountOf(AX86, #9'callq _WeakClear'),
+     CountOf(AArm64, #9'bl __WeakAssign'), CountOf(AArm64, #9'bl __WeakLoad'),
+     CountOf(AArm64, #9'bl __WeakClear')]);
+end;
+
+const
+  SrcWeakUnitGlobals = '''
+    unit UWeakGlobals;
+    interface
+    type
+      TNode = class
+        N: Int;
+      end;
+    var
+      [Weak] UW: TNode;
+    threadvar
+      [Weak] TW: TNode;
+    procedure Store(A: TNode);
+    procedure Load();
+    implementation
+    var
+      [Weak] IW: TNode;
+    procedure Store(A: TNode);
+    begin
+      UW := A;
+      IW := A;
+      TW := A;
+    end;
+    procedure Load();
+    var
+      S: TNode;
+    begin
+      S := UW;
+      S := IW;
+      S := TW;
+    end;
+    end.
+    ''';
+
+procedure TWeakRefTests.TestCodegen_WeakUnitGlobals_AssignLoadAndClear;
+begin
+  { UW and IW are deregistered by the unit's finalization, TW by its
+    threadvar finaliser }
+  AssertEquals('unit weak globals',
+    'x86-64 assign 3 load 3 clear 3, arm64 assign 3 load 3 clear 3',
+    WeakCalls(GenUnitAsm(SrcWeakUnitGlobals, TargetX86_64),
+      GenUnitAsm(SrcWeakUnitGlobals, TargetArm64)));
+end;
+
+procedure TWeakRefTests.TestCodegen_WeakUnitGlobal_UsedFromProgram;
+const
+  UnitSrc = '''
+    unit UWeakG;
+    interface
+    var
+      [Weak] UW: TObject;
+    implementation
+    end.
+    ''';
+  Src = '''
+    program P;
+    uses UWeakG;
+    var
+      S: TObject;
+    begin
+      S := TObject.Create();
+      UW := S;
+      S := UW;
+    end.
+    ''';
+begin
+  AssertEquals('weak unit global used from the program',
+    'x86-64 assign 1 load 1 clear 1, arm64 assign 1 load 1 clear 1',
+    WeakCalls(GenAsmWithUnit(UnitSrc, Src, TargetX86_64),
+      GenAsmWithUnit(UnitSrc, Src, TargetArm64)));
+end;
+
+procedure TWeakRefTests.TestCodegen_UnretainedUnitGlobal_TakesNoReference;
+const
+  UnitSrc = '''
+    unit UUnretG;
+    interface
+    var
+      [Unretained] UU: TObject;
+    procedure Store(const A: TObject);
+    implementation
+    var
+      [Unretained] IU: TObject;
+    procedure Store(const A: TObject);
+    begin
+      UU := A;
+      IU := A;
+    end;
+    end.
+    ''';
+var
+  X86, Arm: string;
+begin
+  X86 := GenUnitAsm(UnitSrc, TargetX86_64);
+  Arm := GenUnitAsm(UnitSrc, TargetArm64);
+  AssertEquals('no reference counting on [Unretained] unit globals',
+    'x86-64 0 0, arm64 0 0',
+    Format('x86-64 %d %d, arm64 %d %d',
+      [CountOf(X86, '_ClassAddRef'), CountOf(X86, '_ClassRelease'),
+       CountOf(Arm, '_ClassAddRef'), CountOf(Arm, '_ClassRelease')]));
+end;
+
+procedure TWeakRefTests.TestSemantic_WeakUnitGlobal_OnInteger_RaisesError;
+const
+  UnitSrc = '''
+    unit UWeakInt;
+    interface
+    var
+      [Weak] N: Int;
+    implementation
+    end.
+    ''';
+var
+  Msg: string;
+begin
+  Msg := '';
+  try
+    GenUnitAsm(UnitSrc, TargetArm64);
+  except
+    on E: ESemanticError do
+      Msg := E.FMessage;
+  end;
+  AssertTrue('[Weak] on an Int unit global is rejected: ' + Msg,
+    Pos('[Weak] can only be applied', Msg) >= 0);
 end;
 
 initialization

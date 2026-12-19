@@ -646,6 +646,8 @@ begin
         ExportTypeSpelling(Decl.TypeName, Decl.ResolvedType), AIface, ADeps);
       Entry.IsThreadVar := Decl.IsThreadVar;
       Entry.IsTypedConst := Decl.IsTypedConst;
+      Entry.IsWeak := Decl.IsWeak;
+      Entry.IsUnretained := Decl.IsUnretained;
       AIface.AddVar(Entry);
     end;
   end;

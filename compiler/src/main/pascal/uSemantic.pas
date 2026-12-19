@@ -1385,6 +1385,15 @@ type
     function  AttrMatches(const AAttrName, ACanonical: string): Boolean;
     function  HasWeakAttribute(AAttrs: TStringList): Boolean;
     function  HasUnretainedAttribute(AAttrs: TStringList): Boolean;
+    { Resolve [Weak] / [Unretained] on a variable declaration of type AType
+      into ADecl.IsWeak / IsUnretained, rejecting either on a type that is
+      not a class or interface, and the two together.  Every variable form
+      goes through here -- program and routine locals, unit interface and
+      implementation globals, threadvars -- so none drops the attribute
+      (BUG-20261219-weak-unit-global). }
+    procedure ResolveVarRefAttributes(ADecl: TVarDecl; AType: TTypeDesc);
+    { The weak / unretained flags of ADecl onto its symbol ASym. }
+    procedure CopyVarRefFlags(ADecl: TVarDecl; ASym: TSymbol);
     function  IsCustomAttributeClass(const ATypeName: string): Boolean;
     procedure SynthesiseAttrThunk(AUse: TAttributeUse; const AThunkName: string);
     function  ResolveCustomAttrName(const ARawName: string): string;
@@ -2931,6 +2940,44 @@ begin
   Result := False;
 end;
 
+procedure TSemanticAnalyser.ResolveVarRefAttributes(ADecl: TVarDecl;
+  AType: TTypeDesc);
+begin
+  { Only reference types carry strong refcounts, so weakness is meaningful
+    only on classes and interfaces.  Rejecting it elsewhere catches misuse
+    at the declaration site rather than later when the user wonders why the
+    attribute had no effect. }
+  if HasWeakAttribute(ADecl.Attributes) then
+  begin
+    if not ((AType.Kind = tyClass) or (AType.Kind = tyInterface)) then
+      SemanticError(
+        Format('[Weak] can only be applied to class or interface types, ' +
+               'not ''%s''', [ADecl.TypeName]),
+        ADecl.Line, ADecl.Col);
+    ADecl.IsWeak := True;
+  end;
+  { [Unretained]: a non-owning reference with no ARC and no weak registry,
+    under the same class / interface constraint }
+  if HasUnretainedAttribute(ADecl.Attributes) then
+  begin
+    if not ((AType.Kind = tyClass) or (AType.Kind = tyInterface)) then
+      SemanticError(
+        Format('[Unretained] can only be applied to class or interface ' +
+               'types, not ''%s''', [ADecl.TypeName]),
+        ADecl.Line, ADecl.Col);
+    if ADecl.IsWeak then
+      SemanticError('[Weak] and [Unretained] are mutually exclusive',
+        ADecl.Line, ADecl.Col);
+    ADecl.IsUnretained := True;
+  end;
+end;
+
+procedure TSemanticAnalyser.CopyVarRefFlags(ADecl: TVarDecl; ASym: TSymbol);
+begin
+  ASym.IsWeak := ADecl.IsWeak;
+  ASym.IsUnretained := ADecl.IsUnretained;
+end;
+
 function TSemanticAnalyser.IsCustomAttributeClass(const ATypeName: string): Boolean;
 var
   Sym:  TSymbol;
@@ -4305,6 +4352,8 @@ begin
           TVarDecl(AUnit.IntfBlock.Decls.Items[I]).Line,
           TVarDecl(AUnit.IntfBlock.Decls.Items[I]).Col);
       TVarDecl(AUnit.IntfBlock.Decls.Items[I]).ResolvedType := ParType;
+      Self.ResolveVarRefAttributes(TVarDecl(AUnit.IntfBlock.Decls.Items[I]),
+        ParType);
       TVarDecl(AUnit.IntfBlock.Decls.Items[I]).IsGlobal := True;
       for J := 0 to TVarDecl(AUnit.IntfBlock.Decls.Items[I]).Names.Count - 1 do
       begin
@@ -4312,6 +4361,7 @@ begin
           TVarDecl(AUnit.IntfBlock.Decls.Items[I]).Names.Strings[J],
           skVariable, ParType);
         Sym.IsGlobal    := True;
+        Self.CopyVarRefFlags(TVarDecl(AUnit.IntfBlock.Decls.Items[I]), Sym);
         Sym.IsThreadVar := TVarDecl(AUnit.IntfBlock.Decls.Items[I]).IsThreadVar;
         Sym.IsTypedConst := TVarDecl(AUnit.IntfBlock.Decls.Items[I]).IsTypedConst;
         if not FTable.Define(Sym) then
@@ -4401,6 +4451,8 @@ begin
           TVarDecl(AUnit.ImplBlock.Decls.Items[I]).Line,
           TVarDecl(AUnit.ImplBlock.Decls.Items[I]).Col);
       TVarDecl(AUnit.ImplBlock.Decls.Items[I]).ResolvedType := ParType;
+      Self.ResolveVarRefAttributes(TVarDecl(AUnit.ImplBlock.Decls.Items[I]),
+        ParType);
       TVarDecl(AUnit.ImplBlock.Decls.Items[I]).IsGlobal := True;
       for J := 0 to TVarDecl(AUnit.ImplBlock.Decls.Items[I]).Names.Count - 1 do
       begin
@@ -4408,6 +4460,7 @@ begin
           TVarDecl(AUnit.ImplBlock.Decls.Items[I]).Names.Strings[J],
           skVariable, ParType);
         Sym.IsGlobal    := True;
+        Self.CopyVarRefFlags(TVarDecl(AUnit.ImplBlock.Decls.Items[I]), Sym);
         Sym.IsThreadVar := TVarDecl(AUnit.ImplBlock.Decls.Items[I]).IsThreadVar;
         Sym.IsTypedConst := TVarDecl(AUnit.ImplBlock.Decls.Items[I]).IsTypedConst;
         if not FTable.Define(Sym) then
@@ -4986,11 +5039,13 @@ begin
       SemanticError(Format('Unknown type ''%s''', [VDecl.TypeName]),
         VDecl.Line, VDecl.Col);
     VDecl.ResolvedType := ParType;
+    Self.ResolveVarRefAttributes(VDecl, ParType);
     VDecl.IsGlobal := True;
     for J := 0 to VDecl.Names.Count - 1 do
     begin
       Sym := TSymbol.Create(VDecl.Names.Strings[J], skVariable, ParType);
       Sym.IsGlobal    := True;
+      Self.CopyVarRefFlags(VDecl, Sym);
       Sym.IsThreadVar := VDecl.IsThreadVar;
       Sym.IsTypedConst := VDecl.IsTypedConst;
       DefineGlobalLastWins(Sym, VDecl.Line, VDecl.Col);
@@ -5149,11 +5204,13 @@ begin
       if ParType = nil then
         SemanticError(Format('Unknown type ''%s''', [VDecl.TypeName]), VDecl.Line, VDecl.Col);
       VDecl.ResolvedType := ParType;
+      Self.ResolveVarRefAttributes(VDecl, ParType);
       VDecl.IsGlobal := True;
       for J := 0 to VDecl.Names.Count - 1 do
       begin
         Sym := TSymbol.Create(VDecl.Names.Strings[J], skVariable, ParType);
         Sym.IsGlobal    := True;
+        Self.CopyVarRefFlags(VDecl, Sym);
         Sym.IsThreadVar := VDecl.IsThreadVar;
         Sym.IsTypedConst := VDecl.IsTypedConst;
         if not FTable.Define(Sym) then
@@ -16349,34 +16406,7 @@ begin
         Decl.Line, Decl.Col);
 
     Decl.ResolvedType := Typ;
-
-    { Resolve [Weak].  Only reference types carry strong refcounts, so
-      weakness is meaningful only on classes and interfaces.  Rejecting
-      it elsewhere catches misuse at the declaration site rather than
-      later when the user wonders why the attribute had no effect. }
-    if HasWeakAttribute(Decl.Attributes) then
-    begin
-      if not ((Typ.Kind = tyClass) or (Typ.Kind = tyInterface)) then
-        SemanticError(
-          Format('[Weak] can only be applied to class or interface types, ' +
-                 'not ''%s''', [Decl.TypeName]),
-          Decl.Line, Decl.Col);
-      Decl.IsWeak := True;
-    end;
-    { Resolve [Unretained]: a non-owning reference with no ARC and no weak
-      registry, under the same class / interface constraint }
-    if HasUnretainedAttribute(Decl.Attributes) then
-    begin
-      if not ((Typ.Kind = tyClass) or (Typ.Kind = tyInterface)) then
-        SemanticError(
-          Format('[Unretained] can only be applied to class or interface ' +
-                 'types, not ''%s''', [Decl.TypeName]),
-          Decl.Line, Decl.Col);
-      if Decl.IsWeak then
-        SemanticError('[Weak] and [Unretained] are mutually exclusive',
-          Decl.Line, Decl.Col);
-      Decl.IsUnretained := True;
-    end;
+    Self.ResolveVarRefAttributes(Decl, Typ);
 
     { Depth 2 = inside the top-level program block — these are global variables. }
     Decl.IsGlobal := (FScopeDepth = 1);  { depth 1 = main program block (global scope) }
@@ -16429,8 +16459,7 @@ begin
         SemanticError('threadvar is only allowed at unit or program scope',
           Decl.Line, Decl.Col);
       Sym := TSymbol.Create(VarName, skVariable, Typ);
-      Sym.IsWeak      := Decl.IsWeak;
-      Sym.IsUnretained := Decl.IsUnretained;
+      Self.CopyVarRefFlags(Decl, Sym);
       Sym.IsGlobal    := Decl.IsGlobal;
       Sym.IsThreadVar := Decl.IsThreadVar;
       Sym.IsTypedConst := Decl.IsTypedConst;

@@ -136,6 +136,9 @@ type
     TypeRef:     TQualTypeRef;
     IsThreadVar: Boolean;
     IsTypedConst: Boolean;  { a record constant: read-only storage }
+    IsWeak:       Boolean;  { declared [Weak]: stores register the slot, reads
+                              go through _WeakLoad, no reference is held }
+    IsUnretained: Boolean;  { declared [Unretained]: plain stores, no ARC }
   end;
 
   { Type entry.  Def carries the structural shape (TRecordTypeDef,

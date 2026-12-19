@@ -54,7 +54,11 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 43; { v43: a CONST entry carries the data label and bytes of
+  IFACE_VERSION = 44; { v44: a VAR entry carries IsWeak and IsUnretained after
+                          IsTypedConst, so an importer's stores and reads of a
+                          [Weak] or [Unretained] unit global stay non-owning
+                          (they were strong: BUG-20261219-weak-unit-global).
+                        v43: a CONST entry carries the data label and bytes of
                           a set constant with more than 64 possible members,
                           and the spelling of a static array names the
                           enumeration that indexes it: 'array[0..2:TEn] of T'.
@@ -497,7 +501,9 @@ begin
         EncodeLpstr(V.Name) +
         EncodeQualRefParts(V.TypeRef.UnitName, V.TypeRef.TypeName) +
         EncodeBool(V.IsThreadVar) +
-        EncodeBool(V.IsTypedConst));
+        EncodeBool(V.IsTypedConst) +
+        EncodeBool(V.IsWeak) +
+        EncodeBool(V.IsUnretained));
     end;
     SB.AppendLine('END');
     Result := SB.ToString();
@@ -1962,6 +1968,8 @@ begin
     Entry.TypeRef    := MakeQualRef(RefUnit, RefType);
     Entry.IsThreadVar := DecodeBool(AText, APos);
     Entry.IsTypedConst := DecodeBool(AText, APos);
+    Entry.IsWeak := DecodeBool(AText, APos);
+    Entry.IsUnretained := DecodeBool(AText, APos);
     AIface.AddVar(Entry);
   end;
   if ReadTag(AText, APos) <> 'END' then

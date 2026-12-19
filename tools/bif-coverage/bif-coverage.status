@@ -375,6 +375,8 @@ TVarEntry.Name  serialise
 TVarEntry.TypeRef  serialise
 TVarEntry.IsThreadVar  serialise
 TVarEntry.IsTypedConst  serialise
+TVarEntry.IsWeak  serialise
+TVarEntry.IsUnretained  serialise
 
 # TUnitInterface (uUnitInterface.pas:191)
 TUnitInterface.Name  serialise

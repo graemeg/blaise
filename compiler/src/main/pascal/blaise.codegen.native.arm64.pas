@@ -23334,6 +23334,12 @@ end;
 
 procedure TArm64Backend.FinalizeEmit;
 begin
+  { once per buffer, as on x86-64: GenerateUnit finalises, and GetOutput
+    finalises a separate compile that has not been -- without the guard a
+    unit's output read back through GetOutput carried every data section,
+    threadvar and finaliser twice }
+  if FFinalized then Exit;
+  FFinalized := True;
   { unit-as-top compiles (separate compilation) emit their data sections
     here — EmitProgram has its own inline tail.  Without this a unit
     object DEFINES none of its globals/literals/metadata/cleanup fns and

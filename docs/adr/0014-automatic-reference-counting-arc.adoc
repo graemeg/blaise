@@ -115,8 +115,10 @@ of the destruction, so such a pair has no effect.
 ARC cannot automatically collect reference cycles. Blaise provides two
 non-owning reference attributes to break cycles and to model borrowed
 references — `[Weak]` and `[Unretained]` — applied to class- or
-interface-typed fields and local variables. Identifying cycles in a codebase
-is the principal migration cost when porting from manual-free FPC code.
+interface-typed fields, local variables, program and unit globals (in a
+unit's interface or implementation section) and threadvars. Identifying
+cycles in a codebase is the principal migration cost when porting from
+manual-free FPC code.
 
 === `[Weak]`
 
