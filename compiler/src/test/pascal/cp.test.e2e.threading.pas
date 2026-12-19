@@ -1131,7 +1131,7 @@ const
     and releasing the instance through an [Unretained] pointer in between
     took it 0 -> 1 -> 0 and destroyed it a second time.  The window is
     held open deterministically: the release zeroes the instance's weak
-    slots before the destructor runs, and 20000 of them take a while.  The
+    slots before the destructor runs, and 100000 of them take a while.  The
     slot registered last is zeroed first, so the poker sees it go nil while
     the release is still inside the window, and makes its pair then.  The
     destructor keeps the block alive until the poker is done with it. }
@@ -1139,7 +1139,8 @@ const
     program cr;
     uses SysUtils, Classes;
     const
-      SLOTS = 20000;
+      SLOTS = 100000;
+      PAIRS = 2000;
     type
       TTarget = class
         destructor Destroy; override;
@@ -1169,12 +1170,19 @@ const
     procedure TPoker.Execute;
     var
       L: TTarget;
+      I: Int;
     begin
       GOnPoker := True;
       GReady := True;
       while GWatch.Ref <> nil do ;
-      L := GRaw;
-      L := nil;
+      { a retain and release pair, repeated: the window is open for as long
+        as the release zeroes the slots, so a poker scheduled late on a
+        loaded machine still lands pairs inside it }
+      for I := 1 to PAIRS do
+      begin
+        L := GRaw;
+        L := nil;
+      end;
       GDone := True;
     end;
     var

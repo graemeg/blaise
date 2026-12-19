@@ -2055,9 +2055,9 @@ begin
   FCtorAllocSym := ASym;
   FCtorAllocLine := ALine;
   FCtorAllocSlot := Slot;
+  { EmitCall takes the pending allocation on entry and checks it was
+    emitted before it returns }
   EmitCall(AMethod, 'Create', AArgs, '', True, AMethod.VTableSlot);
-  if FCtorAllocPending then
-    InternalError('constructor call whose instance was never allocated', nil);
   UnwStrOpndClose(H);
   EmitLoadSlot('x0', Slot);
   FOpndTop := FOpndTop - 1;
@@ -18244,7 +18244,7 @@ var
   RecH: array of Int;
   RecOpndTop: Int;
   Lbl: string;
-  CtorAlloc: Boolean;
+  CtorAlloc, CtorAllocated: Boolean;
   CtorClass: TRecordTypeDesc;
   CtorSym, CtorSlot: string;
   CtorLine, RecvOff: Int;
@@ -18255,7 +18255,10 @@ begin
   RecOpndTop := FOpndTop;
   { a constructor's deferred allocation, captured now -- a constructor call
     among the arguments sets its own }
+  if FCtorAllocPending and not ASelfPushed then
+    InternalError('constructor call whose receiver was not pushed', nil);
   CtorAlloc := ASelfPushed and FCtorAllocPending;
+  CtorAllocated := False;
   CtorClass := nil;
   CtorSym := '';
   CtorLine := 0;
@@ -19123,6 +19126,7 @@ begin
     end;
     if CtorAlloc then
     begin
+      CtorAllocated := True;
       { Every argument is evaluated and parked: only now allocate the
         instance (a raising argument must find none to destroy), into the
         receiver's place -- the deepest of the pushed run -- and the slot
@@ -19335,6 +19339,8 @@ begin
   FOpndTop := RecOpndTop;
   if StackArea > 0 then
     EmitAddSubImm('add', 'sp', 'sp', StackArea);
+  if CtorAlloc and not CtorAllocated then
+    InternalError('constructor call whose instance was never allocated', nil);
 end;
 
 { ---- data sections ------------------------------------------------------- }
