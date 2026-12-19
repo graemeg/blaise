@@ -130,6 +130,10 @@ type
     procedure TestCodegen_WeakGenericRecordField_AssignAndLoad;
     { the attribute is checked against the instance's field type }
     procedure TestSemantic_WeakGenericRecordField_OnInteger_RaisesError;
+    { W.Free() on a [Weak] W clears the slot through the weak table and
+      releases nothing; on an [Unretained] one it only stores nil
+      (BUG-20261219-weak-free-overrelease) }
+    procedure TestCodegen_FreeOnNonOwningReference_ClearsOnly;
   end;
 
 implementation
@@ -1050,6 +1054,46 @@ const
     ''';
 begin
   AnalyseExpectError(Src, 'can only be applied to class or interface');
+end;
+
+procedure TWeakRefTests.TestCodegen_FreeOnNonOwningReference_ClearsOnly;
+const
+  Src = '''
+    program P;
+    type
+      TNode = class
+        [Weak] FW: TNode;
+        [Unretained] FU: TNode;
+        procedure Drop;
+      end;
+    procedure TNode.Drop;
+    begin
+      FW.Free();
+      FU.Free();
+    end;
+    procedure Locals(const H: TNode);
+    var
+      [Weak] W: TNode;
+      [Unretained] U: TNode;
+    begin
+      W.Free();
+      U.Free();
+      H.FW.Free();
+      H.FU.Free();
+    end;
+    begin
+    end.
+    ''';
+var
+  X86, Arm: string;
+begin
+  X86 := GenAsm(Src, TargetX86_64);
+  Arm := GenAsm(Src, TargetArm64);
+  AssertEquals('Free on non-owning references',
+    'x86-64 assign 3 release 0, arm64 assign 3 release 0',
+    Format('x86-64 assign %d release %d, arm64 assign %d release %d',
+      [CountOf(X86, #9'callq _WeakAssign'), CountOf(X86, '_ClassRelease'),
+       CountOf(Arm, #9'bl __WeakAssign'), CountOf(Arm, '_ClassRelease')]));
 end;
 
 initialization

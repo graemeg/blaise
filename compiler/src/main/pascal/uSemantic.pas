@@ -945,6 +945,18 @@ type
       does: the by-name paths load the slot plainly (BUG-20261219-weak-read-
       race). }
     function  WeakRecvIdent(const AName: string; ALine, ACol: Int): TIdentExpr;
+    { X.Free() where X is a [Weak] or [Unretained] variable, field or static
+      var, as the statement 'X := nil' (unanalysed), or nil for any other
+      receiver.  Such an X holds no reference: Free releasing one released
+      its owner's, destroying an object still in use
+      (BUG-20261219-weak-free-overrelease).  ARecv is the receiver as
+      written when it is an expression, cloned before its analysis, and
+      AObjExpr the analysed one; both nil for a receiver written by name
+      (ACall.ObjectName). }
+    function  NonOwningFreeStmt(ACall: TMethodCallStmt; ARecv,
+      AObjExpr: TASTExpr; const ARecvUnit: string): TASTStmt;
+    { The static var a TypeName.StaticVar access names, or nil. }
+    function  StaticVarOfAccess(AAccess: TFieldAccessExpr): TSymbol;
     { AnalyseExprSlot for an element of an owned expression list (argument
       lists, array literals): the list slot cannot be passed as `var`. }
     function  AnalyseListSlot(AList: TObjectList; AIdx: Int): TTypeDesc;
@@ -14934,6 +14946,125 @@ begin
   Result.Col := ACol;
 end;
 
+function TSemanticAnalyser.StaticVarOfAccess(AAccess: TFieldAccessExpr): TSymbol;
+var
+  TypeName: string;
+  TypeSym: TSymbol;
+begin
+  Result := nil;
+  if not AAccess.IsClassVarRead then
+    Exit;
+  TypeName := AAccess.RecordName;
+  if AAccess.Base is TIdentExpr then
+    TypeName := TIdentExpr(AAccess.Base).Name;
+  TypeSym := FTable.Lookup(TypeName);
+  if (TypeSym = nil) or (TypeSym.Kind <> skType) or
+     not (TypeSym.TypeDesc is TRecordTypeDesc) then
+    Exit;
+  Result := Self.InheritedMember(TRecordTypeDesc(TypeSym.TypeDesc),
+    AAccess.FieldName);
+  if (Result <> nil) and not Result.IsClassVar then
+    Result := nil;
+end;
+
+function TSemanticAnalyser.NonOwningFreeStmt(ACall: TMethodCallStmt; ARecv,
+  AObjExpr: TASTExpr; const ARecvUnit: string): TASTStmt;
+var
+  Sym: TSymbol;
+  FldInfo: TFieldInfo;
+  RecvType: TTypeDesc;
+  NonOwning: Boolean;
+  Asg: TAssignment;
+  FAsg: TFieldAssignment;
+  FA: TFieldAccessExpr;
+  Nil0: TNilLiteral;
+begin
+  Result := nil;
+  if not SameText(ACall.Name, 'Free') or (ACall.Args.Count <> 0) then
+    Exit;
+  NonOwning := False;
+  RecvType := nil;
+  if ARecv = nil then
+  begin
+    { by name: the resolution order of a bare identifier -- a local or
+      parameter, then a field of Self, then a unit-level symbol }
+    if (ACall.ObjectName = '') or (StrPos('.', ACall.ObjectName) >= 0) then
+      Exit;
+    Sym := FTable.Lookup(ACall.ObjectName);
+    if (FCurrentClass <> nil) and
+       ((Sym = nil) or Sym.IsGlobal or
+        not (Sym.Kind in [skVariable, skParameter, skVarParameter])) then
+    begin
+      FldInfo := FCurrentClass.FindField(ACall.ObjectName);
+      if FldInfo <> nil then
+      begin
+        NonOwning := FldInfo.IsWeak or FldInfo.IsUnretained;
+        RecvType := FldInfo.TypeDesc;
+        Sym := nil;
+      end;
+    end;
+    if (Sym <> nil) and (Sym.Kind = skVariable) then
+    begin
+      NonOwning := Sym.IsWeak or Sym.IsUnretained;
+      RecvType := Sym.TypeDesc;
+    end;
+  end
+  else
+  begin
+    { an analysed field or static var access }
+    if not (AObjExpr is TFieldAccessExpr) or not (ARecv is TFieldAccessExpr) then
+      Exit;
+    FA := TFieldAccessExpr(AObjExpr);
+    RecvType := FA.ResolvedType;
+    if FA.IsClassVarRead then
+    begin
+      Sym := Self.StaticVarOfAccess(FA);
+      NonOwning := (Sym <> nil) and (Sym.IsWeak or Sym.IsUnretained);
+    end
+    else
+      NonOwning := (FA.FieldInfo <> nil) and
+        (FA.FieldInfo.IsWeak or FA.FieldInfo.IsUnretained) and
+        not FA.IsArrayAccess and not FA.IsCharAccess and
+        not FA.IsMethodCall and not FA.IsInterfaceCall and
+        not FA.IsStaticPropGet and (FA.PropRead = nil);
+  end;
+  { a class's own Free method is an ordinary call }
+  if not NonOwning or (RecvType = nil) or (RecvType.Kind <> tyClass) or
+     (FindMethodDecl(TRecordTypeDesc(RecvType), 'Free') <> nil) then
+    Exit;
+  Nil0 := TNilLiteral.Create();
+  Nil0.Line := ACall.Line;
+  Nil0.Col := ACall.Col;
+  if ARecv = nil then
+  begin
+    Asg := TAssignment.Create();
+    Asg.Line := ACall.Line;
+    Asg.Col := ACall.Col;
+    Asg.Name := ACall.ObjectName;
+    Asg.QualifierUnit := ARecvUnit;
+    Asg.Expr := Nil0;
+    Exit(Asg);
+  end;
+  FA := TFieldAccessExpr(ARecv);
+  FAsg := TFieldAssignment.Create();
+  FAsg.Line := ACall.Line;
+  FAsg.Col := ACall.Col;
+  FAsg.MemberLine := FA.MemberLine;
+  FAsg.MemberCol := FA.MemberCol;
+  FAsg.FieldName := FA.FieldName;
+  if TFieldAccessExpr(AObjExpr).IsClassVarRead and (FA.Base is TIdentExpr) then
+    FAsg.RecordName := TIdentExpr(FA.Base).Name
+  else if FA.Base <> nil then
+  begin
+    FAsg.ObjExpr := FA.Base;
+    FA.Base := nil;
+  end
+  else
+    FAsg.RecordName := FA.RecordName;
+  FAsg.Expr := Nil0;
+  Result := FAsg;
+end;
+
 function TSemanticAnalyser.AnalyseExprSlot(var ASlot: TASTExpr): TTypeDesc;
 begin
   Result := AnalyseExpr(ASlot);
@@ -18267,6 +18398,8 @@ var
   StaticStmt: TExprCallStmt;
   QualSym: TSymbol;
   RecvUnit: string;
+  FreeRecv: TASTExpr;
+  FreeStmt: TASTStmt;
 begin
   { Unit.V.M(), Unit.TFoo.M() }
   RecvUnit := '';
@@ -18289,6 +18422,18 @@ begin
     ACall.ObjExpr.Free();
     ACall.ObjExpr := nil;
   end;
+  { W.Free() on a [Weak] or [Unretained] W: W holds no reference, so Free
+    only clears it, as W := nil }
+  if ACall.ObjExpr = nil then
+  begin
+    FreeStmt := Self.NonOwningFreeStmt(ACall, nil, nil, RecvUnit);
+    if FreeStmt <> nil then
+    begin
+      ACall.LoweredCall := FreeStmt;
+      Self.AnalyseStmt(FreeStmt);
+      Exit;
+    end;
+  end;
   { W.M() on a [Weak] W: the receiver is read through _WeakLoad.  Free
     keeps the named path, which nils the variable it releases. }
   if (ACall.ObjExpr = nil) and (ACall.ObjectName <> '') and
@@ -18302,7 +18447,24 @@ begin
   { Call on a receiver expression: AProg.UsedUnits.Add(UName) }
   if ACall.ObjExpr <> nil then
   begin
+    { X.F.Free() on a [Weak] or [Unretained] field or static var: as
+      X.F := nil, built from the receiver as written }
+    FreeRecv := nil;
+    if SameText(ACall.Name, 'Free') and (ACall.Args.Count = 0) and
+       (ACall.ObjExpr is TFieldAccessExpr) then
+      FreeRecv := CloneExpr(ACall.ObjExpr);
     ObjType := Self.AnalyseExprSlot(ACall.ObjExpr);
+    if FreeRecv <> nil then
+    begin
+      FreeStmt := Self.NonOwningFreeStmt(ACall, FreeRecv, ACall.ObjExpr, '');
+      FreeRecv.Free();
+      if FreeStmt <> nil then
+      begin
+        ACall.LoweredCall := FreeStmt;
+        Self.AnalyseStmt(FreeStmt);
+        Exit;
+      end;
+    end;
     { TC(X).Free() frees X itself.  The release must also nil X's slot, as
       X.Free() does -- releasing through the cast left X dangling, aliasing
       the next same-size allocation, and its later release freed that

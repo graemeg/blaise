@@ -115,6 +115,9 @@ include::../examples/05-memory/weak.out[]
 `nil`.  Use it only where the object referred to certainly outlives the
 reference, such as a back-pointer to an owner that destroys its children.
 
+Neither kind owns its object, so `Free` on one only sets it to `nil`: the
+object lives on while its owners hold it.
+
 Finding the cycles is the main work in porting a large program whose
 objects point at each other.  The usual places are parent and owner
 pointers, observers and event handlers that refer back to their source,

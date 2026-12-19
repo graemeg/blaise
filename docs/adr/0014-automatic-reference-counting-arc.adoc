@@ -183,6 +183,10 @@ type pool that outlives the AST).
 
 `[Weak]` and `[Unretained]` are mutually exclusive on the same declaration.
 
+`Free` on a `[Weak]` or `[Unretained]` reference releases nothing, since
+the reference holds nothing: `W.Free()` is `W := nil`, which leaves the
+object to its owners.
+
 === Choosing between them
 
 [cols="1,1,1", options="header"]

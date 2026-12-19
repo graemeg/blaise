@@ -46,6 +46,12 @@ type
       x86-64 released [Unretained] globals at exit, freeing the object its
       owner then released again (BUG-20261219-x86-unretained-global-exit). }
     procedure TestRun_NonOwningGlobals_NotReleasedAtExit;
+    { X.Free() on a [Weak] or [Unretained] X -- a local, a global, a field
+      of Self or of another object, a static var bare or qualified -- clears
+      X and leaves the object to its owner.  Free released a reference X
+      never held: the owner's object was destroyed while in use and released
+      again later (BUG-20261219-weak-free-overrelease). }
+    procedure TestRun_FreeOnNonOwningReference_ClearsOnly;
     { Weak references in bulk cost time in proportion to their number: many
       slots on one target (a tree's children naming their parent) and many
       targets.  Unregistering a slot scanned its target's whole slot list,
@@ -1825,6 +1831,90 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'done' + LE + 'free 1' + LE, 0);
+end;
+
+procedure TE2EArcTests.TestRun_FreeOnNonOwningReference_ClearsOnly;
+const
+  Src = '''
+    program FreeNonOwning;
+    type
+      TT = class
+        N: Int;
+        destructor Destroy; override;
+      end;
+      THolder = class
+        [Weak] FW: TT;
+        [Unretained] FU: TT;
+        static var [Weak] SW: TT;
+        static var [Unretained] SU: TT;
+        procedure DropOwn();
+      end;
+    var
+      Dtors: Int;
+      [Weak] GW: TT;
+      [Unretained] GU: TT;
+    destructor TT.Destroy;
+    begin Dtors := Dtors + 1; inherited Destroy() end;
+    procedure THolder.DropOwn();
+    begin
+      FW.Free();
+      FU.Free();
+      SW.Free();
+      SU.Free();
+      WriteLn('own ', FW = nil, ' ', FU = nil, ' ', SW = nil, ' ', SU = nil)
+    end;
+    procedure Run();
+    var
+      S: TT;
+      H: THolder;
+      [Weak] W: TT;
+      [Unretained] U: TT;
+    begin
+      S := TT.Create();
+      S.N := 7;
+      W := S;
+      U := S;
+      GW := S;
+      GU := S;
+      W.Free();
+      U.Free();
+      GW.Free();
+      GU.Free();
+      WriteLn('vars ', W = nil, ' ', U = nil, ' ', GW = nil, ' ', GU = nil);
+      H := THolder.Create();
+      H.FW := S;
+      H.FU := S;
+      THolder.SW := S;
+      THolder.SU := S;
+      H.DropOwn();
+      H.FW := S;
+      H.FU := S;
+      THolder.SW := S;
+      THolder.SU := S;
+      H.FW.Free();
+      H.FU.Free();
+      THolder.SW.Free();
+      THolder.SU.Free();
+      WriteLn('other ', H.FW = nil, ' ', H.FU = nil, ' ', THolder.SW = nil, ' ',
+        THolder.SU = nil);
+      WriteLn('alive ', Dtors, ' ', S.N);
+      S := nil;
+      WriteLn('released ', Dtors)
+    end;
+    begin
+      Run();
+      WriteLn('done ', Dtors)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'vars True True True True' + LE +
+    'own True True True True' + LE +
+    'other True True True True' + LE +
+    'alive 0 7' + LE +
+    'released 1' + LE +
+    'done 1' + LE, 0);
 end;
 
 procedure TE2EArcTests.TestRun_Arc_StringsParamsPointers;
