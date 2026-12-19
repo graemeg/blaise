@@ -27,6 +27,12 @@ type
       with the field, so SetLength on it resizes the field's element; a
       field-backed property passes to a var parameter }
     procedure TestRun_ElementOfPropertyValueIsResizable;
+    { the index of an indexed property is converted to the property's index
+      type and checked, however the property is reached: P[X], O[X], on an
+      element, an interface, a record, a field and a type, inside a method and
+      out; and R[X] := V in a method, R a record field with a default property
+      (BUG-20261219-property-index-type-unchecked) }
+    procedure TestRun_IndexIsAValueOfTheIndexType;
     { indexed property reads with a Double, Single or record index, through
       a variable, a call result, Self, a field of Self and the default
       property: the getter call passes the index by its ABI class }
@@ -1568,6 +1574,96 @@ begin
   AssertRunsOnAll(Src,
     'show 5 0' + LE + 'show 6 7' + LE + 'show 8 7' + LE + 'show 16 17' + LE +
     '9 10 12 14 15' + LE, 0);
+end;
+
+procedure TE2EPropertyTests.TestRun_IndexIsAValueOfTheIndexType;
+const
+  Src = '''
+    program P;
+    type
+      TEn = (eA, eB, dup);
+      TOther = (dup, xB);
+      II = interface
+        function GI(I: TEn): Int32;
+        procedure SI(I: TEn; V: Int32);
+        property IP[I: TEn]: Int32 read GI write SI; default;
+      end;
+      TC = class(II)
+        F: array[0..2] of Int32;
+        static var SF: Int32;
+        function GI(I: TEn): Int32;
+        procedure SI(I: TEn; V: Int32);
+        function GF(X: Float64): Float64;
+        function GB(X: Byte): Int32;
+        function GL(X: Int64): Int64;
+        function GS(const X: string): string;
+        function Own: Int32;
+        procedure OwnW;
+        static function SG(I: TEn): Int32;
+        static procedure SS(I: TEn; V: Int32);
+        static function InS: Int32;
+        property P[I: TEn]: Int32 read GI write SI; default;
+        property PF[X: Float64]: Float64 read GF;
+        property PB[X: Byte]: Int32 read GB;
+        property PL[X: Int64]: Int64 read GL;
+        property PS[X: string]: string read GS;
+        static property SP[I: TEn]: Int32 read SG write SS;
+      end;
+      TR = record
+        V: Int32;
+        function G(I: TEn): Int32;
+        procedure S(I: TEn; X: Int32);
+        property P[I: TEn]: Int32 read G write S; default;
+      end;
+      TH = class
+        C: TC; R: TR;
+        procedure Go;
+      end;
+    function TC.GI(I: TEn): Int32; begin Result := F[Ord(I)] end;
+    procedure TC.SI(I: TEn; V: Int32); begin F[Ord(I)] := V end;
+    function TC.GF(X: Float64): Float64; begin Result := X * 2 end;
+    function TC.GB(X: Byte): Int32; begin Result := X end;
+    function TC.GL(X: Int64): Int64; begin Result := X end;
+    function TC.GS(const X: string): string; begin Result := '<' + X + '>' end;
+    function TC.Own: Int32; begin Result := P[dup] + Self.P[eB] + Self[eA] end;
+    procedure TC.OwnW; begin P[dup] := 30; Self.P[eB] := 20; Self[eA] := 10 end;
+    static function TC.SG(I: TEn): Int32; begin Result := SF + Ord(I) end;
+    static procedure TC.SS(I: TEn; V: Int32); begin SF := V + Ord(I) end;
+    static function TC.InS: Int32; begin SP[dup] := 100; Result := SP[dup] end;
+    function TR.G(I: TEn): Int32; begin Result := V + Ord(I) end;
+    procedure TR.S(I: TEn; X: Int32); begin V := X + Ord(I) end;
+    procedure TH.Go;
+    begin
+      C := TC.Create();
+      C[dup] := 5; C.P[dup] := C[dup] + 1; R[dup] := 4; R.P[eB] := R[dup];
+      WriteLn(C[dup], ' ', C.P[dup], ' ', R[dup], ' ', R.P[dup]);
+    end;
+    var C: TC; N: II; H: TH; A: array[0..0] of TC; I: Int32; SmI: Int8;
+    begin
+      C := TC.Create(); N := C; A[0] := C;
+      C.OwnW(); WriteLn(C.Own());
+      C.P[dup] := 1; C[eB] := 2; A[0][eA] := 3; A[0].P[eA] := A[0][eA] + 1;
+      WriteLn(C.P[dup], C[dup], C[eB], A[0][eA], A[0].P[dup]);
+      N.IP[dup] := 8; N[eB] := 9; WriteLn(N.IP[dup], N[eB], N.IP[TEn.dup], N[dup]);
+      I := 3; SmI := -2;
+      WriteLn(C.PF[I] = 6, C.PF[1] = 2, C.PF[0.5] = 1, ' ', C.PB[97], ' ', C.PL[I], C.PL[SmI], ' ', C.PS['q'], C.PS[C.PS['z']]);
+      WriteLn(TC.InS(), ' ', TC.SP[dup]); TC.SP[dup] := 7; WriteLn(TC.SP[eB], ' ', TC.SF);
+      I := 1; WriteLn(C.P[I], C[1]);
+      H := TH.Create(); H.Go(); H.C[dup] := 77; H.C.P[eB] := 66; WriteLn(H.C[dup], H.C.P[eB]);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '60' + LE +
+    '11241' + LE +
+    '8988' + LE +
+    'TrueTrueTrue 97 3-2 <q><<z>>' + LE +
+    '104 104' + LE +
+    '10 9' + LE +
+    '99' + LE +
+    '6 6 11 11' + LE +
+    '7766' + LE, 0);
 end;
 
 initialization

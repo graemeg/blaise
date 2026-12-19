@@ -1161,7 +1161,9 @@ type
     function  BuildSetterCall(ARecv: TASTExpr; AProp: TPropertyInfo;
       AIndex, AValue: TASTExpr; ANode: TASTNode): TASTStmt;
     function  BuildIndexedGetterCall(AAccess: TFieldAccessExpr): TASTExpr;
-    procedure AnalyseIntfPropIndex(AProp: TPropertyInfo; AIndex: TASTExpr;
+    procedure AnalysePropIndex(var AIndex: TASTExpr; AProp: TPropertyInfo;
+      ALine, ACol: Int);
+    procedure AnalyseIntfPropIndex(AProp: TPropertyInfo; var AIndex: TASTExpr;
       const AIntfName, APropName: string; ALine, ACol: Int);
     procedure LowerIntfPropWrite(AAssign: TFieldAssignment;
       AIntf: TInterfaceTypeDesc; ARecvSym: TSymbol);
@@ -14050,7 +14052,7 @@ end;
 procedure TSemanticAnalyser.LowerStaticPropWrite(AAssign: TFieldAssignment;
   AOwner: TRecordTypeDesc; AProp: TPropertyInfo);
 var
-  IdxType, ValType: TTypeDesc;
+  ValType: TTypeDesc;
   Sym: TSymbol;
 begin
   if AProp.WriteField <> '' then
@@ -14089,10 +14091,8 @@ begin
       SemanticError(
         Format('Indexed property ''%s'' requires an index expression',
           [AProp.Name]), AAssign.Line, AAssign.Col);
-    IdxType := Self.AnalyseExprSlot(AAssign.PropIndexExpr);
-    if AProp.IndexTypeDesc <> nil then
-      CheckTypesMatch(AProp.IndexTypeDesc, IdxType, 'property index',
-        AAssign.Line, AAssign.Col);
+    Self.AnalysePropIndex(AAssign.PropIndexExpr, AProp, AAssign.Line,
+      AAssign.Col);
   end
   else if AAssign.PropIndexExpr <> nil then
     SemanticError(Format('Property ''%s'' is not indexed', [AProp.Name]),
@@ -14171,14 +14171,26 @@ begin
       [AAssign.Name]), AAssign.Line, AAssign.Col);
 end;
 
+{ AIndex, the index written for indexed property AProp, is a value of the
+  property's index type: analysed and checked as an argument of the accessor. }
+procedure TSemanticAnalyser.AnalysePropIndex(var AIndex: TASTExpr;
+  AProp: TPropertyInfo; ALine, ACol: Int);
+var
+  IdxType: TTypeDesc;
+begin
+  IdxType := Self.AnalyseExprHinted(AIndex, AProp.IndexTypeDesc);
+  if AProp.IndexTypeDesc = nil then Exit;
+  Self.CheckValueMatches(AProp.IndexTypeDesc, AIndex, IdxType,
+    'property index', ALine, ACol);
+  Self.CheckConstValueInRange(AProp.IndexTypeDesc, AIndex, ALine, ACol);
+end;
+
 { The index of an interface property access (I.Items[K]): analysed against
   the property's declared index type.  An index on a plain property, or none
   on an indexed one, is an error -- the itab arms dispatched the accessor
   with whatever arguments were written, the index silently dropped. }
 procedure TSemanticAnalyser.AnalyseIntfPropIndex(AProp: TPropertyInfo;
-  AIndex: TASTExpr; const AIntfName, APropName: string; ALine, ACol: Int);
-var
-  IdxType: TTypeDesc;
+  var AIndex: TASTExpr; const AIntfName, APropName: string; ALine, ACol: Int);
 begin
   if AProp.IndexParamName = '' then
   begin
@@ -14190,10 +14202,7 @@ begin
   if AIndex = nil then
     SemanticError(Format('Interface property ''%s.%s'' requires an index',
       [AIntfName, APropName]), ALine, ACol);
-  IdxType := Self.AnalyseExprSlot(AIndex);
-  if AProp.IndexTypeDesc <> nil then
-    CheckTypesMatch(AProp.IndexTypeDesc, IdxType, 'property index',
-      ALine, ACol);
+  Self.AnalysePropIndex(AIndex, AProp, ALine, ACol);
 end;
 
 { I.Prop := V / I.Items[K] := V through an interface: the setter CALL,
@@ -20085,10 +20094,8 @@ begin
   AAssign.PropOwnerType     := PropAccessorOwnerDesc(DefRT, DefProp.WriteMethod).Name;
   AAssign.PropOwnerDesc := PropAccessorOwnerDesc(DefRT, DefProp.WriteMethod);
   AAssign.PropAccessorVSlot := PropAccessorVSlot(DefRT, DefProp.WriteMethod);
-  IdxType := Self.AnalyseExprSlot(AAssign.PropIndexExpr);
-  if DefProp.IndexTypeDesc <> nil then
-    CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'default property index',
-      AAssign.Line, AAssign.Col);
+  Self.AnalysePropIndex(AAssign.PropIndexExpr, DefProp, AAssign.Line,
+    AAssign.Col);
   ValType := Self.AnalyseValueSlot(AAssign.Expr,
           DefProp.TypeDesc);
   CheckValueMatches(DefProp.TypeDesc, AAssign.Expr, ValType, 'default property assignment',
@@ -20192,7 +20199,8 @@ begin
               Format('Indexed property ''%s'' requires an index expression',
                 [AAssign.FieldName]),
               AAssign.Line, AAssign.Col);
-          Self.AnalyseExprSlot(AAssign.PropIndexExpr);
+          Self.AnalysePropIndex(AAssign.PropIndexExpr, PropInfo, AAssign.Line,
+            AAssign.Col);
         end;
         if (ObjType.Kind = tyRecord) and
            Self.IsRecordTemporary(AAssign.ObjExpr) then
@@ -20315,7 +20323,8 @@ begin
                   Format('Indexed property ''%s'' requires an index expression',
                     [AAssign.FieldName]),
                   AAssign.Line, AAssign.Col);
-              Self.AnalyseExprSlot(AAssign.PropIndexExpr);
+              Self.AnalysePropIndex(AAssign.PropIndexExpr, PropInfo, AAssign.Line,
+                AAssign.Col);
             end;
             AAssign.PropWriteInfo := PropInfo;
             AAssign.PropOwnerType :=
@@ -20495,7 +20504,8 @@ begin
               Format('Indexed property ''%s'' requires an index expression',
                 [AAssign.FieldName]),
               AAssign.Line, AAssign.Col);
-          Self.AnalyseExprSlot(AAssign.PropIndexExpr);
+          Self.AnalysePropIndex(AAssign.PropIndexExpr, PropInfo, AAssign.Line,
+            AAssign.Col);
         end;
         AAssign.PropWriteInfo := PropInfo;
         AAssign.PropOwnerType :=
@@ -26164,7 +26174,8 @@ begin
       Format('Indexed property ''%s'' requires an index expression',
         [AAccess.FieldName]),
       AAccess.Line, AAccess.Col);
-  Self.AnalyseExprSlot(AAccess.PropIndexExpr);
+  Self.AnalysePropIndex(AAccess.PropIndexExpr, AProp, AAccess.Line,
+    AAccess.Col);
   Call := TMethodCallExpr.Create();
   Call.Line := AAccess.Line;
   Call.Col := AAccess.Col;
@@ -26357,7 +26368,8 @@ begin
               Format('Indexed property ''%s'' requires an index expression',
                 [AAccess.FieldName]),
               AAccess.Line, AAccess.Col);
-          Self.AnalyseExprSlot(AAccess.PropIndexExpr);
+          Self.AnalysePropIndex(AAccess.PropIndexExpr, PropInfo, AAccess.Line,
+            AAccess.Col);
         end;
         AAccess.PropRead := PropInfo;
         AAccess.PropOwnerType :=
@@ -26512,7 +26524,8 @@ begin
                     Format('Indexed property ''%s'' requires an index expression',
                       [AAccess.FieldName]),
                     AAccess.Line, AAccess.Col);
-                Self.AnalyseExprSlot(AAccess.PropIndexExpr);
+                Self.AnalysePropIndex(AAccess.PropIndexExpr, PropInfo, AAccess.Line,
+                  AAccess.Col);
               end;
               AAccess.PropRead := PropInfo;
               AAccess.PropOwnerType :=
@@ -26876,7 +26889,8 @@ begin
               Format('Indexed property ''%s'' requires an index expression',
                 [AAccess.FieldName]),
               AAccess.Line, AAccess.Col);
-          Self.AnalyseExprSlot(AAccess.PropIndexExpr);
+          Self.AnalysePropIndex(AAccess.PropIndexExpr, PropInfo, AAccess.Line,
+            AAccess.Col);
         end;
         AAccess.PropRead := PropInfo;
         AAccess.PropOwnerType :=
@@ -29970,7 +29984,8 @@ begin
     if (FldAccess.PropRead <> nil) and (FldAccess.PropRead.IndexParamName <> '') and
        (FldAccess.PropIndexExpr = nil) then
     begin
-      IdxType := Self.AnalyseExprSlot(AExpr.IndexExpr);
+      Self.AnalysePropIndex(AExpr.IndexExpr, FldAccess.PropRead, AExpr.Line,
+        AExpr.Col);
       FldAccess.PropIndexExpr := AExpr.IndexExpr;
       AExpr.IndexExpr := nil;
       Result := FldAccess.PropRead.TypeDesc;
@@ -30248,10 +30263,8 @@ begin
       DefProp := TRecordTypeDesc(AStmt.ResolvedArrayType).FindDefaultProperty();
       if (DefProp <> nil) and (DefProp.WriteMethod <> '') then
       begin
-        IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
-        if DefProp.IndexTypeDesc <> nil then
-          CheckTypesMatch(DefProp.IndexTypeDesc, IdxType,
-            'default property index', AStmt.Line, AStmt.Col);
+        Self.AnalysePropIndex(AStmt.IndexExpr, DefProp, AStmt.Line,
+          AStmt.Col);
         ValType := AnalyseExprHinted(AStmt.ValueExpr, DefProp.TypeDesc);
         CheckTypesMatch(DefProp.TypeDesc, ValType,
           'default property assignment', AStmt.Line, AStmt.Col);
@@ -30410,9 +30423,8 @@ begin
       if (BaseInfo = nil) and (DefProp <> nil) and
          (DefProp.IndexTypeDesc <> nil) and (DefProp.WriteMethod <> '') then
       begin
-        IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
-        CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'property index',
-          AStmt.Line, AStmt.Col);
+        Self.AnalysePropIndex(AStmt.IndexExpr, DefProp, AStmt.Line,
+          AStmt.Col);
         ValType := AnalyseExprHinted(AStmt.ValueExpr, DefProp.TypeDesc);
         CheckTypesMatch(DefProp.TypeDesc, ValType, 'property assignment',
           AStmt.Line, AStmt.Col);
@@ -30427,10 +30439,10 @@ begin
             DefProp, AStmt.IndexExpr, AStmt.ValueExpr, AStmt);
         Exit;
       end;
-      { Implicit Self.Field[I] := V where Field is a class with a writable
+      { Implicit Self.Field[I] := V where Field is a class or record with a writable
         default array property — lower to its setter on the field's object. }
       if (BaseInfo <> nil) and (BaseInfo.TypeDesc <> nil) and
-         (BaseInfo.TypeDesc.Kind = tyClass) then
+         (BaseInfo.TypeDesc.Kind in [tyClass, tyRecord]) then
       begin
         DefProp := TRecordTypeDesc(BaseInfo.TypeDesc).FindDefaultProperty();
         if (DefProp <> nil) and (DefProp.WriteMethod <> '') then
@@ -30443,10 +30455,8 @@ begin
           AStmt.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(BaseInfo.TypeDesc), DefProp.WriteMethod);
           AStmt.PropAccessorVSlot := PropAccessorVSlot(
             TRecordTypeDesc(BaseInfo.TypeDesc), DefProp.WriteMethod);
-          IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
-          if DefProp.IndexTypeDesc <> nil then
-            CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'default property index',
-              AStmt.Line, AStmt.Col);
+          Self.AnalysePropIndex(AStmt.IndexExpr, DefProp, AStmt.Line,
+            AStmt.Col);
           ValType := AnalyseExprHinted(AStmt.ValueExpr, DefProp.TypeDesc);
           CheckTypesMatch(DefProp.TypeDesc, ValType, 'default property assignment',
             AStmt.Line, AStmt.Col);
@@ -30466,9 +30476,8 @@ begin
       if (DefProp <> nil) and DefProp.IsStatic and
          (DefProp.IndexTypeDesc <> nil) and (DefProp.WriteMethod <> '') then
       begin
-        IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
-        CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'property index',
-          AStmt.Line, AStmt.Col);
+        Self.AnalysePropIndex(AStmt.IndexExpr, DefProp, AStmt.Line,
+          AStmt.Col);
         ValType := AnalyseExprHinted(AStmt.ValueExpr, DefProp.TypeDesc);
         CheckTypesMatch(DefProp.TypeDesc, ValType, 'property assignment',
           AStmt.Line, AStmt.Col);
@@ -30522,10 +30531,8 @@ begin
       AStmt.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(Sym.TypeDesc), DefProp.WriteMethod);
       AStmt.PropAccessorVSlot :=
         PropAccessorVSlot(TRecordTypeDesc(Sym.TypeDesc), DefProp.WriteMethod);
-      IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
-      if (DefProp.IndexTypeDesc <> nil) then
-        CheckTypesMatch(DefProp.IndexTypeDesc, IdxType, 'default property index',
-          AStmt.Line, AStmt.Col);
+      Self.AnalysePropIndex(AStmt.IndexExpr, DefProp, AStmt.Line,
+        AStmt.Col);
       ValType := AnalyseExprHinted(AStmt.ValueExpr, DefProp.TypeDesc);
       CheckTypesMatch(DefProp.TypeDesc, ValType, 'default property assignment',
         AStmt.Line, AStmt.Col);

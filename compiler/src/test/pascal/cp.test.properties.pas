@@ -29,6 +29,9 @@ type
       by SetLength or passed to a var parameter (both reached the backends and
       failed there); a field-backed property and a field still can }
     procedure TestSem_GetterPropertyIsNotAVariable;
+    { BUG-20261219-property-index-type-unchecked }
+    procedure TestSem_IndexOfAnotherType_Rejected;
+    procedure TestSem_IndexOfTheType_Accepted;
     { an indexed read whose index is a float or a record is the getter CALL
       (Obj.GetP(I)), so the index travels by its ABI class: the backends'
       getter paths carried it in one integer register (arm64 refused it,
@@ -1300,6 +1303,100 @@ begin
     Pos('must be a variable', SemanticError(Head + 'Bump(O.N) end.')) >= 0);
   AssertEquals('a field-backed property and a field are variables', '',
     SemanticError(Head + 'Bump(O.NF); Bump(O.FN); SetLength(O.FRows[1], 2) end.'));
+end;
+
+const
+  PropDecls =
+    '''
+    program P;
+    type
+      TEn = (eA, eB, dup);
+      TOther = (dup, xB);
+      TSub = eA..eB;
+      II = interface
+        function G(I: TEn): Int32;
+        procedure S(I: TEn; V: Int32);
+        property IP[I: TEn]: Int32 read G write S; default;
+      end;
+      TC = class(II)
+        function G(I: TEn): Int32;
+        procedure S(I: TEn; V: Int32);
+        procedure M(O: TOther);
+        static function SG(I: TEn): Int32;
+        static procedure SS(I: TEn; V: Int32);
+        property P[I: TEn]: Int32 read G write S; default;
+        static property SP[I: TEn]: Int32 read SG write SS;
+      end;
+      TR = record
+        function G(I: TEn): Int32;
+        procedure S(I: TEn; V: Int32);
+        property P[I: TEn]: Int32 read G write S; default;
+      end;
+      TH = class C: TC; R: TR; end;
+    function TC.G(I: TEn): Int32; begin Result := 0 end;
+    procedure TC.S(I: TEn; V: Int32); begin end;
+    static function TC.SG(I: TEn): Int32; begin Result := 0 end;
+    static procedure TC.SS(I: TEn; V: Int32); begin end;
+    function TR.G(I: TEn): Int32; begin Result := 0 end;
+    procedure TR.S(I: TEn; V: Int32); begin end;
+    var
+      I: Int32; E: TEn; O: TOther; S: TSub;
+      C: TC; N: II; R: TR; H: TH; A: array[0..1] of TC;
+    procedure TC.M(O: TOther);
+    begin
+
+    ''';
+
+function PropError(const AMethodBody, ABody: string): string;
+begin
+  Result := SemanticError(PropDecls + AMethodBody + #10 + 'end;' + #10 +
+    'begin' + #10 + ABody + #10 + 'end.');
+end;
+
+procedure TPropertyTests.TestSem_IndexOfAnotherType_Rejected;
+
+  procedure Check(const AMethodBody, ABody: string);
+  var
+    Msg: string;
+  begin
+    Msg := PropError(AMethodBody, ABody);
+    AssertTrue(AMethodBody + ABody + ': ' + Msg,
+      Pos('Type mismatch in property index: expected ''TEn''', Msg) >= 0);
+  end;
+
+  procedure CheckBoth(const AAccess: string);
+  begin
+    Check('', 'I := ' + AAccess + ';');
+    Check('', AAccess + ' := I;');
+  end;
+
+begin
+  CheckBoth('C.P[O]');
+  CheckBoth('C[O]');
+  CheckBoth('C.P[''ab'']');
+  CheckBoth('N.IP[O]');
+  CheckBoth('N[O]');
+  CheckBoth('R.P[O]');
+  CheckBoth('R[O]');
+  CheckBoth('H.C.P[O]');
+  CheckBoth('H.C[O]');
+  CheckBoth('H.R[O]');
+  CheckBoth('A[0].P[O]');
+  CheckBoth('A[0][O]');
+  CheckBoth('TC.SP[O]');
+  Check('I := P[O];', '');
+  Check('P[O] := 1;', '');
+  Check('I := Self.P[O];', '');
+  Check('SP[O] := 1;', '');
+end;
+
+procedure TPropertyTests.TestSem_IndexOfTheType_Accepted;
+begin
+  AssertEquals('member, subrange, shared name, integer', '',
+    PropError('I := P[dup]; P[dup] := 1; SP[dup] := 1;',
+      'I := C.P[eB] + C[S] + N[dup] + R[dup] + TC.SP[dup] + C.P[1]; ' +
+      'C.P[dup] := 1; C[dup] := 1; N[dup] := 1; R[dup] := 1; ' +
+      'A[0][dup] := 1; H.R[dup] := 1; TC.SP[dup] := 1; C.P[I] := 1;'));
 end;
 
 initialization

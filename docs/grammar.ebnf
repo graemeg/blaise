@@ -677,6 +677,7 @@ PropertyDecl
  *   property Items[Index: Integer]: Pointer read Get write Put;
  * Indexed reads emit a getter call with one extra argument (the index).
  * Indexed writes emit a setter call with two extra arguments (index, value).
+ * The index is a value of the declared index type, checked as an argument is.
  * Only a single index parameter is supported; multiple-index properties
  * (as in Delphi) are not.
  *

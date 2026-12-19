@@ -47,6 +47,11 @@ the idiomatic subscript syntax the compiler source already uses.
   names in the declaration are more transparent and consistent with the
   existing non-indexed property design.
 
+== Type of the index
+
+The index expression is a value of the declared index type, checked as an
+argument of the accessor would be, wherever the property is reached.
+
 == Element writes through an array-typed property
 
 A *non-indexed* property whose type is an array — `property AP: TArr read
