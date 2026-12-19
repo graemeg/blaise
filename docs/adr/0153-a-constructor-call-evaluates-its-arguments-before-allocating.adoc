@@ -1,0 +1,90 @@
+[#adr-0153]
+= ADR-0153: A Constructor Call Evaluates Its Arguments Before Allocating
+:status: Accepted
+:date: 2026-12-19
+:area: Classes
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-19, by the project owner.  Records the order the compiler
+already implements (BUG-20261219-unwind-stale-temp).
+
+== Context
+
+`TKit.Create(Arg)`, `Cls.Create(Arg)` through a class reference and
+`ClassCreate(Cls, Arg)` each allocate an instance and then run a
+constructor on it.  Both code generators used to allocate the instance
+first and evaluate the arguments afterwards, so an argument that raised
+left a new instance whose constructor never began.  The unwind walk
+released it, and releasing an instance runs its destructor: a destructor
+written for an object its constructor had built (one that frees a field the
+constructor creates, or calls through it) ran on an object with every field
+nil, and could crash.
+
+Delphi evaluates the arguments of a constructor call first and allocates
+inside the call, so a raising argument runs no destructor.  Free Pascal
+does the same.
+
+== Decision
+
+A constructor call is evaluated in this order:
+
+. the class reference, when the call goes through one;
+. every argument, left to right;
+. the allocation of the instance, which takes the call's owned reference;
+. the constructor body, then `AfterConstruction`.
+
+Consequences visible to a program:
+
+* An argument that raises builds no instance.  No constructor runs and no
+  destructor runs.  The arguments' own temporaries are released.
+* An instance that an earlier statement stored in the same variable is
+  unaffected: the assignment never happens.
+* A constructor whose body raises has had its instance allocated, so its
+  destructor runs once, on the partly built object, as in Delphi.
+* The rule is the same for a call written `TFoo.Create(...)`, `Cls.Create(...)`
+  as an expression or a statement, nested constructor calls
+  (`TA.Create(TB.Create(...))`) and `ClassCreate(Cls, ...)`, on every target.
+* The arguments of `ClassCreate` are checked and passed as the
+  constructor's parameters are, exactly as for `Cls.Create(...)`: the
+  constructor is resolved by overload, defaults are filled in, and a wrong,
+  missing or extra argument is a compile-time error.
+
+== Rationale
+
+The destructor of a class is written for an object whose constructor ran
+at least as far as the first statement.  Running it on an object whose
+constructor never started breaks that contract, and the cause (an
+argument raised) is outside the class author's control.
+
+== Alternatives rejected
+
+* *Keep allocating first and mark the instance as not constructed*, so the
+  unwind walk frees its memory without running the destructor.  It leaks
+  whatever the constructor had acquired when it raised part-way, and it
+  needs a second kind of release for the half-built case.
+* *Run the destructor on the unconstructed instance and require
+  destructors to tolerate nil fields.*  This is the behaviour the change
+  removes; it makes every destructor defensive against an event it cannot
+  otherwise see.
+
+== Consequences
+
+* No source change is needed: a program that relied on the destructor
+  running when an argument raised observes one fewer destructor call.
+* The code generators park each evaluated argument and allocate just
+  before the call, so the allocation sits between the argument pushes and
+  the register loads on x86-64, and after the arguments are stored on
+  arm64.
+* `ClassCreate` with a constructor that takes no declared overload for its
+  arguments, or a class with no declared constructor given arguments, is
+  now rejected, as `Cls.Create(...)` is.
+
+== References
+
+* `docs/exception-unwind-cleanup-design.adoc`, decision D2.
+* Tests: `TUnwindE2ETests.TestRun_RaisingCtorArgument_BuildsNoInstance`,
+  `TestRun_CtorForms_WideAndTypedArguments` and
+  `TUnwindAsmTests.TestCtorCall_ArgsBeforeAlloc`.

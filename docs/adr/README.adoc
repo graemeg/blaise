@@ -202,5 +202,6 @@ part of a decision is a new record that supersedes the old one.
 | xref:0150-const-parameters-are-read-only.adoc[ADR-0150] | Const Parameters Are Read-Only | Routines | Accepted
 | xref:0151-an-array-constant-converts-to-a-dynamic-array.adoc[ADR-0151] | An Array Constant Converts to a Dynamic Array | Arrays | Accepted
 | xref:0152-unrelated-enumerations-are-incompatible.adoc[ADR-0152] | Unrelated Enumerations Are Incompatible | Types | Accepted
+| xref:0153-a-constructor-call-evaluates-its-arguments-before-allocating.adoc[ADR-0153] | A Constructor Call Evaluates Its Arguments Before Allocating | Classes | Accepted
 |===
 // END GENERATED
