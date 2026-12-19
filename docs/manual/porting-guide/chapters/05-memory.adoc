@@ -118,6 +118,11 @@ reference, such as a back-pointer to an owner that destroys its children.
 Neither kind owns its object, so `Free` on one only sets it to `nil`: the
 object lives on while its owners hold it.
 
+Nor can either kind be passed as a `var` or `out` argument, or have its
+address taken with `@`: the routine would treat it as a reference it
+owns.  Copy it to a local variable first, and assign the local back if
+the routine changes it.
+
 Finding the cycles is the main work in porting a large program whose
 objects point at each other.  The usual places are parent and owner
 pointers, observers and event handlers that refer back to their source,

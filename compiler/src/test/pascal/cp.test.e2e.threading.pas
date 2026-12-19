@@ -1227,7 +1227,9 @@ const
   { _WeakLoad returns the target with a reference added, so it outlives its
     last owner until released; nil once destroyed; and a weak slot assigned
     an instance already being destroyed (from its own destructor) is left
-    nil, not pointing at the block about to be freed. }
+    nil, not pointing at the block about to be freed.  The slots are plain
+    pointers registered through _WeakAssign, as compiled code registers a
+    [Weak] one: the address of a [Weak] field cannot be taken. }
   Src = '''
     program wl;
     type
@@ -1235,9 +1237,10 @@ const
         destructor Destroy; override;
       end;
       THolder = class
-        [Weak] Ref: TTarget;
+        Ref: Pointer;
       end;
     function _WeakLoad(Slot: Pointer): Pointer; external name '_WeakLoad';
+    procedure _WeakAssign(Slot, Target: Pointer); external name '_WeakAssign';
     procedure _ClassRelease(P: Pointer); external name '_ClassRelease';
     var
       GHolder, GLate: THolder;
@@ -1245,7 +1248,7 @@ const
     destructor TTarget.Destroy;
     begin
       Inc(GDestroyed);
-      GLate.Ref := Self;
+      _WeakAssign(@GLate.Ref, Pointer(Self));
       inherited Destroy();
     end;
     var
@@ -1256,7 +1259,7 @@ const
       GLate := THolder.Create();
       WriteLn('empty ', _WeakLoad(@GHolder.Ref) = nil);
       T := TTarget.Create();
-      GHolder.Ref := T;
+      _WeakAssign(@GHolder.Ref, Pointer(T));
       P := _WeakLoad(@GHolder.Ref);
       WriteLn('live ', P = Pointer(T));
       T := nil;
@@ -1295,12 +1298,13 @@ const
         destructor Destroy; override;
       end;
       THolder = class
-        [Weak] Ref: TTarget;
+        Ref: Pointer;
       end;
       TReader = class(TThread)
         procedure Execute; override;
       end;
     function _WeakLoad(Slot: Pointer): Pointer; external name '_WeakLoad';
+    procedure _WeakAssign(Slot, Target: Pointer); external name '_WeakAssign';
     procedure _ClassRelease(P: Pointer); external name '_ClassRelease';
     threadvar
       GDestroyed: Int;
@@ -1348,12 +1352,12 @@ const
     begin
       GHolder := THolder.Create();
       GOwner := TTarget.Create();
-      GHolder.Ref := GOwner;
+      _WeakAssign(@GHolder.Ref, Pointer(GOwner));
       R := TReader.Create(False);
       for I := 1 to ROUNDS do
       begin
         N := TTarget.Create();
-        GHolder.Ref := N;
+        _WeakAssign(@GHolder.Ref, Pointer(N));
         GOwner := N;
         N := nil;
       end;

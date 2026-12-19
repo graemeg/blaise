@@ -187,6 +187,22 @@ type pool that outlives the AST).
 the reference holds nothing: `W.Free()` is `W := nil`, which leaves the
 object to its owners.
 
+A `[Weak]` or `[Unretained]` variable, field or static var cannot be
+passed as a `var` or `out` argument, and its address cannot be taken
+with `@`; either is a compile error that suggests copying it to a local
+first.  The called routine, or a store through the pointer, would treat
+the slot as an owning one: it would release a reference the slot never
+held and retain one the slot must not keep, and a `[Weak]` slot would
+not be registered for zeroing.  `Move` and `FillByte` already reject any
+class or interface operand.
+
+Passing such a slot by copy-in/copy-out, as Swift does for an `inout`
+argument (a strong temporary loaded from the slot, passed, then stored
+back through the slot's own path), was rejected as too invasive: every
+call form on both backends would need the write-back, and a receiver
+expression would have to be evaluated only once.  The rule can be
+relaxed to that later without breaking any program it accepts.
+
 === Choosing between them
 
 [cols="1,1,1", options="header"]

@@ -38,6 +38,8 @@ type
     function ParseSrc(const ASrc: string): TProgram;
     function AnalyseSrc(const ASrc: string): TProgram;
     procedure AnalyseExpectError(const ASrc, AExpectedFragment: string);
+    function NonOwningArgMsg(const AMethodBody, AMainBody: string): string;
+    function MsgText(const AMsg: string): string;
   published
     { ------------------------------------------------------------------ }
     { Lexer — bracket tokens                                               }
@@ -134,6 +136,17 @@ type
       releases nothing; on an [Unretained] one it only stores nil
       (BUG-20261219-weak-free-overrelease) }
     procedure TestCodegen_FreeOnNonOwningReference_ClearsOnly;
+    { a [Weak] or [Unretained] slot passed as a var or out argument, or
+      its address taken, is rejected: the callee would store into it as an
+      owning slot.  Every form -- a local, a global, a field of Self or of
+      another object, a static var bare or qualified, a field of a generic
+      record instance -- through a routine, a function in an expression, a
+      method and an interface method }
+    procedure TestSemantic_NonOwningSlot_AsVarArgOrAddress_Rejected;
+    { the same for a unit global, from the program and inside the unit }
+    procedure TestSemantic_NonOwningUnitGlobal_AsVarArg_Rejected;
+    { a by-value or const argument, and a local copy passed as var, stay legal }
+    procedure TestSemantic_NonOwningSlot_ByValueAndLocalCopy_Accepted;
   end;
 
 implementation
@@ -1094,6 +1107,206 @@ begin
     Format('x86-64 assign %d release %d, arm64 assign %d release %d',
       [CountOf(X86, #9'callq _WeakAssign'), CountOf(X86, '_ClassRelease'),
        CountOf(Arm, #9'bl __WeakAssign'), CountOf(Arm, '_ClassRelease')]));
+end;
+
+const
+  NonOwningArgHead = '''
+    program P;
+    type
+      TNode = class
+        [Weak] FW: TNode;
+        [Unretained] FU: TNode;
+        static var [Weak] SW: TNode;
+        static var [Unretained] SU: TNode;
+        procedure Take(var V: TNode);
+        procedure Run();
+      end;
+      INode = interface
+        procedure Take(var V: TNode);
+      end;
+      TGR<T> = record
+        [Weak] W: T;
+      end;
+    var
+      [Weak] GW: TNode;
+      [Unretained] GU: TNode;
+      GR: TGR<TNode>;
+      H: TNode;
+      I: INode;
+      P0: Pointer;
+    procedure G(var V: TNode);
+    begin
+    end;
+    procedure O(out V: TNode);
+    begin
+      V := nil;
+    end;
+    function F(var V: TNode): Int;
+    begin
+      Result := 0;
+    end;
+    procedure TNode.Take(var V: TNode);
+    begin
+    end;
+    procedure TNode.Run();
+    begin
+    ''';
+  NonOwningArgMid = '''
+
+    end;
+    begin
+    ''';
+  NonOwningArgTail = '''
+
+    end.
+    ''';
+
+{ AMsg without its ' at line L col C in Unit' position }
+function TWeakRefTests.MsgText(const AMsg: string): string;
+var
+  At: Int;
+begin
+  Result := AMsg;
+  At := Pos(' at line ', AMsg);
+  if At >= 0 then
+    Result := Copy(AMsg, 0, At);
+end;
+
+function TWeakRefTests.NonOwningArgMsg(const AMethodBody, AMainBody: string): string;
+begin
+  Result := '';
+  try
+    AnalyseSrc(NonOwningArgHead + #10 + AMethodBody + #10 + NonOwningArgMid +
+      #10 + AMainBody + #10 + NonOwningArgTail).Free();
+  except
+    on E: ESemanticError do
+      Result := Self.MsgText(E.FMessage);
+  end;
+end;
+
+procedure TWeakRefTests.TestSemantic_NonOwningSlot_AsVarArgOrAddress_Rejected;
+const
+  VarW = 'a [Weak] variable cannot be passed as a var or out argument; ' +
+    'copy it to a local first';
+  VarU = 'an [Unretained] variable cannot be passed as a var or out ' +
+    'argument; copy it to a local first';
+  AddrW = 'the address of a [Weak] variable cannot be taken; copy it to a ' +
+    'local first';
+  AddrU = 'the address of an [Unretained] variable cannot be taken; copy ' +
+    'it to a local first';
+var
+  Got: string;
+begin
+  Got := '';
+  Got := Got + 'FW:' + NonOwningArgMsg('G(FW);', '') + '|';
+  Got := Got + 'FU:' + NonOwningArgMsg('G(FU);', '') + '|';
+  Got := Got + 'SW:' + NonOwningArgMsg('G(SW);', '') + '|';
+  Got := Got + 'SU:' + NonOwningArgMsg('O(SU);', '') + '|';
+  Got := Got + 'GW:' + NonOwningArgMsg('', 'G(GW);') + '|';
+  Got := Got + 'out GW:' + NonOwningArgMsg('', 'O(GW);') + '|';
+  Got := Got + 'GU:' + NonOwningArgMsg('', 'G(GU);') + '|';
+  Got := Got + 'F(H.FW):' + NonOwningArgMsg('', 'WriteLn(F(H.FW));') + '|';
+  Got := Got + 'H.FU:' + NonOwningArgMsg('', 'G(H.FU);') + '|';
+  Got := Got + 'TNode.SW:' + NonOwningArgMsg('', 'G(TNode.SW);') + '|';
+  Got := Got + 'TNode.SU:' + NonOwningArgMsg('', 'G(TNode.SU);') + '|';
+  Got := Got + 'GR.W:' + NonOwningArgMsg('', 'G(GR.W);') + '|';
+  Got := Got + 'H.Take:' + NonOwningArgMsg('', 'H.Take(GW);') + '|';
+  Got := Got + 'I.Take:' + NonOwningArgMsg('', 'I.Take(H.FW);') + '|';
+  Got := Got + '@GW:' + NonOwningArgMsg('', 'P0 := @GW;') + '|';
+  Got := Got + '@H.FU:' + NonOwningArgMsg('', 'P0 := @H.FU;') + '|';
+  Got := Got + '@FW:' + NonOwningArgMsg('P0 := @FW;', '') + '|';
+  Got := Got + '@TNode.SW:' + NonOwningArgMsg('', 'P0 := @TNode.SW;') + '|';
+  AssertEquals('non-owning slots as var/out arguments or addresses',
+    'FW:' + VarW + '|FU:' + VarU + '|SW:' + VarW + '|SU:' + VarU +
+    '|GW:' + VarW + '|out GW:' + VarW + '|GU:' + VarU +
+    '|F(H.FW):' + VarW + '|H.FU:' + VarU + '|TNode.SW:' + VarW +
+    '|TNode.SU:' + VarU + '|GR.W:' + VarW + '|H.Take:' + VarW +
+    '|I.Take:' + VarW + '|@GW:' + AddrW + '|@H.FU:' + AddrU +
+    '|@FW:' + AddrW + '|@TNode.SW:' + AddrW + '|', Got);
+end;
+
+procedure TWeakRefTests.TestSemantic_NonOwningUnitGlobal_AsVarArg_Rejected;
+const
+  UnitInner = '''
+    unit UWeakArgIn;
+    interface
+    type
+      TNode = class
+      end;
+    procedure G(var V: TNode);
+    implementation
+    var
+      [Unretained] IU: TNode;
+    procedure G(var V: TNode);
+    begin
+    end;
+    procedure Inner();
+    begin
+      G(IU);
+    end;
+    end.
+    ''';
+  UnitSrc = '''
+    unit UWeakArg;
+    interface
+    type
+      TNode = class
+      end;
+    var
+      [Weak] GW: TNode;
+    procedure G(var V: TNode);
+    implementation
+    procedure G(var V: TNode);
+    begin
+    end;
+    end.
+    ''';
+  Src = '''
+    program P;
+    uses UWeakArg;
+    begin
+      G(GW);
+    end.
+    ''';
+var
+  UnitMsg, ProgMsg: string;
+begin
+  UnitMsg := '';
+  try
+    GenUnitAsm(UnitInner, TargetArm64);
+  except
+    on E: ESemanticError do
+      UnitMsg := E.FMessage;
+  end;
+  ProgMsg := '';
+  try
+    GenAsmWithUnit(UnitSrc, Src, TargetArm64);
+  except
+    on E: ESemanticError do
+      ProgMsg := E.FMessage;
+  end;
+  AssertEquals('unit global as var argument',
+    'unit: an [Unretained] variable cannot be passed as a var or out ' +
+    'argument; copy it to a local first | program: a [Weak] variable ' +
+    'cannot be passed as a var or out argument; copy it to a local first',
+    'unit: ' + Self.MsgText(UnitMsg) + ' | program: ' +
+    Self.MsgText(ProgMsg));
+end;
+
+procedure TWeakRefTests.TestSemantic_NonOwningSlot_ByValueAndLocalCopy_Accepted;
+begin
+  AssertEquals('by value, const and a local copy', '',
+    NonOwningArgMsg('''
+      H := FW;
+      G(H);
+      WriteLn(FW = nil);
+      ''', '''
+      H := GW;
+      G(H);
+      H := TNode.SW;
+      O(H);
+      P0 := @H;
+      '''));
 end;
 
 initialization

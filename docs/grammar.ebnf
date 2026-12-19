@@ -975,6 +975,11 @@ VarDecl
       SEMICOLON
     ;
 
+(* A VarDecl, a FieldDecl or a static var may be preceded by the attribute
+ * [Weak] or [Unretained] (a class or interface type only): a non-owning
+ * reference.  Such a variable cannot be passed as a var or out argument,
+ * and its address cannot be taken; copy it to a local first (ADR-0014). *)
+
 
 (* ═══════════════════════════════════════════════════════════════════════════
  * SHARED HELPERS

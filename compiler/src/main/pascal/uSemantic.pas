@@ -1031,6 +1031,14 @@ type
       l-value): a variable, a field access, a pointer deref, or an array
       element subscript a[i]. }
     function  IsVarArgLValue(AExpr: TASTExpr): Boolean;
+    { 'Weak' or 'Unretained' when AExpr is the slot of a [Weak] or
+      [Unretained] variable, field or static var, else ''. }
+    function  NonOwningSlotAttr(AExpr: TASTExpr): string;
+    { IsVarArgLValue for a var or out argument, first rejecting a [Weak] or
+      [Unretained] slot: the callee would store into it as an owning slot,
+      releasing a reference it never held and retaining one it must not
+      keep.  Swift-style copy-in/copy-out is not done (ADR-0014). }
+    function  IsVarArgSlot(AExpr: TASTExpr): Boolean;
     { A var/out argument must have its parameter's width: the callee
       writes the parameter's width through the address. }
     procedure CheckVarArgWidth(AFormal: TTypeDesc; AArg: TASTExpr;
@@ -19776,6 +19784,63 @@ begin
       [AIndex + 1, AName, Actual.Name, AFormal.Name]), ALine, ACol);
 end;
 
+function TSemanticAnalyser.NonOwningSlotAttr(AExpr: TASTExpr): string;
+var
+  FA: TFieldAccessExpr;
+  Sym: TSymbol;
+begin
+  Result := '';
+  if (AExpr = nil) or (AExpr.ResolvedType = nil) or
+     not (AExpr.ResolvedType.Kind in [tyClass, tyInterface]) then
+    Exit;
+  if AExpr is TIdentExpr then
+  begin
+    if TIdentExpr(AExpr).LoweredExpr <> nil then
+      Exit(Self.NonOwningSlotAttr(TIdentExpr(AExpr).LoweredExpr));
+    if TIdentExpr(AExpr).IsWeakRef then
+      Exit('Weak');
+    if TIdentExpr(AExpr).IsUnretainedRef then
+      Exit('Unretained');
+    Exit;
+  end;
+  if not (AExpr is TFieldAccessExpr) then
+    Exit;
+  FA := TFieldAccessExpr(AExpr);
+  if FA.IsClassVarRead then
+  begin
+    Sym := Self.StaticVarOfAccess(FA);
+    if Sym = nil then
+      Exit;
+    if Sym.IsWeak then
+      Exit('Weak');
+    if Sym.IsUnretained then
+      Exit('Unretained');
+    Exit;
+  end;
+  if (FA.FieldInfo = nil) or FA.IsArrayAccess or FA.IsCharAccess or
+     FA.IsMethodCall or FA.IsInterfaceCall or FA.IsStaticPropGet or
+     (FA.PropRead <> nil) then
+    Exit;
+  if FA.FieldInfo.IsWeak then
+    Exit('Weak');
+  if FA.FieldInfo.IsUnretained then
+    Exit('Unretained');
+end;
+
+function TSemanticAnalyser.IsVarArgSlot(AExpr: TASTExpr): Boolean;
+var
+  Attr: string;
+begin
+  Attr := Self.NonOwningSlotAttr(AExpr);
+  if Attr = 'Weak' then
+    SemanticError('a [Weak] variable cannot be passed as a var or out ' +
+      'argument; copy it to a local first', AExpr.Line, AExpr.Col)
+  else if Attr = 'Unretained' then
+    SemanticError('an [Unretained] variable cannot be passed as a var or ' +
+      'out argument; copy it to a local first', AExpr.Line, AExpr.Col);
+  Result := Self.IsVarArgLValue(AExpr);
+end;
+
 function TSemanticAnalyser.IsVarArgLValue(AExpr: TASTExpr): Boolean;
 var
   BaseKind: TTypeKind;
@@ -20172,7 +20237,7 @@ begin
     Par := TMethodParam(AMDecl.Params.Items[I]);
     if Par.IsVarParam then
     begin
-      if not IsVarArgLValue(TASTExpr(AArgs.Items[I])) then
+      if not IsVarArgSlot(TASTExpr(AArgs.Items[I])) then
         SemanticError(
           Format('var argument %d of ''%s'' must be a variable', [I + 1, AName]),
           ALine, ACol);
@@ -20311,7 +20376,7 @@ begin
   begin
     if AIntf.MethodParamIsVar(MIdx, I) then
     begin
-      if not IsVarArgLValue(TASTExpr(AArgs.Items[I])) then
+      if not IsVarArgSlot(TASTExpr(AArgs.Items[I])) then
         SemanticError(
           Format('var argument %d of ''%s'' must be a variable', [I + 1, AName]),
           ALine, ACol);
@@ -22133,7 +22198,7 @@ begin
     RetypeBracketLiteralArg(Slot, PPar.TypeDesc);
     if Slot is TArrayLiteralExpr then
       ArgType := Slot.ResolvedType;
-    if PPar.IsVarParam and not IsVarArgLValue(Slot) then
+    if PPar.IsVarParam and not IsVarArgSlot(Slot) then
       SemanticError(
         Format('var argument %d of ''%s'' must be a variable', [I + 1, AName]),
         ALine, ACol);
@@ -23176,7 +23241,7 @@ begin
         Par := TMethodParam(MDecl.Params.Items[I]);
         if Par.IsVarParam then
         begin
-          if not IsVarArgLValue(TASTExpr(ACall.Args.Items[I])) then
+          if not IsVarArgSlot(TASTExpr(ACall.Args.Items[I])) then
             SemanticError(
               Format('var argument %d of ''%s'' must be a variable',
                 [I + 1, ACall.Name]),
@@ -23375,7 +23440,7 @@ begin
       begin
         { Var argument must be an L-value: simple ident, field access,
           pointer-deref-then-field (P^.F), or pointer deref (P^). }
-        if not IsVarArgLValue(TASTExpr(ACall.Args.Items[I])) then
+        if not IsVarArgSlot(TASTExpr(ACall.Args.Items[I])) then
           SemanticError(
             Format('var argument %d of ''%s'' must be a variable',
               [I + 1, ACall.Name]),
@@ -23877,7 +23942,7 @@ begin
     Par := TMethodParam(MDecl.Params.Items[I]);
     if Par.IsVarParam then
     begin
-      if not IsVarArgLValue(TASTExpr(AExpr.Args.Items[I])) then
+      if not IsVarArgSlot(TASTExpr(AExpr.Args.Items[I])) then
         SemanticError(
           Format('var argument %d of ''%s'' must be a variable',
             [I + 1, AExpr.Name]),
@@ -23963,7 +24028,7 @@ begin
     Par := TMethodParam(MDecl.Params.Items[I]);
     if Par.IsVarParam then
     begin
-      if not IsVarArgLValue(TASTExpr(AExpr.Args.Items[I])) then
+      if not IsVarArgSlot(TASTExpr(AExpr.Args.Items[I])) then
         SemanticError(
           Format('var argument %d of ''%s'' must be a variable',
             [I + 1, AExpr.Name]),
@@ -24371,7 +24436,7 @@ begin
         Par := TMethodParam(MDecl.Params.Items[I]);
         if Par.IsVarParam then
         begin
-          if not IsVarArgLValue(TASTExpr(AExpr.Args.Items[I])) then
+          if not IsVarArgSlot(TASTExpr(AExpr.Args.Items[I])) then
             SemanticError(
               Format('var argument %d of ''%s'' must be a variable',
                 [I + 1, AExpr.Name]),
@@ -25624,7 +25689,7 @@ begin
         Par := TMethodParam(MDecl.Params.Items[I]);
         if Par.IsVarParam then
         begin
-          if not IsVarArgLValue(TASTExpr(AExpr.Args.Items[I])) then
+          if not IsVarArgSlot(TASTExpr(AExpr.Args.Items[I])) then
             SemanticError(
               Format('var argument %d of ''%s'' must be a variable',
                 [I + 1, AExpr.Name]),
@@ -26180,6 +26245,7 @@ begin
         TIdentExpr(AExpr).IsImplicitSelf    := True;
         TIdentExpr(AExpr).ImplicitFieldInfo := FldInfo;
         TIdentExpr(AExpr).IsWeakRef := FldInfo.IsWeak;
+        TIdentExpr(AExpr).IsUnretainedRef := FldInfo.IsUnretained;
         Result := FldInfo.TypeDesc;
         AExpr.ResolvedType := Result;
         Exit;
@@ -26229,6 +26295,8 @@ begin
             TIdentExpr(AExpr).IsImplicitSelf    := True;
             TIdentExpr(AExpr).ImplicitFieldInfo := FldInfo;
             TIdentExpr(AExpr).IsWeakRef := FldInfo.IsWeak;
+            TIdentExpr(AExpr).IsUnretainedRef := FldInfo.IsUnretained;
+        TIdentExpr(AExpr).IsUnretainedRef := FldInfo.IsUnretained;
             Result := FldInfo.TypeDesc;
             AExpr.ResolvedType := Result;
             Exit;
@@ -26345,6 +26413,8 @@ begin
       ThunkHoldsWeakSelf, so it reads as a plain Self) }
     TIdentExpr(AExpr).IsWeakRef := Sym.IsWeak and (Sym.Kind = skVariable) and
       not SameText(Sym.Name, 'Self');
+    TIdentExpr(AExpr).IsUnretainedRef := Sym.IsUnretained and
+      (Sym.Kind = skVariable);
     { Record the owning unit of a module-scope global so codegen mangles
       the storage symbol with the unit that actually won resolution (the
       uses-chain last-wins winner for a bare ref, the named unit for a
@@ -30411,6 +30481,18 @@ begin
     end;
   end;
   InnerType := Self.AnalyseExprSlot(AExpr.Expr);
+  { @W of a [Weak] or [Unretained] slot: a store through the pointer would
+    treat it as an owning slot.  (Move and FillByte reject any class or
+    interface operand themselves.) }
+  if not FRawMemAddrOf then
+  begin
+    if Self.NonOwningSlotAttr(AExpr.Expr) = 'Weak' then
+      SemanticError('the address of a [Weak] variable cannot be taken; ' +
+        'copy it to a local first', AExpr.Line, AExpr.Col)
+    else if Self.NonOwningSlotAttr(AExpr.Expr) = 'Unretained' then
+      SemanticError('the address of an [Unretained] variable cannot be ' +
+        'taken; copy it to a local first', AExpr.Line, AExpr.Col);
+  end;
   { only storage has an address: a variable, a field, an element or P^.  A
     call result, an operator or a literal is a value with nowhere to point
     at; both backends rejected it late as an unsupported address-of form }

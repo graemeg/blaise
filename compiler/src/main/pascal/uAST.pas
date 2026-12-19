@@ -113,6 +113,8 @@ type
     IsWeakRef:         Boolean;  { set by uSemantic — names a [Weak] variable or a
                                    [Weak] field of Self: codegen reads it through
                                    _WeakLoad, never as a plain load }
+    IsUnretainedRef:   Boolean;  { set by uSemantic -- names an [Unretained] variable
+                                   or field of Self: a slot that holds no reference }
     [Unretained] ImplicitMethodDecl:   TObject;  { TMethodDecl — not owned; set when IsImplicitSelfMethod }
     IsMetaclassRef:    Boolean;     { set by uSemantic — bare class type identifier used as
                                       metaclass value (typeinfo ptr); codegen emits
