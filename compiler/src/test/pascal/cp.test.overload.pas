@@ -77,6 +77,8 @@ type
       reporting the widenings as equally good (FPC and Delphi agree): routines
       and methods alike; an equidistant pair is still ambiguous }
     procedure TestSem_NarrowArg_PicksClosestWidening;
+    { an error in an `as` cast names its line: it was reported at line 0 }
+    procedure TestSem_AsCastError_HasItsPosition;
     { GH #268: an enum argument against Int32/Int64 overloads picks Int32 }
     procedure TestSem_EnumArg_PicksInt32OverInt64;
     { an integer argument to F(Float32) / F(Float64) picks Float64, which
@@ -1201,6 +1203,26 @@ begin
       Outer()
     end.
     '''));
+end;
+
+procedure TOverloadTests.TestSem_AsCastError_HasItsPosition;
+var
+  Err: string;
+begin
+  Err := SemanticError('''
+    program P;
+    type
+      IFoo = interface
+        procedure X();
+      end;
+    var
+      W: IFoo;
+      O: TObject;
+    begin
+      O := W as TObject;
+    end.
+    ''');
+  AssertTrue('at the cast: ' + Err, Pos('at line 10 col 10', Err) >= 0);
 end;
 
 initialization

@@ -7023,8 +7023,10 @@ begin
   end
   else if Check(tkAs) then
   begin
-    Advance();
     AsNode          := TAsExpr.Create();
+    AsNode.Line     := FCurrent.Line;
+    AsNode.Col      := FCurrent.Col;
+    Advance();
     AsNode.Obj      := Result;
     AsNode.TypeName := Self.ParseQualifiedIdent();
     Result := AsNode;
