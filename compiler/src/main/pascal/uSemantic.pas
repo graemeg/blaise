@@ -1401,6 +1401,11 @@ type
       const AContext: string; ALine, ACol: Int);
     procedure CheckArgConventions(ACand: TMethodDecl; AArgs: TObjectList;
       const AName: string; ALine, ACol: Int);
+    { A constant of type AActual folded into a slot of type AExpected: the
+      folding paths keep only the ordinal, so they reject a value of another
+      enumeration here, as CheckTypesMatch does for an expression. }
+    procedure CheckConstEnumeration(AExpected, AActual: TTypeDesc;
+      const AContext: string; ALine, ACol: Int);
     procedure CheckTypesMatch(AExpected, AActual: TTypeDesc;
       const AContext: string; ALine, ACol: Int);
     { Returns True if AActual is AExpected or a subclass of AExpected. }
@@ -3595,6 +3600,14 @@ begin
       'a dynamic array; copy a variable''s elements explicitly';
 end;
 
+procedure TSemanticAnalyser.CheckConstEnumeration(AExpected,
+  AActual: TTypeDesc; const AContext: string; ALine, ACol: Int);
+begin
+  if (AExpected <> nil) and (AActual <> nil) and
+     (AExpected.Kind = tyEnum) and (AActual.Kind = tyEnum) then
+    Self.CheckTypesMatch(AExpected, AActual, AContext, ALine, ACol);
+end;
+
 procedure TSemanticAnalyser.CheckTypesMatch(AExpected, AActual: TTypeDesc;
   const AContext: string; ALine, ACol: Int);
 begin
@@ -3639,8 +3652,16 @@ begin
   if (AActual.Kind = tyPointer) and (AExpected.Kind = tyMetaClass) and
      (TPointerTypeDesc(AActual).BaseType = nil) then
     Exit;
-  { enum ↔ enum (same type) already handled by = check above;
-    enum ↔ integer: allow assignment between enum and integer types }
+  { Two enumerations match only when their values are of one enumeration;
+    an enumeration and a number match either way (ADR-0152). }
+  if (AExpected.Kind = tyEnum) and (AActual.Kind = tyEnum) then
+  begin
+    if not SameEnumeration(AExpected, AActual) then
+      SemanticError(Format('Type mismatch in %s: expected ''%s'' but got ''%s''',
+        [AContext, ShownTypeName(AExpected), ShownTypeName(AActual)]),
+        ALine, ACol);
+    Exit;
+  end;
   if (AExpected.Kind = tyEnum) and AActual.IsNumeric() then Exit;
   if (AActual.Kind  = tyEnum) and AExpected.IsNumeric() then Exit;
   { set ↔ set: two set types over the same base enum are the same type, even
@@ -10717,12 +10738,20 @@ begin
   { Named constant carrying its value in ConstValue. }
   Sym := FTable.Lookup(AElem);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
+  begin
+    Self.CheckConstEnumeration(AElemType, Sym.TypeDesc,
+      'array constant element', ALine, ACol);
     Exit(IntToStr(Sym.ConstValue));
+  end;
   { Bare enum member (no longer a global symbol) — resolve via the reverse
     index, using the array's element type as context when it is an enum. }
   EnumRef := ResolveEnumMember(AElem, AElemType);
   if EnumRef <> nil then
+  begin
+    Self.CheckConstEnumeration(AElemType, EnumRef.EnumDesc,
+      'array constant element', ALine, ACol);
     Exit(IntToStr(EnumRef.Ordinal));
+  end;
   { Unresolved identifier in a numeric/boolean/enum array — a real error;
     leaving it would emit an undefined symbol reference at link time. }
   SemanticError(Format(
@@ -10739,13 +10768,30 @@ function TSemanticAnalyser.ResolveSetMemberOrd(const AMember: string;
 var
   Sym: TSymbol;
   Ref: TEnumMemberRef;
+  Host: TEnumTypeDesc;
 begin
   if IsPlainInt(AMember) then
     Exit(Int(StrToInt(AMember)));
-  { A named integer/ordinal constant (enum members are no longer symbols). }
+  { A named integer/ordinal constant (enum members are no longer symbols).
+    One of an enumeration pins the set's base enum as a member does, unless
+    the written type is a set of integers, which takes its ordinal. }
   Sym := FTable.Lookup(AMember);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
+  begin
+    if (Sym.TypeDesc is TEnumTypeDesc) and
+       not ((AWritten is TSetTypeDesc) and
+            (TSetTypeDesc(AWritten).BaseType.Kind <> tyEnum)) then
+    begin
+      Host := TEnumTypeDesc(Sym.TypeDesc).Host();
+      if AEnumDesc = nil then
+        AEnumDesc := Host
+      else if not SameEnumeration(AEnumDesc, Host) then
+        SemanticError(Format(
+          'Set constant ''%s'' mixes members of ''%s'' and ''%s''',
+          [ACD.Name, AEnumDesc.Name, Host.Name]), ACD.Line, ACD.Col);
+    end;
     Exit(Int(Sym.ConstValue));
+  end;
   { Bare enum member via the reverse index.  AWritten, the set type written in
     the declaration if any, chooses the first; the first enum member seen pins
     the set's base enum; later members resolve against it (so an ambiguous
@@ -11002,6 +11048,8 @@ begin
     if Result = nil then
       SemanticError(Format('Unknown type ''%s'' in typed constant ''%s''',
         [CD.TypeName, CD.Name]), CD.Line, CD.Col);
+    Self.CheckConstEnumeration(Result, OrdType,
+      Format('constant ''%s''', [CD.Name]), CD.Line, CD.Col);
     if (not CD.IsFloat) and (not CD.IsString) and
        (Result <> nil) and (Result.Kind in [tyDouble, tySingle]) then
     begin
@@ -15987,7 +16035,13 @@ begin
       This path never builds an assignment, so the store-site checks cannot
       see it — the value is already folded into CD.IntVal. }
     if CD.IntValueExpr <> nil then
-      Self.CheckConstValueInRange(Typ, CD.IntValueExpr, CD.Line, CD.Col)
+    begin
+      if Typ.Kind = tyEnum then
+        Self.CheckConstEnumeration(Typ,
+          Self.ConstExprOrdinalType(CD.IntValueExpr), 'initialiser',
+          CD.Line, CD.Col);
+      Self.CheckConstValueInRange(Typ, CD.IntValueExpr, CD.Line, CD.Col);
+    end
     else
       Self.CheckConstIntInRange(Typ, CD.IntVal, CD.Line, CD.Col);
   end;
@@ -17154,6 +17208,9 @@ begin
           Format('for-in over set: loop variable ''%s'' must be an ordinal type',
             [ForInS.VarName]),
           ForInS.Line, ForInS.Col);
+      if (VarSym.TypeDesc.Kind = tyEnum) and (ElemType.Kind = tyEnum) then
+        CheckTypesMatch(VarSym.TypeDesc, ElemType,
+          'for-in loop variable', ForInS.Line, ForInS.Col);
       ForInS.VarIsGlobal    := VarSym.IsGlobal;
       ForInS.IsSetIter      := True;
       ForInS.ResolvedVarType := ElemType;
@@ -21571,10 +21628,14 @@ begin
   begin
     Exit(1);
   end;
-  { Another enumeration, or a subrange of the same one, is a conversion: the
-    overload for the argument's own type wins. }
+  { A subrange of the same enumeration is a conversion: the overload for the
+    argument's own type wins.  Another enumeration does not match. }
   if (AParam.Kind = tyEnum) and (AArg.Kind = tyEnum) then
-    Exit(1);
+  begin
+    if SameEnumeration(AParam, AArg) then
+      Exit(1);
+    Exit(0);
+  end;
   { Same numeric kind = exact match (same kind, just possibly different
     descriptor instance). }
   if AParam.IsNumeric() and AArg.IsNumeric() and (AParam.Kind = AArg.Kind) then
@@ -27318,7 +27379,10 @@ begin
       { before the type check: SizeOf(X) beside a UInt64 is not folded by
         the constant-operand rule, but adapts all the same }
       Self.AdoptUInt64ForConst(ABin, LType, RType);
-      CheckTypesMatch(LType, RType, 'binary expression', ABin.Line, ABin.Col);
+      { enumerations compute as their ordinals, so two may be mixed here as
+        in 'and' / 'or' and the shifts }
+      if not ((LType.Kind = tyEnum) and (RType.Kind = tyEnum)) then
+        CheckTypesMatch(LType, RType, 'binary expression', ABin.Line, ABin.Col);
       { Int64 / UInt64 wins over narrower integer types so codegen emits
         l-typed instructions and the high bits are preserved.  Signed and
         unsigned 64-bit types cannot be mixed without an explicit cast. }

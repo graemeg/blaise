@@ -98,6 +98,7 @@ uses
   cp.test.e2e.varinit,
   cp.test.recordconst,
   cp.test.constparam,
+  cp.test.enumcompat,
   cp.test.newdispose,
   cp.test.e2e.recordconst,
   cp.test.e2e.constparam,

@@ -1041,7 +1041,11 @@ EnumMember
  * ordinal plus one (or zero for the first member).  When EQUALS is present,
  * the specified integer (optionally negated by MINUS) becomes the ordinal;
  * subsequent members without EQUALS continue incrementing from that value.
- * This matches Delphi and FPC semantics. *)
+ * This matches Delphi and FPC semantics.
+ *
+ * Values of two different enumerations are not compatible (ADR-0152); a
+ * subrange is compatible with its enumeration, and an enumeration with an
+ * integer. *)
 
 (* The enum ... end form (ADR-0143): members numbered from 0, each of which
  * may give its display name, the name TEnum.NameOf, TryFromName and FromName

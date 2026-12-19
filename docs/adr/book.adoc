@@ -146,6 +146,8 @@ include::0137-a-set-of-an-explicitly-numbered-enum-is-sized-by-its-highest.adoc[
 
 include::0143-enumeration-names.adoc[leveloffset=+2]
 
+include::0152-unrelated-enumerations-are-incompatible.adoc[leveloffset=+2]
+
 == Constants and variables
 
 include::0062-typed-constants.adoc[leveloffset=+2]

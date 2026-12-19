@@ -171,6 +171,11 @@ include::../examples/03-types/enums.out[]
 A cast such as `TSuit(3)` turns a number into a value of the enumeration.
 An enumeration is stored as 32 bits (ADR-0060).
 
+Two enumerations do not mix: a `THttpStatus` cannot be assigned to a
+`TSuit`, passed where one is expected, or compared with one (ADR-0152).  A
+cast, `TSuit(Ord(X))`, converts where that is meant.  An integer and an
+enumeration convert to each other without a cast.
+
 ==== Names
 
 Every enumeration type has three routines for its names (ADR-0143):

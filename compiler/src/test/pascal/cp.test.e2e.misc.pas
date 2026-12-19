@@ -28,6 +28,10 @@ type
     { An overload for the enumeration of the argument beats one for another
       enumeration, or for a subrange of it; routines and methods. }
     procedure TestRun_OverloadOnEnumerations;
+    { ADR-0152: an enumeration still converts to and from an integer and its
+      subranges, a cast converts between two enumerations, and an argument of
+      another enumeration reaches the integer overload }
+    procedure TestRun_EnumConversions;
     procedure TestRun_NestedRoutines_DefaultsAndOverloads;
     { BUG-20261128-x86-interface-result-from-class: a method call through an
       interface Result (returned by hidden pointer) used the pointer as Self
@@ -6227,6 +6231,47 @@ begin
       WriteLn(TC.G(E), ' ', TC.G(O))
     end.
     ''', 'en other sub int other' + LineEnding + 'en other' + LineEnding, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_EnumConversions;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll('''
+    program P;
+    type
+      TEn = (eA, eB, eC);
+      TOther = (xA, xB, xC);
+      TSub = eB..eC;
+      TEnSet = set of TEn;
+    const
+      K = eC;
+      CE: TEn = K;
+      CA: array[0..1] of TEn = (K, eB);
+      CS: TEnSet = [K, eA];
+    function F(X: TEn): string; overload; begin Result := 'en' end;
+    function F(X: Int): string; overload; begin Result := 'int' end;
+    var
+      E: TEn;
+      O: TOther;
+      U: TSub;
+      I: Int32;
+    begin
+      O := xC;
+      E := TEn(O);
+      U := E;
+      I := E;
+      WriteLn(Ord(E), ' ', Ord(U), ' ', I, ' ', E = U, ' ', I = E);
+      E := 1;
+      WriteLn(Ord(E), ' ', Ord(E) < Ord(O), ' ', E + O);
+      WriteLn(F(E), ' ', F(U), ' ', F(O));
+      WriteLn(Ord(CE), ' ', Ord(CA[0]), ' ', Ord(CA[1]), ' ', eC in CS, ' ', eB in CS);
+      for I in CS do Write(I, ' ');
+      for E in CS do Write(Ord(E), ' ');
+      WriteLn()
+    end.
+    ''', '2 2 2 True True' + LineEnding + '1 True 3' + LineEnding +
+    'en en int' + LineEnding + '2 2 1 True False' + LineEnding +
+    '0 2 0 2 ' + LineEnding, 0);
 end;
 
 initialization

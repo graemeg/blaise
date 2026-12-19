@@ -1,0 +1,102 @@
+[#adr-0152]
+= ADR-0152: Unrelated Enumerations Are Incompatible
+:status: Accepted
+:date: 2026-12-19
+:area: Types
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-19, by the project owner.
+
+== Context
+
+An enumeration is stored as a 32-bit ordinal
+(xref:0060-enumeration-underlying-type.adoc#adr-0060[ADR-0060]) and converts
+to and from an integer without a cast.  The compiler applied the integer
+rule to two enumerations as well, so with
+
+[source,blaise]
+----
+type
+  TEn = (eA, eB);
+  TOther = (xA, xB);
+----
+
+`E := xB`, `F(O)` for `F(X: TEn)`, `E = O` and `case E of xA:` all compiled
+without a message and worked on the ordinals
+(BUG-20261218-unrelated-enums-assignable).  Such code is almost always a
+mistake: a member of the wrong type, or arguments in the wrong order.
+
+Free Pascal and Delphi reject all of these.  They also reject an integer
+where an enumeration is expected, and the reverse.
+
+== Decision
+
+Two enumeration types are compatible only when they are the same
+enumeration: the same type, an alias of it, or a subrange of it.
+
+. A value of another enumeration is a type mismatch where a value is stored
+  (a variable, field, element, property, or function result), passed as an
+  argument of any mode, compared, or used as a case label, the bound of a
+  counted loop, or the element a `for..in` loop assigns to its variable.
+. The same holds in a constant: a typed constant, an element or field of an
+  array or record constant, a variable's initialiser, a parameter's default
+  value, and a member of a set constant, including one written as a named
+  constant.
+. In overload resolution an argument of one enumeration does not match a
+  parameter of another.  An integer parameter still accepts it.
+. An enumeration and an integer keep converting to each other without a cast.
+. In arithmetic, bitwise and shift expressions an enumeration takes part as
+  its ordinal, so two enumerations may be mixed there.
+
+A cast states the intent where a conversion is wanted: `TEn(O)`, or
+`TEn(Ord(O))`.  `Ord(E) = Ord(O)` compares two ordinals.
+
+== Rationale
+
+An enumeration is declared so that the compiler can tell its values from
+other values.  Sets and the `in` operator already required the same
+enumeration; this makes the other uses agree with them, and with what Free
+Pascal and Delphi users expect.
+
+The integer conversion is kept because other decisions depend on it: the
+hashed containers of the library accept an enumeration as a key through the
+integer overloads of `GCHashOf`
+(xref:0042-default-parameter-values.adoc#adr-0042[ADR-0042]), and a `for..in`
+loop over a set may use an integer variable
+(xref:0033-for-in-loop-enumerators.adoc#adr-0033[ADR-0033]).
+
+== Alternatives rejected
+
+* *Keep accepting any enumeration.*  The mistake is silent, and the result
+  depends on the order in which the members of two types happen to be
+  declared.
+* *A warning.*  Correct code has a clear way to say what it means, so there is
+  nothing for a warning to tolerate.
+* *Reject integers as well, as Free Pascal and Delphi do.*  This would reverse
+  the decisions named above and break existing code.  It is a separate
+  question from confusing two enumerations.
+
+== Consequences
+
+* Code that mixed two enumerations no longer compiles; add a cast, or correct
+  the type.  The compiler, its runtime library and the standard library needed
+  no change.
+* Free Pascal and Delphi code already obeys the rule, so porting is
+  unaffected.
+* The index of an array or of an indexed property is not yet checked against
+  the declared index type
+  (BUG-20261219-static-array-index-type-unchecked,
+  BUG-20261219-property-index-type-unchecked).
+* No parse rule changes.
+
+== References
+
+* Tests: `TEnumCompatTests` in
+  `compiler/src/test/pascal/cp.test.enumcompat.pas` and
+  `TestRun_EnumConversions` in
+  `compiler/src/test/pascal/cp.test.e2e.misc.pas`.
+* xref:0135-constant-values-stored-into-a-subrange-or-enum-are-range.adoc#adr-0135[ADR-0135]
+  (constants stored into an enumeration are range-checked).
