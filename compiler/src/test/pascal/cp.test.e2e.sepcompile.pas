@@ -4151,6 +4151,7 @@ begin
                    '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
   AssertEquals('cold build exit code (out: ' + Captured + ')', 0, Rc);
   Rc := RunBinary(Dir + '/weakgapp1', Captured);
+  AssertEquals('weakgapp1 exit code (out: ' + Captured + ')', 0, Rc);
   AssertEquals('cold build: no reference taken, every weak global nil',
     '1 1 1 TRUE TRUE TRUE' + #10, UpperCase(Captured));
 
@@ -4161,6 +4162,7 @@ begin
                    '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
   AssertEquals('warm rebuild exit code (out: ' + Captured + ')', 0, Rc);
   Rc := RunBinary(Dir + '/weakgapp2', Captured);
+  AssertEquals('weakgapp2 exit code (out: ' + Captured + ')', 0, Rc);
   AssertEquals('warm rebuild: the imported globals stay weak / unretained',
     '1 1 1 TRUE TRUE TRUE' + #10, UpperCase(Captured))
 end;

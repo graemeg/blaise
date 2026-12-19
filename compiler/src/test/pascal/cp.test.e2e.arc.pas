@@ -41,6 +41,11 @@ type
     procedure TestRun_Arc_ClassRecordOwnership;
     procedure TestRun_Arc_StringsParamsPointers;
     procedure TestRun_WeakAndUnretained_NonOwning;
+    { An [Unretained] or [Weak] global still naming a live object at program
+      exit is not released there: the object dies once, with its owner.
+      x86-64 released [Unretained] globals at exit, freeing the object its
+      owner then released again (BUG-20261219-x86-unretained-global-exit). }
+    procedure TestRun_NonOwningGlobals_NotReleasedAtExit;
     { Weak references in bulk cost time in proportion to their number: many
       slots on one target (a tree's children naming their parent) and many
       targets.  Unregistering a slot scanned its target's whole slot list,
@@ -1790,6 +1795,36 @@ begin
     'free 7' + LE +
     'weak field nil True' + LE +
     'done' + LE, 0);
+end;
+
+procedure TE2EArcTests.TestRun_NonOwningGlobals_NotReleasedAtExit;
+const
+  Src = '''
+    program NonOwningExit;
+    type
+      TT = class
+        N: Int;
+        constructor Create(AN: Int);
+        destructor Destroy; override;
+      end;
+    var
+      [Unretained] GU: TT;
+      [Weak] GW: TT;
+      O: TT;
+    constructor TT.Create(AN: Int);
+    begin N := AN end;
+    destructor TT.Destroy;
+    begin WriteLn('free ', N); inherited Destroy() end;
+    begin
+      O := TT.Create(1);
+      GU := O;
+      GW := O;
+      WriteLn('done')
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'done' + LE + 'free 1' + LE, 0);
 end;
 
 procedure TE2EArcTests.TestRun_Arc_StringsParamsPointers;

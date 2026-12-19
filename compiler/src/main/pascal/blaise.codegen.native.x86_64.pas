@@ -3607,12 +3607,18 @@ var
   I:     Int;
   Name:  string;
   Ty:    TTypeDesc;
+  Dummy: Boolean;
 begin
   for I := 0 to FDataGlobals.Count - 1 do
   begin
     Name := FDataGlobals.Keys[I];
     Ty   := Self.GlobalType(Name);
     if Ty = nil then Continue;
+    { an [Unretained] global holds no reference to release (arm64 parity:
+      it never joins the release lists); releasing one freed an object its
+      owner then released again }
+    if FUnretainedGlobals.TryGetValue(Self.GlobalSymName(Name), Dummy) then
+      Continue;
     { Thread-var globals live in TLS and are not released here (matches the
       data-section split; their lifetime is per-thread, not program-global). }
     if Self.IsThreadVarGlobal(Name) then Continue;

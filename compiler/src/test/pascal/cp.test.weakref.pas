@@ -107,6 +107,9 @@ type
     procedure TestCodegen_UnretainedUnitGlobal_TakesNoReference;
     { the attribute is checked on a unit global as on a program one }
     procedure TestSemantic_WeakUnitGlobal_OnInteger_RaisesError;
+    { program exit releases no [Unretained] program global: x86-64 released
+      the reference it never took (BUG-20261219-x86-unretained-global-exit) }
+    procedure TestCodegen_UnretainedProgramGlobal_NotReleasedAtExit;
   end;
 
 implementation
@@ -835,6 +838,31 @@ begin
   end;
   AssertTrue('[Weak] on an Int unit global is rejected: ' + Msg,
     Pos('[Weak] can only be applied', Msg) >= 0);
+end;
+
+procedure TWeakRefTests.TestCodegen_UnretainedProgramGlobal_NotReleasedAtExit;
+const
+  Src = '''
+    program P;
+    var
+      [Unretained] GU: TObject;
+    procedure Keep(const A: TObject);
+    begin
+      GU := A;
+    end;
+    begin
+    end.
+    ''';
+var
+  X86, Arm: string;
+begin
+  X86 := GenAsm(Src, TargetX86_64);
+  Arm := GenAsm(Src, TargetArm64);
+  AssertEquals('no reference counting on an [Unretained] program global',
+    'x86-64 0 0, arm64 0 0',
+    Format('x86-64 %d %d, arm64 %d %d',
+      [CountOf(X86, '_ClassAddRef'), CountOf(X86, '_ClassRelease'),
+       CountOf(Arm, '_ClassAddRef'), CountOf(Arm, '_ClassRelease')]));
 end;
 
 initialization
