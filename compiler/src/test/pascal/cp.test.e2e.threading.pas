@@ -47,6 +47,9 @@ type
     procedure TestRun_PerThreadAllocator_IndependentAllocs;
     procedure TestRun_AtomicARC_SharedObject_NoCorruption;
     procedure TestRun_ClassRelease_UnretainedPairWhileDying_DestroysOnce;
+    { _WeakLoad reads a weak slot and retains the target as one step }
+    procedure TestRun_WeakLoad_LiveDeadAndDying;
+    procedure TestRun_WeakLoad_AgainstLastRelease_NeverSeesDestroyed;
   end;
 
 implementation
@@ -1211,6 +1214,158 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertTrue('compile+run', CompileAndRunWithRTL(Src, Output, RCode));
   AssertEquals('stdout', 'destroyed=1' + LE, Output);
+  AssertEquals('exit code', 0, RCode)
+end;
+
+procedure TE2EThreadingTests.TestRun_WeakLoad_LiveDeadAndDying;
+const
+  { _WeakLoad returns the target with a reference added, so it outlives its
+    last owner until released; nil once destroyed; and a weak slot assigned
+    an instance already being destroyed (from its own destructor) is left
+    nil, not pointing at the block about to be freed. }
+  Src = '''
+    program wl;
+    type
+      TTarget = class
+        destructor Destroy; override;
+      end;
+      THolder = class
+        [Weak] Ref: TTarget;
+      end;
+    function _WeakLoad(Slot: Pointer): Pointer; external name '_WeakLoad';
+    procedure _ClassRelease(P: Pointer); external name '_ClassRelease';
+    var
+      GHolder, GLate: THolder;
+      GDestroyed: Int;
+    destructor TTarget.Destroy;
+    begin
+      Inc(GDestroyed);
+      GLate.Ref := Self;
+      inherited Destroy();
+    end;
+    var
+      T: TTarget;
+      P: Pointer;
+    begin
+      GHolder := THolder.Create();
+      GLate := THolder.Create();
+      WriteLn('empty ', _WeakLoad(@GHolder.Ref) = nil);
+      T := TTarget.Create();
+      GHolder.Ref := T;
+      P := _WeakLoad(@GHolder.Ref);
+      WriteLn('live ', P = Pointer(T));
+      T := nil;
+      WriteLn('held ', GDestroyed);
+      _ClassRelease(P);
+      WriteLn('released ', GDestroyed);
+      WriteLn('gone ', _WeakLoad(@GHolder.Ref) = nil);
+      WriteLn('late ', GLate.Ref = nil);
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run', CompileAndRunWithRTL(Src, Output, RCode));
+  AssertEquals('stdout',
+    'empty True' + LE + 'live True' + LE + 'held 0' + LE + 'released 1' + LE +
+    'gone True' + LE + 'late True' + LE, Output);
+  AssertEquals('exit code', 0, RCode)
+end;
+
+procedure TE2EThreadingTests.TestRun_WeakLoad_AgainstLastRelease_NeverSeesDestroyed;
+const
+  { One thread drops the last owner of an instance over and over; another
+    reads it through _WeakLoad.  A load that returned an instance must find
+    it alive for as long as it holds the reference it was given: the
+    destructor clears Magic, so a destroyed instance shows as 0. }
+  Src = '''
+    program wl2;
+    uses SysUtils, Classes;
+    const
+      ROUNDS = 200000;
+    type
+      TTarget = class
+        Magic: Int;
+        constructor Create();
+        destructor Destroy; override;
+      end;
+      THolder = class
+        [Weak] Ref: TTarget;
+      end;
+      TReader = class(TThread)
+        procedure Execute; override;
+      end;
+    function _WeakLoad(Slot: Pointer): Pointer; external name '_WeakLoad';
+    procedure _ClassRelease(P: Pointer); external name '_ClassRelease';
+    threadvar
+      GDestroyed: Int;
+    var
+      GOwner: TTarget;
+      GHolder: THolder;
+      GStop: Boolean;
+      GSeen, GBad, GReaderDestroyed: Int;
+    constructor TTarget.Create();
+    begin
+      Magic := 4660;
+    end;
+    destructor TTarget.Destroy;
+    begin
+      Magic := 0;
+      Inc(GDestroyed);
+      inherited Destroy();
+    end;
+    procedure TReader.Execute;
+    var
+      P: Pointer;
+      T: TTarget;
+      I: Int;
+    begin
+      while not GStop do
+      begin
+        P := _WeakLoad(@GHolder.Ref);
+        if P <> nil then
+        begin
+          T := TTarget(P);
+          for I := 1 to 50 do
+            if T.Magic <> 4660 then
+              Inc(GBad);
+          Inc(GSeen);
+          T := nil;
+          _ClassRelease(P);
+        end;
+      end;
+      GReaderDestroyed := GDestroyed;
+    end;
+    var
+      I: Int;
+      R: TReader;
+      N: TTarget;
+    begin
+      GHolder := THolder.Create();
+      GOwner := TTarget.Create();
+      GHolder.Ref := GOwner;
+      R := TReader.Create(False);
+      for I := 1 to ROUNDS do
+      begin
+        N := TTarget.Create();
+        GHolder.Ref := N;
+        GOwner := N;
+        N := nil;
+      end;
+      GStop := True;
+      R.WaitFor();
+      GOwner := nil;
+      WriteLn('bad=', GBad);
+      { the destructor runs on either thread: each counts its own }
+      WriteLn('destroyed=', GDestroyed + GReaderDestroyed, ' of ', ROUNDS + 1);
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run', CompileAndRunWithRTL(Src, Output, RCode));
+  AssertEquals('stdout', 'bad=0' + LE + 'destroyed=' + IntToStr(200001) +
+    ' of 200001' + LE, Output);
   AssertEquals('exit code', 0, RCode)
 end;
 

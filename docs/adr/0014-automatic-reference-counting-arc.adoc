@@ -136,6 +136,23 @@ Assignment lowers to `_WeakAssign` (which registers the slot) and scope
 exit / field cleanup lowers to `_WeakClear` (which unregisters it). There is
 a per-assignment cost for the registry bookkeeping.
 
+Reading a weak slot yields a live object or `nil` on one thread, or when the
+referent's owners are only released on the thread that reads.  Across
+threads the guarantee is narrower: the slot is zeroed under the weak table's
+lock when the last owner releases the referent, but the compiler reads the
+slot and then retains the object it found as two steps, so a read on one
+thread can still race the last release on another and retain an object that
+is being freed.  The runtime has the atomic form, `_WeakLoad(slot)`, which
+reads the slot and retains its object under the same lock and returns `nil`
+for an object being destroyed; the code generators do not use it for weak
+reads yet.  Until they do, a `[Weak]` reference that is read on one thread
+while another thread may release the referent's last strong reference must
+be guarded by the program.
+
+A weak slot assigned an object that is already being destroyed is left `nil`:
+the object's weak slots have been, or are being, zeroed, and a slot
+registered now would outlive the block.
+
 Use `[Weak]` when the referent may be destroyed while the reference is still
 reachable, and the holder must observe that (the slot going `nil`).
 

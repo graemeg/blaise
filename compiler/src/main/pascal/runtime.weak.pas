@@ -34,6 +34,12 @@
                                     store new_target at *slot; any prior
                                     registration for *slot is removed.
                                     new_target may be nil (just unregister).
+    _WeakLoad(slot)               -- read *slot and take a reference to what
+                                    it holds, as one step with respect to a
+                                    release of the target's last owner on
+                                    another thread; nil if the target is
+                                    gone or being destroyed.  The caller
+                                    owns the returned reference.
     _WeakClear(slot)              -- unregister and zero *slot.  Called at
                                     scope exit and field cleanup for weak
                                     declarations.
@@ -49,6 +55,7 @@ unit runtime.weak;
 interface
 
 procedure _WeakAssign(Slot: Pointer; NewTarget: Pointer);
+function  _WeakLoad(Slot: Pointer): Pointer;
 procedure _WeakClear(Slot: Pointer);
 procedure _WeakZeroSlots(Target: Pointer);
 
@@ -100,6 +107,16 @@ function pthread_mutex_lock(Mutex: Pointer): Int32;
   external 'pthread' name 'pthread_mutex_lock';
 function pthread_mutex_unlock(Mutex: Pointer): Int32;
   external 'pthread' name 'pthread_mutex_unlock';
+
+function _AtomicCASInt32(Ptr: Pointer; Expected, NewVal: Int32): Int32;
+  external name '_AtomicCASInt32';
+
+const
+  { The class header and the refcount of an instance being destroyed, as
+    runtime.arc defines them (CLASS_HDR, CLASS_DYING): the refcount is the
+    first word of the header, CLASS_HDR bytes below the instance. }
+  CLASS_HDR = 16;
+  CLASS_DYING = $40000000;
 
 var
   { Buckets of entries (by target) and of slots (by address). }
@@ -345,6 +362,17 @@ begin
     WeakDropEntry(E);
 end;
 
+{ True when the instance at Target is being destroyed: _ClassRelease swaps
+  its refcount to CLASS_DYING, and unowned retain and release pairs only
+  move it a little either side. }
+function WeakTargetDying(Target: Pointer): Boolean;
+var
+  RC: ^Int32;
+begin
+  RC := Pointer(PChar(Target) - CLASS_HDR);
+  Result := RC^ >= CLASS_DYING div 2;
+end;
+
 procedure _WeakAssign(Slot: Pointer; NewTarget: Pointer);
 var
   PP: ^Pointer;
@@ -356,6 +384,12 @@ begin
     Exit;
   pthread_mutex_lock(@WeakMutex);
   WeakUnregister(Slot);
+  { An instance already being destroyed has had, or is about to have, its
+    weak slots zeroed: a slot registered now would be left pointing at the
+    freed block.  Storing nil is what the slot would read once that
+    happened. }
+  if (NewTarget <> nil) and WeakTargetDying(NewTarget) then
+    NewTarget := nil;
   PP := Slot;
   PP^ := NewTarget;
   if (NewTarget <> nil) and WeakReady() then
@@ -381,6 +415,49 @@ begin
       end
       else if E^.Slots = nil then
         WeakDropEntry(E);
+    end;
+  end;
+  pthread_mutex_unlock(@WeakMutex);
+end;
+
+{ Read *Slot and retain the instance it names, as one step.  A plain load
+  followed by a retain leaves a window in which the target's last owner,
+  releasing on another thread, destroys and frees it: the retain then lands
+  on freed memory.  Here the load and the retain both happen under the weak
+  table's lock.  The releasing thread must take that lock to zero the slots
+  (_WeakZeroSlots) before it frees the block, so while it is held a
+  non-nil slot names a block that is still allocated; the retain is a
+  compare-and-swap that refuses an instance already swapped to CLASS_DYING
+  (its slots may not have been zeroed yet) and otherwise cannot lose to the
+  release's own swap from 1, which it would make fail.  The result is nil
+  when the slot is empty or its target is being destroyed, else the instance
+  with one reference added, which the caller owns. }
+function _WeakLoad(Slot: Pointer): Pointer;
+var
+  PP: ^Pointer;
+  Target: Pointer;
+  RC: ^Int32;
+  Old, Seen: Int32;
+begin
+  Result := nil;
+  if Slot = nil then
+    Exit;
+  pthread_mutex_lock(@WeakMutex);
+  PP := Slot;
+  Target := PP^;
+  if Target <> nil then
+  begin
+    RC := Pointer(PChar(Target) - CLASS_HDR);
+    Old := RC^;
+    while Old < CLASS_DYING div 2 do
+    begin
+      Seen := _AtomicCASInt32(RC, Old, Old + 1);
+      if Seen = Old then
+      begin
+        Result := Target;
+        Break;
+      end;
+      Old := Seen;
     end;
   end;
   pthread_mutex_unlock(@WeakMutex);
