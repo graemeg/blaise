@@ -110,6 +110,20 @@ type
     { program exit releases no [Unretained] program global: x86-64 released
       the reference it never took (BUG-20261219-x86-unretained-global-exit) }
     procedure TestCodegen_UnretainedProgramGlobal_NotReleasedAtExit;
+
+    { ------------------------------------------------------------------ }
+    { Static vars (BUG-20261219-weak-static-var): `static var [Weak] V`    }
+    { of a class or record, generic or not, was silently strong -- the    }
+    { attribute never reached the static var's symbols.  Run-time         }
+    { coverage: TSepCompileTests.TestWarmRebuild_WeakStaticVarsZero...    }
+    { ------------------------------------------------------------------ }
+    { stores, bare and qualified, register the slot; reads -- a value, a
+      receiver, a field base -- go through _WeakLoad; a nil test does not }
+    procedure TestCodegen_WeakStaticVars_AssignAndLoad;
+    { an [Unretained] static var is a plain store, never released }
+    procedure TestCodegen_UnretainedStaticVar_TakesNoReference;
+    { the attribute is checked on a static var as on any variable }
+    procedure TestSemantic_WeakStaticVar_OnInteger_RaisesError;
   end;
 
 implementation
@@ -863,6 +877,129 @@ begin
     Format('x86-64 %d %d, arm64 %d %d',
       [CountOf(X86, '_ClassAddRef'), CountOf(X86, '_ClassRelease'),
        CountOf(Arm, '_ClassAddRef'), CountOf(Arm, '_ClassRelease')]));
+end;
+
+{ ------------------------------------------------------------------ }
+{ Static vars                                                           }
+{ ------------------------------------------------------------------ }
+
+{ The _WeakAssign and _WeakLoad calls in AAsm on each ISA (program exit
+  clears a weak global through the weak table on x86-64 only). }
+function WeakAssignsAndLoads(const AX86, AArm64: string): string;
+begin
+  Result := Format('x86-64 assign %d load %d, arm64 assign %d load %d',
+    [CountOf(AX86, #9'callq _WeakAssign'), CountOf(AX86, #9'callq _WeakLoad'),
+     CountOf(AArm64, #9'bl __WeakAssign'), CountOf(AArm64, #9'bl __WeakLoad')]);
+end;
+
+procedure TWeakRefTests.TestCodegen_WeakStaticVars_AssignAndLoad;
+const
+  Src = '''
+    program P;
+    type
+      TNode = class
+        N: Int;
+        procedure Run;
+      end;
+      TBox = class
+        static var [Weak] SV: TNode;
+        procedure Use(A: TNode);
+      end;
+      TRec = record
+        static var [Weak] RV: TNode;
+      end;
+      TGBox<T> = class
+        static var [Weak] GV: T;
+      end;
+      TGRec<T> = record
+        static var [Weak] GR: T;
+      end;
+    procedure TNode.Run;
+    begin
+    end;
+    procedure TBox.Use(A: TNode);
+    var
+      S: TNode;
+    begin
+      SV := A;
+      S := SV;
+      SV.Run();
+    end;
+    procedure Outside(A: TNode);
+    var
+      S: TNode;
+      X: Int;
+    begin
+      TBox.SV := A;
+      S := TBox.SV;
+      TBox.SV.Run();
+      X := TBox.SV.N;
+      TRec.RV := A;
+      S := TRec.RV;
+      TGBox<TNode>.GV := A;
+      S := TGBox<TNode>.GV;
+      TGRec<TNode>.GR := A;
+      S := TGRec<TNode>.GR;
+      if TBox.SV <> nil then
+        X := 1;
+    end;
+    begin
+    end.
+    ''';
+begin
+  AssertEquals('weak static vars', 'x86-64 assign 5 load 8, arm64 assign 5 load 8',
+    WeakAssignsAndLoads(GenAsm(Src, TargetX86_64), GenAsm(Src, TargetArm64)));
+end;
+
+procedure TWeakRefTests.TestCodegen_UnretainedStaticVar_TakesNoReference;
+const
+  Src = '''
+    program P;
+    type
+      TBox = class
+        static var [Unretained] SU: TObject;
+        procedure Keep(const A: TObject);
+      end;
+      TGBox<T> = class
+        static var [Unretained] GU: T;
+      end;
+    procedure TBox.Keep(const A: TObject);
+    begin
+      SU := A;
+    end;
+    procedure Outside(const A: TObject);
+    begin
+      TBox.SU := A;
+      TGBox<TObject>.GU := A;
+    end;
+    begin
+    end.
+    ''';
+var
+  X86, Arm: string;
+begin
+  X86 := GenAsm(Src, TargetX86_64);
+  Arm := GenAsm(Src, TargetArm64);
+  AssertEquals('no reference counting on an [Unretained] static var',
+    'x86-64 0 0, arm64 0 0',
+    Format('x86-64 %d %d, arm64 %d %d',
+      [CountOf(X86, '_ClassAddRef'), CountOf(X86, '_ClassRelease'),
+       CountOf(Arm, '_ClassAddRef'), CountOf(Arm, '_ClassRelease')]));
+end;
+
+procedure TWeakRefTests.TestSemantic_WeakStaticVar_OnInteger_RaisesError;
+const
+  Src = '''
+    program P;
+    type
+      TBox = class
+        static var [Weak] N: Int;
+      end;
+    begin
+    end.
+    ''';
+begin
+  AnalyseExpectError(Src, 'can only be applied to class or interface');
 end;
 
 initialization

@@ -5404,6 +5404,8 @@ begin
       CVStore.Name := AStmt.ClassVarEmitName;
       CVStore.IsGlobal := True;
       CVStore.ResolvedLhsType := AStmt.ClassVarLhsType;
+      CVStore.IsWeakLhs := AStmt.ClassVarIsWeak;
+      CVStore.IsUnretainedLhs := AStmt.ClassVarIsUnretained;
       CVStore.Expr := AStmt.Expr;
       EmitAssignment(CVStore);
     finally

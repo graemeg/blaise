@@ -449,6 +449,8 @@ begin
   Sym := TSymbol.Create(FldName, skVariable, AFieldType);
   Sym.IsGlobal       := True;
   Sym.IsClassVar     := True;
+  Sym.IsWeak := AField.IsWeak;
+  Sym.IsUnretained := AField.IsUnretained;
   Sym.GlobalEmitName := AField.ClassVarEmitName;
   Sym.Visibility     := AField.Visibility;
   Sym.OwnerTypeName  := AOwner.Name;
@@ -458,6 +460,8 @@ begin
   Sym := TSymbol.Create(AOwner.Name + '.' + FldName, skVariable, AFieldType);
   Sym.IsGlobal       := True;
   Sym.IsClassVar     := True;
+  Sym.IsWeak := AField.IsWeak;
+  Sym.IsUnretained := AField.IsUnretained;
   Sym.GlobalEmitName := AField.ClassVarEmitName;
   Sym.Visibility     := AField.Visibility;
   Sym.OwnerTypeName  := AOwner.Name;

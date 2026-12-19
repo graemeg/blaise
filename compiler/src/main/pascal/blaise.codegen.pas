@@ -816,6 +816,9 @@ begin
   if not (AExpr is TFieldAccessExpr) then
     Exit;
   FA := TFieldAccessExpr(AExpr);
+  { TFoo.StaticVar: the static var's own slot }
+  if FA.IsClassVarRead then
+    Exit(FA.IsWeakRef);
   Result := (FA.FieldInfo <> nil) and FA.FieldInfo.IsWeak and
     not FA.IsArrayAccess and not FA.IsCharAccess and not FA.IsMethodCall and
     not FA.IsInterfaceCall and not FA.IsClassVarRead and

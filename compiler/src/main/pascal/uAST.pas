@@ -190,6 +190,9 @@ type
     IsArrayAccess: Boolean;   { set by uSemantic — PropIndexExpr subscripts an array field: R.Arr[I] }
     IsClassVarRead:   Boolean; { set by uSemantic — TypeName.StaticVar read; lower as a global load of ClassVarEmitName }
     ClassVarEmitName: string;  { mangled global label for an IsClassVarRead access }
+    IsWeakRef:        Boolean; { set by uSemantic with IsClassVarRead -- the static
+                                 var is [Weak]: codegen reads it through _WeakLoad,
+                                 never as a plain load }
     IsStaticPropGet:  Boolean; { set by uSemantic — TypeName.StaticProp read; ResolvedMethod is the static getter }
     BackingFieldRedirect: Boolean; { set by uSemantic — FieldName was rewritten from a
                                      property name to its (possibly private) backing
@@ -563,6 +566,10 @@ type
                               static var's type, for the delegated store. }
     ClassVarEmitName: string; { set with IsClassVarWrite — the mangled data-label
                               of the static var's storage slot. }
+    ClassVarIsWeak:       Boolean; { set with IsClassVarWrite — the static var is
+                                     [Weak]: the store registers the slot }
+    ClassVarIsUnretained: Boolean; { set with IsClassVarWrite — the static var is
+                                     [Unretained]: a plain store, no ARC }
     { A class-receiver SETTER write lowered by uSemantic to the ordinary
       method-call statement Recv.SetX([Index,] Value) -- with the already
       analysed value and index as its arguments -- so every value kind

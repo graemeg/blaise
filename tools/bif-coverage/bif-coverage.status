@@ -75,6 +75,7 @@ TFieldAccessExpr.IsCharAccess  safe
 TFieldAccessExpr.IsArrayAccess  safe
 TFieldAccessExpr.IsClassVarRead  safe
 TFieldAccessExpr.ClassVarEmitName  safe
+TFieldAccessExpr.IsWeakRef  safe
 TFieldAccessExpr.IsStaticPropGet  safe
 TFieldAccessExpr.BackingFieldRedirect  safe
 TFieldAccessExpr.LoweredSubscript  safe
@@ -220,6 +221,8 @@ TFieldAssignment.PropAccessorVSlot  safe
 TFieldAssignment.IsElemWrite  safe
 TFieldAssignment.IsClassVarWrite  safe
 TFieldAssignment.ClassVarEmitName  safe
+TFieldAssignment.ClassVarIsWeak  safe
+TFieldAssignment.ClassVarIsUnretained  safe
 TFieldAssignment.SetterCall  safe
 TFieldAssignment.MemberLine  safe
 TFieldAssignment.MemberCol  safe

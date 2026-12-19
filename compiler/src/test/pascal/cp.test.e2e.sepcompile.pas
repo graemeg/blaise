@@ -266,6 +266,13 @@ type
       were silently strong: the attribute was never resolved on a unit
       global (BUG-20261219-weak-unit-global). }
     procedure TestWarmRebuild_WeakUnitGlobalsZeroOnTargetDeath;
+    { [Weak] static vars of a class, a record and a generic class declared
+      in a unit hold no reference and turn nil when their target dies, and
+      an [Unretained] one takes no reference -- stored bare inside the
+      type's methods and qualified from the program, compiled against the
+      unit's source or its cached interface.  All were silently strong
+      (BUG-20261219-weak-static-var). }
+    procedure TestWarmRebuild_WeakStaticVarsZeroOnTargetDeath;
     { A class with no destructor of its own, whose ancestor (declared in
       another unit) has one: releasing an instance runs the ancestor's
       destructor whether that unit was compiled from source or loaded from
@@ -4165,6 +4172,114 @@ begin
   AssertEquals('weakgapp2 exit code (out: ' + Captured + ')', 0, Rc);
   AssertEquals('warm rebuild: the imported globals stay weak / unretained',
     '1 1 1 TRUE TRUE TRUE' + #10, UpperCase(Captured))
+end;
+
+procedure TSepCompileTests.TestWarmRebuild_WeakStaticVarsZeroOnTargetDeath;
+const
+  UnitSrc =
+    '''
+    unit uweaks;
+    interface
+    type
+      TNode = class
+      public
+        destructor Destroy(); override;
+      end;
+      TReg = class
+      public
+        static var [Weak] Current: TNode;
+        static var [Unretained] Raw: TObject;
+        static procedure Track(A: TNode);
+        static function TrackedIsNil(): Boolean;
+      end;
+      TRecReg = record
+        static var [Weak] Last: TNode;
+      end;
+      TGReg<T> = class
+      public
+        static var [Weak] Item: T;
+      end;
+    var
+      Dtors: Int;
+    implementation
+    destructor TNode.Destroy();
+    begin
+      Dtors := Dtors + 1;
+      inherited Destroy();
+    end;
+    static procedure TReg.Track(A: TNode);
+    begin
+      Current := A;
+    end;
+    static function TReg.TrackedIsNil(): Boolean;
+    begin
+      Result := Current = nil;
+    end;
+    end.
+    ''';
+  AppV1 =
+    '''
+    program WeakSApp;
+    uses uweaks;
+    type
+      PI32 = ^Int32;
+    function RC(P: Pointer): Int32;
+    begin
+      Result := PI32(P - 16)^
+    end;
+    var
+      S: TNode;
+      O: TObject;
+    begin
+      O := TObject.Create();
+      TReg.Raw := O;
+      Write(RC(Pointer(O)), ' ');
+      S := TNode.Create();
+      TReg.Track(S);
+      TRecReg.Last := S;
+      TGReg<TNode>.Item := S;
+      Write(RC(Pointer(S)), ' ');
+      S := nil;
+      WriteLn(Dtors, ' ', TReg.TrackedIsNil(), ' ', TReg.Current = nil, ' ',
+        TRecReg.Last = nil, ' ', TGReg<TNode>.Item = nil)
+    end.
+    ''';
+var
+  Dir, CacheDir, AppPas, Captured: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  Dir      := FScratch + '/weak_static_vars';
+  ForceDirectories(Dir);
+  CacheDir := Dir + '/units';
+  ForceDirectories(CacheDir);
+  AppPas   := Dir + '/weaksapp.pas';
+  WriteFile(Dir + '/uweaks.pas', UnitSrc);
+  WriteFile(AppPas, AppV1);
+
+  Rc := RunBlaise(['--source', AppPas, '--output', Dir + '/weaksapp1',
+                   '--unit-cache', CacheDir, '--unit-path', Dir,
+                   '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
+  AssertEquals('cold build exit code (out: ' + Captured + ')', 0, Rc);
+  Rc := RunBinary(Dir + '/weaksapp1', Captured);
+  AssertEquals('weaksapp1 exit code (out: ' + Captured + ')', 0, Rc);
+  AssertEquals('cold build: no reference taken, every weak static var nil',
+    '1 1 1 TRUE TRUE TRUE TRUE' + #10, UpperCase(Captured));
+
+  { the program, edited, now compiles against uweaks's cached interface }
+  WriteFile(AppPas, AppV1 + '{ edited }' + #10);
+  Rc := RunBlaise(['--source', AppPas, '--output', Dir + '/weaksapp2',
+                   '--unit-cache', CacheDir, '--unit-path', Dir,
+                   '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
+  AssertEquals('warm rebuild exit code (out: ' + Captured + ')', 0, Rc);
+  Rc := RunBinary(Dir + '/weaksapp2', Captured);
+  AssertEquals('weaksapp2 exit code (out: ' + Captured + ')', 0, Rc);
+  AssertEquals('warm rebuild: the imported static vars stay weak / unretained',
+    '1 1 1 TRUE TRUE TRUE TRUE' + #10, UpperCase(Captured))
 end;
 
 procedure TSepCompileTests.TestWarmRebuild_InheritedDestructorOfImportedClassRuns;

@@ -2581,6 +2581,13 @@ begin
     if FDecl.ClassVarEmitName = '' then Continue;
     if FDecl.ResolvedType = nil then Continue;
     Self.AddGlobal(FDecl.ClassVarEmitName, FDecl.ResolvedType);
+    { as for a module var: program exit clears a [Weak] static var through
+      the weak table and leaves an [Unretained] one alone -- it released
+      the reference an [Unretained] one never took }
+    if FDecl.IsUnretained then
+      Self.MarkUnretainedGlobal(FDecl.ClassVarEmitName);
+    if FDecl.IsWeak then
+      Self.MarkWeakGlobal(FDecl.ClassVarEmitName);
   end;
 end;
 
@@ -20629,6 +20636,8 @@ begin
         CVStore.Name            := FA.ClassVarEmitName;
         CVStore.IsGlobal        := True;
         CVStore.ResolvedLhsType := FA.ClassVarLhsType;
+        CVStore.IsWeakLhs := FA.ClassVarIsWeak;
+        CVStore.IsUnretainedLhs := FA.ClassVarIsUnretained;
         CVStore.Expr            := FA.Expr;
         Self.EmitStmt(CVStore);
       finally

@@ -31,6 +31,7 @@ TFieldAccessExpr.PropIndexExpr            26  25
 TFieldAccessExpr.IsCharAccess             2  2
 TFieldAccessExpr.IsArrayAccess            12  6
 TFieldAccessExpr.IsClassVarRead           6  7
+TFieldAccessExpr.IsWeakRef                unused  unused
 TFieldAccessExpr.IsStaticPropGet          10  7
 TMethodCallExpr.IsConstructorCall         10  18
 TMethodCallExpr.IsMetaclassDispatch       4  4

@@ -1394,6 +1394,12 @@ type
     procedure ResolveVarRefAttributes(ADecl: TVarDecl; AType: TTypeDesc);
     { The weak / unretained flags of ADecl onto its symbol ASym. }
     procedure CopyVarRefFlags(ADecl: TVarDecl; ASym: TSymbol);
+    { [Weak] / [Unretained] on a field or static var of the generic instance
+      AInstName -- flagged on the template, whose attribute list an instance
+      from a cached unit does not have -- checked against its substituted
+      type AType: the same rules as a non-generic field. }
+    procedure CheckGenericFieldRefAttributes(AFDecl: TFieldDecl;
+      AType: TTypeDesc; const AInstName: string);
     function  IsCustomAttributeClass(const ATypeName: string): Boolean;
     procedure SynthesiseAttrThunk(AUse: TAttributeUse; const AThunkName: string);
     function  ResolveCustomAttrName(const ARawName: string): string;
@@ -2978,6 +2984,28 @@ begin
   ASym.IsUnretained := ADecl.IsUnretained;
 end;
 
+procedure TSemanticAnalyser.CheckGenericFieldRefAttributes(AFDecl: TFieldDecl;
+  AType: TTypeDesc; const AInstName: string);
+var
+  AttrName: string;
+begin
+  if (AFDecl.IsWeak or AFDecl.IsUnretained) and
+     not ((AType.Kind = tyClass) or (AType.Kind = tyInterface)) then
+  begin
+    if AFDecl.IsWeak then
+      AttrName := 'Weak'
+    else
+      AttrName := 'Unretained';
+    SemanticError(
+      Format('[%s] can only be applied to class or interface fields, ' +
+             'not ''%s'' (in ''%s'')',
+        [AttrName, AFDecl.TypeName, AInstName]), AFDecl.Line, AFDecl.Col);
+  end;
+  if AFDecl.IsWeak and AFDecl.IsUnretained then
+    SemanticError('[Weak] and [Unretained] are mutually exclusive',
+      AFDecl.Line, AFDecl.Col);
+end;
+
 function TSemanticAnalyser.IsCustomAttributeClass(const ATypeName: string): Boolean;
 var
   Sym:  TSymbol;
@@ -3109,6 +3137,8 @@ begin
   Sym := TSymbol.Create(AInst.Name + '.' + AFldName, skVariable, AType);
   Sym.IsGlobal := True;
   Sym.IsClassVar := True;
+  Sym.IsWeak := AFDecl.IsWeak;
+  Sym.IsUnretained := AFDecl.IsUnretained;
   Sym.GlobalEmitName := EmitName;
   Sym.Visibility := AFDecl.Visibility;
   Sym.OwnerTypeName := AInst.Name;
@@ -3141,6 +3171,8 @@ begin
         skVariable, Member.TypeDesc);
       Sym.IsGlobal := True;
       Sym.IsClassVar := True;
+      Sym.IsWeak := Member.IsWeak;
+      Sym.IsUnretained := Member.IsUnretained;
       Sym.GlobalEmitName := Member.GlobalEmitName;
       Sym.Visibility := Member.Visibility;
       Sym.OwnerTypeName := Member.OwnerTypeName;
@@ -7875,7 +7907,6 @@ var
   ParentRT:  TRecordTypeDesc;
   FldInfo:   TFieldInfo;
   DeferBodies: Boolean;
-  AttrName:  string;
 begin
   Result := nil;
   { No program/unit context yet (ImportUnitInterface resolving a cached
@@ -8156,23 +8187,7 @@ begin
           Format('Unknown type ''%s'' for field in ''%s''', [NewFDecl.TypeName, ATypeName]),
           0, 0);
       NewFDecl.ResolvedType := FldType;
-      { [Weak] / [Unretained] (flagged on the template): the same rules as a
-        non-generic class field, checked against the substituted type. }
-      if (NewFDecl.IsWeak or NewFDecl.IsUnretained) and
-         not ((FldType.Kind = tyClass) or (FldType.Kind = tyInterface)) then
-      begin
-        if NewFDecl.IsWeak then
-          AttrName := 'Weak'
-        else
-          AttrName := 'Unretained';
-        SemanticError(
-          Format('[%s] can only be applied to class or interface fields, ' +
-                 'not ''%s'' (in ''%s'')',
-            [AttrName, NewFDecl.TypeName, ATypeName]), NewFDecl.Line, NewFDecl.Col);
-      end;
-      if NewFDecl.IsWeak and NewFDecl.IsUnretained then
-        SemanticError('[Weak] and [Unretained] are mutually exclusive',
-          NewFDecl.Line, NewFDecl.Col);
+      Self.CheckGenericFieldRefAttributes(NewFDecl, FldType, ATypeName);
       for K := 0 to NewFDecl.Names.Count - 1 do
       begin
         FldName := NewFDecl.Names.Strings[K];
@@ -8461,6 +8476,8 @@ begin
           NewFDecl.TypeName := SubstTypeParam(FDecl.TypeName, Templ.ParamNames, Args);
           NewFDecl.Visibility := FDecl.Visibility;
           NewFDecl.IsClassVar := True;
+          NewFDecl.IsWeak := FDecl.IsWeak;
+          NewFDecl.IsUnretained := FDecl.IsUnretained;
           NewFDecl.Line := FDecl.Line;
           NewFDecl.Col := FDecl.Col;
           ClonedRD.Fields.Add(NewFDecl);
@@ -8473,6 +8490,8 @@ begin
       NewFDecl.TypeName := SubstTypeParam(FDecl.TypeName, Templ.ParamNames, Args);
       NewFDecl.Visibility := FDecl.Visibility;
       NewFDecl.IsClassVar := FDecl.IsClassVar;
+      NewFDecl.IsWeak := FDecl.IsWeak;
+      NewFDecl.IsUnretained := FDecl.IsUnretained;
       NewFDecl.Line := FDecl.Line;
       NewFDecl.Col := FDecl.Col;
       ClonedRD.Fields.Add(NewFDecl);
@@ -8531,6 +8550,7 @@ begin
           Format('Unknown type ''%s'' for field in ''%s''', [NewFDecl.TypeName, ATypeName]),
           0, 0);
       NewFDecl.ResolvedType := FldType;
+      Self.CheckGenericFieldRefAttributes(NewFDecl, FldType, ATypeName);
       for K := 0 to NewFDecl.Names.Count - 1 do
       begin
         FldName := NewFDecl.Names.Strings[K];
@@ -12410,6 +12430,16 @@ begin
     else if TD.Def is TGenericRecordDef then
     begin
       TGenericRecordDef(TD.Def).DefUnitName := FCurrentUnitName;
+      { [Weak] / [Unretained] on the template's fields and static vars, as
+        for a generic class above }
+      for J := 0 to TGenericRecordDef(TD.Def).RecordDef.Fields.Count - 1 do
+      begin
+        FDecl := TFieldDecl(TGenericRecordDef(TD.Def).RecordDef.Fields.Items[J]);
+        if HasWeakAttribute(FDecl.Attributes) then
+          FDecl.IsWeak := True;
+        if HasUnretainedAttribute(FDecl.Attributes) then
+          FDecl.IsUnretained := True;
+      end;
       CheckedRegisterGeneric(TD);
       Continue;
     end
@@ -13121,6 +13151,8 @@ begin
           Sym := TSymbol.Create(FldName, skVariable, FldType);
           Sym.IsGlobal       := True;
           Sym.IsClassVar     := True;
+          Sym.IsWeak := FDecl.IsWeak;
+          Sym.IsUnretained := FDecl.IsUnretained;
           Sym.GlobalEmitName := ClassVarEmit;
           Sym.Visibility     := FDecl.Visibility;
           Sym.OwnerTypeName  := TD.Name;
@@ -13129,6 +13161,8 @@ begin
           Sym := TSymbol.Create(TD.Name + '.' + FldName, skVariable, FldType);
           Sym.IsGlobal       := True;
           Sym.IsClassVar     := True;
+          Sym.IsWeak := FDecl.IsWeak;
+          Sym.IsUnretained := FDecl.IsUnretained;
           Sym.GlobalEmitName := ClassVarEmit;
           Sym.Visibility     := FDecl.Visibility;
           Sym.OwnerTypeName  := TD.Name;
@@ -14405,6 +14439,8 @@ begin
     AAssign.IsClassVarWrite  := True;
     AAssign.ClassVarEmitName := Sym.GlobalEmitName;
     AAssign.ClassVarLhsType  := Sym.TypeDesc;
+    AAssign.ClassVarIsWeak := Sym.IsWeak;
+    AAssign.ClassVarIsUnretained := Sym.IsUnretained;
     AAssign.IsGlobal         := True;
     InferArrowFromTarget(AAssign.Expr, Sym.TypeDesc);
     ResolveDiamond(AAssign.Expr, Sym.TypeDesc);
@@ -20760,6 +20796,8 @@ begin
       AAssign.IsClassVarWrite  := True;
       AAssign.ClassVarEmitName := VarSym.GlobalEmitName;
       AAssign.ClassVarLhsType  := VarSym.TypeDesc;
+      AAssign.ClassVarIsWeak := VarSym.IsWeak;
+      AAssign.ClassVarIsUnretained := VarSym.IsUnretained;
       AAssign.IsGlobal         := True;
       if AAssign.IsElemWrite then
         Exit;
@@ -26415,6 +26453,7 @@ begin
     AAccess.IsClassVarRead   := True;
     AAccess.IsGlobal         := True;
     AAccess.ClassVarEmitName := Sym.GlobalEmitName;
+    AAccess.IsWeakRef := Sym.IsWeak;
     AAccess.ResolvedType     := Sym.TypeDesc;
     Exit(Sym.TypeDesc);
   end;
@@ -26613,6 +26652,7 @@ begin
         AAccess.IsClassVarRead   := True;
         AAccess.IsGlobal         := True;
         AAccess.ClassVarEmitName := Sym.GlobalEmitName;
+        AAccess.IsWeakRef := Sym.IsWeak;
         AAccess.ResolvedType     := Sym.TypeDesc;
         Exit(Sym.TypeDesc);
       end;
@@ -27067,6 +27107,7 @@ begin
         AAccess.IsClassVarRead := True;
         AAccess.IsGlobal       := True;
         AAccess.ClassVarEmitName := Sym.GlobalEmitName;
+        AAccess.IsWeakRef := Sym.IsWeak;
         AAccess.ResolvedType   := Sym.TypeDesc;
         Exit(Sym.TypeDesc);
       end;
