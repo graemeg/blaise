@@ -178,6 +178,9 @@ type
       data label each, reached bare, qualified and through an instance, cold
       and from the unit cache. }
     procedure TestRun_MemberArrayConst_TwoUnits_ColdAndWarm;
+    { an untyped set constant and one of more than 64 members keep their type
+      and value when read from the cached interface }
+    procedure TestRun_ImportedSetConst_ColdAndWarm;
     { Generic methods of one name in same-named types of two units and the
       program: each call runs, and each instance is, its own type's. }
     procedure TestRun_GenericMethod_SameNamedTypes_ColdAndWarm;
@@ -2634,6 +2637,59 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertTrue('cold: ' + Output,
     CompileAndRunWithUnits(UnitA, UnitB, Prog, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
+  AssertEquals('warm', Expected, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_ImportedSetConst_ColdAndWarm;
+const
+  UnitHead = '''
+    unit setca;
+    interface
+    type
+      TEn = (eA, eB, eC);
+      TJ = (
+    ''';
+  UnitTail = '''
+      );
+      TJSet = set of TJ;
+    const
+      SU = [eB..eC];
+      JT: TJSet = [j3, j69];
+      JU = [j2, j65];
+    implementation
+    end.
+    ''';
+  UnitB = '''
+    unit setcb;
+    interface
+    implementation
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses setca, setcb;
+    var
+      V: set of TEn;
+      J: TJSet;
+    begin
+      V := SU;
+      J := JT;
+      WriteLn(eB in SU, eA in SU, eC in V);
+      WriteLn(j3 in JT, j4 in JT, j69 in J, j2 in JU, j65 in JU, j66 in JU)
+    end.
+    ''';
+  Expected = 'TrueFalseTrue' + LE + 'TrueFalseTrueTrueTrueFalse' + LE;
+var Output, Members: string; RCode, I: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  Members := 'j0';
+  for I := 1 to 69 do
+    Members := Members + ', j' + IntToStr(I);
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnits(UnitHead + Members + #10 + UnitTail, UnitB, Prog,
+      Output, RCode));
   AssertEquals('cold', Expected, Output);
   AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
   AssertEquals('warm', Expected, Output);

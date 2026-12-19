@@ -54,7 +54,9 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 42; { v42: a member array constant carries its resolved type,
+  IFACE_VERSION = 43; { v43: a CONST entry carries the data label and bytes of
+                          a set constant with more than 64 possible members.
+                        v42: a member array constant carries its resolved type,
                           data label and elements, as a unit-level one does.
                         v41: an 'enum' TYPE entry carries its members'
                           display names after the members (ADR-0143).
@@ -438,6 +440,17 @@ begin
             EncodeStringList(ADecl.ArrayElements);
 end;
 
+{ v43: a large set const's tail -- a presence flag, then the data label and the
+  bytes of its bitmap.  Absent (flag 0) for any other const. }
+function EncodeSetConstTail(ADecl: TConstDecl): string;
+begin
+  if ADecl.ConstSetBytes = nil then
+    Exit(EncodeBool(False));
+  Result := EncodeBool(True) +
+            EncodeLpstr(ADecl.ResolvedSetEmitName) +
+            EncodeStringList(ADecl.ConstSetBytes);
+end;
+
 function WriteConsts(AIface: TUnitInterface): string;
 var
   I:  Int;
@@ -456,7 +469,8 @@ begin
         EncodeInt64(C.Decl.IntVal) +
         EncodeLpstr(C.Decl.StrVal) +
         EncodeFlags(C.Decl.IsString, C.Decl.IsFloat) +
-        EncodeArrayConstTail(C.Decl));
+        EncodeArrayConstTail(C.Decl) +
+        EncodeSetConstTail(C.Decl));
     end;
     SB.AppendLine('END');
     Result := SB.ToString();
@@ -1872,6 +1886,17 @@ begin
   ReadStringListBlock(AText, APos, ADecl.ArrayElements);
 end;
 
+{ Inverse of EncodeSetConstTail. }
+procedure ReadSetConstTail(const AText: string; var APos: Int;
+  ADecl: TConstDecl);
+begin
+  if not DecodeBool(AText, APos) then
+    Exit;
+  ADecl.ResolvedSetEmitName := ReadLpstrAt(AText, APos);
+  ADecl.ConstSetBytes := TStringList.Create();
+  ReadStringListBlock(AText, APos, ADecl.ConstSetBytes);
+end;
+
 procedure ReadConsts(const AText: string; var APos: Int;
                      AIface: TUnitInterface);
 var
@@ -1905,6 +1930,7 @@ begin
     Entry.Decl.IsString := IsString;
     Entry.Decl.IsFloat  := IsFloat;
     ReadArrayConstTail(AText, APos, Entry.Decl);
+    ReadSetConstTail(AText, APos, Entry.Decl);
     Entry.TypeRef       := MakeQualRef(RefUnit, RefType);
     AIface.AddConst(Entry);
   end;

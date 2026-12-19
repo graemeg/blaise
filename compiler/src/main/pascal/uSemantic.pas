@@ -10963,6 +10963,9 @@ begin
   SetDesc := Self.ResolveSetConstValue(ACD, AIsInterface, nil);
   if SetDesc = nil then
     Exit;
+  { an importer of this unit types the constant by the name }
+  if AIsInterface and (ACD.TypeName = '') then
+    ACD.TypeName := SetDesc.Name;
   Sym := TSymbol.Create(ACD.Name, skConstant, SetDesc);
   if SetDesc.IsJumbo() then
   begin

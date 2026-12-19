@@ -1435,6 +1435,10 @@ begin
       end;
     end;
     TypeDesc := ResolveTypeName(Entry.TypeRef.TypeName, ATable);
+    { 'set of TEnum', the type of an untyped set constant }
+    if (TypeDesc = nil) and (Entry.TypeRef.TypeName <> '') then
+      TypeDesc := ResolveImportTypeName(Entry.TypeRef.TypeName, ATable,
+        ASemantic);
 
     { Untyped const: derive a builtin TTypeDesc from the literal kind.
       Matches the shape AnalyseConstDecls registers — see uSemantic. }
@@ -1452,6 +1456,15 @@ begin
     Sym.ConstValue  := Entry.Decl.IntVal;
     Sym.ConstString := Entry.Decl.StrVal;
     Sym.OwningUnit  := AIface.Name;
+    if Entry.Decl.ConstSetBytes <> nil then
+    begin
+      { a set too large for ConstValue is read from its data }
+      Sym.IsGlobal := True;
+      Sym.ConstSetLabel := Entry.Decl.ResolvedSetEmitName;
+      Sym.ConstSetBytes := TStringList.Create();
+      for J := 0 to Entry.Decl.ConstSetBytes.Count - 1 do
+        Sym.ConstSetBytes.Add(Entry.Decl.ConstSetBytes.Strings[J]);
+    end;
     if not ATable.Define(Sym) then
     begin
       { EXPERIMENT (last-wins): on a duplicate name, detach the slot the
