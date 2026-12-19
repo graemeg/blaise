@@ -22179,6 +22179,11 @@ begin
     Self.Emit(#9'add x1, x1, section$end$__DATA$__blaise_unw@PAGEOFF');
     EmitCallSym('_UnwindInit');
   end;
+  { The target's layout unit (rtl.platform.layout.<os>) is linked by the driver
+    but imported by no unit, so it is not among FUnitInits: call its init by
+    name, and first, as x86-64 does.  On macOS it prepares the buckets an idle
+    fiber worker waits in. }
+  EmitCallSym(PlatformLayoutInitSym(FTarget));
   { unit initialization sections, in dependency (append) order }
   for I := 0 to FUnitInits.Count - 1 do
     Self.Emit(Format(#9'bl %s', [FUnitInits.Strings[I]]));

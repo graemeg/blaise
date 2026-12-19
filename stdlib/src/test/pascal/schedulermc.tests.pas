@@ -42,6 +42,9 @@ type
       server grew with each connection }
     procedure TestFinishedTask_IsReleasedDuringTheRun;
     procedure TestFinishedTask_KeptHandleStaysValid;
+    { an idle worker waits for work in _ParkWait; on macOS it returned at
+      once, so every idle worker kept a CPU core busy }
+    procedure TestPark_WaitsForItsTimeout;
   end;
 
 implementation
@@ -293,6 +296,34 @@ begin
   RunSchedulerMC(2);
   AssertTrue('state', T.State = fsFailed);
   AssertEquals('message', 'kept message', T.FailMessage);
+end;
+
+{ --- an idle worker sleeps --------------------------------------------------- }
+
+procedure _ParkWait(AAddr: Pointer; AExpected: Int32; ATs: Pointer);
+  external name '_ParkWait';
+
+{ Nothing wakes the word, so the waits last for their timeout.  Only a quarter
+  of it is asked for: a wait may wake early now and then. }
+procedure TSchedulerMcTests.TestPark_WaitsForItsTimeout;
+const
+  WAITS = 10;
+  WAIT_NS = 20000000;
+var
+  ParkWord: Int32;
+  Timeout: array[0..1] of Int64;    { a timespec: seconds, nanoseconds }
+  I: Int;
+  StartNs, WaitedMs: Int64;
+begin
+  ParkWord := 0;
+  Timeout[0] := 0;
+  Timeout[1] := WAIT_NS;
+  StartNs := MonotonicNowNs();
+  for I := 1 to WAITS do
+    _ParkWait(@ParkWord, 0, @Timeout[0]);
+  WaitedMs := (MonotonicNowNs() - StartNs) div 1000000;
+  AssertTrue('ten waits of 20 ms took only ' + IntToStr(WaitedMs) + ' ms',
+    WaitedMs >= 50);
 end;
 
 initialization

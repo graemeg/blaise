@@ -24,7 +24,8 @@ uses
   SysUtils, Classes, blaise.testing,
   blaise.codegen.target, blaise.codegen.toolkit,
   blaise.codegen.native.backend, blaise.linker.elf,
-  blaise.codegen.native.x86_64, blaise.codegen.native.x86_64.abi;
+  blaise.codegen.native.x86_64, blaise.codegen.native.x86_64.abi,
+  cp.test.harness;
 
 type
   TTargetToolkitTests = class(TTestCase)
@@ -84,6 +85,7 @@ type
       every program's main calls. }
     procedure TestRTLOSSuffix_PerOS;
     procedure TestPlatformLayoutInitSym_Windows;
+    procedure TestMain_CallsPlatformLayoutInit;
   end;
 
 implementation
@@ -605,6 +607,17 @@ var
 begin
   MakeTarget(osWindows, cpuX86_64, T);
   AssertEquals('rtl.platform.layout.windows_init', PlatformLayoutInitSym(T));
+end;
+
+{ No unit imports the layout unit, so main has to call its initialiser by name.
+  The arm64 backend did not, and the part of it that _BlaisePlatformInit does
+  not cover, the park buckets on macOS, never ran. }
+procedure TTargetToolkitTests.TestMain_CallsPlatformLayoutInit;
+begin
+  AssertEquals('main calls the layout initialiser', '',
+    AsmMissing('program P; begin end.',
+      'callq rtl.platform.layout.linux_init',
+      'bl _rtl.platform.layout.darwin_init'));
 end;
 
 initialization
