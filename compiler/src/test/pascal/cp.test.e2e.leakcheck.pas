@@ -413,6 +413,10 @@ type
       result, BUG-049) -- are released before _Raise: the target is not kept
       alive, the transient dies, and the exception survives its handler }
     procedure TestDebug_RaiseOperandReads_NoLeak;
+    { a method pointer bound to a [Weak] receiver -- a variable, a global, a
+      field of Self, a field of an object -- reads it through _WeakLoad,
+      calls the right virtual method, and leaves no reference behind }
+    procedure TestDebug_WeakMethodPointerReceivers_NoLeak;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6149,6 +6153,85 @@ begin
     'destroy h'#10 +
     'after True'#10 +
     'done');
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_WeakMethodPointerReceivers_NoLeak;
+const
+  Src = '''
+    program wmp;
+    type
+      TMeth = procedure of object;
+      TNode = class
+        N: Int;
+        [Weak] Peer: TNode;
+        destructor Destroy; override;
+        procedure Run(); virtual;
+        procedure BindPeer();
+      end;
+      TSub = class(TNode)
+        procedure Run(); override;
+      end;
+    var
+      [Weak] GW: TNode;
+    destructor TNode.Destroy;
+    begin
+      WriteLn('destroy ', N);
+      inherited Destroy();
+    end;
+    procedure TNode.Run();
+    begin
+      WriteLn('node ', N);
+    end;
+    procedure TSub.Run();
+    begin
+      WriteLn('sub ', N);
+    end;
+    procedure TNode.BindPeer();
+    var
+      M: TMeth;
+    begin
+      M := @Peer.Run;
+      M();
+    end;
+    procedure Run();
+    var
+      A, B: TNode;
+      [Weak] W: TNode;
+      M: TMeth;
+    begin
+      A := TNode.Create();
+      A.N := 1;
+      B := TSub.Create();
+      B.N := 2;
+      A.Peer := B;
+      W := B;
+      M := @W.Run;
+      M();
+      GW := A;
+      M := @GW.Run;
+      M();
+      A.BindPeer();
+      M := @A.Peer.Run;
+      M();
+      M := nil;
+      B := nil;
+      WriteLn('after ', W = nil, ' ', A.Peer = nil);
+    end;
+    begin
+      Run();
+      WriteLn('done ', GW = nil);
+    end.
+    ''';
+begin
+  AssertLeakFreeOnAll(Src,
+    'sub 2'#10 +
+    'node 1'#10 +
+    'sub 2'#10 +
+    'sub 2'#10 +
+    'destroy 2'#10 +
+    'after True True'#10 +
+    'destroy 1'#10 +
+    'done True');
 end;
 
 procedure TE2ELeakCheckTests.TestDebug_WeakReadsInLoops_NoLeak;

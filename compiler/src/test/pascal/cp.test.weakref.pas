@@ -78,7 +78,8 @@ type
     { TE2ELeakCheckTests.TestDebug_WeakReadsEveryConstruct_NoLeak.         }
     { ------------------------------------------------------------------ }
     { every class-typed weak read -- a variable, a field of Self, a field of
-      an object, a global; as a value, a receiver, a base and an argument,
+      an object, a global; as a value, a receiver, a base, an argument and the
+      receiver bound into a method pointer (@W.M),
       written by name or as an expression -- calls _WeakLoad once }
     procedure TestCodegen_WeakClassReads_EveryForm_CallWeakLoad;
     { the same for a weak interface: a value, a receiver, an argument, a
@@ -557,6 +558,7 @@ const
   Src = '''
     program P;
     type
+      TMeth = procedure of object;
       TNode = class
         N: Int;
         [Weak] Peer: TNode;
@@ -575,8 +577,10 @@ const
     var
       S: TNode;
       X: Int;
+      M: TMeth;
     begin
       S := Peer;
+      M := @Peer.Run;
       Peer.Run();
       X := Peer.N;
       Peer.N := 1;
@@ -586,8 +590,12 @@ const
       [Weak] W: TNode;
       S: TNode;
       X: Int;
+      M: TMeth;
     begin
       W := H;
+      M := @W.Run;
+      M := @H.Peer.Run;
+      M := @GW.Run;
       S := W;
       W.Run();
       X := W.N;
@@ -603,7 +611,7 @@ const
     end.
     ''';
 begin
-  AssertEquals('weak reads', 'x86-64 14, arm64 14', WeakLoadCalls(Src));
+  AssertEquals('weak reads', 'x86-64 18, arm64 18', WeakLoadCalls(Src));
 end;
 
 procedure TWeakRefTests.TestCodegen_WeakInterfaceReads_CallWeakLoad;

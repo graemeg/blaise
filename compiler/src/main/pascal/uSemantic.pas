@@ -30408,6 +30408,22 @@ begin
     begin
       { Simple form: @VarName.MethodName — look up VarName }
       Sym := FTable.Lookup(FldExpr.RecordName);
+      { @W.M on a [Weak] W: the receiver is read through _WeakLoad, as for
+        a call W.M(), not loaded plainly from the slot -- an explicit base
+        expression, as for @Self.FObj.M }
+      if (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsWeak and
+         (Sym.TypeDesc <> nil) and (Sym.TypeDesc.Kind = tyClass) and
+         (FindMethodDecl(TRecordTypeDesc(Sym.TypeDesc),
+           FldExpr.FieldName) <> nil) then
+      begin
+        FldExpr.Base := Self.WeakRecvIdent(FldExpr.RecordName, FldExpr.Line,
+          FldExpr.Col);
+        FldExpr.RecordName := '';
+        Sym := nil;
+      end;
+    end;
+    if FldExpr.Base = nil then
+    begin
       if (Sym <> nil) and
          (Sym.Kind in [skVariable, skParameter, skVarParameter]) and
          (Sym.TypeDesc <> nil) and (Sym.TypeDesc.Kind = tyClass) then
