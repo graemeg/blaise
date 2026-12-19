@@ -13188,6 +13188,7 @@ end;
 procedure TArm64Backend.EmitRaise(AStmt: TRaiseStmt);
 var
   SkipL: string;
+  Mark: Int;
 begin
   if AStmt.Expr = nil then
   begin
@@ -13226,16 +13227,9 @@ begin
     EmitCallSym('_Reraise');
     Exit;
   end;
-  { NOTE (BUG-049): a raise operand that reads a class field off an owned
-    transient (raise MakeFactory().ExcField) is NOT flushed.  The exception
-    object aliases the transient's graph and ESCAPES via the exception
-    machinery, so releasing the transient would free the in-flight exception
-    (UAF), and AddRef-pinning to compensate leaks it after the handler.  The
-    deferred base stays in its _pendrel slot (leaked, never a UAF) — the sole
-    residual of BUG-049; the common contexts are all flushed and leak-free.
-    Mirrors the x86-64 backend.  For the same reason no receiver is held
-    while the operand is lowered (raise Factory.MakeError()): the hold's
-    release would never run. }
+  { No receiver is held while the operand is lowered (raise
+    Factory.MakeError()): the hold's release would never run. }
+  Mark := FPendingRelCount;
   FNoRecvHold := True;
   Self.EmitExprToX0(AStmt.Expr);
   FNoRecvHold := False;
@@ -13248,8 +13242,17 @@ begin
     EmitCallSym('_ClassAddRef');
     EmitPopTo('x0');
   end;
-  { the operand's deferred base stays in its _pendrel slot (BUG-049): the
-    walk must not release it either, or the exception it owns is freed }
+  { The operand's deferred releases -- a base it read a field off, a weak
+    read parked by _WeakLoad -- are released now, as at the end of any
+    statement: _Raise never returns to the statement's end.  The exception
+    holds its own reference by now, so releasing a base whose graph also
+    holds it cannot free it (BUG-049).  Mirrors the x86-64 backend. }
+  if FPendingRelCount > Mark then
+  begin
+    EmitPushX0();
+    FlushNativePendingReleases(Mark);
+    EmitPopTo('x0');
+  end;
   UnwPendCloseAll();
   EmitCallSym('_Raise');
 end;

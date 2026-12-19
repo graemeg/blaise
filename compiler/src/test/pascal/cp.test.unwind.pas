@@ -82,8 +82,9 @@ type
       released by the walk; one whose statement spans a try that catches is
       left to that statement }
     procedure TestDebug_DeferredBases_ReleasedOnUnwind;
-    { a raise statement's own deferred base is not released under the
-      exception it owns (BUG-049: it is left to leak) }
+    { a raise statement's own deferred base is released before _Raise, and
+      the exception it raises, owned through that base too, survives it
+      (BUG-049) }
     procedure TestRun_RaiseOperandBase_NotFreedUnderIt;
     { an owned string operand -- an rc = 1 call result or an rc = 0 concat --
       held while the other operand of + or a comparison raises }
@@ -1521,9 +1522,10 @@ end;
 
 procedure TUnwindE2ETests.TestRun_RaiseOperandBase_NotFreedUnderIt;
 begin
-  { the walk releases no deferred base of a raise statement's own operand:
-    the exception it raises is owned through that base (BUG-049) }
-  AssertRunsOnAll(
+  { a raise statement's own deferred base is released before _Raise; the
+    exception it raises, owned through that base too, holds its own
+    reference by then, so it survives the base, and neither leaks (BUG-049) }
+  AssertLeakFreeOnAll(
     '''
     program UnwRaiseBase;
     uses SysUtils;
@@ -1549,7 +1551,7 @@ begin
         on E: Exception do WriteLn('raise ', E.Message, ' ', E.ClassName);
       end;
     end.
-    ''', 'raise owned Exception' + #10, 0);
+    ''', 'raise owned Exception' + #10);
 end;
 
 procedure TUnwindE2ETests.TestDebug_StringOperands_ReleasedOnUnwind;

@@ -408,6 +408,11 @@ type
     { a weak read in a loop condition, a for bound, a for-in source or a
       case selector releases its reference on every iteration }
     procedure TestDebug_WeakReadsInLoops_NoLeak;
+    { a raise operand's deferred releases -- a weak read (a variable, a field
+      of Self, a field of an object), a base a field is read off (a call
+      result, BUG-049) -- are released before _Raise: the target is not kept
+      alive, the transient dies, and the exception survives its handler }
+    procedure TestDebug_RaiseOperandReads_NoLeak;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6043,6 +6048,106 @@ begin
     'destroy 1'#10 +
     'destroy 9'#10 +
     'g after True'#10 +
+    'done');
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RaiseOperandReads_NoLeak;
+const
+  Src = '''
+    program raiseops;
+    uses SysUtils;
+    type
+      TFactory = class
+        Exc: Exception;
+        destructor Destroy; override;
+      end;
+      TNode = class
+        Name: string;
+        [Weak] FOwner: TNode;
+        destructor Destroy; override;
+        procedure RaiseOwner();
+      end;
+    destructor TFactory.Destroy;
+    begin
+      WriteLn('factory gone');
+      inherited Destroy();
+    end;
+    destructor TNode.Destroy;
+    begin
+      WriteLn('destroy ', Name);
+      inherited Destroy();
+    end;
+    procedure TNode.RaiseOwner();
+    begin
+      raise Exception.Create(FOwner.Name);
+    end;
+    function MkNode(): TNode;
+    begin
+      Result := TNode.Create();
+      Result.Name := 'mk';
+    end;
+    function MakeFactory(): TFactory;
+    begin
+      Result := TFactory.Create();
+      Result.Exc := Exception.Create('owned');
+    end;
+    procedure Run();
+    var
+      H, C: TNode;
+      [Weak] W: TNode;
+    begin
+      H := TNode.Create();
+      H.Name := 'h';
+      W := H;
+      try
+        raise Exception.Create(W.Name);
+      except
+        on E: Exception do WriteLn('weak var ', E.Message);
+      end;
+      C := TNode.Create();
+      C.Name := 'c';
+      C.FOwner := H;
+      try
+        C.RaiseOwner();
+      except
+        on E: Exception do WriteLn('weak self field ', E.Message);
+      end;
+      try
+        raise Exception.Create(C.FOwner.Name);
+      except
+        on E: Exception do WriteLn('weak field ', E.Message);
+      end;
+      try
+        raise Exception.Create(MkNode().Name);
+      except
+        on E: Exception do WriteLn('transient ', E.Message);
+      end;
+      try
+        raise MakeFactory().Exc;
+      except
+        on E: Exception do WriteLn('factory ', E.Message, ' ', E.ClassName);
+      end;
+      C := nil;
+      H := nil;
+      WriteLn('after ', W = nil);
+    end;
+    begin
+      Run();
+      WriteLn('done');
+    end.
+    ''';
+begin
+  AssertLeakFreeOnAll(Src,
+    'weak var h'#10 +
+    'weak self field h'#10 +
+    'weak field h'#10 +
+    'destroy mk'#10 +
+    'transient mk'#10 +
+    'factory gone'#10 +
+    'factory owned Exception'#10 +
+    'destroy c'#10 +
+    'destroy h'#10 +
+    'after True'#10 +
     'done');
 end;
 

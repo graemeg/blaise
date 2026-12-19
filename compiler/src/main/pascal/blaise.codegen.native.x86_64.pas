@@ -18232,22 +18232,13 @@ end;
 procedure TX86_64Backend.EmitRaiseStmt(AStmt: TRaiseStmt);
 var
   SkipL: string;
+  Mark: Int;
 begin
   if AStmt.Expr <> nil then
   begin
-    { NOTE (BUG-049): a raise operand that reads a class field off an owned
-      transient (raise MakeFactory().ExcField) is NOT flushed here.  The
-      exception object aliases the transient's graph and ESCAPES via the
-      exception machinery, so releasing the transient would free the in-flight
-      exception (UAF) — and AddRef-pinning it to compensate then leaks it after
-      the handler (the exception system frees only its own +1).  Getting both
-      right needs the exception machinery to adopt the operand's ownership,
-      which is out of scope here.  The deferred base simply stays in its
-      _pendrel slot (leaked, as before this fix) — never a UAF.  This exotic
-      shape is the sole residual of BUG-049; the common contexts (conditions,
-      loops, call arguments) are all flushed and leak-free.  For the same
-      reason no receiver is held while the operand is lowered (raise
+    { No receiver is held while the operand is lowered (raise
       Factory.MakeError()): the hold's release would never run. }
+    Mark := FPendingRelCount;
     FNoRecvHold := True;
     Self.EmitExprToEax(AStmt.Expr);
     FNoRecvHold := False;
@@ -18261,9 +18252,22 @@ begin
       Self.Emit(#9'callq _ClassAddRef');
       Self.Emit(#9'popq %rax');
     end;
+    { The operand's deferred releases -- a base it read a field off
+      (raise MakeFactory().Exc, raise E.Create(MkNode().Name)), a weak read
+      parked by _WeakLoad (raise E.Create(W.Name)) -- are released now, as at
+      the end of any statement: _Raise never returns to the statement's end.
+      The exception holds its own reference by now, so releasing a base whose
+      graph also holds it cannot free it (BUG-049; leaking the base was the
+      old answer, from before the in-flight reference was taken). }
+    if FPendingRelCount > Mark then
+    begin
+      Self.Emit(#9'pushq %rax');
+      Self.Emit(#9'pushq %rax');
+      Self.FlushNativePendingReleases(Mark);
+      Self.Emit(#9'popq %rax');
+      Self.Emit(#9'popq %rax');
+    end;
     Self.Emit(#9'movq %rax, %rdi');
-    { the operand's deferred base stays in its _pendrel slot (BUG-049): the
-      walk must not release it either, or the exception it owns is freed }
     Self.UnwPendCloseAll();
     Self.Emit(#9'callq _Raise');
   end
