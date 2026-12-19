@@ -87,6 +87,14 @@ type
       declare different types of one name, so the bare name does not identify
       a local type.  Set by TSymbolTable.KeyLocalType. }
     LocalKey: string;
+    { A type that contains a static array indexed by an enumeration: the key it
+      is registered under, 'array[0..2:TEn] of T', which TypeKeyName returns,
+      and the same type without the enumeration, 'array[0..2] of T'.  Name is
+      the plain type's.  '' and nil for any other type.  The two, and two that
+      differ only in the enumeration, are one type everywhere but in an index
+      (PlainType, SameType; ADR-0152). }
+    IndexKey: string;
+    [Unretained] Plain: TTypeDesc;
     { True when this descriptor was created for a NAMED integer subrange
       (type TIdx = lo..hi;).  Layout/Kind/RawSize remain those of the narrowest
       fitting standard integer type — the value behaves as an ordinary unchecked
@@ -175,6 +183,8 @@ type
     [Unretained] ElementType: TTypeDesc;  { not owned }
     LowBound:    Int;
     HighBound:   Int;
+    [Unretained] IndexEnum: TTypeDesc;    { the enumeration that indexes it, or
+                                            nil; the host of a subrange }
   end;
 
   { Enum type descriptor.  Members are ordered; ordinal values are 0..N-1.
@@ -1042,6 +1052,8 @@ type
     function NewStaticArrayType(AElementType: TTypeDesc;
       ALow, AHigh: Int): TStaticArrayTypeDesc;
 
+    procedure KeyByIndex(AType, APlain: TTypeDesc; const AKey: string);
+
     { The one type 'array[ALow..AHigh] of AElementType': created on first use
       and registered globally under its canonical spelling, so every mention
       of the shape -- a variable, a type alias, a constant, an imported
@@ -1049,7 +1061,7 @@ type
       identity: a site that made its own copy got "expected 'array[0..1] of
       string' but got 'array[0..1] of string'" (GH #287). }
     function StaticArrayTypeFor(AElementType: TTypeDesc;
-      ALow, AHigh: Int): TStaticArrayTypeDesc;
+      ALow, AHigh: Int; AIndexEnum: TTypeDesc = nil): TStaticArrayTypeDesc;
     { The one types 'array of AElementType', '^ABase' and 'set of ABase' (ABase
       an enum, Byte or Boolean), found or created as for StaticArrayTypeFor.
       The importer of a cached unit uses them too: a 'TPcm = array of Int16'
@@ -1137,6 +1149,11 @@ function TypeKeyName(AType: TTypeDesc): string;
 { AText, a diagnostic, with each local type's key written as its name:
   'array of TRec$1' reads 'array of TRec'. }
 function WithoutLocalKeys(const AText: string): string;
+
+{ AType without the enumerations that index its arrays (TTypeDesc.Plain). }
+function PlainType(AType: TTypeDesc): TTypeDesc;
+{ A and B are one type, whatever enumerations index their arrays. }
+function SameType(A, B: TTypeDesc): Boolean;
 
 { Do two procedural-signature params have the same type?  Identity, or one
   of the STRUCTURAL equivalences that a fresh descriptor per declaration
@@ -2186,13 +2203,26 @@ begin
   inherited Destroy();
 end;
 
+function PlainType(AType: TTypeDesc): TTypeDesc;
+begin
+  Result := AType;
+  if (AType <> nil) and (AType.Plain <> nil) then
+    Result := AType.Plain;
+end;
+
+function SameType(A, B: TTypeDesc): Boolean;
+begin
+  Result := PlainType(A) = PlainType(B);
+end;
+
 function ProcParamTypesMatch(A, B: TTypeDesc): Boolean;
 begin
-  if A = B then Exit(True);
+  if SameType(A, B) then Exit(True);
   Result := False;
   if (A = nil) or (B = nil) then Exit;
   if (A.Kind = tyPointer) and (B.Kind = tyPointer) then
-    Result := TPointerTypeDesc(A).BaseType = TPointerTypeDesc(B).BaseType
+    Result := SameType(TPointerTypeDesc(A).BaseType,
+      TPointerTypeDesc(B).BaseType)
   else if (A.Kind = tyOpenArray) and (B.Kind = tyOpenArray) then
     Result := ProcParamTypesMatch(TOpenArrayTypeDesc(A).ElementType,
       TOpenArrayTypeDesc(B).ElementType);
@@ -2208,7 +2238,7 @@ begin
   if IsMethodPtr <> AOther.IsMethodPtr then Exit;
   if IsReference <> AOther.IsReference then Exit;
   if (ReturnType = nil) <> (AOther.ReturnType = nil) then Exit;
-  if (ReturnType <> nil) and (ReturnType <> AOther.ReturnType) then Exit;
+  if (ReturnType <> nil) and not SameType(ReturnType, AOther.ReturnType) then Exit;
   if Params.Count <> AOther.Params.Count then Exit;
   for I := 0 to Params.Count - 1 do
   begin
@@ -2234,7 +2264,7 @@ begin
   Result := False;
   if AOther = nil then Exit;
   if (ReturnType = nil) <> (AOther.ReturnType = nil) then Exit;
-  if (ReturnType <> nil) and (ReturnType <> AOther.ReturnType) then Exit;
+  if (ReturnType <> nil) and not SameType(ReturnType, AOther.ReturnType) then Exit;
   if Params.Count <> AOther.Params.Count then Exit;
   for I := 0 to Params.Count - 1 do
   begin
@@ -2438,7 +2468,7 @@ function TSymbolTable.NewOpenArrayType(AElementType: TTypeDesc): TOpenArrayTypeD
 begin
   Result             := TOpenArrayTypeDesc.Create();
   Result.Kind        := tyOpenArray;
-  Result.Name        := 'array of ' + TypeKeyName(AElementType);
+  Result.Name        := 'array of ' + TypeKeyName(PlainType(AElementType));
   Result.ElementType := AElementType;
   FAllTypes.Add(Result);
 end;
@@ -2464,11 +2494,37 @@ begin
   FAllTypes.Add(Result);
 end;
 
+{ AType, registered as AKey, is APlain with the enumerations of its arrays. }
+procedure TSymbolTable.KeyByIndex(AType, APlain: TTypeDesc; const AKey: string);
+begin
+  AType.IndexKey := AKey;
+  AType.Plain := APlain;
+  AType.Name := APlain.Name;
+  Self.DefineGlobal(TSymbol.Create(AType.IndexKey, skType, AType));
+end;
+
 function TSymbolTable.StaticArrayTypeFor(AElementType: TTypeDesc;
-  ALow, AHigh: Int): TStaticArrayTypeDesc;
+  ALow, AHigh: Int; AIndexEnum: TTypeDesc): TStaticArrayTypeDesc;
 var
   Found: TTypeDesc;
+  Key: string;
 begin
+  if (AIndexEnum <> nil) or (AElementType.IndexKey <> '') then
+  begin
+    Key := Format('array[%d..%d', [ALow, AHigh]);
+    if AIndexEnum <> nil then
+      Key := Key + ':' + TypeKeyName(AIndexEnum);
+    Key := Key + '] of ' + TypeKeyName(AElementType);
+    Result := TStaticArrayTypeDesc(Self.FindType(Key));
+    if Result = nil then
+    begin
+      Result := Self.NewStaticArrayType(AElementType, ALow, AHigh);
+      Result.IndexEnum := AIndexEnum;
+      Self.KeyByIndex(Result, Self.StaticArrayTypeFor(PlainType(AElementType),
+        ALow, AHigh), Key);
+    end;
+    Exit;
+  end;
   Found := Self.FindType(Format('array[%d..%d] of %s',
     [ALow, AHigh, TypeKeyName(AElementType)]));
   if Found = nil then
@@ -2487,7 +2543,11 @@ begin
   if Result = nil then
   begin
     Result := Self.NewDynArrayType(AElementType);
-    Self.DefineGlobal(TSymbol.Create(Result.Name, skType, Result));
+    if AElementType.IndexKey <> '' then
+      Self.KeyByIndex(Result, Self.DynArrayTypeFor(PlainType(AElementType)),
+        Result.Name)
+    else
+      Self.DefineGlobal(TSymbol.Create(Result.Name, skType, Result));
   end;
 end;
 
@@ -2500,7 +2560,10 @@ begin
   if Result = nil then
   begin
     Result := Self.NewPointerType(CanonName, ABase);
-    Self.DefineGlobal(TSymbol.Create(CanonName, skType, Result));
+    if ABase.IndexKey <> '' then
+      Self.KeyByIndex(Result, Self.PointerTypeFor(PlainType(ABase)), CanonName)
+    else
+      Self.DefineGlobal(TSymbol.Create(CanonName, skType, Result));
   end;
 end;
 
@@ -3710,6 +3773,8 @@ function TypeKeyName(AType: TTypeDesc): string;
 begin
   if AType.LocalKey <> '' then
     Exit(AType.LocalKey);
+  if AType.IndexKey <> '' then
+    Exit(AType.IndexKey);
   Result := AType.Name;
   if (AType.OwningUnit = '') or SameText(AType.OwningUnit, 'System') or (AType.OwningUnit = '<program>') or
     SameText(AType.OwningUnit, GProgramOwner) then

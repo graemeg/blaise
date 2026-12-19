@@ -44,6 +44,11 @@ type
     procedure TestConstantElement_Rejected;
     procedure TestInitialiser_Rejected;
     procedure TestSetConstant_NamedConstantMember_Rejected;
+    { BUG-20261219-static-array-index-type-unchecked }
+    procedure TestArrayIndex_Rejected;
+    procedure TestArrayIndex_Accepted;
+    procedure TestArrayIndex_ArraysStayInterchangeable;
+    procedure TestArrayBounds_OfTwoEnums_Rejected;
     procedure TestMessage_NamesBothTypes;
     procedure TestSubrangeAndAlias_Accepted;
     procedure TestInteger_Accepted;
@@ -227,6 +232,120 @@ begin
     'B := eA in C;');
   Self.AssertRejected('inferred type', 'const K = xA; C = [eA, K];',
     'B := eA in C;');
+end;
+
+const
+  ArrayDecls =
+    '''
+    type
+      TIx = array[TEn] of Int32;
+      TIxO = array[TOther] of Int32;
+      TIxD = array[TShareA] of Int32;
+      TPlain = array[0..2] of Int32;
+      TGrid = array[TEn, TOther] of Int32;
+      THold = record F: array[TSub] of Int32; G: TGrid; end;
+      TCls = class
+      const
+        CA: array[TEn] of Int32 = (1, 2, 3);
+      public
+        F: TIx;
+        static var SV: array[eA..eC] of Int32;
+        function GetP: TIx;
+        procedure Go;
+        property P: TIx read GetP;
+        property PF: TIx read F write F;
+      end;
+    const
+      KA: array[TEn] of Int32 = (1, 2, 3);
+      KM: array[TEn, 0..1] of Int32 = ((1, 2), (3, 4), (5, 6));
+      KR: array[TEn.eA..TEn.eB] of Int32 = (1, 2);
+    var
+      X: TIx; XO: TIxO; XD: TIxD; XP: TPlain; H: THold; C: TCls; Q: ^TIx;
+      XD2: array of TIx; XN: array[0..1] of TIx;
+    function TCls.GetP: TIx; begin Result := F end;
+    function Ret: TIx; begin Result := X end;
+
+    ''';
+  MethodStart = 'procedure TCls.Go; begin ';
+  MethodEnd = ' end;';
+
+procedure TEnumCompatTests.TestArrayIndex_Rejected;
+
+  procedure Check(const AAccess: string; AWritable: Boolean);
+  var
+    Msg: string;
+  begin
+    Msg := Self.ErrorOf(ArrayDecls + MethodStart + MethodEnd,
+      'I := ' + AAccess + ';');
+    AssertTrue(AAccess + ': ' + Msg,
+      Pos('Type mismatch in array index: expected ''TEn''', Msg) >= 0);
+    if not AWritable then Exit;
+    Msg := Self.ErrorOf(ArrayDecls + MethodStart + MethodEnd,
+      AAccess + ' := I;');
+    AssertTrue(AAccess + ' := : ' + Msg,
+      Pos('Type mismatch in array index: expected ''TEn''', Msg) >= 0);
+  end;
+
+  procedure CheckMethod(const AStatement: string);
+  var
+    Msg: string;
+  begin
+    Msg := Self.ErrorOf(ArrayDecls + MethodStart + AStatement + MethodEnd, '');
+    AssertTrue(AStatement + ': ' + Msg,
+      Pos('Type mismatch in array index: expected ''TEn''', Msg) >= 0);
+  end;
+
+begin
+  Check('X[O]', True);
+  Check('X[xA]', True);
+  Check('H.F[O]', True);
+  Check('H.G[O, O]', True);
+  Check('H.G[O][O]', True);
+  Check('C.F[O]', True);
+  Check('C.PF[O]', True);
+  Check('C.P[O]', False);
+  Check('TCls.SV[O]', True);
+  Check('Q^[O]', True);
+  Check('XD2[0][O]', True);
+  Check('XN[1][O]', True);
+  Check('C.CA[O]', False);
+  Check('TCls.CA[O]', False);
+  Check('KA[O]', False);
+  Check('KM[O, 1]', False);
+  Check('KR[O]', False);
+  Check('Ret()[O]', False);
+  Check('X[B]', False);
+  CheckMethod('F[xA] := 1;');
+  CheckMethod('SV[xA] := F[eA];');
+  CheckMethod('SV[eA] := CA[xA];');
+end;
+
+procedure TEnumCompatTests.TestArrayIndex_Accepted;
+begin
+  Self.AssertAccepted('value, subrange, integer, member',
+    ArrayDecls + MethodStart + 'F[eB] := CA[eA] + SV[eC];' + MethodEnd,
+    'X[E] := X[S] + X[I] + X[eA] + X[TEn.eB] + X[0] + X[L] + H.G[E, O];');
+  Self.AssertAccepted('shared member name',
+    ArrayDecls + MethodStart + MethodEnd, 'XD[dup] := XD[zz] + XD[dup];');
+  Self.AssertAccepted('an integer range takes any enumeration',
+    ArrayDecls + MethodStart + MethodEnd, 'XP[E] := XP[O] + KM[E, I];');
+end;
+
+procedure TEnumCompatTests.TestArrayIndex_ArraysStayInterchangeable;
+begin
+  Self.AssertAccepted('assignment and argument',
+    ArrayDecls + MethodStart + MethodEnd +
+    'procedure V(var A: TPlain); begin end;' +
+    'procedure K(const A: array of TPlain); begin end;',
+    'X := XP; XP := X; XN[0] := XP; XD2 := nil; V(X); K(XN); K(XD2); ' +
+    'Q := @X; C.PF := XP;');
+end;
+
+procedure TEnumCompatTests.TestArrayBounds_OfTwoEnums_Rejected;
+begin
+  Self.AssertRejected('variable', 'type TX = array[eA..xB] of Int32;', '');
+  Self.AssertRejected('constant',
+    'const CX: array[eA..TOther.xB] of Int32 = (1, 2);', '');
 end;
 
 procedure TEnumCompatTests.TestMessage_NamesBothTypes;

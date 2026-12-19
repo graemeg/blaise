@@ -182,6 +182,11 @@ type
       qualified or shared enum member, declared in a unit and read by its
       importer, built from source and from the cached interface }
     procedure TestRun_QualifiedConstNames_ColdAndWarm;
+    { an array indexed by an enumeration, in every place an array is held or
+      indexed, with a member name that two enumerations share; arrays that
+      differ only in the index type stay interchangeable, also as the
+      argument of a generic (ADR-0152) }
+    procedure TestRun_EnumIndexedArrays_ColdAndWarm;
     { an untyped set constant and one of more than 64 members keep their type
       and value when read from the cached interface }
     procedure TestRun_ImportedSetConst_ColdAndWarm;
@@ -2719,6 +2724,112 @@ const
   Expected = '272str! strTC.S 7 15' + LE + 'TrueTrueTrueTrueTrue' + LE +
     '21 210' + LE + '120 TrueFalse' + LE + '7 16 3 12' + LE + '127 227' + LE +
     '02 12 2' + LE + '1' + LE;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnits(UnitA, UnitB, Prog, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
+  AssertEquals('warm', Expected, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_EnumIndexedArrays_ColdAndWarm;
+const
+  UnitA = '''
+    unit enidxa;
+    interface
+    type
+      TEn = (eA, eB, dup);
+      TOther = (xA, dup, xC);
+      TSub = eB..dup;
+      TAE = array[TEn] of Int32;
+      TAO = array[TOther] of Int32;
+      TPlain = array[0..2] of Int32;
+      TGrid = array[TEn, TOther] of Int32;
+      TRec = record A: TAE; N: array[TSub] of string; G: TGrid; end;
+      PAE = ^TAE;
+      TFn = function(const X: TAE): Int32;
+      TBox<T> = class F: T; procedure Put(const V: T); function Get: T; end;
+      TC = class
+      const
+        CA: array[TEn] of Int32 = (1, 2, 3);
+        CS: array[TOther.dup..TOther.xC] of string = ('p', 'q');
+      public
+        F: array[TEn] of Int32;
+        static var SV: array[TOther] of Int32;
+        procedure Go(O: Int32);
+        function GetA: TAE;
+        property PA: TAE read GetA;
+        property PF: TAE read F write F;
+      end;
+    const
+      KA: array[TEn] of string = ('a', 'b', 'd');
+      KM: array[TEn, 0..1] of Int32 = ((1, 2), (3, 4), (5, 6));
+      KR: array[eA..eB] of Int32 = (7, 8);
+    var
+      V: array[TEn] of Int32;
+      D: array of TAE;
+    function Sum(const X: TAE): Int32;
+    function SumO(X: TAO): Int32;
+    procedure Fill(var X: TPlain);
+    function Ret: TAE;
+    implementation
+    procedure TBox<T>.Put(const V: T); begin F := V end;
+    function TBox<T>.Get: T; begin Result := F end;
+    function TC.GetA: TAE; begin Result := F end;
+    procedure TC.Go(O: Int32); begin F[dup] := O; SV[dup] := F[dup] + CA[dup]; SV[xC] := PA[dup] + PF[eA]; end;
+    function Sum(const X: TAE): Int32; begin Result := X[eA] + X[eB] + X[dup] end;
+    function SumO(X: TAO): Int32; begin Result := X[xA] + X[dup] + X[xC] end;
+    procedure Fill(var X: TPlain); begin X[0] := 1; X[1] := 2; X[2] := 3 end;
+    function Ret: TAE; begin Fill(Result) end;
+    end.
+    ''';
+  UnitB = '''
+    unit enidxb;
+    interface
+    implementation
+    end.
+    ''';
+  Prog = '''
+    program Enidx;
+    uses enidxa, enidxb, Generics.Collections;
+    type TL = array[TEn] of array[Boolean] of Int32;
+    var E: TEn; S: TSub; I: Int32; A: TAE; O: TAO; P: TPlain; R: TRec; G: TGrid; C: TC; Q: PAE; FN: TFn;
+      BX: TBox<TAE>; BP: TBox<TPlain>; L: TList<TAE>; DD: array of array[TEn] of Int32; N: TL;
+      Dt: TDictionary<string, TAE>; EO: TOther;
+    function Loc: Int32;
+    var LA: array[TEn] of Int32;
+      procedure Inner; begin LA[dup] := 9; LA[eA] := LA[dup] end;
+    begin LA[eB] := 1; Inner(); Result := Sum(LA) end;
+    begin
+      Fill(A); O := A; P := O; WriteLn(Sum(A), Sum(O), SumO(A), Sum(P), Sum(Ret()), Ret()[dup]);
+      for E := eA to dup do V[E] := Ord(E) * 2;
+      for EO := xA to xC do O[EO] := Ord(EO); S := dup; I := 1; E := eB;
+      WriteLn(V[dup], V[eB], V[I], V[S], V[1], O[dup], O[xC], ' ', KA[dup], KA[E], KM[dup, 1], KR[eB]);
+      R.A := V; R.N[dup] := 'n'; R.N[S] := R.N[dup] + 'm'; R.G[dup, dup] := 5; R.G[eA][xC] := 6; G := R.G;
+      WriteLn(R.A[dup], R.N[dup], G[dup, dup], G[dup][dup], G[eA, xC], Length(G), High(R.N), SizeOf(TGrid));
+      C := TC.Create(); C.Go(4); C.F[eB] := 8; C.PF[eA] := 2;
+      WriteLn(C.F[dup], TC.SV[dup], TC.SV[xC], C.CA[dup], TC.CA[dup], TC.CS[dup], TC.CS[xC], C.PA[eB], C.PF[eA]);
+      Q := @A; Q^[dup] := 11; FN := @Sum; WriteLn(A[dup], Q^[dup], ' ', FN(A));
+      BX := TBox<TAE>.Create(); BX.Put(A); BX.Put(O); BP := TBox<TPlain>.Create(); BP.Put(A);
+      WriteLn(BX.Get()[TEn.dup], ' ', BX.F[TEn.dup], ' ', BP.F[2]);
+      L := TList<TAE>.Create(); L.Add(A); L.Add(V); A := L[1]; WriteLn(A[dup], L[0][TEn.dup]);
+      SetLength(D, 2); D[1][dup] := 3; SetLength(DD, 1); DD[0][dup] := D[1][dup]; DD := D; WriteLn(DD[1][dup], ' ', Loc());
+      N[dup][True] := 4; WriteLn(N[dup, True]);
+      Dt := TDictionary<string, TAE>.Create(); Dt.Add('k', V); WriteLn(Dt['k'][TEn.dup]);
+    end.
+    ''';
+  Expected = '666663' + LE +
+    '4224212 db68' + LE +
+    '4nm5563236' + LE +
+    '47433pq82' + LE +
+    '1111 14' + LE +
+    '2 2 11' + LE +
+    '411' + LE +
+    '3 19' + LE +
+    '4' + LE +
+    '4' + LE;
 var Output: string; RCode: Int;
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;

@@ -86,10 +86,18 @@ loop over a set may use an integer variable
   no change.
 * Free Pascal and Delphi code already obeys the rule, so porting is
   unaffected.
-* The index of an array or of an indexed property is not yet checked against
-  the declared index type
-  (BUG-20261219-static-array-index-type-unchecked,
-  BUG-20261219-property-index-type-unchecked).
+* The rule holds for an index.  The index of an indexed property is a value of
+  the property's index type (ADR-0012).  A static array whose bounds are of an
+  enumeration (`array[TEn]`, `array[eA..eB]`, `array[TSub]`) is indexed by a
+  value of that enumeration or by an integer, and a member name that several
+  enumerations share follows the array.  The two bounds of an array must be of
+  one enumeration.  An array declared with integer bounds accepts any
+  enumeration as its index.
+* Two static arrays with the same bounds and the same element type remain
+  interchangeable, whatever indexes them, as they were before this decision.
+  An instance of a generic over such an array (`TList<array[TEn] of T>`) is
+  therefore the instance over the plain array, and the index of an element
+  read from it is not checked.
 * No parse rule changes.
 
 == References

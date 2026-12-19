@@ -575,20 +575,19 @@ type
     { A readable name for the indexed thing, for use in a diagnostic, or ''
       when the base is not a simple named entity. }
     function  IndexBaseDescr(AExpr: TASTExpr): string;
-    { Reject a compile-time-constant static-array index that falls outside the
-      declared bounds (BUG-20260921-const-array-index-out-of-bounds,
+    { Reject an index whose type is not the array's index enumeration, when it
+      has one (ADR-0152), and a compile-time-constant index that falls outside
+      the declared bounds (BUG-20260921-const-array-index-out-of-bounds,
       ADR-0133).  A non-constant index is checked at run time instead
       (CheckedIndex, ADR-0144).  ADescr names the array in the diagnostic
       (may be empty). }
-    procedure CheckConstArrayIndexInRange(AIndexExpr: TASTExpr;
-                                          AArrType: TTypeDesc;
-                                          const ADescr: string;
-                                          ALine, ACol: Int);
+    procedure CheckArrayIndex(AIndexExpr: TASTExpr; AArrType: TTypeDesc;
+      const ADescr: string; ALine, ACol: Int);
     { The index to use for AIndex into an array of type AArrType (ADR-0144):
       AIndex itself when no check is needed, else an index check
       (INDEX_CHECK_NAME) around it.  A static array's index is checked
       against its declared bounds unless it is a constant (which
-      CheckConstArrayIndexInRange has checked); an open array's always,
+      CheckArrayIndex has checked); an open array's always,
       against High(AOpenName).  A dynamic array checks its own (ADR-0134). }
     function  CheckedIndex(AIndex: TASTExpr; AArrType: TTypeDesc;
                            const AOpenName: string): TASTExpr;
@@ -636,7 +635,16 @@ type
       the named, inline, inferred-const and 'in [...]' set forms. }
     procedure CheckEnumSetBase(AEnum: TEnumTypeDesc; const AName: string;
                                ALine, ACol: Int);
-    function  ResolveArrayBound(const ABoundText: string): Int;
+    function  ResolveArrayBound(const ABoundText: string;
+      out AEnum: TTypeDesc): Int;
+    { The bounds ALowText..AHighText of an array dimension, and the enumeration
+      they belong to: nil for a range of integers or Booleans. }
+    procedure ResolveArrayRange(const ALowText, AHighText: string;
+      out ALow, AHigh: Int; out AEnum: TTypeDesc);
+    { Analyse AIndex, the index of an array of type AArrType; a member name
+      that several enumerations share follows the array's. }
+    function  AnalyseArrayIndex(var AIndex: TASTExpr;
+      AArrType: TTypeDesc): TTypeDesc;
     function  ResolveSubrangeSetType(const ASubrange: string): TSetTypeDesc;
     procedure ResolveStringConstArrayElems(ACD: TConstDecl; AElemType: TTypeDesc);
     { Fold the element texts of array constant or initialiser ACD, whose
@@ -3556,7 +3564,7 @@ end;
 function DynArrayTypesMatch(A, B: TTypeDesc): Boolean;
 begin
   if (A = nil) or (B = nil) then Exit(False);
-  if A = B then Exit(True);
+  if SameType(A, B) then Exit(True);
   if (A.Kind <> tyDynArray) or (B.Kind <> tyDynArray) then Exit(False);
   Result := DynArrayTypesMatch(TDynArrayTypeDesc(A).ElementType,
     TDynArrayTypeDesc(B).ElementType);
@@ -3650,8 +3658,8 @@ function StaticToDynArrayHint(AExpected, AActual: TTypeDesc): string;
 begin
   Result := '';
   if (AExpected.Kind = tyDynArray) and (AActual.Kind = tyStaticArray) and
-     (TDynArrayTypeDesc(AExpected).ElementType =
-      TStaticArrayTypeDesc(AActual).ElementType) then
+     SameType(TDynArrayTypeDesc(AExpected).ElementType,
+       TStaticArrayTypeDesc(AActual).ElementType) then
     Result := ': only an array constant whose index starts at 0 converts to ' +
       'a dynamic array; copy a variable''s elements explicitly';
 end;
@@ -3667,7 +3675,7 @@ end;
 procedure TSemanticAnalyser.CheckTypesMatch(AExpected, AActual: TTypeDesc;
   const AContext: string; ALine, ACol: Int);
 begin
-  if AExpected = AActual then
+  if SameType(AExpected, AActual) then
     Exit;
   { A nil actual type means the right-hand expression could not be typed —
     e.g. a bare empty set literal '[]' used outside a set context.  Report it
@@ -3689,7 +3697,8 @@ begin
   begin
     if (TPointerTypeDesc(AExpected).BaseType = nil) or
        (TPointerTypeDesc(AActual).BaseType = nil) or
-       (TPointerTypeDesc(AExpected).BaseType = TPointerTypeDesc(AActual).BaseType) then
+       SameType(TPointerTypeDesc(AExpected).BaseType,
+         TPointerTypeDesc(AActual).BaseType) then
       Exit;
   end;
   { Metaclass-of-TBase accepts metaclass-of-TDerived (TDerived is-a TBase). }
@@ -3780,15 +3789,15 @@ begin
   { Open-array forwarding: both must be tyOpenArray with the same element type }
   if (AExpected.Kind = tyOpenArray) and (AActual.Kind = tyOpenArray) then
   begin
-    if TOpenArrayTypeDesc(AExpected).ElementType =
-       TOpenArrayTypeDesc(AActual).ElementType then
+    if SameType(TOpenArrayTypeDesc(AExpected).ElementType,
+         TOpenArrayTypeDesc(AActual).ElementType) then
       Exit;
   end;
   { Static array coerced to open-array: element types must match }
   if (AExpected.Kind = tyOpenArray) and (AActual.Kind = tyStaticArray) then
   begin
-    if TOpenArrayTypeDesc(AExpected).ElementType =
-       TStaticArrayTypeDesc(AActual).ElementType then
+    if SameType(TOpenArrayTypeDesc(AExpected).ElementType,
+         TStaticArrayTypeDesc(AActual).ElementType) then
       Exit;
   end;
   { Dynamic array coerced to open-array: element types must match.  A dynamic
@@ -3796,8 +3805,8 @@ begin
     expects, so `S(dyn)` where S(a: array of T) is valid. }
   if (AExpected.Kind = tyOpenArray) and (AActual.Kind = tyDynArray) then
   begin
-    if TOpenArrayTypeDesc(AExpected).ElementType =
-       TDynArrayTypeDesc(AActual).ElementType then
+    if SameType(TOpenArrayTypeDesc(AExpected).ElementType,
+         TDynArrayTypeDesc(AActual).ElementType) then
       Exit;
   end;
   { Procedural-type assignability: signatures must match (return type,
@@ -6751,7 +6760,7 @@ begin
         replace it with the concrete type name. }
       Sym := FTable.Lookup(Arg);
       if (Sym <> nil) and (Sym.Kind = skType) and (Sym.TypeDesc <> nil) then
-        Arg := TypeKeyName(Sym.TypeDesc);
+        Arg := TypeKeyName(PlainType(Sym.TypeDesc));
       if OutArgs = '' then
         OutArgs := Arg
       else
@@ -6793,8 +6802,8 @@ begin
       ArgType := FindTypeOrInstantiate(Arg);
       if (ArgType <> nil) and (ArgType.Name <> '') then
       begin
-        if AQualify and not SameText(TypeKeyName(ArgType), Arg) then
-          Arg := TypeKeyName(ArgType)
+        if AQualify and not SameText(TypeKeyName(PlainType(ArgType)), Arg) then
+          Arg := TypeKeyName(PlainType(ArgType))
         else if not AQualify and not SameText(ArgType.Name, Arg) then
           Arg := ArgType.Name;
       end;
@@ -7215,7 +7224,8 @@ begin
       if (IdxTD.Kind = tyEnum) and not IdxTD.IsSubrange then
         Self.WarnIfEnumIndexSparse(IdxTD,
           Format('array[%s]', [IdxTD.Name]), 0, 0);
-      Result := FTable.StaticArrayTypeFor(BaseType, LVal, HVal);
+      Result := FTable.StaticArrayTypeFor(BaseType, LVal, HVal,
+        IndexEnumOf(IdxTD));
     end;
     Exit;
   end;
@@ -7233,9 +7243,8 @@ begin
     BaseType := FindTypeOrInstantiate(ElemName);
     if BaseType <> nil then
     begin
-      LVal := ResolveArrayBound(LStr);
-      HVal := ResolveArrayBound(HStr);
-      Result := FTable.StaticArrayTypeFor(BaseType, LVal, HVal);
+      Self.ResolveArrayRange(LStr, HStr, LVal, HVal, IdxTD);
+      Result := FTable.StaticArrayTypeFor(BaseType, LVal, HVal, IdxTD);
     end;
     Exit;
   end;
@@ -7695,7 +7704,7 @@ begin
           BoundAt.Strings[J] := IntToStr(ArgNo);
         end
         else if (Prev <> ArgType) and
-                not SameText(TypeKeyName(Prev), TypeKeyName(ArgType)) then
+                not SameText(TypeKeyName(PlainType(Prev)), TypeKeyName(PlainType(ArgType))) then
           SemanticError(
             Format('Conflicting types for type argument ''%s'' of %s: ' +
               '''%s'' (argument %s) and ''%s'' (argument %d); %s',
@@ -7714,7 +7723,7 @@ begin
             [ATempl.TypeParams.Strings[J], AWhat, Hint]),
           ALine, ACol);
       if Result <> '' then Result := Result + ',';
-      Result := Result + TypeKeyName(TTypeDesc(Bound.Items[J]));
+      Result := Result + TypeKeyName(PlainType(TTypeDesc(Bound.Items[J])));
     end;
     Result := ABaseName + '<' + Result + '>';
   finally
@@ -10211,10 +10220,18 @@ begin
     Result := TFieldAccessExpr(AExpr).FieldName;
 end;
 
-procedure TSemanticAnalyser.CheckConstArrayIndexInRange(AIndexExpr: TASTExpr;
-                                                        AArrType: TTypeDesc;
-                                                        const ADescr: string;
-                                                        ALine, ACol: Int);
+function TSemanticAnalyser.AnalyseArrayIndex(var AIndex: TASTExpr;
+  AArrType: TTypeDesc): TTypeDesc;
+begin
+  if (AArrType is TStaticArrayTypeDesc) and
+     (TStaticArrayTypeDesc(AArrType).IndexEnum <> nil) then
+    Exit(Self.AnalyseExprHinted(AIndex,
+      TStaticArrayTypeDesc(AArrType).IndexEnum));
+  Result := Self.AnalyseExprSlot(AIndex);
+end;
+
+procedure TSemanticAnalyser.CheckArrayIndex(AIndexExpr: TASTExpr;
+  AArrType: TTypeDesc; const ADescr: string; ALine, ACol: Int);
 var
   Idx:  Int64;
   Arr:  TStaticArrayTypeDesc;
@@ -10223,11 +10240,14 @@ begin
   if (AIndexExpr = nil) or (AArrType = nil) or
      (AArrType.Kind <> tyStaticArray) then
     Exit;
+  Arr := TStaticArrayTypeDesc(AArrType);
+  if Arr.IndexEnum <> nil then
+    Self.CheckTypesMatch(Arr.IndexEnum, AIndexExpr.ResolvedType, 'array index',
+      ALine, ACol);
   { Only a folding index is checkable here -- a variable index has no
     compile-time value, and is checked at run time (CheckedIndex). }
   if not Self.TryEvalConstIntExpr(AIndexExpr, Idx) then
     Exit;
-  Arr := TStaticArrayTypeDesc(AArrType);
   if (Idx >= Arr.LowBound) and (Idx <= Arr.HighBound) then
     Exit;
   if ADescr <> '' then
@@ -10641,7 +10661,48 @@ begin
   Result := True;
 end;
 
-function TSemanticAnalyser.ResolveArrayBound(const ABoundText: string): Int;
+{ The enumeration whose values index an array dimension of type AType. }
+function IndexEnumOf(AType: TTypeDesc): TTypeDesc;
+begin
+  Result := nil;
+  if AType is TEnumTypeDesc then
+    Result := TEnumTypeDesc(AType).Host();
+end;
+
+procedure TSemanticAnalyser.ResolveArrayRange(const ALowText,
+  AHighText: string; out ALow, AHigh: Int; out AEnum: TTypeDesc);
+var
+  HighEnum: TTypeDesc;
+  HighText: string;
+  Colon: Int;
+begin
+  HighText := AHighText;
+  AEnum := nil;
+  { 'array[0..2:TEn] of T' -- a key (StaticArrayTypeFor), read back from a
+    .bif: literal bounds, then the enumeration }
+  Colon := Pos(':', AHighText);
+  if (Colon > 0) and (StrAt(AHighText, 0) <> Ord('@')) then
+  begin
+    HighText := StrHead(AHighText, Colon);
+    ALow := Self.ResolveArrayBound(ALowText, AEnum);
+    AHigh := Self.ResolveArrayBound(HighText, AEnum);
+    AEnum := IndexEnumOf(Self.FindTypeOrInstantiate(
+      StrCopyTail(AHighText, Colon + 1)));
+    Exit;
+  end;
+  ALow := Self.ResolveArrayBound(ALowText, AEnum);
+  AHigh := Self.ResolveArrayBound(HighText, HighEnum);
+  if (AEnum = nil) or (HighEnum = nil) then
+    AEnum := nil
+  else if not SameEnumeration(AEnum, HighEnum) then
+    SemanticError(Format(
+      'Array bounds ''%s'' and ''%s'' are of different enumerations, ''%s'' ' +
+      'and ''%s''', [ALowText, AHighText, AEnum.Name, HighEnum.Name]),
+      FBoundLine, FBoundCol);
+end;
+
+function TSemanticAnalyser.ResolveArrayBound(const ABoundText: string;
+  out AEnum: TTypeDesc): Int;
 var
   ELo, EHi: Int;
   Src: string;
@@ -10655,6 +10716,7 @@ var
   IdxName: string;
   IdxType: TTypeDesc;
 begin
+  AEnum := nil;
   if IsPlainInt(ABoundText) then
     Exit(Int(StrToInt(ABoundText)));
   { Enum-type dimension markers (see ReadConstArrayDim): '@L:TEnum' / '@H:TEnum'
@@ -10677,13 +10739,17 @@ begin
     IdxType := FTable.FindType(IdxName);
     if not Self.OrdinalIndexRange(IdxType, ELo, EHi) then
       Self.RejectArrayIndexType(IdxName, IdxType);
+    AEnum := IndexEnumOf(IdxType);
     if Copy(ABoundText, 0, 3) = '@L:' then
       Exit(ELo);
     Exit(EHi);
   end;
   Sym := FTable.Lookup(ABoundText);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
+  begin
+    AEnum := IndexEnumOf(Sym.TypeDesc);
     Exit(Int(Sym.ConstValue));
+  end;
   { Enum-member bound: an INLINE enum-subrange array index —
     array[ptWhitePawn..ptKing] — supplies its bounds as bare enum-member
     names, which live in the reverse enum-member index, NOT the main symbol
@@ -10704,6 +10770,7 @@ begin
         'is declared by %s, and there is no type context here to choose. ' +
         'Qualify it as <EnumType>.%s',
         [ABoundText, EnumMemberOwners(ABoundText), ABoundText]), 0, 0);
+    AEnum := IndexEnumOf(EnumRef.EnumDesc);
     Exit(Int(EnumRef.Ordinal));
   end;
   Src := 'program _ab; const _ab_val = ' + ABoundText + '; begin end.';
@@ -10720,6 +10787,7 @@ begin
       begin
         Expr := CD.IntValueExpr;
         Result := Int(EvalConstIntExpr(Expr, FBoundLine, FBoundCol));
+        AEnum := IndexEnumOf(Self.ConstExprOrdinalType(Expr));
       end
       else if CD.IntExprTokens <> nil then
         Result := Int(FoldConstBitOpExpr(CD.IntExprTokens, FBoundLine, FBoundCol))
@@ -10744,12 +10812,12 @@ function TSemanticAnalyser.ResolveSubrangeSetType(const ASubrange: string): TSet
 var
   DDotPos, Lo, Hi: Int;
   LStr, HStr, CanonName: string;
+  BoundEnum: TTypeDesc;
 begin
   DDotPos := StrPos('..', ASubrange);
   LStr := StrCopyFrom(ASubrange, 0, DDotPos);
   HStr := StrCopyTail(ASubrange, DDotPos + 2);
-  Lo := ResolveArrayBound(LStr);
-  Hi := ResolveArrayBound(HStr);
+  Self.ResolveArrayRange(LStr, HStr, Lo, Hi, BoundEnum);
   if Lo < 0 then
     SemanticError(Format(
       'Set subrange ''%s'': lower bound must be >= 0', [ASubrange]), 0, 0);
@@ -11664,7 +11732,11 @@ var
   D, Lo, Hi: Int;
   Expected:  Int;
   Inner:     TTypeDesc;
+  IdxEnum:   TTypeDesc;
 begin
+  IdxEnum := nil;
+  FBoundLine := ACD.Line;
+  FBoundCol := ACD.Col;
   { Multi-dimensional: build the nested type innermost-first and require the
     flat element count to equal the product of all dimension extents. }
   if (ACD.ArrayDimLows <> nil) and (ACD.ArrayDimLows.Count > 1) then
@@ -11672,8 +11744,8 @@ begin
     Expected := 1;
     for D := 0 to ACD.ArrayDimLows.Count - 1 do
     begin
-      Lo := ResolveArrayBound(ACD.ArrayDimLows.Strings[D]);
-      Hi := ResolveArrayBound(ACD.ArrayDimHighs.Strings[D]);
+      Self.ResolveArrayRange(ACD.ArrayDimLows.Strings[D],
+        ACD.ArrayDimHighs.Strings[D], Lo, Hi, IdxEnum);
       Expected := Expected * (Hi - Lo + 1);
     end;
     if ACD.ArrayElements.Count <> Expected then
@@ -11684,9 +11756,9 @@ begin
     Inner := AElemTD;
     for D := ACD.ArrayDimLows.Count - 1 downto 0 do
     begin
-      Lo := ResolveArrayBound(ACD.ArrayDimLows.Strings[D]);
-      Hi := ResolveArrayBound(ACD.ArrayDimHighs.Strings[D]);
-      Inner := FTable.StaticArrayTypeFor(Inner, Lo, Hi);
+      Self.ResolveArrayRange(ACD.ArrayDimLows.Strings[D],
+        ACD.ArrayDimHighs.Strings[D], Lo, Hi, IdxEnum);
+      Inner := FTable.StaticArrayTypeFor(Inner, Lo, Hi, IdxEnum);
     end;
     Result := TStaticArrayTypeDesc(Inner);
     Exit;
@@ -11694,8 +11766,10 @@ begin
   { Single dimension — resolve from dim lists (parser stores raw text). }
   if (ACD.ArrayDimLows <> nil) and (ACD.ArrayDimLows.Count = 1) then
   begin
-    ACD.ArrayLowBound  := ResolveArrayBound(ACD.ArrayDimLows.Strings[0]);
-    ACD.ArrayHighBound := ResolveArrayBound(ACD.ArrayDimHighs.Strings[0]);
+    Self.ResolveArrayRange(ACD.ArrayDimLows.Strings[0],
+      ACD.ArrayDimHighs.Strings[0], Lo, Hi, IdxEnum);
+    ACD.ArrayLowBound := Lo;
+    ACD.ArrayHighBound := Hi;
   end;
   Expected := ACD.ArrayHighBound - ACD.ArrayLowBound + 1;
   if ACD.ArrayElements.Count <> Expected then
@@ -11705,7 +11779,7 @@ begin
        ACD.ArrayHighBound, Expected]),
       ACD.Line, ACD.Col);
   Result := FTable.StaticArrayTypeFor(AElemTD, ACD.ArrayLowBound,
-    ACD.ArrayHighBound);
+    ACD.ArrayHighBound, IdxEnum);
 end;
 
 
@@ -11716,9 +11790,14 @@ end;
 function ConstArrayTypeSpelling(ATD: TTypeDesc): string;
 begin
   if ATD is TStaticArrayTypeDesc then
-    Result := Format('array[%d..%d] of %s',
-      [TStaticArrayTypeDesc(ATD).LowBound, TStaticArrayTypeDesc(ATD).HighBound,
-       ConstArrayTypeSpelling(TStaticArrayTypeDesc(ATD).ElementType)])
+  begin
+    Result := Format('array[%d..%d',
+      [TStaticArrayTypeDesc(ATD).LowBound, TStaticArrayTypeDesc(ATD).HighBound]);
+    if TStaticArrayTypeDesc(ATD).IndexEnum <> nil then
+      Result := Result + ':' + TypeKeyName(TStaticArrayTypeDesc(ATD).IndexEnum);
+    Result := Result + '] of ' +
+      ConstArrayTypeSpelling(TStaticArrayTypeDesc(ATD).ElementType);
+  end
   else if ATD <> nil then
     Result := ATD.Name
   else
@@ -11828,7 +11907,8 @@ begin
             [CD.Name, CD.ArrayElements.Count, CD.ArrayIndexType,
              ELo, EHi, Expected]),
             CD.Line, CD.Col);
-        ArrTD := FTable.StaticArrayTypeFor(ElemTD, ELo, EHi);
+        ArrTD := FTable.StaticArrayTypeFor(ElemTD, ELo, EHi,
+          IndexEnumOf(EnumDesc));
         end;
       end;
     end;
@@ -13193,7 +13273,8 @@ begin
                   [CD.Name, CD.ArrayElements.Count, CD.ArrayIndexType,
                    ELo, EHi, Expected]),
                   CD.Line, CD.Col);
-              ArrTD := FTable.StaticArrayTypeFor(ElemTD, ELo, EHi);
+              ArrTD := FTable.StaticArrayTypeFor(ElemTD, ELo, EHi,
+          IndexEnumOf(EnumDesc));
             end;
           end;
           ElemTD := ArrTD;
@@ -14699,7 +14780,7 @@ begin
     Exit;
   Src := TStaticArrayTypeDesc(AExpr.ResolvedType);
   Result := (Src.LowBound = 0) and
-    (Src.ElementType = TDynArrayTypeDesc(ATarget).ElementType);
+    SameType(Src.ElementType, TDynArrayTypeDesc(ATarget).ElementType);
 end;
 
 procedure TSemanticAnalyser.AdaptArrayConst(var AExpr: TASTExpr;
@@ -20150,10 +20231,10 @@ begin
       AAssign.Line, AAssign.Col);
     Exit;
   end;
-  IdxType := Self.AnalyseExprSlot(AAssign.PropIndexExpr);
+  IdxType := Self.AnalyseArrayIndex(AAssign.PropIndexExpr, AFieldType);
   if not IdxType.IsArrayIndex() then
     SemanticError('Array index must be an ordinal type', AAssign.Line, AAssign.Col);
-  Self.CheckConstArrayIndexInRange(AAssign.PropIndexExpr, AFieldType,
+  Self.CheckArrayIndex(AAssign.PropIndexExpr, AFieldType,
     AAssign.FieldName, AAssign.Line, AAssign.Col);
   AAssign.PropIndexExpr := Self.CheckedIndex(AAssign.PropIndexExpr, AFieldType, '');
   { Hint a bracket set literal against the element set type — a plain-variable
@@ -21653,8 +21734,8 @@ begin
      not SameText(TOpenArrayTypeDesc(AParamType).ElementType.Name, 'TVarRec') and
      not ((AArg.ResolvedType <> nil) and
           (AArg.ResolvedType.Kind = tyOpenArray) and
-          (TOpenArrayTypeDesc(AArg.ResolvedType).ElementType =
-           TOpenArrayTypeDesc(AParamType).ElementType)) then
+          SameType(TOpenArrayTypeDesc(AArg.ResolvedType).ElementType,
+            TOpenArrayTypeDesc(AParamType).ElementType)) then
     Self.AnalyseArrayLiteralAs(TArrayLiteralExpr(AArg), AParamType, True);
   { (an already-typed literal skipped the retyping above) }
   if (AParamType.Kind = tyOpenArray) and
@@ -21992,8 +22073,8 @@ begin
      not SameText(TOpenArrayTypeDesc(AParam).ElementType.Name, 'TVarRec') and
      not LiteralHasRange(TArrayLiteralExpr(AArgExpr)) and
      not ((AArg <> nil) and (AArg.Kind = tyOpenArray) and
-          (TOpenArrayTypeDesc(AArg).ElementType =
-           TOpenArrayTypeDesc(AParam).ElementType)) then
+          SameType(TOpenArrayTypeDesc(AArg).ElementType,
+            TOpenArrayTypeDesc(AParam).ElementType)) then
   begin
     if Self.LiteralNarrowsVariable(TOpenArrayTypeDesc(AParam).ElementType,
          TArrayLiteralExpr(AArgExpr)) then
@@ -22033,23 +22114,23 @@ begin
   { Same-kind, same-name, structurally identical types count as exact —
     catches multiple TOpenArrayTypeDesc instances over the same element. }
   if (AParam.Kind = tyOpenArray) and (AArg.Kind = tyOpenArray) and
-     (TOpenArrayTypeDesc(AParam).ElementType =
-      TOpenArrayTypeDesc(AArg).ElementType) then
+     SameType(TOpenArrayTypeDesc(AParam).ElementType,
+       TOpenArrayTypeDesc(AArg).ElementType) then
   begin
     Exit(2);
   end;
   { Static array coerced to open-array: widening match (score 1) }
   if (AParam.Kind = tyOpenArray) and (AArg.Kind = tyStaticArray) and
-     (TOpenArrayTypeDesc(AParam).ElementType =
-      TStaticArrayTypeDesc(AArg).ElementType) then
+     SameType(TOpenArrayTypeDesc(AParam).ElementType,
+       TStaticArrayTypeDesc(AArg).ElementType) then
   begin
     Exit(1);
   end;
   { Dynamic array coerced to open-array: widening match (score 1).  A dynamic
     array passes its (data ptr, high) to an open-array formal. }
   if (AParam.Kind = tyOpenArray) and (AArg.Kind = tyDynArray) and
-     (TOpenArrayTypeDesc(AParam).ElementType =
-      TDynArrayTypeDesc(AArg).ElementType) then
+     SameType(TOpenArrayTypeDesc(AParam).ElementType,
+       TDynArrayTypeDesc(AArg).ElementType) then
   begin
     Exit(1);
   end;
@@ -24066,7 +24147,7 @@ begin
       symbol that is gone by codegen, so a backend resolving the cast's name
       found no type 'T' (BUG-20261028-arm64-typeparam-cast). }
     if (Sym.TypeDesc <> nil) and (FActiveTypeParams.IndexOf(Sym.Name) >= 0) then
-      AExpr.Name := TypeKeyName(Sym.TypeDesc);
+      AExpr.Name := TypeKeyName(PlainType(Sym.TypeDesc));
     ArgType := Self.AnalyseListSlot(AExpr.Args, 0);
     { an ordinal cast of a float is no conversion at all -- the backends
       would reinterpret its bit pattern (Integer(3.7) was -1717986918) or,
@@ -26545,7 +26626,9 @@ begin
              (Sym.TypeDesc <> nil) and
              (Sym.TypeDesc.Kind = tyStaticArray) then
           begin
-            Self.CheckConstArrayIndexInRange(AAccess.PropIndexExpr,
+            if AAccess.PropIndexExpr.ResolvedType = nil then
+              Self.AnalyseArrayIndex(AAccess.PropIndexExpr, Sym.TypeDesc);
+            Self.CheckArrayIndex(AAccess.PropIndexExpr,
               Sym.TypeDesc, AAccess.FieldName, AAccess.Line, AAccess.Col);
             AAccess.PropIndexExpr := Self.CheckedIndex(AAccess.PropIndexExpr,
               Sym.TypeDesc, '');
@@ -26786,12 +26869,13 @@ begin
           AAccess.ConstArrayType := Sym.TypeDesc;
           if AAccess.PropIndexExpr <> nil then
           begin
-            Self.AnalyseExprSlot(AAccess.PropIndexExpr);
+            Self.AnalyseArrayIndex(AAccess.PropIndexExpr,
+            Sym.TypeDesc);
             { A member const array is indexed like any other static array, so
               a constant out-of-range index is the same compile-time error
               (BUG-20260922-class-const-array-index-unchecked — this arm used
               to return the element type without ever checking the index). }
-            Self.CheckConstArrayIndexInRange(AAccess.PropIndexExpr,
+            Self.CheckArrayIndex(AAccess.PropIndexExpr,
               Sym.TypeDesc, AAccess.FieldName, AAccess.Line, AAccess.Col);
             AAccess.PropIndexExpr := Self.CheckedIndex(AAccess.PropIndexExpr,
               Sym.TypeDesc, '');
@@ -27050,11 +27134,12 @@ begin
         AAccess.ConstArrayType := Sym.TypeDesc;
         if AAccess.PropIndexExpr <> nil then
         begin
-          Self.AnalyseExprSlot(AAccess.PropIndexExpr);
+          Self.AnalyseArrayIndex(AAccess.PropIndexExpr,
+            Sym.TypeDesc);
           { Same check as the TypeName.Const arm above — reading the member
             const through an INSTANCE is a separate resolution path and had
             the same omission. }
-          Self.CheckConstArrayIndexInRange(AAccess.PropIndexExpr,
+          Self.CheckArrayIndex(AAccess.PropIndexExpr,
             Sym.TypeDesc, AAccess.FieldName, AAccess.Line, AAccess.Col);
           AAccess.PropIndexExpr := Self.CheckedIndex(AAccess.PropIndexExpr,
             Sym.TypeDesc, '');
@@ -27102,7 +27187,7 @@ var
   var
     IdxType: TTypeDesc;
   begin
-    IdxType := Self.AnalyseExprSlot(AAccess.PropIndexExpr);
+    IdxType := Self.AnalyseArrayIndex(AAccess.PropIndexExpr, AFldType);
     if (IdxType <> nil) and
        ((AStatic and not IdxType.IsArrayIndex()) or
         (not AStatic and (not IdxType.IsNumeric() or IdxType.IsFloat()))) then
@@ -27158,7 +27243,8 @@ begin
     end;
     if PropInfo <> nil then
     begin
-      Self.AnalyseExprSlot(AAccess.PropIndexExpr);
+      Self.AnalysePropIndex(AAccess.PropIndexExpr, PropInfo, AAccess.Line,
+        AAccess.Col);
       AAccess.PropRead      := PropInfo;
       AAccess.PropOwnerType := PropAccessorOwnerDesc(
         TRecordTypeDesc(AFldType), PropInfo.ReadMethod).Name;
@@ -27186,7 +27272,7 @@ begin
   else if AFldType.Kind = tyStaticArray then
   begin
     AnalyseElementIndex('Static array', True);
-    Self.CheckConstArrayIndexInRange(AAccess.PropIndexExpr,
+    Self.CheckArrayIndex(AAccess.PropIndexExpr,
       AFldType, AAccess.FieldName, AAccess.Line, AAccess.Col);
     AAccess.PropIndexExpr := Self.CheckedIndex(AAccess.PropIndexExpr, AFldType, '');
     AAccess.IsArrayAccess := True;
@@ -28071,7 +28157,7 @@ begin
       begin
         Names.Add(FActiveTypeParams.Strings[K]);
         { The canonical name: a bare one may name another unit's type here. }
-        Args.Add(TypeKeyName(Sym.TypeDesc));
+        Args.Add(TypeKeyName(PlainType(Sym.TypeDesc)));
       end;
     end;
     if Names.Count = 0 then Exit;
@@ -30126,12 +30212,12 @@ begin
   { Static array element access: A[I] where A is a static array local }
   if StrType.Kind = tyStaticArray then
   begin
-    IdxType := Self.AnalyseExprSlot(AExpr.IndexExpr);
+    IdxType := Self.AnalyseArrayIndex(AExpr.IndexExpr, StrType);
     if not IdxType.IsArrayIndex() then
       SemanticError(
         Format('Static array index must be an ordinal type, got ''%s''', [IdxType.Name]),
         AExpr.Line, AExpr.Col);
-    Self.CheckConstArrayIndexInRange(AExpr.IndexExpr, StrType,
+    Self.CheckArrayIndex(AExpr.IndexExpr, StrType,
       IndexBaseDescr(AExpr.StrExpr), AExpr.Line, AExpr.Col);
     AExpr.IndexExpr := Self.CheckedIndex(AExpr.IndexExpr, StrType, '');
     Result := TStaticArrayTypeDesc(StrType).ElementType;
@@ -30451,10 +30537,11 @@ begin
       ElemT := TDynArrayTypeDesc(AStmt.ResolvedArrayType).ElementType
     else
       ElemT := TStaticArrayTypeDesc(AStmt.ResolvedArrayType).ElementType;
-    IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
+    IdxType := Self.AnalyseArrayIndex(AStmt.IndexExpr,
+            AStmt.ResolvedArrayType);
     if not IdxType.IsArrayIndex() then
       SemanticError('Array index must be an ordinal type', AStmt.Line, AStmt.Col);
-    Self.CheckConstArrayIndexInRange(AStmt.IndexExpr, AStmt.ResolvedArrayType,
+    Self.CheckArrayIndex(AStmt.IndexExpr, AStmt.ResolvedArrayType,
       AStmt.ArrayName, AStmt.Line, AStmt.Col);
     AStmt.IndexExpr := Self.CheckedIndex(AStmt.IndexExpr,
       AStmt.ResolvedArrayType, '');
@@ -30510,10 +30597,10 @@ begin
           ElemT := TDynArrayTypeDesc(BaseInfo.TypeDesc).ElementType
         else
           ElemT := TStaticArrayTypeDesc(BaseInfo.TypeDesc).ElementType;
-        IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
+        IdxType := Self.AnalyseArrayIndex(AStmt.IndexExpr, BaseInfo.TypeDesc);
         if not IdxType.IsArrayIndex() then
           SemanticError('Array index must be an ordinal type', AStmt.Line, AStmt.Col);
-        Self.CheckConstArrayIndexInRange(AStmt.IndexExpr, BaseInfo.TypeDesc,
+        Self.CheckArrayIndex(AStmt.IndexExpr, BaseInfo.TypeDesc,
           AStmt.ArrayName, AStmt.Line, AStmt.Col);
         AStmt.IndexExpr := Self.CheckedIndex(AStmt.IndexExpr,
           BaseInfo.TypeDesc, '');
@@ -30757,10 +30844,10 @@ begin
   AStmt.IsGlobal := Sym.IsGlobal;
   AStmt.IsVarParam := Sym.Kind = skVarParameter;
   AStmt.ResolvedArrayType := ArrType;
-  IdxType := Self.AnalyseExprSlot(AStmt.IndexExpr);
+  IdxType := Self.AnalyseArrayIndex(AStmt.IndexExpr, ArrType);
   if not IdxType.IsArrayIndex() then
     SemanticError('Array index must be an ordinal type', AStmt.Line, AStmt.Col);
-  Self.CheckConstArrayIndexInRange(AStmt.IndexExpr, ArrType,
+  Self.CheckArrayIndex(AStmt.IndexExpr, ArrType,
     AStmt.ArrayName, AStmt.Line, AStmt.Col);
   AStmt.IndexExpr := Self.CheckedIndex(AStmt.IndexExpr, ArrType, '');
   ValType := AnalyseExprHinted(AStmt.ValueExpr, ArrType.ElementType);

@@ -32,7 +32,8 @@ include::../examples/07-arrays/static.out[]
 
 The index type can also be an enumeration or `Boolean`, as `Dealt` and
 `Answer` show: the array then has one element per value, and is indexed by
-the values themselves (ADR-0111).  This is the usual way to give each value
+the values themselves (ADR-0111).  A value of another enumeration is not
+accepted as the index (ADR-0152).  This is the usual way to give each value
 of an enumeration a property; see xref:basic-types[].  If the enumeration's
 values are numbered explicitly, the array spans its lowest to its highest
 number, gaps included (ADR-0136).

@@ -1046,6 +1046,9 @@ ArrayIndex
  *     array[lo..hi] of T).  The subrange supplies only the index range; the
  *     values it yields remain ordinary unchecked integers of the subrange's
  *     underlying storage type.
+ * An array whose index type, or whose two bounds, are of an enumeration is
+ * indexed by a value of that enumeration or by an integer, not by a value of
+ * another enumeration; bounds of two enumerations are an error (ADR-0152).
  * See language-rationale.adoc "Array index types". *)
 
 ArrayBound

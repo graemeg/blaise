@@ -73,7 +73,11 @@ begin
   if (ATD.Kind = tyStaticArray) and
      SameText(Copy(ATypeName, 0, 6), 'array[') and
      SameText(Copy(ATD.Name, 0, 6), 'array[') then
-    Result := ATD.Name
+  begin
+    Result := ATD.Name;
+    if ATD.IndexKey <> '' then
+      Result := ATD.IndexKey;
+  end
   { A generic instance, dynamic array, pointer or set is exported under its
     canonical name, whose unit-qualified arguments (TList<ub.TOutcome>) say
     which same-named type the declaring unit meant; the importer's own
@@ -83,7 +87,11 @@ begin
     Result := ATD.Name
   else if (ATD.Kind = tyDynArray) and SameText(Copy(ATypeName, 0, 9), 'array of ') and
      SameText(Copy(ATD.Name, 0, 9), 'array of ') then
+  begin
     Result := ATD.Name;
+    if ATD.IndexKey <> '' then
+      Result := ATD.IndexKey;
+  end;
 end;
 
 { Rewrite the cloned field list's inline array types (see ExportTypeSpelling);

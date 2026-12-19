@@ -97,10 +97,27 @@ begin
   Result := ATable.FindType(ATypeName);
 end;
 
+{ The named type that TypeKeyName writes as AKey: 'TEn', or 'Unit.TEn', which
+  the table knows by its last part.  nil when that is another unit's type. }
+function FindKeyedType(const AKey: string; ATable: TSymbolTable): TTypeDesc;
+var
+  Dot: Int;
+  Sym: TSymbol;
+begin
+  Result := nil;
+  Dot := Length(AKey) - 1;
+  while (Dot >= 0) and (StrAt(AKey, Dot) <> Ord('.')) do
+    Dot := Dot - 1;
+  Sym := ATable.Lookup(StrCopyTail(AKey, Dot + 1));
+  if (Sym = nil) or (Sym.Kind <> skType) then Exit;
+  if SameText(TypeKeyName(Sym.TypeDesc), AKey) then
+    Result := Sym.TypeDesc;
+end;
+
 { Resolve an inline type name that is not a registered symbol.
   Handles:
     - '^BaseName'         → pointer to BaseName
-    - 'array[L..H] of E' → static array
+    - 'array[L..H] of E', 'array[L..H:TEnum] of E' → static array
     - 'array of E'        → dynamic array
     - 'class of X'        → metaclass
   Returns nil if the pattern is not recognised. }
@@ -113,6 +130,8 @@ var
   ElemSym: TSymbol;
   BaseSym: TSymbol;
   ElemType: TTypeDesc;
+  IndexEnum: TTypeDesc;
+  Colon: Int;
 begin
   Result := nil;
   if Length(ATypeName) < 2 then Exit;
@@ -135,18 +154,28 @@ begin
     LowStr   := StrCopyTail(StrHead(ATypeName, DotDot), 6);
     HighStr  := StrCopyTail(StrHead(ATypeName, OfPos), DotDot + 2);
     ElemName := StrCopyTail(ATypeName, OfPos + 5);
+    { 'array[0..2:TEn] of T': the enumeration that indexes it }
+    IndexEnum := nil;
+    Colon := StrPos(':', HighStr);
+    if Colon >= 0 then
+    begin
+      IndexEnum := FindKeyedType(StrCopyTail(HighStr, Colon + 1), ATable);
+      if IndexEnum = nil then
+        Exit;                                    { the analyser's to find }
+      HighStr := StrHead(HighStr, Colon);
+    end;
     Lo := StrToInt(LowStr);
     Hi := StrToInt(HighStr);
     ElemSym := ATable.Lookup(ElemName);
     if (ElemSym <> nil) and (ElemSym.Kind = skType) then
-      Result := ATable.StaticArrayTypeFor(ElemSym.TypeDesc, Lo, Hi)
+      Result := ATable.StaticArrayTypeFor(ElemSym.TypeDesc, Lo, Hi, IndexEnum)
     else
     begin
       { an array of arrays (array[1..8] of array[0..2] of Integer): the
         element is itself an inline type with no symbol of its own }
       ElemType := ResolveInlineTypeName(ElemName, ATable);
       if ElemType <> nil then
-        Result := ATable.StaticArrayTypeFor(ElemType, Lo, Hi);
+        Result := ATable.StaticArrayTypeFor(ElemType, Lo, Hi, IndexEnum);
     end;
     Exit;
   end;

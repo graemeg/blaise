@@ -55,7 +55,9 @@ uses
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
   IFACE_VERSION = 43; { v43: a CONST entry carries the data label and bytes of
-                          a set constant with more than 64 possible members.
+                          a set constant with more than 64 possible members,
+                          and the spelling of a static array names the
+                          enumeration that indexes it: 'array[0..2:TEn] of T'.
                         v42: a member array constant carries its resolved type,
                           data label and elements, as a unit-level one does.
                         v41: an 'enum' TYPE entry carries its members'
