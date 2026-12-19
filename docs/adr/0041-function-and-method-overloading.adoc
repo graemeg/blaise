@@ -147,3 +147,5 @@ says which.
 
 An override replaces the method it overrides in the merged set: a call
 through the descendant finds one candidate of that signature, not two.
+`inherited Name(args)`, a constructor included, resolves among the
+parent's overloads by the same rules as any other call.

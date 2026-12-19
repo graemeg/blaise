@@ -1030,6 +1030,12 @@ type
       sret-convention returns a throwaway buffer. }
     function  ResolveIntfMethodReturn(AIntf: TInterfaceTypeDesc;
       const AMethName: string): TTypeDesc;
+    { `inherited AName(AArgs)`, a statement or a value: resolve AName of
+      the parent class AParent, which has a method of that name, against the
+      arguments as a call through a receiver does (overloads, defaults, type
+      and count checks). }
+    function  ResolveInheritedMethod(AParent: TRecordTypeDesc;
+      const AName: string; AArgs: TObjectList; ALine, ACol: Int): TMethodDecl;
     procedure AnalyseInheritedCall(ACall: TInheritedCallStmt);
     function  AnalyseInheritedCallExpr(ACall: TInheritedCallExpr): TTypeDesc;
     { True when AExpr is a valid actual for a var/out parameter (an addressable
@@ -19692,13 +19698,32 @@ begin
   CheckValueMatches(VarSym.TypeDesc, AAssign.Expr, ExprType, 'assignment', AAssign.Line, AAssign.Col);
 end;
 
+function TSemanticAnalyser.ResolveInheritedMethod(AParent: TRecordTypeDesc;
+  const AName: string; AArgs: TObjectList; ALine, ACol: Int): TMethodDecl;
+var
+  I: Int;
+begin
+  HintBareEnumMethodArgs(AParent, AName, AArgs);
+  for I := 0 to AArgs.Count - 1 do
+    Self.AnalyseArgSlot(AArgs, I);
+  Result := ResolveMethodOverload(AParent, AName, AArgs, ALine, ACol);
+  if Result = nil then
+    Result := FindMethodDecl(AParent, AName);
+  FinishArrowArgs(AArgs, Result);
+  RetypeSetLiteralArgs(AArgs, Result);
+  CheckConstArgsInRange(AArgs, Result, ALine, ACol);
+  AppendDefaultArgs(AArgs, Result, AName, ALine, ACol);
+  ValidateMethodVarArgs(AArgs, Result, AName, ALine, ACol);
+  if GWarnNarrowing then
+    for I := 0 to AArgs.Count - 1 do
+      if not TMethodParam(Result.Params.Items[I]).IsVarParam then
+        Self.WarnIfNarrowing(TMethodParam(Result.Params.Items[I]).ResolvedType,
+          TASTExpr(AArgs.Items[I]), ALine, ACol);
+end;
+
 procedure TSemanticAnalyser.AnalyseInheritedCall(ACall: TInheritedCallStmt);
 var
   ParentType: TRecordTypeDesc;
-  MDecl:      TMethodDecl;
-  ArgType:    TTypeDesc;
-  Par:        TMethodParam;
-  I:          Int;
 begin
   if FCurrentClass = nil then
     SemanticError('''inherited'' used outside a method body',
@@ -19731,8 +19756,7 @@ begin
     Exit;
   end;
 
-  MDecl := FindMethodDecl(ParentType, ACall.Name);
-  if MDecl = nil then
+  if FindMethodDecl(ParentType, ACall.Name) = nil then
   begin
     { Constructor/destructor chaining: if the parent doesn't explicitly declare
       Create or Destroy, the call chains up to TObject (a no-op in ARC); so
@@ -19750,46 +19774,9 @@ begin
       ACall.Line, ACall.Col);
   end;
 
-  AppendDefaultArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
-  if ACall.Args.Count <> MDecl.Params.Count then
-    SemanticError(
-      Format('Method ''%s.%s'' expects %d argument(s) but got %d',
-        [ParentType.Name, ACall.Name, MDecl.Params.Count, ACall.Args.Count]),
-      ACall.Line, ACall.Col);
-
-  for I := 0 to ACall.Args.Count - 1 do
-  begin
-    Par := TMethodParam(MDecl.Params.Items[I]);
-    { Bracket set literal: type against the param's set type — see the
-      method-call arms (BUG-20260722-native-set-literal-arg). }
-    if (Par.ResolvedType <> nil) and (Par.ResolvedType.Kind = tySet) and
-       (TASTExpr(ACall.Args.Items[I]) is TArrayLiteralExpr) then
-      ArgType := AnalyseSetLiteralExpr(
-        TArrayLiteralExpr(ACall.Args.Items[I]),
-        TSetTypeDesc(Par.ResolvedType))
-    else
-    begin
-      InferArrowFromTarget(TASTExpr(ACall.Args.Items[I]), Par.ResolvedType);
-      ArgType := Self.AnalyseListSlot(ACall.Args, I);
-      { [] and constant-integer literals take the formal's open-array type }
-      RetypeBracketLiteralArg(TASTExpr(ACall.Args.Items[I]), Par.ResolvedType);
-      if not Par.IsVarParam then
-        Self.AdaptArrayConstArg(ACall.Args, I, Par.ResolvedType);
-      if (TASTExpr(ACall.Args.Items[I]) is TArrayLiteralExpr) or
-         IsArrayConstCopy(TASTExpr(ACall.Args.Items[I])) then
-        ArgType := TASTExpr(ACall.Args.Items[I]).ResolvedType;
-    end;
-    CheckValueMatches(Par.ResolvedType, TASTExpr(ACall.Args.Items[I]), ArgType,
-      Format('argument %d of inherited ''%s''', [I + 1, ACall.Name]),
-      ACall.Line, ACall.Col);
-    if GWarnNarrowing and not Par.IsVarParam then
-      Self.WarnIfNarrowing(Par.ResolvedType, TASTExpr(ACall.Args.Items[I]),
-        ACall.Line, ACall.Col);
-  end;
-  ValidateMethodVarArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
-
   ACall.ResolvedParentType := ParentType;
-  ACall.ResolvedMethod     := MDecl;
+  ACall.ResolvedMethod     := Self.ResolveInheritedMethod(ParentType,
+    ACall.Name, ACall.Args, ACall.Line, ACall.Col);
 end;
 
 { A scalar var or out argument narrower or wider than its parameter would
@@ -20473,9 +20460,6 @@ function TSemanticAnalyser.AnalyseInheritedCallExpr(
 var
   ParentType: TRecordTypeDesc;
   MDecl:      TMethodDecl;
-  ArgType:    TTypeDesc;
-  Par:        TMethodParam;
-  I:          Int;
 begin
   { Mirrors AnalyseInheritedCall (the statement form) but the call is used as
     a VALUE, so the parent method must be a function (non-void return) and the
@@ -20490,57 +20474,20 @@ begin
       ACall.Line, ACall.Col);
 
   ParentType := FCurrentClass.Parent;
-  MDecl := FindMethodDecl(ParentType, ACall.Name);
-  if MDecl = nil then
+  if FindMethodDecl(ParentType, ACall.Name) = nil then
     SemanticError(
       Format('Parent class ''%s'' has no method ''%s''',
         [ParentType.Name, ACall.Name]),
       ACall.Line, ACall.Col);
 
+  MDecl := Self.ResolveInheritedMethod(ParentType, ACall.Name, ACall.Args,
+    ACall.Line, ACall.Col);
   if (MDecl.ResolvedReturnType = nil) or
      (MDecl.ResolvedReturnType.Kind = tyVoid) then
     SemanticError(
       Format('inherited ''%s'' is a procedure and has no value',
         [ACall.Name]),
       ACall.Line, ACall.Col);
-
-  AppendDefaultArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
-  if ACall.Args.Count <> MDecl.Params.Count then
-    SemanticError(
-      Format('Method ''%s.%s'' expects %d argument(s) but got %d',
-        [ParentType.Name, ACall.Name, MDecl.Params.Count, ACall.Args.Count]),
-      ACall.Line, ACall.Col);
-
-  for I := 0 to ACall.Args.Count - 1 do
-  begin
-    Par := TMethodParam(MDecl.Params.Items[I]);
-    { Bracket set literal: type against the param's set type — see the
-      method-call arms (BUG-20260722-native-set-literal-arg). }
-    if (Par.ResolvedType <> nil) and (Par.ResolvedType.Kind = tySet) and
-       (TASTExpr(ACall.Args.Items[I]) is TArrayLiteralExpr) then
-      ArgType := AnalyseSetLiteralExpr(
-        TArrayLiteralExpr(ACall.Args.Items[I]),
-        TSetTypeDesc(Par.ResolvedType))
-    else
-    begin
-      InferArrowFromTarget(TASTExpr(ACall.Args.Items[I]), Par.ResolvedType);
-      ArgType := Self.AnalyseListSlot(ACall.Args, I);
-      { [] and constant-integer literals take the formal's open-array type }
-      RetypeBracketLiteralArg(TASTExpr(ACall.Args.Items[I]), Par.ResolvedType);
-      if not Par.IsVarParam then
-        Self.AdaptArrayConstArg(ACall.Args, I, Par.ResolvedType);
-      if (TASTExpr(ACall.Args.Items[I]) is TArrayLiteralExpr) or
-         IsArrayConstCopy(TASTExpr(ACall.Args.Items[I])) then
-        ArgType := TASTExpr(ACall.Args.Items[I]).ResolvedType;
-    end;
-    CheckValueMatches(Par.ResolvedType, TASTExpr(ACall.Args.Items[I]), ArgType,
-      Format('argument %d of inherited ''%s''', [I + 1, ACall.Name]),
-      ACall.Line, ACall.Col);
-    if GWarnNarrowing and not Par.IsVarParam then
-      Self.WarnIfNarrowing(Par.ResolvedType, TASTExpr(ACall.Args.Items[I]),
-        ACall.Line, ACall.Col);
-  end;
-  ValidateMethodVarArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
 
   ACall.ResolvedParentType := ParentType;
   ACall.ResolvedMethod     := MDecl;
