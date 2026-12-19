@@ -540,6 +540,12 @@ type
       receiver is the call's ObjectName or its ObjExpr; the caller sets the
       receiver-slot flags. }
     procedure ResolveMetaclassCtorStmt(ACall: TMethodCallStmt; AMeta: TTypeDesc);
+    { ClassCreate(Cls, args): resolve ART's constructor against the
+      arguments after the class reference exactly as Cls.Create(args) does
+      (overloads, defaults, type and count checks), leaving the class
+      reference first in AExpr.Args. }
+    function  ResolveClassCreateCtor(AExpr: TFuncCallExpr;
+                ART: TRecordTypeDesc): TMethodDecl;
     function  ResolveMetaclassCtorExpr(AExpr: TMethodCallExpr;
       AMeta: TTypeDesc): TTypeDesc;
     { Cls.M(args) with Cls a class reference (AMeta) and M not a
@@ -9762,6 +9768,11 @@ begin
   ResolveDeferredArrowArgs(ACall.Args, MDecl);
   if MDecl = nil then
     MDecl := FindMethodDecl(RT, ACall.Name);
+  if (MDecl = nil) and (ACall.Args.Count > 0) then
+    SemanticError(
+      Format('No constructor ''%s'' declared on ''%s'' — its arguments ' +
+             'would be silently discarded', [ACall.Name, RT.Name]),
+      ACall.Line, ACall.Col);
   if MDecl <> nil then
   begin
     { as the expression form: a defaulted parameter is filled in here, or
@@ -9775,6 +9786,48 @@ begin
   ACall.ResolvedMethod      := MDecl;
   ACall.IsConstructorCall   := True;
   ACall.IsMetaclassDispatch := True;
+end;
+
+function TSemanticAnalyser.ResolveClassCreateCtor(AExpr: TFuncCallExpr;
+  ART: TRecordTypeDesc): TMethodDecl;
+var
+  Rest: TObjectList;
+  I: Int;
+begin
+  { the constructor's arguments are Args[1..]: lift them into a list of
+    their own, resolve there as for Cls.Create(...), and put them back
+    behind the class reference }
+  Rest := TObjectList.Create(True);
+  try
+    for I := 1 to AExpr.Args.Count - 1 do
+      Rest.Add(AExpr.Args.Items[I]);
+    while AExpr.Args.Count > 1 do
+      AExpr.Args.Delete(AExpr.Args.Count - 1);
+    HintBareEnumMethodArgs(ART, 'Create', Rest);
+    for I := 0 to Rest.Count - 1 do
+      Self.AnalyseArgSlot(Rest, I);
+    Result := ResolveMethodOverload(ART, 'Create', Rest,
+      AExpr.Line, AExpr.Col);
+    if Result = nil then
+      Result := FindMethodDecl(ART, 'Create');
+    if (Result = nil) and (Rest.Count > 0) then
+      SemanticError(
+        Format('No constructor ''Create'' declared on ''%s'' — its arguments ' +
+               'would be silently discarded', [ART.Name]),
+        AExpr.Line, AExpr.Col);
+    FinishArrowArgs(Rest, Result);
+    if Result <> nil then
+    begin
+      RetypeSetLiteralArgs(Rest, Result);
+      CheckConstArgsInRange(Rest, Result, AExpr.Line, AExpr.Col);
+      AppendDefaultArgs(Rest, Result, 'Create', AExpr.Line, AExpr.Col);
+    end;
+    ValidateMethodVarArgs(Rest, Result, 'Create', AExpr.Line, AExpr.Col);
+    for I := 0 to Rest.Count - 1 do
+      AExpr.Args.Add(Rest.Items[I]);
+  finally
+    Rest.Free();
+  end;
 end;
 
 function TSemanticAnalyser.ResolveMetaclassCtorExpr(AExpr: TMethodCallExpr;
@@ -9792,6 +9845,11 @@ begin
     AExpr.Args, AExpr.Line, AExpr.Col);
   if MDecl = nil then
     MDecl := FindMethodDecl(RT, AExpr.Name);
+  if (MDecl = nil) and (AExpr.Args.Count > 0) then
+    SemanticError(
+      Format('No constructor ''%s'' declared on ''%s'' — its arguments ' +
+             'would be silently discarded', [AExpr.Name, RT.Name]),
+      AExpr.Line, AExpr.Col);
   FinishArrowArgs(AExpr.Args, MDecl);
   if MDecl <> nil then
   begin
@@ -24506,15 +24564,11 @@ begin
        (TASTExpr(AExpr.Args.Items[0]).ResolvedType.Kind <> tyMetaClass) then
       SemanticError('ClassCreate: first argument must be a metaclass (class of T) value',
         AExpr.Line, AExpr.Col);
-    { Analyse remaining args before resolving the constructor — argument
-      types feed FindMethodDecl when we add overload resolution; for v0
-      we look up 'Create' by name and trust uniqueness. }
-    for I := 1 to AExpr.Args.Count - 1 do
-      Self.AnalyseListSlot(AExpr.Args, I);
     Result := TMetaClassTypeDesc(TASTExpr(AExpr.Args.Items[0]).ResolvedType).BaseClass;
     AExpr.ResolvedType := Result;
     if Result is TRecordTypeDesc then
-      AExpr.ResolvedDecl := FindMethodDecl(TRecordTypeDesc(Result), 'Create');
+      AExpr.ResolvedDecl := Self.ResolveClassCreateCtor(AExpr,
+        TRecordTypeDesc(Result));
     Exit;
   end;
 

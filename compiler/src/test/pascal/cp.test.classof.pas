@@ -52,6 +52,18 @@ type
       metaclass value.  Lowers to '_ClassCreate(Cls)' followed by a
       static call to the resolved constructor. }
     procedure TestSemantic_ClassCreate_RejectsNonMetaclassFirstArg;
+    { the arguments after the class reference are checked against the
+      constructor as in C.Create(...): a wrong type, a missing argument
+      and an extra one are errors, and a defaulted parameter is filled in }
+    procedure TestSemantic_ClassCreate_RejectsWrongArgType;
+    procedure TestSemantic_ClassCreate_RejectsMissingArg;
+    procedure TestSemantic_ClassCreate_RejectsExtraArg;
+    procedure TestSemantic_ClassCreate_RejectsArgsForImplicitCtor;
+    procedure TestSemantic_ClassCreate_AcceptsMatchingArgsAndDefaults;
+    { C.Create(args) on a class reference whose class declares no
+      constructor drops its arguments: an error, as for TFoo.Create(args) }
+    procedure TestSemantic_MetaclassCreate_RejectsArgsForImplicitCtor;
+    procedure TestSemantic_MetaclassCreateStmt_RejectsArgsForImplicitCtor;
 
     { Metaclass-var dispatch: C.Create() emits _ClassCreate + indirect
       ctor call via vtable, not a static call to the base Create. }
@@ -423,6 +435,139 @@ begin
         var F: TFoo;
         begin
           F := ClassCreate(F)
+        end.
+        '''
+  );
+end;
+
+procedure TClassOfTests.TestSemantic_ClassCreate_RejectsWrongArgType;
+begin
+  AnalyseExpectError(
+    '''
+        program P;
+        type
+          TFoo = class(TObject)
+            constructor Create(N: Int);
+          end;
+          TFooClass = class of TFoo;
+        constructor TFoo.Create(N: Int); begin end;
+        var C: TFooClass; F: TFoo;
+        begin
+          C := TFoo;
+          F := ClassCreate(C, 'text')
+        end.
+        '''
+  );
+end;
+
+procedure TClassOfTests.TestSemantic_ClassCreate_RejectsMissingArg;
+begin
+  AnalyseExpectError(
+    '''
+        program P;
+        type
+          TFoo = class(TObject)
+            constructor Create(N: Int);
+          end;
+          TFooClass = class of TFoo;
+        constructor TFoo.Create(N: Int); begin end;
+        var C: TFooClass; F: TFoo;
+        begin
+          C := TFoo;
+          F := ClassCreate(C)
+        end.
+        '''
+  );
+end;
+
+procedure TClassOfTests.TestSemantic_ClassCreate_RejectsExtraArg;
+begin
+  AnalyseExpectError(
+    '''
+        program P;
+        type
+          TFoo = class(TObject)
+            constructor Create(N: Int);
+          end;
+          TFooClass = class of TFoo;
+        constructor TFoo.Create(N: Int); begin end;
+        var C: TFooClass; F: TFoo;
+        begin
+          C := TFoo;
+          F := ClassCreate(C, 1, 2)
+        end.
+        '''
+  );
+end;
+
+procedure TClassOfTests.TestSemantic_ClassCreate_RejectsArgsForImplicitCtor;
+begin
+  AnalyseExpectError(
+    '''
+        program P;
+        type
+          TFoo = class(TObject) end;
+          TFooClass = class of TFoo;
+        var C: TFooClass; F: TFoo;
+        begin
+          C := TFoo;
+          F := ClassCreate(C, 1)
+        end.
+        '''
+  );
+end;
+
+procedure TClassOfTests.TestSemantic_ClassCreate_AcceptsMatchingArgsAndDefaults;
+var Prog: TProgram;
+begin
+  Prog := AnalyseSrc(
+    '''
+        program P;
+        type
+          TFoo = class(TObject)
+            constructor Create(N: Int; const S: string = 'd');
+          end;
+          TFooClass = class of TFoo;
+        constructor TFoo.Create(N: Int; const S: string); begin end;
+        var C: TFooClass; F: TFoo;
+        begin
+          C := TFoo;
+          F := ClassCreate(C, 1);
+          F := ClassCreate(C, 1, 'x')
+        end.
+        ''');
+  Prog.Free();
+end;
+
+procedure TClassOfTests.TestSemantic_MetaclassCreate_RejectsArgsForImplicitCtor;
+begin
+  AnalyseExpectError(
+    '''
+        program P;
+        type
+          TFoo = class(TObject) end;
+          TFooClass = class of TFoo;
+        var C: TFooClass; F: TFoo;
+        begin
+          C := TFoo;
+          F := C.Create(1)
+        end.
+        '''
+  );
+end;
+
+procedure TClassOfTests.TestSemantic_MetaclassCreateStmt_RejectsArgsForImplicitCtor;
+begin
+  AnalyseExpectError(
+    '''
+        program P;
+        type
+          TFoo = class(TObject) end;
+          TFooClass = class of TFoo;
+        var C: TFooClass;
+        begin
+          C := TFoo;
+          C.Create(1)
         end.
         '''
   );

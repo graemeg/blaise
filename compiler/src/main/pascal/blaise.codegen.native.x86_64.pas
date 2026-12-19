@@ -1562,6 +1562,11 @@ type
     function EmitCtorHoldDeferred(ADynamic: Boolean; out ADepth: Int): Int;
     procedure EmitCtorAllocDeferred(ADynamic: Boolean; AClass: TRecordTypeDesc;
       ALine: Int; ATrack: Boolean; ADepth: Int);
+    { construct an instance and run AMD (symbol ASym) on it with AArgs, the
+      instance allocated once the arguments are evaluated; ADynamic: a
+      class reference's typeinfo value is in %rdi }
+    procedure EmitCtorCallWithArgs(AMD: TMethodDecl; ART: TRecordTypeDesc;
+      const ASym: string; AArgs: TObjectList; ALine: Int; ADynamic: Boolean);
     { %rax := a new instance of AClass at refcount 1, vtable installed }
     procedure EmitStaticClassAllocToRax(AClass: TRecordTypeDesc);
     { register the new instance in %rax with the leak tracker (--debug),
@@ -9981,6 +9986,7 @@ var
   SetMask: Int64;
   SetHasRuntime: Boolean;
   SetI: Int;
+  CtorArgs: TObjectList;
   I:   Int;
   SetElem: TASTExpr;
   CastArg: TASTExpr;
@@ -10866,55 +10872,30 @@ begin
     begin
       Self.EmitExprToEax(TASTExpr(FC.Args.Items[0]));
       Self.Emit(#9'movq %rax, %rdi');
-      { The constructor is a plain procedure (no Result) — it does NOT
-        return Self in %rax.  Keep the _ClassCreate result in callee-saved
-        %rbx across the ctor call, mirroring the direct constructor path,
-        and build it only once the arguments are evaluated. }
-      if (FC.ResolvedDecl <> nil) and (FC.Args.Count > 1) then
+      { The constructor is a plain procedure (no Result) -- it does NOT
+        return Self in %rax.  It is built as Cls.Create(args) is: the
+        arguments are evaluated first, in the constructor's own parameter
+        types, and the instance is allocated and tracked after them. }
+      if FC.ResolvedDecl <> nil then
       begin
-        UnwH := Self.EmitCtorHoldDeferred(True, HoldDepth);
-        for SetI := 1 to FC.Args.Count - 1 do
-        begin
-          Self.EmitExprToEax(TASTExpr(FC.Args.Items[SetI]));
-          Self.Emit(#9'pushq %rax');
+        CtorArgs := TObjectList.Create(False);
+        try
+          for SetI := 1 to FC.Args.Count - 1 do
+            CtorArgs.Add(FC.Args.Items[SetI]);
+          Self.EmitCtorCallWithArgs(TMethodDecl(FC.ResolvedDecl),
+            TRecordTypeDesc(FC.ResolvedType),
+            MethodEmitNameNative(TMethodDecl(FC.ResolvedDecl),
+              TMethodDecl(FC.ResolvedDecl).OwnerTypeName, 'Create'),
+            CtorArgs, FC.Line, True);
+        finally
+          CtorArgs.Free();
         end;
-        Self.EmitCtorAllocDeferred(True, nil, FC.Line, False, HoldDepth);
-        for SetI := FC.Args.Count - 1 downto 1 do
-          Self.Emit(Format(#9'popq %s', [SysVArg64(SetI)]));
-        Self.Emit(#9'movq %rbx, %rdi');
-        if TMethodDecl(FC.ResolvedDecl).VTableSlot >= 0 then
-        begin
-          Self.Emit(#9'movq (%rdi), %rax');
-          Self.Emit(Format(#9'movq %d(%%rax), %%rax',
-            [(TMethodDecl(FC.ResolvedDecl).VTableSlot + 1) * 8]));
-          Self.Emit(#9'callq *%rax');
-        end
-        else
-          Self.Emit(Format(#9'callq %s',
-            [MethodEmitNameNative(TMethodDecl(FC.ResolvedDecl),
-              TMethodDecl(FC.ResolvedDecl).OwnerTypeName, 'Create')]));
-        Self.EmitCtorHoldEnd(UnwH);
-      end
-      else if FC.ResolvedDecl <> nil then
-      begin
-        Self.Emit(#9'callq _ClassCreate');
-        UnwH := Self.EmitCtorHoldBegin();
-        Self.Emit(#9'movq %rax, %rdi');
-        if TMethodDecl(FC.ResolvedDecl).VTableSlot >= 0 then
-        begin
-          Self.Emit(#9'movq (%rdi), %rax');
-          Self.Emit(Format(#9'movq %d(%%rax), %%rax',
-            [(TMethodDecl(FC.ResolvedDecl).VTableSlot + 1) * 8]));
-          Self.Emit(#9'callq *%rax');
-        end
-        else
-          Self.Emit(Format(#9'callq %s',
-            [MethodEmitNameNative(TMethodDecl(FC.ResolvedDecl),
-              TMethodDecl(FC.ResolvedDecl).OwnerTypeName, 'Create')]));
-        Self.EmitCtorHoldEnd(UnwH);
       end
       else
+      begin
         Self.Emit(#9'callq _ClassCreate');
+        Self.EmitCtorLeakRegister(TRecordTypeDesc(FC.ResolvedType), FC.Line);
+      end;
       Self.EmitAfterConstruction(nil, True);
       Exit;
     end;
@@ -13482,59 +13463,9 @@ begin
     end
     else
     begin
-      UserSlots  := Self.CountArgSlots(MD.Params);
-      TotalSlots := UserSlots + 1;
       Sym := MethodEmitNameNative(MD, RT.Name, ACall.Name);
-
-      if TotalSlots <= 6 then
-      begin
-        UnwH := Self.EmitCtorHoldDeferred(ACall.IsMetaclassDispatch, HoldDepth);
-        Self.BeginCallArgs(MD.Params, ACall.Args);
-        for I := 0 to ACall.Args.Count - 1 do
-          Self.PushCallArg(TMethodParam(MD.Params.Items[I]),
-            TASTExpr(ACall.Args.Items[I]), I);
-        Self.EmitCtorAllocDeferred(ACall.IsMetaclassDispatch, RT, ACall.Line,
-          True, HoldDepth);
-        Self.EmitPopMethodArgsToRegs(MD.Params, ACall.Args, 1);
-        Self.Emit(#9'movq %rbx, %rdi');
-        if ACall.IsMetaclassDispatch and (MD.VTableSlot >= 0) then
-        begin
-          Self.Emit(#9'movq (%rdi), %rax');
-          Self.Emit(Format(#9'movq %d(%%rax), %%rax', [(MD.VTableSlot + 1) * 8]));
-          Self.Emit(#9'callq *%rax');
-        end
-        else
-          Self.Emit(#9'callq ' + Sym);
-        Self.EndCallArgs();
-        Self.EmitCtorHoldEnd(UnwH);
-      end
-      else
-      begin
-        UnwH := Self.EmitCtorHoldDeferred(ACall.IsMetaclassDispatch, HoldDepth);
-        HD := TList<Int>.Create();
-        HK := TList<Int>.Create();
-        HTotal := Self.EmitArgHoist(MD.Params, nil, True, '', ACall.Args, HD, HK, nil);
-        OverflowSlots := TotalSlots - 6;
-        AllocSz := ((TotalSlots * 8 + 15) and (-16));
-        Self.Emit(Format(#9'subq $%d, %%rsp', [AllocSz]));
-        Self.EmitArgsToSlots(ACall.Args, MD.Params, AllocSz, HTotal, HD, HK, 1);
-        Self.EmitCtorAllocDeferred(ACall.IsMetaclassDispatch, RT, ACall.Line,
-          True, HoldDepth);
-        Self.Emit(Format(#9'movq %%rbx, 0(%%rsp)', []));
-        CleanUp := Self.EmitMethodOverflowLoad(MD.Params, ACall.Args, AllocSz, 1);
-        if ACall.IsMetaclassDispatch and (MD.VTableSlot >= 0) then
-        begin
-          Self.Emit(#9'movq (%rdi), %rax');
-          Self.Emit(Format(#9'movq %d(%%rax), %%rax', [(MD.VTableSlot + 1) * 8]));
-          Self.Emit(#9'callq *%rax');
-        end
-        else
-          Self.Emit(#9'callq ' + Sym);
-        Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True);
-        HD.Free();
-        HK.Free();
-        Self.EmitCtorHoldEnd(UnwH);
-      end;
+      Self.EmitCtorCallWithArgs(MD, RT, Sym, ACall.Args, ACall.Line,
+        ACall.IsMetaclassDispatch);
     end;
     Self.EmitAfterConstruction(RT, ACall.IsMetaclassDispatch);
     Exit;
@@ -28872,6 +28803,83 @@ begin
   Self.Emit(#9'movq %rax, %rdi');
   Self.Emit(#9'callq _ClassAddRef');
   Self.Emit(#9'popq %rax');
+end;
+
+{ Construct an instance and run constructor AMD, symbol ASym, on it with
+  AArgs: the arguments are evaluated first and the instance allocated only
+  then (EmitCtorAllocDeferred).  ADynamic: a class reference's typeinfo value
+  is in %rdi, the instance is built by _ClassCreate and a virtual
+  constructor is called through its vtable; otherwise ART is allocated
+  directly.  The instance, holding the call's owned reference, is left in
+  %rax. }
+procedure TX86_64Backend.EmitCtorCallWithArgs(AMD: TMethodDecl;
+  ART: TRecordTypeDesc; const ASym: string; AArgs: TObjectList; ALine: Int;
+  ADynamic: Boolean);
+var
+  UnwH:          Int;
+  I:             Int;
+  UserSlots:     Int;
+  TotalSlots:    Int;
+  AllocSz:       Int;
+  CleanUp:       Int;
+  OverflowSlots: Int;
+  HD:            TList<Int>;
+  HK:            TList<Int>;
+  HTotal:        Int;
+  HoldDepth:     Int;
+begin
+  UserSlots := Self.CountArgSlots(AMD.Params);
+  TotalSlots := UserSlots + 1;
+
+  if TotalSlots <= 6 then
+  begin
+    UnwH := Self.EmitCtorHoldDeferred(ADynamic, HoldDepth);
+    Self.BeginCallArgs(AMD.Params, AArgs);
+    for I := 0 to AArgs.Count - 1 do
+      Self.PushCallArg(TMethodParam(AMD.Params.Items[I]),
+        TASTExpr(AArgs.Items[I]), I);
+    Self.EmitCtorAllocDeferred(ADynamic, ART, ALine,
+      True, HoldDepth);
+    Self.EmitPopMethodArgsToRegs(AMD.Params, AArgs, 1);
+    Self.Emit(#9'movq %rbx, %rdi');
+    if ADynamic and (AMD.VTableSlot >= 0) then
+    begin
+      Self.Emit(#9'movq (%rdi), %rax');
+      Self.Emit(Format(#9'movq %d(%%rax), %%rax', [(AMD.VTableSlot + 1) * 8]));
+      Self.Emit(#9'callq *%rax');
+    end
+    else
+      Self.Emit(#9'callq ' + ASym);
+    Self.EndCallArgs();
+    Self.EmitCtorHoldEnd(UnwH);
+  end
+  else
+  begin
+    UnwH := Self.EmitCtorHoldDeferred(ADynamic, HoldDepth);
+    HD := TList<Int>.Create();
+    HK := TList<Int>.Create();
+    HTotal := Self.EmitArgHoist(AMD.Params, nil, True, '', AArgs, HD, HK, nil);
+    OverflowSlots := TotalSlots - 6;
+    AllocSz := ((TotalSlots * 8 + 15) and (-16));
+    Self.Emit(Format(#9'subq $%d, %%rsp', [AllocSz]));
+    Self.EmitArgsToSlots(AArgs, AMD.Params, AllocSz, HTotal, HD, HK, 1);
+    Self.EmitCtorAllocDeferred(ADynamic, ART, ALine,
+      True, HoldDepth);
+    Self.Emit(Format(#9'movq %%rbx, 0(%%rsp)', []));
+    CleanUp := Self.EmitMethodOverflowLoad(AMD.Params, AArgs, AllocSz, 1);
+    if ADynamic and (AMD.VTableSlot >= 0) then
+    begin
+      Self.Emit(#9'movq (%rdi), %rax');
+      Self.Emit(Format(#9'movq %d(%%rax), %%rax', [(AMD.VTableSlot + 1) * 8]));
+      Self.Emit(#9'callq *%rax');
+    end
+    else
+      Self.Emit(#9'callq ' + ASym);
+    Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True);
+    HD.Free();
+    HK.Free();
+    Self.EmitCtorHoldEnd(UnwH);
+  end;
 end;
 
 procedure TX86_64Backend.EmitCtorLeakRegister(AClass: TRecordTypeDesc;
