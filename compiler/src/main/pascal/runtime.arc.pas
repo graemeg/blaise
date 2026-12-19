@@ -24,11 +24,14 @@
 
   nil = unassigned.  RefCount = -1 = immortal (string literals).
 
-  Thread safety: all refcount increments and decrements use atomic
-  lock xadd instructions (via _AtomicAddInt32/_AtomicSubInt32 from
-  blaise_atomic_x86_64.s).  The atomic decrement returns the previous
-  value, so exactly one thread sees the transition to zero and performs
-  destruction -- no TOCTOU race.
+  Thread safety: all refcount changes are atomic (runtime.atomic).  A
+  string or dynamic array's decrement returns the previous value, so
+  exactly one thread sees the transition to zero and frees the block.  A
+  class instance can still be reached through references that do not own
+  it, so its last release swaps the count from 1 straight to CLASS_DYING
+  with a compare-and-swap (_ClassRelease): the count never rests at 0,
+  where a retain and release through such a reference would destroy the
+  instance a second time.
 }
 
 unit runtime.arc;
@@ -183,6 +186,8 @@ function  _AtomicAddInt32(Ptr: PInteger; Delta: Int32): Int32;
             external name '_AtomicAddInt32';
 function  _AtomicSubInt32(Ptr: PInteger; Delta: Int32): Int32;
             external name '_AtomicSubInt32';
+function  _AtomicCASInt32(Ptr: PInteger; Expected, NewVal: Int32): Int32;
+            external name '_AtomicCASInt32';
 
 procedure MemCopy(Dst, Src: Pointer; N: Int64);
 begin
@@ -528,25 +533,39 @@ end;
 procedure _ClassRelease(UserPtr: Pointer);
 var
   Base: PChar;
-  OldRC: Int;
+  RC: PInteger;
+  OldRC, NewRC, Seen: Int32;
   CleanupSlot: PPointer;
   Cleanup: TFieldCleanupProc;
 begin
   if UserPtr = nil then Exit;
   Base := PChar(UserPtr) - CLASS_HDR;
-  OldRC := _AtomicSubInt32(PInteger(Base), 1);
+  RC := PInteger(Base);
+  { The last reference does not take the count to 0: it swaps 1 for
+    CLASS_DYING in the same atomic step.  The instance's destructor and
+    field cleanup run next, and code may still retain and release it
+    through a reference that does not own it (an [Unretained] back-pointer,
+    a method pointer, a receiver held for a call), on this thread or
+    another.  Had the count rested at 0, even briefly, such a pair would
+    pass through 1 -> 0 again and destroy the instance a second time; parked
+    far from zero, it never reaches 1, and only the swap that left 1 frees
+    the block.  Every other release is a plain decrement, retried when the
+    count moved under it. }
+  OldRC := RC^;
+  repeat
+    if OldRC = 1 then
+      NewRC := CLASS_DYING
+    else
+      NewRC := OldRC - 1;
+    Seen := _AtomicCASInt32(RC, OldRC, NewRC);
+    if Seen = OldRC then Break;
+    OldRC := Seen;
+  until False;
   if OldRC = 1 then
   begin
     if GLTEnabled then
       LTDelete(UserPtr);
     _WeakZeroSlots(UserPtr);
-    { The instance is going: its destructor and field cleanup run next, and
-      code they reach may still retain and release it through a reference
-      that does not own it (an [Unretained] back-pointer, a method pointer,
-      a receiver held for a call).  At a count of 0 such a pair would pass
-      through 1 -> 0 again and destroy the instance a second time, so the
-      count is parked far from zero until the block is freed. }
-    PInteger(Base)^ := CLASS_DYING;
     CleanupSlot := PPointer(Base + 8);
     if CleanupSlot^ <> nil then
     begin

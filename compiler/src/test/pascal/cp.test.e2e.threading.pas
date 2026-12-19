@@ -46,6 +46,7 @@ type
     procedure TestRun_StringThreadVar_PerThreadAndBalanced;
     procedure TestRun_PerThreadAllocator_IndependentAllocs;
     procedure TestRun_AtomicARC_SharedObject_NoCorruption;
+    procedure TestRun_ClassRelease_UnretainedPairWhileDying_DestroysOnce;
   end;
 
 implementation
@@ -1121,6 +1122,88 @@ begin
   AssertTrue('compile+run', CompileAndRunWithRTL(SrcAtomicARC, Output, RCode));
   AssertEquals('exit code', 0, RCode);
   AssertEquals('stdout', 'ok' + LE, Output)
+end;
+
+procedure TE2EThreadingTests.TestRun_ClassRelease_UnretainedPairWhileDying_DestroysOnce;
+const
+  { BUG-20261219-classrelease-dying-race: the last release took the count
+    to 0 and only then parked it at CLASS_DYING, so another thread retaining
+    and releasing the instance through an [Unretained] pointer in between
+    took it 0 -> 1 -> 0 and destroyed it a second time.  The window is
+    held open deterministically: the release zeroes the instance's weak
+    slots before the destructor runs, and 20000 of them take a while.  The
+    slot registered last is zeroed first, so the poker sees it go nil while
+    the release is still inside the window, and makes its pair then.  The
+    destructor keeps the block alive until the poker is done with it. }
+  Src = '''
+    program cr;
+    uses SysUtils, Classes;
+    const
+      SLOTS = 20000;
+    type
+      TTarget = class
+        destructor Destroy; override;
+      end;
+      THolder = class
+        [Weak] Ref: TTarget;
+      end;
+      TPoker = class(TThread)
+        procedure Execute; override;
+      end;
+    threadvar
+      GOnPoker: Boolean;
+    var
+      GTarget: TTarget;
+      [Unretained] GRaw: TTarget;
+      GWatch: THolder;
+      GReady, GDone: Boolean;
+      GDestroyed: Int32;
+      GHolders: array of THolder;
+    destructor TTarget.Destroy;
+    begin
+      Inc(GDestroyed);
+      if not GOnPoker then
+        while not GDone do ;
+      inherited Destroy();
+    end;
+    procedure TPoker.Execute;
+    var
+      L: TTarget;
+    begin
+      GOnPoker := True;
+      GReady := True;
+      while GWatch.Ref <> nil do ;
+      L := GRaw;
+      L := nil;
+      GDone := True;
+    end;
+    var
+      I: Int;
+      P: TPoker;
+    begin
+      GTarget := TTarget.Create();
+      GRaw := GTarget;
+      SetLength(GHolders, SLOTS);
+      for I := 0 to SLOTS - 1 do
+      begin
+        GHolders[I] := THolder.Create();
+        GHolders[I].Ref := GTarget;
+      end;
+      GWatch := THolder.Create();
+      GWatch.Ref := GTarget;
+      P := TPoker.Create(False);
+      while not GReady do ;
+      GTarget := nil;
+      P.WaitFor();
+      WriteLn('destroyed=', GDestroyed);
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run', CompileAndRunWithRTL(Src, Output, RCode));
+  AssertEquals('stdout', 'destroyed=1' + LE, Output);
+  AssertEquals('exit code', 0, RCode)
 end;
 
 initialization

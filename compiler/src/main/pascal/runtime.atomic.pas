@@ -29,6 +29,13 @@ interface
 function _AtomicAddInt32(Ptr: Pointer; Delta: Int32): Int32;
 function _AtomicSubInt32(Ptr: Pointer; Delta: Int32): Int32;
 
+{ Atomic compare-and-swap of a 32-bit integer.
+  If Ptr^ = Expected, set Ptr^ := NewVal.  Either way return the value Ptr^
+  held, so the swap happened exactly when the result equals Expected and a
+  retry loop needs no fresh load.  Ptr -> %rdi, Expected -> %esi,
+  NewVal -> %edx. }
+function _AtomicCASInt32(Ptr: Pointer; Expected, NewVal: Int32): Int32;
+
 { Pointer-width primitives for the migration-safe allocator's remote-free
   queue (docs/concurrent-allocator-design.adoc, §"The new atomic primitives").
   All operate on a 64-bit word at Ptr^. }
@@ -71,6 +78,16 @@ asm
     neg w1, w1
     ldaddal w1, w2, [x0]
     mov w0, w2
+    ret
+end;
+
+{ casal compares the word at [x0] with w1 and stores w2 on a match; w1
+  receives the OLD value either way. }
+function _AtomicCASInt32(Ptr: Pointer; Expected, NewVal: Int32): Int32;
+  assembler; nostackframe;
+asm
+    casal w1, w2, [x0]
+    mov w0, w1
     ret
 end;
 
@@ -121,6 +138,16 @@ asm
     negl %esi
     movl %esi, %eax
     lock xaddl %eax, (%rdi)
+    ret
+end;
+
+{ cmpxchgl leaves the OLD value in %eax either way: on a match it was
+  Expected, otherwise cmpxchg loads it. }
+function _AtomicCASInt32(Ptr: Pointer; Expected, NewVal: Int32): Int32;
+  assembler; nostackframe;
+asm
+    movl %esi, %eax
+    lock cmpxchgl %edx, (%rdi)
     ret
 end;
 
