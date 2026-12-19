@@ -1052,6 +1052,10 @@ runs the destructor, as Delphi does.  Fields are zeroed before the
 constructor body runs, so the destructor sees nil for anything not yet
 assigned.  Alternative rejected: releasing the memory without running user
 destructors, which leaks whatever the constructor had already acquired.
+The instance is allocated only once the constructor call's arguments are
+evaluated, as Delphi allocates inside the constructor call, so an argument
+that raises leaves no instance behind: no destructor runs on an object whose
+constructor never began (BUG-20261219-unwind-stale-temp).
 
 D3. *Foreign frames*: the walk stops at the first frame outside every
 unwind block, on every platform.  Raising through C or AppKit frames is

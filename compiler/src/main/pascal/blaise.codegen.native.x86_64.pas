@@ -1548,6 +1548,25 @@ type
     function UnwRecvBufOpen(AObjExpr: TASTExpr): Int;
     function EmitCtorHoldBegin(): Int;
     procedure EmitCtorHoldEnd(var AHandle: Int);
+    { A constructor call's instance is allocated only once its arguments
+      are evaluated, so an argument that raises leaves no instance whose
+      constructor never ran for the unwind walk to destroy
+      (BUG-20261219-unwind-stale-temp).  EmitCtorHoldDeferred opens the
+      hold as EmitCtorHoldBegin does, but with the covered slot nil and,
+      for a class reference (ADynamic), its typeinfo value (in %rdi) in
+      %rbx; ADepth is the slot's tracked depth.  EmitCtorAllocDeferred,
+      emitted after the arguments are parked and before they are loaded
+      into registers, allocates (AClass, or _ClassCreate from %rbx) into
+      %rbx and the slot.  ATrack registers the instance with the leak
+      tracker under --debug. }
+    function EmitCtorHoldDeferred(ADynamic: Boolean; out ADepth: Int): Int;
+    procedure EmitCtorAllocDeferred(ADynamic: Boolean; AClass: TRecordTypeDesc;
+      ALine: Int; ATrack: Boolean; ADepth: Int);
+    { %rax := a new instance of AClass at refcount 1, vtable installed }
+    procedure EmitStaticClassAllocToRax(AClass: TRecordTypeDesc);
+    { register the new instance in %rax with the leak tracker (--debug),
+      under AClass's name; %rax is preserved }
+    procedure EmitCtorLeakRegister(AClass: TRecordTypeDesc; ALine: Int);
     { TObject.AfterConstruction on the new instance in %rax, left there.
       ADynamic: the runtime class is not known here (a class reference),
       so the call goes through the instance's vtable; otherwise AClass IS
@@ -9947,6 +9966,7 @@ var
   RecvHeld: Boolean;
   UnwH: Int;
   UnwH2: Int;
+  HoldDepth: Int;
   UnwLbl: string;
   BE:  TBinaryExpr;
   FC:  TFuncCallExpr;
@@ -10846,18 +10866,19 @@ begin
     begin
       Self.EmitExprToEax(TASTExpr(FC.Args.Items[0]));
       Self.Emit(#9'movq %rax, %rdi');
-      Self.Emit(#9'callq _ClassCreate');
       { The constructor is a plain procedure (no Result) — it does NOT
         return Self in %rax.  Keep the _ClassCreate result in callee-saved
-        %rbx across the ctor call, mirroring the direct constructor path. }
+        %rbx across the ctor call, mirroring the direct constructor path,
+        and build it only once the arguments are evaluated. }
       if (FC.ResolvedDecl <> nil) and (FC.Args.Count > 1) then
       begin
-        UnwH := Self.EmitCtorHoldBegin();
+        UnwH := Self.EmitCtorHoldDeferred(True, HoldDepth);
         for SetI := 1 to FC.Args.Count - 1 do
         begin
           Self.EmitExprToEax(TASTExpr(FC.Args.Items[SetI]));
           Self.Emit(#9'pushq %rax');
         end;
+        Self.EmitCtorAllocDeferred(True, nil, FC.Line, False, HoldDepth);
         for SetI := FC.Args.Count - 1 downto 1 do
           Self.Emit(Format(#9'popq %s', [SysVArg64(SetI)]));
         Self.Emit(#9'movq %rbx, %rdi');
@@ -10876,6 +10897,7 @@ begin
       end
       else if FC.ResolvedDecl <> nil then
       begin
+        Self.Emit(#9'callq _ClassCreate');
         UnwH := Self.EmitCtorHoldBegin();
         Self.Emit(#9'movq %rax, %rdi');
         if TMethodDecl(FC.ResolvedDecl).VTableSlot >= 0 then
@@ -10890,7 +10912,9 @@ begin
             [MethodEmitNameNative(TMethodDecl(FC.ResolvedDecl),
               TMethodDecl(FC.ResolvedDecl).OwnerTypeName, 'Create')]));
         Self.EmitCtorHoldEnd(UnwH);
-      end;
+      end
+      else
+        Self.Emit(#9'callq _ClassCreate');
       Self.EmitAfterConstruction(nil, True);
       Exit;
     end;
@@ -13127,40 +13151,10 @@ begin
     FAE := TFieldAccessExpr(AExpr);
     if (FAE.ResolvedType = nil) or not (FAE.ResolvedType is TRecordTypeDesc) then
       raise ENativeCodeGenError.Create('native backend: constructor call has no class type');
-    { _ClassAlloc(size, fieldcleanup_fn): returns zeroed instance ptr (after header). }
-    Self.Emit(Format(#9'movq $%d, %%rdi',
-      [TRecordTypeDesc(FAE.ResolvedType).TotalSize()]));
-    Self.Emit(Format(#9'leaq _FieldCleanup_%s(%%rip), %%rsi',
-      [Self.ClassSymOf(FAE.ResolvedType)]));
-    Self.Emit(#9'callq _ClassAlloc');
-    { Store vtable pointer at offset 0 if the class has virtual methods. }
-    if TRecordTypeDesc(FAE.ResolvedType).HasVTable() then
-    begin
-      Self.Emit(Format(#9'leaq vtable_%s(%%rip), %%rcx',
-        [Self.ClassSymOf(FAE.ResolvedType)]));
-      Self.Emit(#9'movq %rcx, (%rax)');
-    end;
-    { the constructor call's OWNED reference, taken before the body runs
-      (see the TypeName.Create(args) arm) }
-    Self.Emit(#9'pushq %rax');
-    Self.Emit(#9'movq %rax, %rdi');
-    Self.Emit(#9'callq _ClassAddRef');
-    Self.Emit(#9'popq %rax');
-    if FDebugMode then
-    begin
-      Self.Emit(#9'pushq %rbx');
-      Self.Emit(#9'movq %rax, %rbx');
-      Self.Emit(#9'movq %rbx, %rdi');
-      Self.Emit(Format(#9'movq typeinfo_%s+16(%%rip), %%rsi',
-        [Self.ClassSymOf(FAE.ResolvedType)]));
-      SetI := FStrLits.IndexOf(Self.LeakSiteUnit());
-      if SetI < 0 then SetI := FStrLits.Add(Self.LeakSiteUnit());
-      Self.Emit(Format(#9'leaq __s%d+%d(%%rip), %%rdx', [SetI, STR_LIT_HDR]));
-      Self.Emit(Format(#9'movq $%d, %%rcx', [FAE.Line]));
-      Self.Emit(#9'callq _LeakTrackerRegister');
-      Self.Emit(#9'movq %rbx, %rax');
-      Self.Emit(#9'popq %rbx');
-    end;
+    { _ClassAlloc(size, fieldcleanup_fn): a zeroed instance, its vtable
+      installed and the constructor call's owned reference taken }
+    Self.EmitStaticClassAllocToRax(TRecordTypeDesc(FAE.ResolvedType));
+    Self.EmitCtorLeakRegister(TRecordTypeDesc(FAE.ResolvedType), FAE.Line);
     { Call user-defined zero-arg Create body if present. }
     if FAE.ResolvedMethod <> nil then
     begin
@@ -13448,6 +13442,7 @@ var
   HTotal:        Int;
   RecvBufBytes:  Int;
   RecvSave:      string;
+  HoldDepth:     Int;
 begin
   { Interface method dispatch: receiver is an interface fat pointer; route
     through the itab rather than a static method symbol. }
@@ -13471,50 +13466,21 @@ begin
   if ACall.IsConstructorCall then
   begin
     RT := TRecordTypeDesc(ACall.ResolvedClassType);
+    { the class reference's typeinfo value into %rdi }
     if ACall.IsMetaclassDispatch then
-    begin
       Self.EmitMetaclassRecvToRdi(ACall.ObjectName, ACall.ObjExpr,
         ACall.IsVarParam);
-      Self.Emit(#9'callq _ClassCreate');
+    MD := TMethodDecl(ACall.ResolvedMethod);
+    if MD = nil then
+    begin
+      { no constructor body, so no arguments: allocate at once }
+      if ACall.IsMetaclassDispatch then
+        Self.Emit(#9'callq _ClassCreate')
+      else
+        Self.EmitStaticClassAllocToRax(RT);
+      Self.EmitCtorLeakRegister(RT, ACall.Line);
     end
     else
-    begin
-      Self.Emit(Format(#9'movq $%d, %%rdi', [RT.TotalSize()]));
-      Self.Emit(Format(#9'leaq _FieldCleanup_%s(%%rip), %%rsi', [Self.ClassSymOf(RT)]));
-      Self.Emit(#9'callq _ClassAlloc');
-      if RT.HasVTable() then
-      begin
-        Self.Emit(Format(#9'leaq vtable_%s(%%rip), %%rcx', [Self.ClassSymOf(RT)]));
-        Self.Emit(#9'movq %rcx, (%rax)');
-      end;
-      { the constructor call's OWNED reference (ArcExprOwnsRef reports a
-        constructor call as owning, as _ClassCreate's already was), taken
-        before the body runs: an instance under construction is never at
-        refcount 0, which a retain/release pair in the body -- Self captured
-        by a closure, handed to a worker thread -- would take back to 0 and
-        free (BUG-20261020-thread-exit-flaky-segv) }
-      Self.Emit(#9'pushq %rax');
-      Self.Emit(#9'movq %rax, %rdi');
-      Self.Emit(#9'callq _ClassAddRef');
-      Self.Emit(#9'popq %rax');
-    end;
-    if FDebugMode then
-    begin
-      Self.Emit(#9'pushq %rbx');
-      Self.Emit(#9'movq %rax, %rbx');
-      Self.Emit(#9'movq %rbx, %rdi');
-      Self.Emit(Format(#9'movq typeinfo_%s+16(%%rip), %%rsi',
-        [Self.ClassSymOf(RT)]));
-      SetI := FStrLits.IndexOf(Self.LeakSiteUnit());
-      if SetI < 0 then SetI := FStrLits.Add(Self.LeakSiteUnit());
-      Self.Emit(Format(#9'leaq __s%d+%d(%%rip), %%rdx', [SetI, STR_LIT_HDR]));
-      Self.Emit(Format(#9'movq $%d, %%rcx', [ACall.Line]));
-      Self.Emit(#9'callq _LeakTrackerRegister');
-      Self.Emit(#9'movq %rbx, %rax');
-      Self.Emit(#9'popq %rbx');
-    end;
-    MD := TMethodDecl(ACall.ResolvedMethod);
-    if MD <> nil then
     begin
       UserSlots  := Self.CountArgSlots(MD.Params);
       TotalSlots := UserSlots + 1;
@@ -13522,11 +13488,13 @@ begin
 
       if TotalSlots <= 6 then
       begin
-        UnwH := Self.EmitCtorHoldBegin();
+        UnwH := Self.EmitCtorHoldDeferred(ACall.IsMetaclassDispatch, HoldDepth);
         Self.BeginCallArgs(MD.Params, ACall.Args);
         for I := 0 to ACall.Args.Count - 1 do
           Self.PushCallArg(TMethodParam(MD.Params.Items[I]),
             TASTExpr(ACall.Args.Items[I]), I);
+        Self.EmitCtorAllocDeferred(ACall.IsMetaclassDispatch, RT, ACall.Line,
+          True, HoldDepth);
         Self.EmitPopMethodArgsToRegs(MD.Params, ACall.Args, 1);
         Self.Emit(#9'movq %rbx, %rdi');
         if ACall.IsMetaclassDispatch and (MD.VTableSlot >= 0) then
@@ -13542,7 +13510,7 @@ begin
       end
       else
       begin
-        UnwH := Self.EmitCtorHoldBegin();
+        UnwH := Self.EmitCtorHoldDeferred(ACall.IsMetaclassDispatch, HoldDepth);
         HD := TList<Int>.Create();
         HK := TList<Int>.Create();
         HTotal := Self.EmitArgHoist(MD.Params, nil, True, '', ACall.Args, HD, HK, nil);
@@ -13550,6 +13518,8 @@ begin
         AllocSz := ((TotalSlots * 8 + 15) and (-16));
         Self.Emit(Format(#9'subq $%d, %%rsp', [AllocSz]));
         Self.EmitArgsToSlots(ACall.Args, MD.Params, AllocSz, HTotal, HD, HK, 1);
+        Self.EmitCtorAllocDeferred(ACall.IsMetaclassDispatch, RT, ACall.Line,
+          True, HoldDepth);
         Self.Emit(Format(#9'movq %%rbx, 0(%%rsp)', []));
         CleanUp := Self.EmitMethodOverflowLoad(MD.Params, ACall.Args, AllocSz, 1);
         if ACall.IsMetaclassDispatch and (MD.VTableSlot >= 0) then
@@ -15491,6 +15461,7 @@ end;
 procedure TX86_64Backend.EmitMethodCallStmt(ACall: TMethodCallStmt);
 var
   UnwH:     Int;
+  HoldDepth: Int;
   I:        Int;
   MD:       TMethodDecl;
   Sym:      string;
@@ -15528,19 +15499,21 @@ begin
     MD := TMethodDecl(ACall.ResolvedMethod);
     Self.EmitMetaclassRecvToRdi(ACall.ObjectName, ACall.ObjExpr,
       ACall.IsVarParam);
-    Self.Emit(#9'callq _ClassCreate');
-    if MD <> nil then
+    if MD = nil then
+      Self.Emit(#9'callq _ClassCreate')
+    else
     begin
       UserSlots  := Self.CountArgSlots(MD.Params);
       TotalSlots := UserSlots + 1;
       Sym := MethodEmitNameNative(MD, RT.Name, ACall.Name);
       if TotalSlots <= 6 then
       begin
-        UnwH := Self.EmitCtorHoldBegin();
+        UnwH := Self.EmitCtorHoldDeferred(True, HoldDepth);
         Self.BeginCallArgs(MD.Params, ACall.Args);
         for I := 0 to ACall.Args.Count - 1 do
           Self.PushCallArg(TMethodParam(MD.Params.Items[I]),
             TASTExpr(ACall.Args.Items[I]), I);
+        Self.EmitCtorAllocDeferred(True, RT, ACall.Line, False, HoldDepth);
         Self.EmitPopMethodArgsToRegs(MD.Params, ACall.Args, 1);
         Self.Emit(#9'movq %rbx, %rdi');
         if MD.VTableSlot >= 0 then
@@ -15556,7 +15529,7 @@ begin
       end
       else
       begin
-        UnwH := Self.EmitCtorHoldBegin();
+        UnwH := Self.EmitCtorHoldDeferred(True, HoldDepth);
         HD := TList<Int>.Create();
         HK := TList<Int>.Create();
         HTotal := Self.EmitArgHoist(MD.Params, nil, True, '', ACall.Args, HD, HK, nil);
@@ -15564,6 +15537,7 @@ begin
         AllocSz := ((TotalSlots * 8 + 15) and (-16));
         Self.Emit(Format(#9'subq $%d, %%rsp', [AllocSz]));
         Self.EmitArgsToSlots(ACall.Args, MD.Params, AllocSz, HTotal, HD, HK, 1);
+        Self.EmitCtorAllocDeferred(True, RT, ACall.Line, False, HoldDepth);
         Self.Emit(Format(#9'movq %%rbx, 0(%%rsp)', []));
         CleanUp := Self.EmitMethodOverflowLoad(MD.Params, ACall.Args, AllocSz, 1);
         if MD.VTableSlot >= 0 then
@@ -28844,6 +28818,80 @@ begin
   Self.Emit(#9'subq $16, %rsp');
   Self.Emit(#9'movq %rax, (%rsp)');
   Result := Self.UnwCtorOpen();
+end;
+
+function TX86_64Backend.EmitCtorHoldDeferred(ADynamic: Boolean;
+  out ADepth: Int): Int;
+begin
+  Self.Emit(#9'pushq %rbx');
+  if ADynamic then
+    Self.Emit(#9'movq %rdi, %rbx');
+  Self.Emit(#9'subq $16, %rsp');
+  Self.Emit(#9'movq $0, (%rsp)');
+  ADepth := FSPDepth;
+  Result := Self.UnwCtorOpen();
+end;
+
+procedure TX86_64Backend.EmitCtorAllocDeferred(ADynamic: Boolean;
+  AClass: TRecordTypeDesc; ALine: Int; ATrack: Boolean; ADepth: Int);
+begin
+  if ADynamic then
+  begin
+    Self.Emit(#9'movq %rbx, %rdi');
+    Self.Emit(#9'callq _ClassCreate');
+  end
+  else
+    Self.EmitStaticClassAllocToRax(AClass);
+  if ATrack then
+    Self.EmitCtorLeakRegister(AClass, ALine);
+  Self.Emit(#9'movq %rax, %rbx');
+  { the hold slot, below the arguments parked since: the tracked depth
+    says how far }
+  Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [FSPDepth - ADepth]));
+end;
+
+procedure TX86_64Backend.EmitStaticClassAllocToRax(AClass: TRecordTypeDesc);
+begin
+  Self.Emit(Format(#9'movq $%d, %%rdi', [AClass.TotalSize()]));
+  Self.Emit(Format(#9'leaq _FieldCleanup_%s(%%rip), %%rsi',
+    [Self.ClassSymOf(AClass)]));
+  Self.Emit(#9'callq _ClassAlloc');
+  if AClass.HasVTable() then
+  begin
+    Self.Emit(Format(#9'leaq vtable_%s(%%rip), %%rcx',
+      [Self.ClassSymOf(AClass)]));
+    Self.Emit(#9'movq %rcx, (%rax)');
+  end;
+  { the constructor call's OWNED reference (ArcExprOwnsRef reports a
+    constructor call as owning, as _ClassCreate's already was), taken
+    before the body runs: an instance under construction is never at
+    refcount 0, which a retain/release pair in the body -- Self captured
+    by a closure, handed to a worker thread -- would take back to 0 and
+    free (BUG-20261020-thread-exit-flaky-segv) }
+  Self.Emit(#9'pushq %rax');
+  Self.Emit(#9'movq %rax, %rdi');
+  Self.Emit(#9'callq _ClassAddRef');
+  Self.Emit(#9'popq %rax');
+end;
+
+procedure TX86_64Backend.EmitCtorLeakRegister(AClass: TRecordTypeDesc;
+  ALine: Int);
+var
+  SetI: Int;
+begin
+  if not FDebugMode then Exit;
+  Self.Emit(#9'pushq %rbx');
+  Self.Emit(#9'movq %rax, %rbx');
+  Self.Emit(#9'movq %rbx, %rdi');
+  Self.Emit(Format(#9'movq typeinfo_%s+16(%%rip), %%rsi',
+    [Self.ClassSymOf(AClass)]));
+  SetI := FStrLits.IndexOf(Self.LeakSiteUnit());
+  if SetI < 0 then SetI := FStrLits.Add(Self.LeakSiteUnit());
+  Self.Emit(Format(#9'leaq __s%d+%d(%%rip), %%rdx', [SetI, STR_LIT_HDR]));
+  Self.Emit(Format(#9'movq $%d, %%rcx', [ALine]));
+  Self.Emit(#9'callq _LeakTrackerRegister');
+  Self.Emit(#9'movq %rbx, %rax');
+  Self.Emit(#9'popq %rbx');
 end;
 
 procedure TX86_64Backend.EmitCtorHoldEnd(var AHandle: Int);

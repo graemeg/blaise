@@ -276,6 +276,18 @@ type
                                    _pendrel slots are zeroed at entry }
     FIndirectSlot: string;       { VIRT_INDIRECT: frame slot holding the
                                    address of the procedural value to call }
+    { A constructor call whose instance EmitCall allocates once the
+      arguments are evaluated (EmitCtorBodyCall sets these, EmitCall takes
+      them on entry): FCtorAllocPending; FCtorAllocClass, the class to
+      allocate, or nil for a class reference whose typeinfo value sits in
+      the receiver's place; FCtorAllocSym, its mangled name; FCtorAllocLine,
+      the leak tracker's line; FCtorAllocSlot, the frame slot the unwind
+      tables cover while the constructor runs. }
+    FCtorAllocPending: Boolean;
+    FCtorAllocClass: TRecordTypeDesc;
+    FCtorAllocSym: string;
+    FCtorAllocLine: Int;
+    FCtorAllocSlot: string;
     FJArgN: Int;             { counter for '__jarg_<n>' jumbo-set
                                    argument snapshots }
     { Rec.Arr[I] := V on a dynamic-array field: the statement whose index
@@ -432,7 +444,23 @@ type
     function OpndSlot(AIdx: Int): string;
     function UnwStrOpndOpen(AExpr: TASTExpr; const ASlot: string): Int;
     procedure UnwStrOpndClose(var AHandle: Int);
-    procedure EmitCtorBodyCall(AMethod: TMethodDecl; AArgs: TObjectList);
+    { Construct an instance and run constructor AMethod on it with AArgs.
+      The arguments are evaluated first and the instance allocated only
+      then, just before the call, so an argument that raises leaves no
+      instance whose constructor never ran for the unwind walk to destroy
+      (BUG-20261219-unwind-stale-temp).  AClass <> nil: allocate that class
+      (ASym its mangled name); AClass = nil: x0 holds a class reference's
+      typeinfo value, built by _ClassCreate.  The new instance, holding the
+      call's owned reference, is left in x0. }
+    procedure EmitCtorBodyCall(AMethod: TMethodDecl; AArgs: TObjectList;
+      AClass: TRecordTypeDesc; const ASym: string; ALine: Int);
+    { x0 := a new instance of AClass at refcount 1, vtable installed and
+      registered with the leak tracker }
+    procedure EmitStaticClassAlloc(AClass: TRecordTypeDesc; const ASym: string;
+      ALine: Int);
+    { x0 := a new instance built by _ClassCreate from the typeinfo value in
+      x0, registered with the leak tracker }
+    procedure EmitDynamicClassCreate(ALine: Int);
     { TObject.AfterConstruction on the new instance in x0, left there.
       ADynamic: the runtime class is not known here (a class reference),
       so the call goes through the instance's vtable; otherwise AClass IS
@@ -1957,22 +1985,79 @@ end;
   releases its instance, running the destructor on the partly built object
   (D2).  The +1 is the constructor call's own, so nothing else releases it
   on that path. }
+procedure TArm64Backend.EmitStaticClassAlloc(AClass: TRecordTypeDesc;
+  const ASym: string; ALine: Int);
+begin
+  { Allocate, install the vtable, and take the constructor call's OWNED
+    reference before the body runs (ArcExprOwnsRef reports a constructor
+    call as owning, so the consumer takes it over): an instance under
+    construction is never at refcount 0, which a retain/release pair in
+    the body -- Self captured by a closure, handed to a worker thread --
+    would otherwise take back to 0 and free.  x86-64 does the same. }
+  EmitIntLiteral('x0', AClass.TotalSize());
+  Self.Emit(Format(#9'adrp x1, %s@PAGE', [FieldCleanupSym(ASym)]));
+  Self.Emit(Format(#9'add x1, x1, %s@PAGEOFF', [FieldCleanupSym(ASym)]));
+  EmitCallSym('_ClassAlloc');
+  if AClass.HasVTable() then
+  begin
+    Self.Emit(Format(#9'adrp x9, %s@PAGE', [VtableSym(ASym)]));
+    Self.Emit(Format(#9'add x9, x9, %s@PAGEOFF', [VtableSym(ASym)]));
+    Self.Emit(#9'str x9, [x0]');
+  end;
+  EmitPushX0();
+  EmitCallSym('_ClassAddRef');      { the call's owned reference }
+  EmitPopTo('x0');
+  EmitLeakTrackerRegister('', TypeinfoSym(ASym), ALine);
+end;
+
+procedure TArm64Backend.EmitDynamicClassCreate(ALine: Int);
+begin
+  if FDebugMode then
+  begin
+    { keep the typeinfo VALUE for the leak tracker's class name }
+    EmitPushX0();
+    EmitCallSym('_ClassCreate');
+    EmitPopTo('x9');
+    EmitLeakTrackerRegister('x9', '', ALine);
+  end
+  else
+    EmitCallSym('_ClassCreate');
+end;
+
 procedure TArm64Backend.EmitCtorBodyCall(AMethod: TMethodDecl;
-  AArgs: TObjectList);
+  AArgs: TObjectList; AClass: TRecordTypeDesc; const ASym: string;
+  ALine: Int);
 var
   Slot, Lbl: string;
   Off, H: Int;
 begin
+  { The receiver's place holds the typeinfo value (a class reference) or
+    nothing yet; the covered slot holds nil until EmitCall allocates, so a
+    raise among the arguments releases nothing. }
   Slot := OpndSlot(FOpndTop);
   FOpndTop := FOpndTop + 1;
-  EmitStoreSlot('x0', Slot);
+  if AClass = nil then
+    EmitPushX0()
+  else
+  begin
+    Self.Emit(#9'mov x0, xzr');
+    EmitPushX0();
+  end;
+  EmitStoreSlot('xzr', Slot);
   H := -1;
   if (FUnw <> nil) and FFrame.TryGetValue(Slot, Off) then
   begin
     H := FUnw.OpenRange(UNW_CLASS, -Off, 0, 0, False, Lbl);
     if Lbl <> '' then Self.Emit(Lbl + ':');
   end;
-  EmitMethodCallCommon(AMethod, 'Create', AArgs);
+  FCtorAllocPending := True;
+  FCtorAllocClass := AClass;
+  FCtorAllocSym := ASym;
+  FCtorAllocLine := ALine;
+  FCtorAllocSlot := Slot;
+  EmitCall(AMethod, 'Create', AArgs, '', True, AMethod.VTableSlot);
+  if FCtorAllocPending then
+    InternalError('constructor call whose instance was never allocated', nil);
   UnwStrOpndClose(H);
   EmitLoadSlot('x0', Slot);
   FOpndTop := FOpndTop - 1;
@@ -18159,11 +18244,31 @@ var
   RecH: array of Int;
   RecOpndTop: Int;
   Lbl: string;
+  CtorAlloc: Boolean;
+  CtorClass: TRecordTypeDesc;
+  CtorSym, CtorSlot: string;
+  CtorLine, RecvOff: Int;
 begin
   SetLength(RecH, AArgs.Count);
   for I := 0 to AArgs.Count - 1 do
     RecH[I] := -1;
   RecOpndTop := FOpndTop;
+  { a constructor's deferred allocation, captured now -- a constructor call
+    among the arguments sets its own }
+  CtorAlloc := ASelfPushed and FCtorAllocPending;
+  CtorClass := nil;
+  CtorSym := '';
+  CtorLine := 0;
+  CtorSlot := '';
+  if CtorAlloc then
+  begin
+    CtorClass := FCtorAllocClass;
+    CtorSym := FCtorAllocSym;
+    CtorLine := FCtorAllocLine;
+    CtorSlot := FCtorAllocSlot;
+    FCtorAllocPending := False;
+    FCtorAllocClass := nil;
+  end;
   { an indirect call's target slot, captured now -- a closure call among the
     arguments re-sets FIndirectSlot for itself }
   IndSlot := '';
@@ -19015,6 +19120,23 @@ begin
         { every value type kind has an arm above; C variadic extras are
           limited to scalars by ValidateVarArgsExtras }
         InternalError('call argument of this type', Arg);
+    end;
+    if CtorAlloc then
+    begin
+      { Every argument is evaluated and parked: only now allocate the
+        instance (a raising argument must find none to destroy), into the
+        receiver's place -- the deepest of the pushed run -- and the slot
+        the unwind tables cover while the constructor runs. }
+      RecvOff := (PopRegs.Count - 1) * 16;
+      if CtorClass = nil then
+      begin
+        Self.Emit(Format(#9'ldr x0, [sp, #%d]', [RecvOff]));
+        EmitDynamicClassCreate(CtorLine);
+      end
+      else
+        EmitStaticClassAlloc(CtorClass, CtorSym, CtorLine);
+      Self.Emit(Format(#9'str x0, [sp, #%d]', [RecvOff]));
+      EmitStoreSlot('x0', CtorSlot);
     end;
     { pop last-pushed-first into each value's pre-assigned register }
     for I := PopRegs.Count - 1 downto 0 do
@@ -21149,10 +21271,11 @@ begin
       reference, so it is released straight away (x86-64 parity).  Cls is
       a variable or any class-reference expression. }
     EmitMetaclassRecvToX0(AStmt.ObjectName, AStmt.ObjExpr, AStmt.IsVarParam);
-    EmitCallSym('_ClassCreate');
     MD := TMethodDecl(AStmt.ResolvedMethod);
     if MD <> nil then
-      EmitCtorBodyCall(MD, AStmt.Args);
+      EmitCtorBodyCall(MD, AStmt.Args, nil, '', AStmt.Line)
+    else
+      EmitDynamicClassCreate(AStmt.Line);
     EmitAfterConstruction(AStmt.ResolvedClassType, True);
     EmitCallSym('_ClassRelease');
     Exit;
@@ -21524,27 +21647,20 @@ var
   I: Int;
 begin
   Self.EmitExprToX0(TASTExpr(AExpr.Args.Items[0]));
-  if FDebugMode then
-  begin
-    { keep the typeinfo for the leak tracker's class name }
-    EmitPushX0();
-    EmitCallSym('_ClassCreate');
-    EmitPopTo('x9');
-    EmitLeakTrackerRegister('x9', '', AExpr.Line);
-  end
-  else
-    EmitCallSym('_ClassCreate');
   if AExpr.ResolvedDecl <> nil then
   begin
     CtorArgs := TObjectList.Create(False);
     try
       for I := 1 to AExpr.Args.Count - 1 do
         CtorArgs.Add(AExpr.Args.Items[I]);
-      EmitCtorBodyCall(TMethodDecl(AExpr.ResolvedDecl), CtorArgs);
+      EmitCtorBodyCall(TMethodDecl(AExpr.ResolvedDecl), CtorArgs, nil, '',
+        AExpr.Line);
     finally
       CtorArgs.Free();
     end;
-  end;
+  end
+  else
+    EmitDynamicClassCreate(AExpr.Line);
   EmitAfterConstruction(nil, True);
 end;
 
@@ -21570,22 +21686,14 @@ begin
     if AExpr.IsMetaclassDispatch then
     begin
       EmitMetaclassRecvToX0(AExpr.ObjectName, AExpr.ObjExpr, AExpr.IsVarParam);
-      if FDebugMode then
-      begin
-        { keep the typeinfo VALUE for the leak tracker's class name }
-        EmitPushX0();
-        EmitCallSym('_ClassCreate');
-        EmitPopTo('x9');
-        EmitLeakTrackerRegister('x9', '', AExpr.Line);
-      end
-      else
-        EmitCallSym('_ClassCreate');
       MD := TMethodDecl(AExpr.ResolvedMethod);
       { a resolved ctor is CALLED even when Body = nil — imported unit
         interfaces carry declaration stubs; the body lives in the
         owning unit's object }
       if MD <> nil then
-        EmitCtorBodyCall(MD, AExpr.Args);
+        EmitCtorBodyCall(MD, AExpr.Args, nil, '', AExpr.Line)
+      else
+        EmitDynamicClassCreate(AExpr.Line);
       { MD = nil here means a parameterless ctor with no user body (the
         implicit default constructor).  An undeclared Create* variant WITH
         args never reaches codegen — the semantic pass desugars CreateFmt
@@ -21620,40 +21728,23 @@ begin
     if Sym = '' then
       InternalError('constructor for class ''' + AExpr.ObjectName +
         ''' with no resolved class type', AExpr);
-    { Allocate, install the vtable, and take the constructor call's OWNED
-      reference before the body runs (ArcExprOwnsRef reports a constructor
-      call as owning, so the consumer takes it over): an instance under
-      construction is never at refcount 0, which a retain/release pair in
-      the body -- Self captured by a closure, handed to a worker thread --
-      would otherwise take back to 0 and free.  x86-64 does the same. }
-    if AExpr.ResolvedClassType is TRecordTypeDesc then
-      EmitIntLiteral('x0',
-        TRecordTypeDesc(AExpr.ResolvedClassType).TotalSize())
-    else
+    if not (AExpr.ResolvedClassType is TRecordTypeDesc) then
       InternalError('constructor for class ''' + AExpr.ObjectName +
         ''' with no resolved class type', AExpr);
-    Self.Emit(Format(#9'adrp x1, %s@PAGE', [FieldCleanupSym(Sym)]));
-    Self.Emit(Format(#9'add x1, x1, %s@PAGEOFF', [FieldCleanupSym(Sym)]));
-    EmitCallSym('_ClassAlloc');
-    if TRecordTypeDesc(AExpr.ResolvedClassType).HasVTable() then
-    begin
-      Self.Emit(Format(#9'adrp x9, %s@PAGE', [VtableSym(Sym)]));
-      Self.Emit(Format(#9'add x9, x9, %s@PAGEOFF', [VtableSym(Sym)]));
-      Self.Emit(#9'str x9, [x0]');
-    end;
-    EmitPushX0();
-    EmitCallSym('_ClassAddRef');      { the call's owned reference }
-    EmitPopTo('x0');
-    EmitLeakTrackerRegister('', TypeinfoSym(Sym), AExpr.Line);
     MD := TMethodDecl(AExpr.ResolvedMethod);
     { called even when Body = nil — imported unit interfaces carry
-      declaration stubs; the body lives in the owning unit's object }
+      declaration stubs; the body lives in the owning unit's object.  The
+      instance is allocated once the arguments are evaluated. }
     if MD <> nil then
-      EmitCtorBodyCall(MD, AExpr.Args);
-    { MD = nil here means a parameterless ctor with no user body (the
-      implicit default constructor).  An undeclared Create* variant WITH
-      args never reaches codegen — the semantic pass desugars CreateFmt
-      and rejects any other arg-bearing undeclared ctor (BUG-046 fix). }
+      EmitCtorBodyCall(MD, AExpr.Args,
+        TRecordTypeDesc(AExpr.ResolvedClassType), Sym, AExpr.Line)
+    else
+      { MD = nil here means a parameterless ctor with no user body (the
+        implicit default constructor).  An undeclared Create* variant WITH
+        args never reaches codegen — the semantic pass desugars CreateFmt
+        and rejects any other arg-bearing undeclared ctor (BUG-046 fix). }
+      EmitStaticClassAlloc(TRecordTypeDesc(AExpr.ResolvedClassType), Sym,
+        AExpr.Line);
     EmitAfterConstruction(AExpr.ResolvedClassType, False);
     Exit;
   end;

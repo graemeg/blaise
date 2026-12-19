@@ -26,6 +26,8 @@ type
   private
     procedure CheckShape(const AAsm, ALocalPrefix, AWord, AZero: string);
     procedure CheckIdentity(const ATarget: string);
+    procedure CheckArgsBeforeAlloc(const ATarget, ARtnPrefix, AArgCall,
+      AAllocCall, ACreateCall: string);
   published
     { one block per object: the magic, a routine record per routine, its
       labels in the right places }
@@ -34,6 +36,12 @@ type
     { the tables add data and labels, never an instruction }
     procedure TestTextIdentity_Arm64;
     procedure TestTextIdentity_X86_64;
+    { a constructor call evaluates its arguments before it allocates the
+      instance (BUG-20261219-unwind-stale-temp): an argument that raises
+      leaves no allocated, never-constructed instance for the unwind walk to
+      destroy.  Static, metaclass and ClassCreate forms, on both ISAs. }
+    procedure TestCtorCall_ArgsBeforeAlloc_Arm64;
+    procedure TestCtorCall_ArgsBeforeAlloc_X86_64;
   end;
 
   TUnwindE2ETests = class(TE2ETestCase)
@@ -116,6 +124,16 @@ type
       copy's own Env reference is released when an argument or the body
       raises, for a scalar and a record result }
     procedure TestDebug_ClosureCalleeCopy_ReleasedOnUnwind;
+    { a constructor argument that raises builds no instance: no destructor
+      runs on an object whose constructor never began, and an instance
+      built earlier into the same variable is destroyed once -- static,
+      metaclass, virtual, statement, nested, many-argument (stack-passed)
+      and ClassCreate forms, caught in the frame or in a caller
+      (BUG-20261219-unwind-stale-temp) }
+    procedure TestRun_RaisingCtorArgument_BuildsNoInstance;
+    { the same program under the leak tracker: the argument's own owned
+      temporaries are released and nothing leaks }
+    procedure TestDebug_RaisingCtorArgument_LeakFree;
   end;
 
 implementation
@@ -132,6 +150,254 @@ const
     end;
     begin
       Work();
+    end.
+    ''';
+
+  { constructor calls whose argument raises (BUG-20261219-unwind-stale-temp) }
+  CtorArgRaiseSrc =
+    '''
+    program CtorArgRaise;
+    uses SysUtils;
+    type
+      TKit = class
+        Alive: Boolean;
+        constructor Create(AArg: TObject); virtual;
+        destructor Destroy; override;
+        procedure AfterConstruction; override;
+      end;
+      TKitClass = class of TKit;
+      TSubKit = class(TKit)
+        constructor Create(AArg: TObject); override;
+      end;
+      TWide = class
+        constructor Create(A, B, C, D, E, F, G, H: Int; AArg: TObject);
+        destructor Destroy; override;
+      end;
+      TPlain = class
+        constructor Create(AArg: TObject);
+        destructor Destroy; override;
+      end;
+    var
+      Ctors, Dtors, Afters: Int;
+    constructor TKit.Create(AArg: TObject);
+    begin
+      Ctors := Ctors + 1;
+      Alive := True;
+    end;
+    destructor TKit.Destroy;
+    begin
+      Dtors := Dtors + 1;
+      if not Alive then WriteLn('  destroyed an unconstructed TKit');
+      inherited Destroy();
+    end;
+    procedure TKit.AfterConstruction;
+    begin
+      Afters := Afters + 1;
+    end;
+    constructor TSubKit.Create(AArg: TObject);
+    begin
+      inherited Create(AArg);
+    end;
+    constructor TWide.Create(A, B, C, D, E, F, G, H: Int; AArg: TObject);
+    begin
+      Ctors := Ctors + 1;
+    end;
+    destructor TWide.Destroy;
+    begin
+      Dtors := Dtors + 1;
+      inherited Destroy();
+    end;
+    constructor TPlain.Create(AArg: TObject);
+    begin
+      Ctors := Ctors + 1;
+    end;
+    destructor TPlain.Destroy;
+    begin
+      Dtors := Dtors + 1;
+      inherited Destroy();
+    end;
+    function MakeArg(ARaise: Boolean): TObject;
+    begin
+      Result := TObject.Create();
+      if ARaise then
+        raise Exception.Create('arg');
+    end;
+    procedure Report(const AName: string);
+    begin
+      WriteLn(AName, ' ctors=', Ctors, ' dtors=', Dtors, ' afters=', Afters);
+      Ctors := 0;
+      Dtors := 0;
+      Afters := 0;
+    end;
+    procedure StaticForm;
+    var
+      K: TKit;
+    begin
+      K := TKit.Create(MakeArg(False));
+      K := nil;
+      try
+        K := TKit.Create(MakeArg(True));
+      except
+        on E: Exception do ;
+      end;
+      K := nil;
+    end;
+    procedure KeepsOld;
+    var
+      K: TKit;
+    begin
+      K := TKit.Create(MakeArg(False));
+      try
+        K := TKit.Create(MakeArg(True));
+      except
+        on E: Exception do ;
+      end;
+      WriteLn('kept ', K.Alive);
+    end;
+    procedure MetaForm;
+    var
+      C: TKitClass;
+      K: TKit;
+    begin
+      C := TSubKit;
+      try
+        K := C.Create(MakeArg(True));
+      except
+        on E: Exception do ;
+      end;
+    end;
+    procedure StmtForm;
+    begin
+      try
+        TPlain.Create(MakeArg(True));
+      except
+        on E: Exception do ;
+      end;
+    end;
+    procedure MetaStmtForm;
+    var
+      C: TKitClass;
+    begin
+      C := TKit;
+      try
+        C.Create(MakeArg(True));
+      except
+        on E: Exception do ;
+      end;
+    end;
+    procedure NestedForm;
+    var
+      K: TKit;
+    begin
+      try
+        K := TKit.Create(TPlain.Create(MakeArg(True)));
+      except
+        on E: Exception do ;
+      end;
+    end;
+    procedure WideForm;
+    var
+      W: TWide;
+    begin
+      try
+        W := TWide.Create(1, 2, 3, 4, 5, 6, 7, 8, MakeArg(True));
+      except
+        on E: Exception do ;
+      end;
+    end;
+    procedure MetaWideForm;
+    var
+      C: TKitClass;
+      K: TKit;
+    begin
+      C := TKit;
+      try
+        K := ClassCreate(C, MakeArg(True));
+      except
+        on E: Exception do ;
+      end;
+    end;
+    procedure LeaveFrame;
+    var
+      K: TKit;
+    begin
+      K := TKit.Create(MakeArg(True));
+    end;
+    procedure Outer;
+    begin
+      try
+        LeaveFrame();
+      except
+        on E: Exception do ;
+      end;
+    end;
+    begin
+      StaticForm(); Report('static');
+      KeepsOld(); Report('keeps');
+      MetaForm(); Report('meta');
+      StmtForm(); Report('stmt');
+      MetaStmtForm(); Report('metastmt');
+      NestedForm(); Report('nested');
+      WideForm(); Report('wide');
+      MetaWideForm(); Report('classcreate');
+      Outer(); Report('outer');
+    end.
+    ''';
+
+  CtorArgRaiseOut =
+    'static ctors=1 dtors=1 afters=1' + #10 +
+    'kept True' + #10 +
+    'keeps ctors=1 dtors=1 afters=1' + #10 +
+    'meta ctors=0 dtors=0 afters=0' + #10 +
+    'stmt ctors=0 dtors=0 afters=0' + #10 +
+    'metastmt ctors=0 dtors=0 afters=0' + #10 +
+    'nested ctors=0 dtors=0 afters=0' + #10 +
+    'wide ctors=0 dtors=0 afters=0' + #10 +
+    'classcreate ctors=0 dtors=0 afters=0' + #10 +
+    'outer ctors=0 dtors=0 afters=0' + #10;
+
+  { the instance is allocated only once the arguments are evaluated }
+  CtorAllocOrderSrc =
+    '''
+    program CtorOrder;
+    type
+      TKit = class
+        constructor Create(AArg: TObject); virtual;
+      end;
+      TKitClass = class of TKit;
+    constructor TKit.Create(AArg: TObject);
+    begin
+    end;
+    function MakeArg(): TObject;
+    begin
+      Result := TObject.Create();
+    end;
+    procedure StaticForm;
+    var
+      K: TKit;
+    begin
+      K := TKit.Create(MakeArg());
+    end;
+    procedure MetaForm;
+    var
+      C: TKitClass;
+      K: TKit;
+    begin
+      C := TKit;
+      K := C.Create(MakeArg());
+    end;
+    procedure BuiltinForm;
+    var
+      C: TKitClass;
+      K: TKit;
+    begin
+      C := TKit;
+      K := ClassCreate(C, MakeArg());
+    end;
+    begin
+      StaticForm();
+      MetaForm();
+      BuiltinForm();
     end.
     ''';
 
@@ -336,6 +602,58 @@ end;
 procedure TUnwindAsmTests.TestTextIdentity_X86_64;
 begin
   CheckIdentity(TargetX86_64);
+end;
+
+{ The text of routine ARoutine: from its label to its first return. }
+function RoutineText(const AAsm, ALabel: string): string;
+var
+  P, Q: Int;
+begin
+  Result := '';
+  P := Pos(#10 + ALabel + ':' + #10, AAsm);
+  if P < 0 then Exit;
+  Result := Copy(AAsm, P, Length(AAsm) - P);
+  Q := Pos(#9'ret', Result);
+  if Q >= 0 then
+    Result := Copy(Result, 0, Q);
+end;
+
+procedure TUnwindAsmTests.CheckArgsBeforeAlloc(const ATarget, ARtnPrefix,
+  AArgCall, AAllocCall, ACreateCall: string);
+var
+  A, R: string;
+begin
+  A := GenAsm(CtorAllocOrderSrc, ATarget);
+  R := RoutineText(A, ARtnPrefix + 'StaticForm');
+  AssertTrue(ATarget + ': StaticForm found', R <> '');
+  AssertTrue(ATarget + ': static form calls the argument',
+    Pos(AArgCall, R) >= 0);
+  AssertTrue(ATarget + ': static form allocates after the argument',
+    Pos(AAllocCall, R) > Pos(AArgCall, R));
+  R := RoutineText(A, ARtnPrefix + 'MetaForm');
+  AssertTrue(ATarget + ': MetaForm found', R <> '');
+  AssertTrue(ATarget + ': metaclass form calls the argument',
+    Pos(AArgCall, R) >= 0);
+  AssertTrue(ATarget + ': metaclass form creates after the argument',
+    Pos(ACreateCall, R) > Pos(AArgCall, R));
+  R := RoutineText(A, ARtnPrefix + 'BuiltinForm');
+  AssertTrue(ATarget + ': BuiltinForm found', R <> '');
+  AssertTrue(ATarget + ': ClassCreate calls the argument',
+    Pos(AArgCall, R) >= 0);
+  AssertTrue(ATarget + ': ClassCreate creates after the argument',
+    Pos(ACreateCall, R) > Pos(AArgCall, R));
+end;
+
+procedure TUnwindAsmTests.TestCtorCall_ArgsBeforeAlloc_Arm64;
+begin
+  CheckArgsBeforeAlloc(TargetArm64, '_', 'bl _MakeArg', 'bl __ClassAlloc',
+    'bl __ClassCreate');
+end;
+
+procedure TUnwindAsmTests.TestCtorCall_ArgsBeforeAlloc_X86_64;
+begin
+  CheckArgsBeforeAlloc(TargetX86_64, '', 'callq MakeArg', 'callq _ClassAlloc',
+    'callq _ClassCreate');
 end;
 
 procedure TUnwindE2ETests.SetUp;
@@ -1548,6 +1866,16 @@ begin
       try G := MkStr(8) + BoomS(); except on E: Exception do WriteLn('opnd ', E.Message); end;
     end.
     ''', 'args 7x 1' + #10 + 'opnd s');
+end;
+
+procedure TUnwindE2ETests.TestRun_RaisingCtorArgument_BuildsNoInstance;
+begin
+  AssertRunsOnAll(CtorArgRaiseSrc, CtorArgRaiseOut, 0);
+end;
+
+procedure TUnwindE2ETests.TestDebug_RaisingCtorArgument_LeakFree;
+begin
+  AssertLeakFreeOnAll(CtorArgRaiseSrc, CtorArgRaiseOut);
 end;
 
 initialization
