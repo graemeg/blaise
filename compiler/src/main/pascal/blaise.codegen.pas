@@ -175,6 +175,32 @@ function RecretClassify(ARec: TRecordTypeDesc): TRecReturnClass;
   twins ExprOwnsRef / NativeExprOwnsRef). }
 function ArcExprOwnsRef(AExpr: TASTExpr): Boolean;
 
+{ True when AExpr reads a [Weak] slot as a value -- a [Weak] variable, a
+  [Weak] field of Self, or a [Weak] field of an object (W, FParent,
+  Node.Parent) of class or interface type.  Both backends read such a slot
+  through _WeakLoad, which loads it and retains the object it names as one
+  step under the weak table's lock, and release that reference at the end of
+  the statement: a plain load followed by a retain can retain an object whose
+  last owner, on another thread, is freeing it (BUG-20261219-weak-read-race).
+  The value is therefore a borrow to every consumer, like any variable's. }
+function IsWeakSlotRead(AExpr: TASTExpr): Boolean;
+
+{ The [Weak] slot read a nil test reads -- W = nil, W <> nil, nil = W,
+  Assigned(W) with IsWeakSlotRead(W) -- or nil for any other expression.  A
+  nil test reads the slot with a plain load, not _WeakLoad: it never
+  dereferences or retains what it read, an aligned 8-byte load is atomic, and
+  the answer is the same snapshot _WeakLoad would give (a slot that still
+  names an object being destroyed is zeroed before any code but the
+  releasing thread's runs on it, and on another thread either answer can be
+  stale by the next instruction). }
+function WeakNilTestOperand(AExpr: TASTExpr): TASTExpr;
+
+{ True for a closure thunk whose literal captured [Weak Self]: its prologue
+  reads Self from the env through _WeakLoad and holds it for the call (a nil
+  Self when the receiver is gone), and its epilogue releases it, so the
+  receiver cannot die under the body however its owners are released. }
+function ThunkHoldsWeakSelf(ADecl: TMethodDecl): Boolean;
+
 { The dynamic-array intrinsics both backends lower to runtime.str calls:
   Copy(A[, Index[, Count]]) on a dynamic array (_DynArrayCopy), and A + B of
   two dynamic arrays (_DynArrayConcat; Concat(...) reaches the backends as
@@ -735,6 +761,69 @@ begin
     (TBinaryExpr(AExpr).LoweredCall = nil);
 end;
 
+function WeakNilTestOperand(AExpr: TASTExpr): TASTExpr;
+var
+  BE: TBinaryExpr;
+  FC: TFuncCallExpr;
+begin
+  Result := nil;
+  if AExpr is TBinaryExpr then
+  begin
+    BE := TBinaryExpr(AExpr);
+    if not (BE.Op in [boEQ, boNE]) or (BE.LoweredCall <> nil) then
+      Exit;
+    if (BE.Right is TNilLiteral) and IsWeakSlotRead(BE.Left) then
+      Result := BE.Left
+    else if (BE.Left is TNilLiteral) and IsWeakSlotRead(BE.Right) then
+      Result := BE.Right;
+    Exit;
+  end;
+  if AExpr is TFuncCallExpr then
+  begin
+    FC := TFuncCallExpr(AExpr);
+    if IsBuiltinCall(FC, 'Assigned') and (FC.Args.Count = 1) and
+       IsWeakSlotRead(TASTExpr(FC.Args.Items[0])) then
+      Result := TASTExpr(FC.Args.Items[0]);
+  end;
+end;
+
+function ThunkHoldsWeakSelf(ADecl: TMethodDecl): Boolean;
+var
+  F: TFieldInfo;
+begin
+  Result := False;
+  if (ADecl = nil) or not ADecl.IsAnonThunk or (ADecl.EnvCaptured = nil) or
+     (ADecl.EnvCaptured.IndexOf('Self') < 0) or (ADecl.EnvType = nil) then
+    Exit;
+  F := TRecordTypeDesc(ADecl.EnvType).FindField('Self');
+  Result := (F <> nil) and F.IsWeak;
+end;
+
+function IsWeakSlotRead(AExpr: TASTExpr): Boolean;
+var
+  FA: TFieldAccessExpr;
+begin
+  Result := False;
+  if (AExpr = nil) or (AExpr.ResolvedType = nil) or
+     not (AExpr.ResolvedType.Kind in [tyClass, tyInterface]) then
+    Exit;
+  if AExpr is TIdentExpr then
+    Exit(TIdentExpr(AExpr).IsWeakRef and
+         (TIdentExpr(AExpr).ParamMode = pmNone) and
+         not TIdentExpr(AExpr).IsConstant and
+         not TIdentExpr(AExpr).IsImplicitSelfMethod and
+         (TIdentExpr(AExpr).LoweredExpr = nil));
+  if not (AExpr is TFieldAccessExpr) then
+    Exit;
+  FA := TFieldAccessExpr(AExpr);
+  Result := (FA.FieldInfo <> nil) and FA.FieldInfo.IsWeak and
+    not FA.IsArrayAccess and not FA.IsCharAccess and not FA.IsMethodCall and
+    not FA.IsInterfaceCall and not FA.IsClassVarRead and
+    not FA.IsStaticPropGet and not FA.IsConstructorCall and
+    not FA.IsConstant and
+    ((FA.PropRead = nil) or (FA.PropRead.ReadMethod = ''));
+end;
+
 function ArcExprOwnsRef(AExpr: TASTExpr): Boolean;
 var
   FA: TFieldAccessExpr;
@@ -899,6 +988,9 @@ var
 begin
   if AExpr = nil then
     Exit(False);
+  { a weak read is a call to _WeakLoad }
+  if IsWeakSlotRead(AExpr) then
+    Exit(True);
   if (AExpr is TIntLiteral) or (AExpr is TFloatLiteral) or
      (AExpr is TStringLiteral) or (AExpr is TNilLiteral) then
     Exit(False);
@@ -946,6 +1038,10 @@ var
 begin
   if AExpr = nil then
     Exit(False);
+  { a weak read is a call to _WeakLoad, and defers a release: evaluated on
+    every use it would take a new reference each time }
+  if IsWeakSlotRead(AExpr) then
+    Exit(True);
   if IsAggCallValue(AExpr) or (AExpr is TInheritedCallExpr) then
     Exit(True);
   if (AExpr is TIntLiteral) or (AExpr is TFloatLiteral) or
@@ -989,9 +1085,22 @@ function ExprMayDeferTransientBase(AExpr: TASTExpr): Boolean;
 var
   FA: TFieldAccessExpr;
   I: Int;
+  Weak: TASTExpr;
 begin
   Result := False;
   if AExpr = nil then Exit;
+  { a weak read defers the release of the reference _WeakLoad took; a nil
+    test of a weak slot is a plain load, so only the bases under it can }
+  if IsWeakSlotRead(AExpr) then
+    Exit(True);
+  Weak := WeakNilTestOperand(AExpr);
+  if Weak <> nil then
+  begin
+    if Weak is TFieldAccessExpr then
+      Exit(ExprMayDeferTransientBase(TFieldAccessExpr(Weak).Base) or
+           ExprMayDeferTransientBase(TFieldAccessExpr(Weak).PropIndexExpr));
+    Exit(False);
+  end;
   if (AExpr is TIntLiteral) or (AExpr is TFloatLiteral) or
      (AExpr is TStringLiteral) or (AExpr is TNilLiteral) then
     Exit;

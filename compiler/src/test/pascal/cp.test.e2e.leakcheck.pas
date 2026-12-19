@@ -400,6 +400,14 @@ type
       free-function, and method-call arms, plus the aliasing forms (dest = arg /
       dest = receiver) which must stay correct AND leak-free. }
     procedure TestDebug_SretReassign_NoLeak;
+    { BUG-20261219-weak-read-race: every weak read form -- local, field,
+      implicit-Self, global, interface, captured, as value, receiver, base,
+      argument, cast, compare -- takes and drops its _WeakLoad reference
+      evenly, and the objects die when their last owner goes }
+    procedure TestDebug_WeakReadsEveryConstruct_NoLeak;
+    { a weak read in a loop condition, a for bound, a for-in source or a
+      case selector releases its reference on every iteration }
+    procedure TestDebug_WeakReadsInLoops_NoLeak;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -5856,6 +5864,267 @@ begin
       Run();
     end.
     ''', 'total 1112');
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_WeakReadsEveryConstruct_NoLeak;
+const
+  Src = '''
+    program m1;
+    type
+      IThing = interface
+        function Val: Int;
+      end;
+      TNode = class(TObject, IThing)
+        N: Int;
+        Name: string;
+        [Weak] Next: TNode;
+        [Weak] FPeer: TNode;
+        [Weak] WI: IThing;
+        constructor Create(AN: Int);
+        destructor Destroy; override;
+        function Val: Int;
+        function Twice(): Int;
+        function GetPeerN: Int;
+        procedure SelfReads;
+        property Peer: TNode read FPeer;
+        property PeerN: Int read GetPeerN;
+      end;
+    var
+      GW: TNode;
+      [Weak] GWeak: TNode;
+    constructor TNode.Create(AN: Int);
+    begin
+      N := AN;
+      Name := 'n' + IntToStr(AN);
+    end;
+    destructor TNode.Destroy;
+    begin
+      WriteLn('destroy ', N);
+      inherited Destroy();
+    end;
+    function TNode.Val: Int; begin Result := N * 100 end;
+    function TNode.Twice(): Int; begin Result := N * 2 end;
+    function TNode.GetPeerN: Int;
+    begin
+      if FPeer = nil then Result := -1 else Result := FPeer.N;
+    end;
+    procedure TNode.SelfReads;
+    var S: TNode;
+    begin
+      { implicit-Self weak field reads }
+      WriteLn('self peer ', FPeer.N, ' ', FPeer.Twice(), ' ', Assigned(FPeer), ' ', FPeer <> nil);
+      S := FPeer;
+      WriteLn('self s ', S.N);
+      FPeer.N := FPeer.N + 1;
+      WriteLn('self peer2 ', Peer.N, ' ', PeerN, ' ', Self.FPeer.Name);
+      if WI <> nil then WriteLn('self wi ', WI.Val());
+    end;
+    procedure Show(A: TNode); begin if A = nil then WriteLn('show nil') else WriteLn('show ', A.N) end;
+    procedure ShowC(const A: TNode); begin WriteLn('showc ', A.N) end;
+    procedure ShowI(A: IThing); begin WriteLn('showi ', A.Val()) end;
+    function Ret(H: TNode): TNode; begin Result := H.Next end;
+    function RetW(): TNode;
+    var [Weak] W: TNode;
+    begin
+      W := GW;
+      Result := W;
+    end;
+    procedure Run;
+    var
+      A, B, C, S: TNode;
+      [Weak] W, W2: TNode;
+      [Weak] WIt: IThing;
+      It: IThing;
+      P: Pointer;
+      F: reference to function: Int;
+      procedure Nested;
+      begin
+        WriteLn('nested ', W.N, ' ', W.Twice());
+      end;
+    begin
+      A := TNode.Create(1);
+      B := TNode.Create(2);
+      C := TNode.Create(3);
+      A.Next := B;
+      B.Next := C;
+      A.FPeer := C;
+      W := B;
+      { local weak }
+      WriteLn('w ', W.N, ' ', W.Name, ' ', W.Twice(), ' ', W.Next.N);
+      S := W;
+      W2 := W;
+      WriteLn('w2 ', W2.N, ' s ', S.N);
+      Show(W); ShowC(W); Show(A.Next); ShowC(A.Next.Next);
+      WriteLn('cmp ', W = nil, ' ', W <> nil, ' ', Assigned(W), ' ', W = B, ' ', W = S);
+      WriteLn('is ', W is TNode, ' ', (W as TNode).N, ' ', TNode(W).N);
+      P := Pointer(W);
+      WriteLn('ptr ', P = Pointer(B));
+      W.N := 22;
+      Inc(W.N);
+      W.Next.N := 33;
+      WriteLn('wr ', B.N, ' ', C.N);
+      WriteLn('chain ', A.Next.Next.N, ' ', Ret(A).N, ' ', A.Next.Next.Twice());
+      if W.Next <> nil then WriteLn('if ok');
+      while (W <> nil) and (W.N < 25) do W.N := W.N + 1;
+      WriteLn('loop ', B.N);
+      case W.N of
+        25: WriteLn('case 25');
+      else WriteLn('case other');
+      end;
+      WriteLn('cls ', W.ClassName, ' ', W.ToString());
+      F := function: Int begin Result := W.N + 1000 end;
+      WriteLn('closure ', F());
+      Nested();
+      { interfaces }
+      A.WI := C;
+      WIt := C;
+      WriteLn('wi ', WIt.Val(), ' ', A.WI.Val(), ' ', Assigned(WIt), ' ', WIt <> nil);
+      It := WIt;
+      ShowI(WIt); ShowI(A.WI);
+      WriteLn('it ', It.Val());
+      It := nil;
+      { property reads through weak field }
+      A.SelfReads();
+      WriteLn('peer ', A.Peer.N, ' ', A.PeerN);
+      { global weak }
+      GW := TNode.Create(9);
+      GWeak := GW;
+      WriteLn('g ', GWeak.N, ' ', GWeak.Twice(), ' ', RetW().N);
+      S := nil;
+      { death: B goes away; reads see nil }
+      B := nil;
+      WriteLn('after B ', W = nil, ' ', A.Next = nil, ' ', Assigned(W2));
+      Show(W); Show(A.Next);
+      C := nil;
+      WriteLn('after C ', WIt = nil, ' ', A.WI = nil, ' ', A.FPeer = nil);
+    end;
+    begin
+      Run();
+      GW := nil;
+      WriteLn('g after ', GWeak = nil);
+      WriteLn('done');
+    end.
+    ''';
+begin
+  AssertLeakFreeOnAll(Src,
+    'w 2 n2 4 3'#10 +
+    'w2 2 s 2'#10 +
+    'show 2'#10 +
+    'showc 2'#10 +
+    'show 2'#10 +
+    'showc 3'#10 +
+    'cmp False True True True True'#10 +
+    'is True 2 2'#10 +
+    'ptr True'#10 +
+    'wr 23 33'#10 +
+    'chain 33 23 66'#10 +
+    'if ok'#10 +
+    'loop 25'#10 +
+    'case 25'#10 +
+    'cls TNode TNode'#10 +
+    'closure 1025'#10 +
+    'nested 25 50'#10 +
+    'wi 3300 3300 True True'#10 +
+    'showi 3300'#10 +
+    'showi 3300'#10 +
+    'it 3300'#10 +
+    'self peer 33 66 True True'#10 +
+    'self s 33'#10 +
+    'self peer2 34 34 n3'#10 +
+    'self wi 3400'#10 +
+    'peer 34 34'#10 +
+    'g 9 18 9'#10 +
+    'destroy 25'#10 +
+    'after B True True False'#10 +
+    'show nil'#10 +
+    'show nil'#10 +
+    'destroy 34'#10 +
+    'after C True True True'#10 +
+    'destroy 1'#10 +
+    'destroy 9'#10 +
+    'g after True'#10 +
+    'done');
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_WeakReadsInLoops_NoLeak;
+const
+  Src = '''
+    program loops;
+    type
+      TNode = class
+        N: Int;
+        Arr: array of Int;
+        [Weak] Next: TNode;
+        constructor Create(AN: Int);
+        destructor Destroy; override;
+      end;
+    constructor TNode.Create(AN: Int);
+    begin
+      N := AN;
+      SetLength(Arr, 3);
+      Arr[0] := 1; Arr[1] := 2; Arr[2] := 3;
+    end;
+    destructor TNode.Destroy;
+    begin
+      WriteLn('destroy ', N);
+      inherited Destroy();
+    end;
+    procedure Run;
+    var
+      A, B: TNode;
+      [Weak] W: TNode;
+      I, T: Int;
+    begin
+      A := TNode.Create(1);
+      B := TNode.Create(2);
+      A.Next := B;
+      W := B;
+      while (W <> nil) and (W.N < 10) do W.N := W.N + 1;
+      WriteLn('while ', B.N);
+      repeat W.N := W.N + 1 until W.N >= 20;
+      WriteLn('repeat ', B.N);
+      T := 0;
+      for I := W.N to W.N + 3 do Inc(T);
+      for I := A.Next.N downto A.Next.N - 2 do Inc(T);
+      WriteLn('for ', T);
+      T := 0;
+      for I in W.Arr do Inc(T, I);
+      for I in A.Next.Arr do Inc(T, I);
+      WriteLn('forin ', T);
+      for I := 1 to 3 do
+        case W.N of
+          20: WriteLn('case 20');
+        else WriteLn('case else');
+        end;
+      I := 0;
+      while A.Next.N > 15 do begin A.Next.N := A.Next.N - 1; Inc(I) end;
+      WriteLn('while2 ', I);
+      while W.Next = nil do W.Next := A;
+      WriteLn('while3 ', W.Next.N);
+      W.Next := nil;
+      B := nil;
+      WriteLn('after ', W = nil, ' ', A.Next = nil);
+    end;
+    begin
+      Run();
+      WriteLn('done');
+    end.
+    ''';
+begin
+  AssertLeakFreeOnAll(Src,
+    'while 10'#10 +
+    'repeat 20'#10 +
+    'for 7'#10 +
+    'forin 12'#10 +
+    'case 20'#10 +
+    'case 20'#10 +
+    'case 20'#10 +
+    'while2 5'#10 +
+    'while3 1'#10 +
+    'destroy 15'#10 +
+    'after True True'#10 +
+    'destroy 1'#10 +
+    'done');
 end;
 
 initialization

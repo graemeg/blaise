@@ -548,6 +548,10 @@ type
     procedure EmitFatPtrAssign(AAsgn: TAssignment);
     function  IsFatLValue(AExpr: TASTExpr): Boolean;
     procedure EmitLValueAddrToX0(AExpr: TASTExpr);
+    { x0 := the object a [Weak] slot names (IsWeakSlotRead), read through
+      _WeakLoad and held to the end of the statement; nil when the slot is
+      empty or its object is being destroyed. }
+    procedure EmitWeakLoadToX0(AExpr: TASTExpr);
     function  IsStaticArrayValueCast(AExpr: TASTExpr): Boolean;
     procedure EmitStrByteAddrToX0(AIndex: TASTExpr; AStrSlot: TASTExpr;
       ACharField: TFieldAccessExpr; ABorrowed: Boolean);
@@ -3874,6 +3878,19 @@ begin
   end;
 end;
 
+procedure TArm64Backend.EmitWeakLoadToX0(AExpr: TASTExpr);
+begin
+  { A plain load and a retain are two steps: the object's last owner, on
+    another thread, can free it in between, and the retain then lands on
+    freed memory.  _WeakLoad does both under the weak table's lock, which
+    the releasing thread takes to zero the slot before it frees the block,
+    and hands over a reference the statement end releases
+    (BUG-20261219-weak-read-race). }
+  EmitLValueAddrToX0(AExpr);
+  EmitCallSym('_WeakLoad');
+  DeferNativeClassRelease();
+end;
+
 function TArm64Backend.IsStaticArrayValueCast(AExpr: TASTExpr): Boolean;
 begin
   { TArr(X) -- a type cast (no routine behind the call) to a static array
@@ -4378,7 +4395,15 @@ begin
   begin
     { thunk from a method body: materialise the real Self slot from the env
       field (Self is never reassigned -- snapshot = by-ref) }
-    if ADecl.EnvCaptured.IndexOf('Self') >= 0 then
+    if ThunkHoldsWeakSelf(ADecl) then
+    begin
+      { [Weak Self]: the receiver, or nil once it is gone, held for the
+        call -- the epilogue releases it (FrameSlotInventory) }
+      EmitLoadSlot('x0', '_cap_Self');
+      EmitCallSym('_WeakLoad');
+      EmitStoreSlot('x0', 'Self');
+    end
+    else if ADecl.EnvCaptured.IndexOf('Self') >= 0 then
     begin
       EmitLoadSlot('x9', '_cap_Self');
       Self.Emit(#9'ldr x0, [x9]');
@@ -6490,6 +6515,26 @@ begin
   if IsIndexCheck(AExpr) then
   begin
     EmitIndexCheck(TFuncCallExpr(AExpr));
+    Exit;
+  end;
+  if IsWeakSlotRead(AExpr) then
+  begin
+    { a [Weak] variable or field: its object, or nil (the obj half of a weak
+      interface) }
+    EmitWeakLoadToX0(AExpr);
+    Exit;
+  end;
+  if WeakNilTestOperand(AExpr) <> nil then
+  begin
+    { W <> nil, Assigned(W): a plain load of the slot is enough (see
+      WeakNilTestOperand) }
+    EmitLValueAddrToX0(WeakNilTestOperand(AExpr));
+    Self.Emit(#9'ldr x0, [x0]');
+    Self.Emit(#9'cmp x0, #0');
+    if (AExpr is TBinaryExpr) and (TBinaryExpr(AExpr).Op = boEQ) then
+      Self.Emit(#9'cset x0, eq')
+    else
+      Self.Emit(#9'cset x0, ne');
     Exit;
   end;
   { ClassCreate carries the resolved CONSTRUCTOR in ResolvedDecl, so it must
@@ -10371,6 +10416,23 @@ begin
     Self.Emit(#9'mov x0, xzr');
     Self.Emit(#9'mov x1, xzr');
     Result := True;                   { nothing to retain }
+    Exit;
+  end;
+  if IsWeakSlotRead(AExpr) then
+  begin
+    { a [Weak] interface: the obj half through _WeakLoad (held to the end of
+      the statement, so a borrow to the consumer), the itab beside it -- or
+      a nil pair once the object is gone }
+    EmitLValueAddrToX0(AExpr);
+    EmitPushX0();                     { &pair }
+    EmitCallSym('_WeakLoad');
+    DeferNativeClassRelease();
+    EmitPopTo('x9');
+    Self.Emit(#9'ldr x1, [x9, #8]');
+    ItabSym := NewLabel('weakitab');
+    Self.Emit(Format(#9'cbnz x0, %s', [ItabSym]));
+    Self.Emit(#9'mov x1, xzr');           { nil obj: nil itab }
+    Self.Emit(ItabSym + ':');
     Exit;
   end;
   if (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyClass) then
@@ -16809,6 +16871,9 @@ begin
     the fat value it was called through. }
   if (ADecl.EnvCaptured <> nil) and not ADecl.IsAnonThunk then
     Result.Add(TUnwSlot.Create('__envp', uskClass));
+  { a [Weak Self] thunk holds the receiver it loaded for the call }
+  if ThunkHoldsWeakSelf(ADecl) then
+    Result.Add(TUnwSlot.Create('Self', uskClass));
   for I := 0 to FStrLocals.Count - 1 do
     Result.Add(TUnwSlot.Create(FStrLocals.Strings[I], uskStr));
   { borrowed Self is NOT in FObjLocals }
@@ -17216,6 +17281,11 @@ begin
       FEnvCaps.AddStrings(ADecl.BlockEnvCaptured);
       FEnvPacked.AddStrings(ADecl.BlockEnvCaptured);
     end;
+    { a [Weak Self] thunk reads Self from the slot its prologue filled and
+      holds -- the env field may still name a receiver that is being
+      destroyed (_WeakLoad refused it), or be zeroed under the body }
+    if ThunkHoldsWeakSelf(ADecl) and (FEnvCaps.IndexOf('Self') >= 0) then
+      FEnvCaps.Delete(FEnvCaps.IndexOf('Self'));
     FCapturedVars := FEnvCaps;
     FCurEnvCaptured := FEnvPacked;
   end;
@@ -20958,6 +21028,9 @@ function TArm64Backend.RecvExprIsHeld(AExpr: TASTExpr): Boolean;
 var
   IE: TIdentExpr;
 begin
+  { a [Weak] read already holds its object to the end of the statement }
+  if IsWeakSlotRead(AExpr) then
+    Exit(True);
   Result := False;
   if not (AExpr is TIdentExpr) then Exit;
   IE := TIdentExpr(AExpr);

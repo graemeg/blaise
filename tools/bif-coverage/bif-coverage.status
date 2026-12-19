@@ -40,6 +40,7 @@ TIdentExpr.IsGlobal  safe
 TIdentExpr.IsThreadVar  safe
 TIdentExpr.IsImplicitSelf  safe
 TIdentExpr.IsImplicitSelfMethod  safe
+TIdentExpr.IsWeakRef  safe
 TIdentExpr.IsMetaclassRef  safe
 TIdentExpr.ConstArraySymbol  safe
 TIdentExpr.QualifierUnit  serialise

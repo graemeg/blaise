@@ -50,6 +50,11 @@ type
     { _WeakLoad reads a weak slot and retains the target as one step }
     procedure TestRun_WeakLoad_LiveDeadAndDying;
     procedure TestRun_WeakLoad_AgainstLastRelease_NeverSeesDestroyed;
+    { BUG-20261219-weak-read-race: a weak read in Pascal source -- into a
+      strong variable, as a receiver, of an interface, or of Self in a
+      [Weak Self] closure -- never yields an object being destroyed }
+    procedure TestRun_WeakReads_AgainstLastRelease_NeverSeeDestroyed;
+    procedure TestRun_WeakSelfClosure_AgainstLastRelease_NeverSeesDestroyed;
   end;
 
 implementation
@@ -1366,6 +1371,221 @@ begin
   AssertTrue('compile+run', CompileAndRunWithRTL(Src, Output, RCode));
   AssertEquals('stdout', 'bad=0' + LE + 'destroyed=' + IntToStr(200001) +
     ' of 200001' + LE, Output);
+  AssertEquals('exit code', 0, RCode)
+end;
+
+procedure TE2EThreadingTests.TestRun_WeakReads_AgainstLastRelease_NeverSeeDestroyed;
+const
+  { The main thread replaces the only owner of a target a million times;
+    a reader thread reads the weak fields that point at it.  Every read
+    that yields a target must find it alive while it is used: the
+    destructor clears Magic, so Bad() counts reads of a destroyed target.
+    Before the fix a weak read was a plain load then a retain, and the
+    reader crashed or counted bad reads. }
+  Src = '''
+    program wr1;
+    uses SysUtils, Classes;
+    const
+      ROUNDS = 1000000;
+    type
+      IProbe = interface
+        function Bad(): Int;
+      end;
+      TTarget = class(TObject, IProbe)
+        Magic: Int;
+        constructor Create();
+        destructor Destroy; override;
+        function Bad(): Int;
+      end;
+      THolder = class
+        [Weak] Ref: TTarget;
+        [Weak] RefI: IProbe;
+      end;
+      TReader = class(TThread)
+        procedure Execute; override;
+      end;
+    threadvar
+      GDestroyed: Int;
+    var
+      GOwner: TTarget;
+      GHolder: THolder;
+      GStop: Boolean;
+      GSeen, GBad, GReaderDestroyed: Int;
+    constructor TTarget.Create();
+    begin
+      Magic := 4660;
+    end;
+    destructor TTarget.Destroy;
+    begin
+      Magic := 0;
+      Inc(GDestroyed);
+      inherited Destroy();
+    end;
+    function TTarget.Bad(): Int;
+    var
+      I: Int;
+    begin
+      Result := 0;
+      if Self = nil then
+        Exit;
+      for I := 1 to 20 do
+        if Magic <> 4660 then
+          Inc(Result);
+    end;
+    procedure TReader.Execute;
+    var
+      T: TTarget;
+      I: IProbe;
+    begin
+      while not GStop do
+      begin
+        { a weak field read into a strong variable }
+        T := GHolder.Ref;
+        if T <> nil then
+        begin
+          Inc(GBad, T.Bad());
+          Inc(GSeen);
+        end;
+        T := nil;
+        { a weak field read as a method receiver }
+        Inc(GBad, GHolder.Ref.Bad());
+        { a weak interface field read }
+        I := GHolder.RefI;
+        if I <> nil then
+          Inc(GBad, I.Bad());
+        I := nil;
+      end;
+      GReaderDestroyed := GDestroyed;
+    end;
+    var
+      I: Int;
+      R: TReader;
+      N: TTarget;
+    begin
+      GHolder := THolder.Create();
+      GOwner := TTarget.Create();
+      GHolder.Ref := GOwner;
+      GHolder.RefI := GOwner;
+      R := TReader.Create(False);
+      for I := 1 to ROUNDS do
+      begin
+        N := TTarget.Create();
+        GHolder.Ref := N;
+        GHolder.RefI := N;
+        GOwner := N;
+        N := nil;
+      end;
+      GStop := True;
+      R.WaitFor();
+      GOwner := nil;
+      WriteLn('bad=', GBad);
+      WriteLn('destroyed=', GDestroyed + GReaderDestroyed, ' of ', ROUNDS + 1);
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run', CompileAndRunWithRTL(Src, Output, RCode));
+  AssertEquals('output',
+    'bad=0' + LE + 'destroyed=1000001 of 1000001' + LE, Output);
+  AssertEquals('exit code', 0, RCode)
+end;
+
+procedure TE2EThreadingTests.TestRun_WeakSelfClosure_AgainstLastRelease_NeverSeesDestroyed;
+const
+  { A reader thread calls [Weak Self] probes while the main thread drops
+    their targets one by one.  The probe holds Self for the call, so it
+    sees a live target or none.  Before the fix the thunk read Self from
+    its environment without retaining it, and counted bad reads. }
+  Src = '''
+    program wr2;
+    uses SysUtils, Classes;
+    const
+      COUNT = 20000;
+    type
+      TProbe = reference to function: Int;
+      TTarget = class
+        Magic: Int;
+        constructor Create();
+        destructor Destroy; override;
+        function MakeProbe(): TProbe;
+      end;
+      TReader = class(TThread)
+        procedure Execute; override;
+      end;
+    var
+      GProbes: array of TProbe;
+      GTargets: array of TTarget;
+      GCur: Int;
+      GStop: Boolean;
+      GBad: Int;
+    constructor TTarget.Create();
+    begin
+      Magic := 4660;
+    end;
+    destructor TTarget.Destroy;
+    begin
+      Magic := 0;
+      inherited Destroy();
+    end;
+    function TTarget.MakeProbe(): TProbe;
+    begin
+      { [Weak Self]: the probe must not keep its target alive, and must see a
+        live target or none }
+      Result := function [Weak Self]: Int
+        var
+          I: Int;
+        begin
+          Result := 0;
+          if Self = nil then
+            Exit;
+          for I := 1 to 20 do
+            if Magic <> 4660 then
+              Inc(Result);
+        end;
+    end;
+    procedure TReader.Execute;
+    var
+      P: TProbe;
+    begin
+      while not GStop do
+      begin
+        P := GProbes[GCur];
+        Inc(GBad, P());
+      end;
+    end;
+    var
+      I, J: Int;
+      R: TReader;
+    begin
+      SetLength(GProbes, COUNT);
+      SetLength(GTargets, COUNT);
+      for I := 0 to COUNT - 1 do
+      begin
+        GTargets[I] := TTarget.Create();
+        GProbes[I] := GTargets[I].MakeProbe();
+      end;
+      R := TReader.Create(False);
+      for I := 0 to COUNT - 1 do
+      begin
+        GCur := I;
+        for J := 1 to 200 do ;
+        GTargets[I] := nil;
+      end;
+      GStop := True;
+      R.WaitFor();
+      WriteLn('bad=', GBad);
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run', CompileAndRunWithRTL(Src, Output, RCode));
+  AssertEquals('output', 'bad=0' + LE, Output);
   AssertEquals('exit code', 0, RCode)
 end;
 

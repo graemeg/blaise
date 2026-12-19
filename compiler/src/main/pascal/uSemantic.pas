@@ -938,6 +938,13 @@ type
       ATarget: TTypeDesc);
     { Rebind ASlot if it is a lowered TBinaryExpr; no-op otherwise. }
     procedure UnwrapLoweredOperator(var ASlot: TASTExpr);
+    { A receiver or base written by name (W.M(), W.F, W.F := X) that names a
+      [Weak] variable or a [Weak] field of Self, as an identifier expression
+      for the receiver-expression path; nil for any other name.  A weak
+      reference is read through _WeakLoad, which only the expression path
+      does: the by-name paths load the slot plainly (BUG-20261219-weak-read-
+      race). }
+    function  WeakRecvIdent(const AName: string; ALine, ACol: Int): TIdentExpr;
     { AnalyseExprSlot for an element of an owned expression list (argument
       lists, array literals): the list slot cannot be passed as `var`. }
     function  AnalyseListSlot(AList: TObjectList; AIdx: Int): TTypeDesc;
@@ -14797,6 +14804,41 @@ begin
   Bin.Free();
 end;
 
+function TSemanticAnalyser.WeakRecvIdent(const AName: string;
+  ALine, ACol: Int): TIdentExpr;
+var
+  Sym: TSymbol;
+  FldInfo: TFieldInfo;
+  IsWeak: Boolean;
+begin
+  Result := nil;
+  if (AName = '') or (StrPos('.', AName) >= 0) then
+    Exit;
+  { the resolution order of a bare identifier: a local or parameter, then a
+    field of Self, then a unit-level symbol }
+  IsWeak := False;
+  Sym := FTable.Lookup(AName);
+  if (FCurrentClass <> nil) and
+     ((Sym = nil) or Sym.IsGlobal or
+      not (Sym.Kind in [skVariable, skParameter, skVarParameter])) then
+  begin
+    FldInfo := FCurrentClass.FindField(AName);
+    if FldInfo <> nil then
+    begin
+      IsWeak := FldInfo.IsWeak;
+      Sym := nil;
+    end;
+  end;
+  if (Sym <> nil) and (Sym.Kind = skVariable) then
+    IsWeak := Sym.IsWeak;
+  if not IsWeak then
+    Exit;
+  Result := TIdentExpr.Create();
+  Result.Name := AName;
+  Result.Line := ALine;
+  Result.Col := ACol;
+end;
+
 function TSemanticAnalyser.AnalyseExprSlot(var ASlot: TASTExpr): TTypeDesc;
 begin
   Result := AnalyseExpr(ASlot);
@@ -18180,6 +18222,16 @@ begin
     ACall.ObjExpr.Free();
     ACall.ObjExpr := nil;
   end;
+  { W.M() on a [Weak] W: the receiver is read through _WeakLoad.  Free
+    keeps the named path, which nils the variable it releases. }
+  if (ACall.ObjExpr = nil) and (ACall.ObjectName <> '') and
+     not SameText(ACall.Name, 'Free') then
+  begin
+    ACall.ObjExpr := Self.WeakRecvIdent(ACall.ObjectName, ACall.Line,
+      ACall.Col);
+    if ACall.ObjExpr <> nil then
+      ACall.ObjectName := '';
+  end;
   { Call on a receiver expression: AProg.UsedUnits.Add(UName) }
   if ACall.ObjExpr <> nil then
   begin
@@ -20396,6 +20448,14 @@ begin
     AAssign.RecordName := RecSym.Name;
     AAssign.ObjExpr.Free();
     AAssign.ObjExpr := nil;
+  end;
+  { W.F := X on a [Weak] W: the receiver is read through _WeakLoad }
+  if (AAssign.ObjExpr = nil) and (AAssign.RecordName <> '') then
+  begin
+    AAssign.ObjExpr := Self.WeakRecvIdent(AAssign.RecordName, AAssign.Line,
+      AAssign.Col);
+    if AAssign.ObjExpr <> nil then
+      AAssign.RecordName := '';
   end;
   { ObjExpr path: receiver is an arbitrary expression (e.g. typecast result) }
   if AAssign.ObjExpr <> nil then
@@ -25036,6 +25096,14 @@ begin
     if UnresolvedDiamondMessage(AExpr.ObjectName) <> '' then
       SemanticError(UnresolvedDiamondMessage(AExpr.ObjectName),
         AExpr.Line, AExpr.Col);
+  { W.M() on a [Weak] W: the receiver is read through _WeakLoad }
+  if (AExpr.ObjExpr = nil) and (AExpr.ObjectName <> '') then
+  begin
+    AExpr.ObjExpr := Self.WeakRecvIdent(AExpr.ObjectName, AExpr.Line,
+      AExpr.Col);
+    if AExpr.ObjExpr <> nil then
+      AExpr.ObjectName := '';
+  end;
   { Call on an arbitrary expression (e.g. TCast(x).Method(y)) }
   if AExpr.ObjExpr <> nil then
   begin
@@ -25880,6 +25948,7 @@ begin
           FldInfo.DeclaringType + '.' + FldInfo.Name);
         TIdentExpr(AExpr).IsImplicitSelf    := True;
         TIdentExpr(AExpr).ImplicitFieldInfo := FldInfo;
+        TIdentExpr(AExpr).IsWeakRef := FldInfo.IsWeak;
         Result := FldInfo.TypeDesc;
         AExpr.ResolvedType := Result;
         Exit;
@@ -25928,6 +25997,7 @@ begin
           begin
             TIdentExpr(AExpr).IsImplicitSelf    := True;
             TIdentExpr(AExpr).ImplicitFieldInfo := FldInfo;
+            TIdentExpr(AExpr).IsWeakRef := FldInfo.IsWeak;
             Result := FldInfo.TypeDesc;
             AExpr.ResolvedType := Result;
             Exit;
@@ -26040,6 +26110,10 @@ begin
       TIdentExpr(AExpr).ParamMode := pmNone;
     TIdentExpr(AExpr).IsGlobal    := Sym.IsGlobal;
     TIdentExpr(AExpr).IsThreadVar := Sym.IsThreadVar;
+    { (a [Weak Self] closure's Self is held for the call by its prologue,
+      ThunkHoldsWeakSelf, so it reads as a plain Self) }
+    TIdentExpr(AExpr).IsWeakRef := Sym.IsWeak and (Sym.Kind = skVariable) and
+      not SameText(Sym.Name, 'Self');
     { Record the owning unit of a module-scope global so codegen mangles
       the storage symbol with the unit that actually won resolution (the
       uses-chain last-wins winner for a bare ref, the named unit for a
@@ -26474,6 +26548,14 @@ begin
     node no slot helper has swapped out yet). }
   if AAccess.LoweredSubscript <> nil then
     Exit(AAccess.LoweredSubscript.ResolvedType);
+  { W.F on a [Weak] W: the base is read through _WeakLoad }
+  if (AAccess.Base = nil) and (AAccess.RecordName <> '') then
+  begin
+    AAccess.Base := Self.WeakRecvIdent(AAccess.RecordName, AAccess.Line,
+      AAccess.Col);
+    if AAccess.Base <> nil then
+      AAccess.RecordName := '';
+  end;
   { Chained access: A.B.C — base is another expression whose type must be
     a record or class.  Leaf lookup uses Base.ResolvedType; RecordName path
     (no Base) is used only for the simple IDENT.IDENT form. }

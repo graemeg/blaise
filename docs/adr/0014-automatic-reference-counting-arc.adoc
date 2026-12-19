@@ -136,18 +136,20 @@ Assignment lowers to `_WeakAssign` (which registers the slot) and scope
 exit / field cleanup lowers to `_WeakClear` (which unregisters it). There is
 a per-assignment cost for the registry bookkeeping.
 
-Reading a weak slot yields a live object or `nil` on one thread, or when the
-referent's owners are only released on the thread that reads.  Across
-threads the guarantee is narrower: the slot is zeroed under the weak table's
-lock when the last owner releases the referent, but the compiler reads the
-slot and then retains the object it found as two steps, so a read on one
-thread can still race the last release on another and retain an object that
-is being freed.  The runtime has the atomic form, `_WeakLoad(slot)`, which
-reads the slot and retains its object under the same lock and returns `nil`
-for an object being destroyed; the code generators do not use it for weak
-reads yet.  Until they do, a `[Weak]` reference that is read on one thread
-while another thread may release the referent's last strong reference must
-be guarded by the program.
+The guarantee holds across threads.  A read that yields a reference --
+into a strong variable, as an argument, as the receiver of a call, or as
+the base of a field access -- is `_WeakLoad(slot)`, which reads the slot
+and retains its object as one step under the weak table's lock, and
+yields `nil` for an object whose last owner is releasing it on another
+thread.  The reference it took is held to the end of the statement, so
+the object outlives every use the statement makes of it.  For a weak
+interface, the object half goes through `_WeakLoad` and the interface
+table half is read beside it.  A test for `nil` (`= nil`, `<> nil`,
+`Assigned`) is a plain load of the slot: it dereferences and retains
+nothing, and it can only be stale by the same race that any later read
+resolves.  A `[Weak Self]` closure loads `Self` through `_WeakLoad` once,
+on entry, and holds it until it returns, so `Self` and its fields are
+the same live object, or `nil`, for the whole call.
 
 A weak slot assigned an object that is already being destroyed is left `nil`:
 the object's weak slots have been, or are being, zeroed, and a slot

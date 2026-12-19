@@ -110,6 +110,9 @@ type
     IsImplicitSelf:    Boolean;  { set by uSemantic — bare field name implicitly referencing Self }
     [Unretained] ImplicitFieldInfo: TObject;  { TFieldInfo — not owned; valid when IsImplicitSelf }
     IsImplicitSelfMethod: Boolean; { set by uSemantic — bare zero-arg method call on Self }
+    IsWeakRef:         Boolean;  { set by uSemantic — names a [Weak] variable or a
+                                   [Weak] field of Self: codegen reads it through
+                                   _WeakLoad, never as a plain load }
     [Unretained] ImplicitMethodDecl:   TObject;  { TMethodDecl — not owned; set when IsImplicitSelfMethod }
     IsMetaclassRef:    Boolean;     { set by uSemantic — bare class type identifier used as
                                       metaclass value (typeinfo ptr); codegen emits

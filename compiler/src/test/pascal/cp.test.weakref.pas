@@ -30,7 +30,7 @@ interface
 
 uses
   Classes, SysUtils, blaise.testing,
-  uLexer, uParser, uAST, uSymbolTable, uSemantic;
+  uLexer, uParser, uAST, uSymbolTable, uSemantic, cp.test.harness;
 
 type
   TWeakRefTests = class(TTestCase)
@@ -67,6 +67,29 @@ type
     { ------------------------------------------------------------------ }
     procedure TestSemantic_Unretained_OnInteger_RaisesError;
     procedure TestSemantic_Unretained_WithWeak_RaisesError;
+
+    { ------------------------------------------------------------------ }
+    { Codegen — a weak read loads and retains as one step (_WeakLoad)      }
+    { BUG-20261219-weak-read-race: a plain load then a retain could retain }
+    { an object whose last owner, on another thread, was freeing it.      }
+    { Run-time coverage: TE2EThreadingTests.TestRun_WeakReads_*, and      }
+    { TE2ELeakCheckTests.TestDebug_WeakReadsEveryConstruct_NoLeak.         }
+    { ------------------------------------------------------------------ }
+    { every class-typed weak read -- a variable, a field of Self, a field of
+      an object, a global; as a value, a receiver, a base and an argument,
+      written by name or as an expression -- calls _WeakLoad once }
+    procedure TestCodegen_WeakClassReads_EveryForm_CallWeakLoad;
+    { the same for a weak interface: a value, a receiver, an argument, a
+      cast to its class }
+    procedure TestCodegen_WeakInterfaceReads_CallWeakLoad;
+    { a weak variable read by a closure or a nested routine }
+    procedure TestCodegen_CapturedWeakReads_CallWeakLoad;
+    { a nil test (= nil, <> nil, Assigned) is a plain load of the slot; a
+      weak base under it is still read through _WeakLoad }
+    procedure TestCodegen_WeakNilTests_PlainLoad;
+    { a [Weak Self] closure loads Self through _WeakLoad once, on entry, and
+      holds it for the call: its Self and field reads use that }
+    procedure TestCodegen_WeakSelfClosure_HoldsSelfForTheCall;
   end;
 
 implementation
@@ -442,6 +465,218 @@ end;
 procedure TWeakRefTests.TestSemantic_Unretained_WithWeak_RaisesError;
 begin
   AnalyseExpectError(SrcSemUnretainedWithWeak, 'mutually exclusive');
+end;
+
+{ ------------------------------------------------------------------ }
+{ Codegen — weak reads through _WeakLoad                                }
+{ ------------------------------------------------------------------ }
+
+function CountOf(const AText, ANeedle: string): Int;
+var
+  P: Int;
+  Rest: string;
+begin
+  Result := 0;
+  Rest := AText;
+  P := Pos(ANeedle, Rest);
+  while P >= 0 do
+  begin
+    Inc(Result);
+    Rest := Copy(Rest, P + Length(ANeedle), Length(Rest));
+    P := Pos(ANeedle, Rest);
+  end;
+end;
+
+{ The _WeakLoad calls in ASrc's assembly on each ISA. }
+function WeakLoadCalls(const ASrc: string): string;
+begin
+  Result := Format('x86-64 %d, arm64 %d',
+    [CountOf(GenAsm(ASrc, TargetX86_64), #9'callq _WeakLoad'),
+     CountOf(GenAsm(ASrc, TargetArm64), #9'bl __WeakLoad')]);
+end;
+
+procedure TWeakRefTests.TestCodegen_WeakClassReads_EveryForm_CallWeakLoad;
+const
+  Src = '''
+    program P;
+    type
+      TNode = class
+        N: Int;
+        [Weak] Peer: TNode;
+        procedure Run;
+        procedure Reads;
+      end;
+    var
+      [Weak] GW: TNode;
+    procedure TNode.Run;
+    begin
+    end;
+    procedure Show(A: TNode);
+    begin
+    end;
+    procedure TNode.Reads;
+    var
+      S: TNode;
+      X: Int;
+    begin
+      S := Peer;
+      Peer.Run();
+      X := Peer.N;
+      Peer.N := 1;
+    end;
+    procedure Locals(H: TNode);
+    var
+      [Weak] W: TNode;
+      S: TNode;
+      X: Int;
+    begin
+      W := H;
+      S := W;
+      W.Run();
+      X := W.N;
+      W.N := 2;
+      S := H.Peer;
+      H.Peer.Run();
+      Show(W);
+      Show(H.Peer);
+      S := GW;
+      GW.Run();
+    end;
+    begin
+    end.
+    ''';
+begin
+  AssertEquals('weak reads', 'x86-64 14, arm64 14', WeakLoadCalls(Src));
+end;
+
+procedure TWeakRefTests.TestCodegen_WeakInterfaceReads_CallWeakLoad;
+const
+  Src = '''
+    program P;
+    type
+      IThing = interface
+        function Val: Int;
+      end;
+      TNode = class(TObject, IThing)
+        [Weak] WI: IThing;
+        function Val: Int;
+      end;
+    function TNode.Val: Int;
+    begin
+      Result := 1;
+    end;
+    procedure UseI(A: IThing);
+    begin
+    end;
+    procedure Reads(H: TNode);
+    var
+      [Weak] W: IThing;
+      I: IThing;
+      X: Int;
+      O: TNode;
+    begin
+      W := H;
+      I := W;
+      X := W.Val();
+      UseI(W);
+      O := TNode(W);
+      X := H.WI.Val();
+      I := H.WI;
+    end;
+    begin
+    end.
+    ''';
+begin
+  AssertEquals('weak interface reads', 'x86-64 6, arm64 6',
+    WeakLoadCalls(Src));
+end;
+
+procedure TWeakRefTests.TestCodegen_CapturedWeakReads_CallWeakLoad;
+const
+  Src = '''
+    program P;
+    type
+      TNode = class
+        N: Int;
+      end;
+    procedure Reads(H: TNode);
+    var
+      [Weak] W: TNode;
+      F: reference to function: Int;
+      procedure Nested;
+      begin
+        WriteLn(W.N);
+      end;
+    begin
+      W := H;
+      F := function: Int begin Result := W.N end;
+      Nested();
+      WriteLn(F());
+    end;
+    begin
+    end.
+    ''';
+begin
+  AssertEquals('captured weak reads', 'x86-64 2, arm64 2', WeakLoadCalls(Src));
+end;
+
+procedure TWeakRefTests.TestCodegen_WeakNilTests_PlainLoad;
+const
+  Src = '''
+    program P;
+    type
+      TNode = class
+        [Weak] Peer: TNode;
+      end;
+    procedure Tests(H: TNode);
+    var
+      [Weak] W: TNode;
+      B: Boolean;
+    begin
+      W := H;
+      if W <> nil then
+        B := True;
+      if H.Peer = nil then
+        B := False;
+      B := Assigned(W) or (nil = H.Peer);
+      while W <> nil do
+        W := nil;
+      B := W.Peer <> nil;
+    end;
+    begin
+    end.
+    ''';
+begin
+  { only the dereferenced base W of W.Peer <> nil }
+  AssertEquals('weak nil tests', 'x86-64 1, arm64 1', WeakLoadCalls(Src));
+end;
+
+procedure TWeakRefTests.TestCodegen_WeakSelfClosure_HoldsSelfForTheCall;
+const
+  Src = '''
+    program P;
+    type
+      TProc = reference to procedure;
+      TBox = class
+        FValue: Int;
+        procedure Wire;
+      end;
+    var
+      G: TProc;
+    procedure TBox.Wire;
+    begin
+      G := procedure [Weak Self]
+      begin
+        if Self <> nil then
+          WriteLn(FValue, Self.FValue);
+      end;
+    end;
+    begin
+    end.
+    ''';
+begin
+  AssertEquals('one held load on entry', 'x86-64 1, arm64 1',
+    WeakLoadCalls(Src));
 end;
 
 initialization
