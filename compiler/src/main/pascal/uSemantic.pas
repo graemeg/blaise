@@ -8561,6 +8561,8 @@ begin
           Continue;
         end;
         RT.AddField(FldName, FldType);
+        RT.FindField(FldName).IsWeak := NewFDecl.IsWeak;
+        RT.FindField(FldName).IsUnretained := NewFDecl.IsUnretained;
         RT.FindField(FldName).Visibility    := NewFDecl.Visibility;
         RT.FindField(FldName).DeclaringUnit := FCurrentUnitName;
         RT.FindField(FldName).DeclaringType := ATypeName;

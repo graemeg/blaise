@@ -124,6 +124,12 @@ type
     procedure TestCodegen_UnretainedStaticVar_TakesNoReference;
     { the attribute is checked on a static var as on any variable }
     procedure TestSemantic_WeakStaticVar_OnInteger_RaisesError;
+    { a [Weak] field of a generic record instance: its store registers the
+      slot and its read goes through _WeakLoad
+      (BUG-20261219-weak-generic-record-field) }
+    procedure TestCodegen_WeakGenericRecordField_AssignAndLoad;
+    { the attribute is checked against the instance's field type }
+    procedure TestSemantic_WeakGenericRecordField_OnInteger_RaisesError;
   end;
 
 implementation
@@ -995,6 +1001,50 @@ const
       TBox = class
         static var [Weak] N: Int;
       end;
+    begin
+    end.
+    ''';
+begin
+  AnalyseExpectError(Src, 'can only be applied to class or interface');
+end;
+
+procedure TWeakRefTests.TestCodegen_WeakGenericRecordField_AssignAndLoad;
+const
+  Src = '''
+    program P;
+    type
+      TNode = class
+      end;
+      TGR<T> = record
+        [Weak] W: T;
+      end;
+    procedure Use(A: TNode);
+    var
+      G: TGR<TNode>;
+      S: TNode;
+    begin
+      G.W := A;
+      S := G.W;
+    end;
+    begin
+    end.
+    ''';
+begin
+  AssertEquals('weak generic record field',
+    'x86-64 assign 1 load 1, arm64 assign 1 load 1',
+    WeakAssignsAndLoads(GenAsm(Src, TargetX86_64), GenAsm(Src, TargetArm64)));
+end;
+
+procedure TWeakRefTests.TestSemantic_WeakGenericRecordField_OnInteger_RaisesError;
+const
+  Src = '''
+    program P;
+    type
+      TGR<T> = record
+        [Weak] W: T;
+      end;
+    var
+      G: TGR<Int>;
     begin
     end.
     ''';

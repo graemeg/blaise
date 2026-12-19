@@ -182,6 +182,14 @@ type
     procedure TestRun_WeakFieldOfGenericClass;
     { ...and the same with the generic class in a unit. }
     procedure TestRun_WeakFieldOfGenericClass_InUnit;
+    { [Weak] and [Unretained] on a field of a generic RECORD: the [Weak]
+      field does not keep its target alive and is cleared when it dies, the
+      [Unretained] one takes no reference.  Both were silently strong: the
+      attributes were never carried to the instance
+      (BUG-20261219-weak-generic-record-field). }
+    procedure TestRun_NonOwningFieldsOfGenericRecord;
+    { ...and the same with the generic record in a unit. }
+    procedure TestRun_NonOwningFieldsOfGenericRecord_InUnit;
     { A unit's interface alias of a generic instance (TContours =
       TList<TContour>) used from a program, through a method and the default
       indexed property: arm64 called the getter under the unit's prefix, which
@@ -1882,6 +1890,106 @@ begin
   AssertEquals('exit code', 0, ExitCode);
   AssertEquals('stdout', 'R destroyed' + LineEnding + 'assigned False' + LineEnding,
     Output);
+end;
+
+const
+  SrcGRecFieldsUnit = '''
+    unit grweak;
+    interface
+    type
+      TGR<T> = record
+        [Weak] W: T;
+        [Unretained] U: T;
+        V: Int;
+      end;
+    implementation
+    end.
+    ''';
+  SrcGRecFieldsProg = '''
+    program P;
+    uses grweak;
+    type
+      TR = class
+        destructor Destroy; override;
+      end;
+      PI32 = ^Int32;
+    destructor TR.Destroy; begin WriteLn('R destroyed'); inherited Destroy(); end;
+    function RC(P: Pointer): Int32;
+    begin
+      Result := PI32(P - 16)^
+    end;
+    procedure Run();
+    var
+      G: TGR<TR>;
+      R: TR;
+    begin
+      R := TR.Create();
+      G.W := R;
+      G.U := R;
+      WriteLn('rc ', RC(Pointer(R)));
+      R := nil;
+      WriteLn('assigned ', G.W <> nil);
+    end;
+    begin
+      Run();
+      WriteLn('done');
+    end.
+    ''';
+
+procedure TE2EGenericsTests.TestRun_NonOwningFieldsOfGenericRecord;
+const
+  Src = '''
+    program P;
+    type
+      TGR<T> = record
+        [Weak] W: T;
+        [Unretained] U: T;
+        V: Int;
+      end;
+      TR = class
+        destructor Destroy; override;
+      end;
+      PI32 = ^Int32;
+    destructor TR.Destroy; begin WriteLn('R destroyed'); inherited Destroy(); end;
+    function RC(P: Pointer): Int32;
+    begin
+      Result := PI32(P - 16)^
+    end;
+    procedure Run();
+    var
+      G: TGR<TR>;
+      R: TR;
+    begin
+      R := TR.Create();
+      G.W := R;
+      G.U := R;
+      WriteLn('rc ', RC(Pointer(R)));
+      R := nil;
+      WriteLn('assigned ', G.W <> nil);
+    end;
+    begin
+      Run();
+      WriteLn('done');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'rc 1' + LineEnding + 'R destroyed' + LineEnding +
+    'assigned False' + LineEnding + 'done' + LineEnding, 0);
+end;
+
+procedure TE2EGenericsTests.TestRun_NonOwningFieldsOfGenericRecord_InUnit;
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile + run: ' + Output,
+    CompileAndRunWithUnit('grweak', SrcGRecFieldsUnit, SrcGRecFieldsProg,
+      Output, ExitCode));
+  AssertEquals('exit code', 0, ExitCode);
+  AssertEquals('stdout', 'rc 1' + LineEnding + 'R destroyed' + LineEnding +
+    'assigned False' + LineEnding + 'done' + LineEnding, Output);
 end;
 
 procedure TE2EGenericsTests.TestRun_GenericInstanceAlias_InUnit;
