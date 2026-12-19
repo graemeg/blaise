@@ -1635,6 +1635,8 @@ begin
   Err := SemanticError(Format(Base, ['override;']));
   AssertTrue('rejected: ' + Err,
     Pos('marked override but no matching virtual base method', Err) >= 0);
+  AssertTrue('names the directive: ' + Err,
+    Pos('must be declared ''overload'' too', Err) >= 0);
   AssertEquals('accepted with overload', '',
     SemanticError(Format(Base, ['overload; override;'])));
 end;

@@ -79,6 +79,10 @@ type
     procedure TestSem_NarrowArg_PicksClosestWidening;
     { an error in an `as` cast names its line: it was reported at line 0 }
     procedure TestSem_AsCastError_HasItsPosition;
+    { an override that differs from the virtual method it names only in the
+      `overload` directive is rejected with what to write (ADR-0041),
+      whichever of the two lacks it }
+    procedure TestSem_OverrideOverloadMismatch_NamesTheDirective;
     { GH #268: an enum argument against Int32/Int64 overloads picks Int32 }
     procedure TestSem_EnumArg_PicksInt32OverInt64;
     { an integer argument to F(Float32) / F(Float64) picks Float64, which
@@ -1223,6 +1227,35 @@ begin
     end.
     ''');
   AssertTrue('at the cast: ' + Err, Pos('at line 10 col 10', Err) >= 0);
+end;
+
+procedure TOverloadTests.TestSem_OverrideOverloadMismatch_NamesTheDirective;
+const
+  Src = '''
+    program P;
+    type
+      TBase = class
+        procedure M(A: Int32); virtual; %s
+      end;
+      TKid = class(TBase)
+        procedure M(A: Int32); override; %s
+      end;
+    procedure TBase.M(A: Int32); begin end;
+    procedure TKid.M(A: Int32); begin end;
+    begin
+    end.
+    ''';
+var
+  Err: string;
+begin
+  AssertEquals('both', '', SemanticError(Format(Src, ['overload;', 'overload;'])));
+  AssertEquals('neither', '', SemanticError(Format(Src, ['', ''])));
+  Err := SemanticError(Format(Src, ['overload;', '']));
+  AssertTrue('the override lacks it: ' + Err,
+    Pos('must be declared ''overload'' too', Err) >= 0);
+  Err := SemanticError(Format(Src, ['', 'overload;']));
+  AssertTrue('the base lacks it: ' + Err,
+    Pos('is not declared ''overload', Err) >= 0);
 end;
 
 initialization

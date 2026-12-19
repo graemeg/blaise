@@ -141,4 +141,6 @@ A virtual method that is overloaded must carry both `virtual` and
 slot — the override targets the slot whose mangled signature matches
 its own.  This means you cannot override the wrong overload by
 accident, and the compiler will report a missing override target if
-the descendant's signature matches no base-class slot.
+the descendant's signature matches no base-class slot.  When the two
+signatures match and only one of them carries `overload`, the error
+says which.

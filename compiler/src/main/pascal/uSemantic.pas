@@ -976,6 +976,11 @@ type
     { Two overloads of one name whose parameters are the same types (an alias
       such as Cardinal is its target type) -- they would share a label. }
     function  SameOverloadSig(A, B: TMethodDecl): Boolean;
+    { Raise the error for ADecl, an override in AType that matches no virtual
+      method of its ancestors, naming one it would match but for `overload`.
+      AInstance names a generic instance, '' for any other class. }
+    procedure ReportNoOverriddenMethod(AType: TRecordTypeDesc;
+                ADecl: TMethodDecl; const AInstance: string);
     { Raise the duplicate-signature error for ADecl, which repeats APrev. }
     procedure ReportDuplicateOverload(ADecl, APrev: TMethodDecl;
                 const AQualName: string);
@@ -8281,10 +8286,7 @@ begin
           way here being an override of one overload spelt without
           `overload`, whose key then lacks the signature. }
         if NewMDecl.IsOverride and (NewMDecl.VTableSlot < 0) then
-          SemanticError(
-            Format('Method ''%s'' marked override but no matching virtual ' +
-              'base method found in ''%s''', [NewMDecl.Name, ATypeName]),
-            NewMDecl.Line, NewMDecl.Col);
+          ReportNoOverriddenMethod(RT, NewMDecl, ATypeName);
       end;
 
       for K := 0 to NewMDecl.Params.Count - 1 do
@@ -13316,10 +13318,7 @@ begin
         begin
           MDecl.VTableSlot := RT.FindVTableSlot(MangledKey);
           if MDecl.IsOverride and (MDecl.VTableSlot < 0) then
-            SemanticError(
-              Format('Method ''%s'' marked override but no matching virtual base method found',
-                [MDecl.Name]),
-              MDecl.Line, MDecl.Col);
+            ReportNoOverriddenMethod(RT, MDecl, '');
           { an itab thunk dispatching through the slot needs the result type }
           if not MDecl.IsConstructor then
             RT.SetVTableRetType(MDecl.VTableSlot, MDecl.ResolvedReturnType);
@@ -21298,6 +21297,50 @@ begin
     Par    := TMethodParam(ADecl.Params.Items[I]);
     Result := Result + MangleTypeCode(Par.ResolvedType, Par.IsVarParam);
   end;
+end;
+
+procedure TSemanticAnalyser.ReportNoOverriddenMethod(AType: TRecordTypeDesc;
+  ADecl: TMethodDecl; const AInstance: string);
+var
+  Walk: TRecordTypeDesc;
+  Methods: TObjectList;
+  Cand: TMethodDecl;
+  I: Int;
+  Msg: string;
+begin
+  Msg := Format('Method ''%s'' marked override but no matching virtual ' +
+    'base method found', [ADecl.Name]);
+  if AInstance <> '' then
+    Msg := Msg + Format(' in ''%s''', [AInstance]);
+  for I := 0 to ADecl.Params.Count - 1 do
+    if TMethodParam(ADecl.Params.Items[I]).ResolvedType = nil then
+      TMethodParam(ADecl.Params.Items[I]).ResolvedType :=
+        ResolveParamType(TMethodParam(ADecl.Params.Items[I]), ADecl.Line,
+          ADecl.Col);
+  { The usual cause: `overload` on one of the two only (ADR-0041) }
+  Walk := AType.Parent;
+  while Walk <> nil do
+  begin
+    Methods := MethodsDeclaredBy(Walk, ADecl.Name);
+    for I := 0 to Methods.Count - 1 do
+    begin
+      Cand := TMethodDecl(Methods.Items[I]);
+      if (Cand.IsVirtual or Cand.IsOverride) and
+         (Cand.IsOverload <> ADecl.IsOverload) and
+         SameOverloadSig(Cand, ADecl) then
+      begin
+        if Cand.IsOverload then
+          Msg := Msg + Format(': ''%s.%s'' is an overload, so its override ' +
+            'must be declared ''overload'' too', [Walk.Name, Cand.Name])
+        else
+          Msg := Msg + Format(': ''%s.%s'' is not declared ''overload'', so ' +
+            'its override must not be either', [Walk.Name, Cand.Name]);
+        SemanticError(Msg, ADecl.Line, ADecl.Col);
+      end;
+    end;
+    Walk := Walk.Parent;
+  end;
+  SemanticError(Msg, ADecl.Line, ADecl.Col);
 end;
 
 { The per-type key of a generic instance's method AMethods[AIndex]: its
