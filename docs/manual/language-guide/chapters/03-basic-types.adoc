@@ -176,6 +176,11 @@ Two enumerations do not mix: a `THttpStatus` cannot be assigned to a
 cast, `TSuit(Ord(X))`, converts where that is meant.  An integer and an
 enumeration convert to each other without a cast.
 
+Two enumerations may have a member of the same name.  Where the type that is
+expected settles which one is meant, as in an assignment or a typed constant,
+the bare name is enough; elsewhere write `TSuit.Hearts`.  The qualified form
+is accepted everywhere a constant is.
+
 ==== Names
 
 Every enumeration type has three routines for its names (ADR-0143):

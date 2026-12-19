@@ -99,6 +99,7 @@ uses
   cp.test.recordconst,
   cp.test.constparam,
   cp.test.enumcompat,
+  cp.test.constnames,
   cp.test.newdispose,
   cp.test.e2e.recordconst,
   cp.test.e2e.constparam,

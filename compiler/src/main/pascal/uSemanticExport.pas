@@ -281,11 +281,14 @@ end;
   other alias form, and for a subrange whose base is not an enum exported by
   this same interface (the cold path diagnoses those).
 
-  Resolution runs off the exported ENUM entries rather than the symbol table,
-  so it does not depend on the analyser having run — which also keeps the
-  .bif writer usable from a parse-only path. }
+  ADesc, the analysed subrange, says which enumeration the bounds belong to: a
+  bound may be qualified (TEn.eB), name a member that several enumerations
+  declare, or belong to an enumeration of another unit.  Without it (nil: the
+  analyser has not run) the member names are looked up in the exported ENUM
+  entries, which keeps the .bif writer usable from a parse-only path. }
 procedure ResolveEnumSubrangeAliasForExport(AEntry: TTypeEntry;
-                                            AIface: TUnitInterface);
+                                            AIface: TUnitInterface;
+                                            ADesc: TTypeDesc);
 var
   AliasDef: TTypeAliasDef;
   LoName, HiName: string;
@@ -298,6 +301,14 @@ begin
     and has round-tripped since .bif v8. }
   if AliasDef.SubrangeLowName = '' then Exit;
   if AliasDef.TypeName <> '' then Exit;
+
+  if (ADesc is TEnumTypeDesc) and ADesc.IsSubrange then
+  begin
+    AliasDef.TypeName     := TEnumTypeDesc(ADesc).Host().Name;
+    AliasDef.SubrangeLow  := ADesc.SubrangeLow;
+    AliasDef.SubrangeHigh := ADesc.SubrangeHigh;
+    Exit;
+  end;
 
   if not FindEnumMemberOwner(AIface, AliasDef.SubrangeLowName, LoName, LoOrd) then
     Exit;
@@ -377,20 +388,19 @@ begin
     validated same-enum and ascending), so nothing checkable is lost, and no
     new .bif field is needed.  Mutating Result.Def is safe — it is a clone,
     not the AST node. }
-  ResolveEnumSubrangeAliasForExport(Result, AIface);
+  AliasDesc := TTypeDesc(ASrc.ResolvedDesc);
+  if (AliasDesc = nil) and (ASymbolTable <> nil) and
+     (Result.Def is TTypeAliasDef) then
+    AliasDesc := ASymbolTable.FindType(ASrc.Name);
+  ResolveEnumSubrangeAliasForExport(Result, AIface, AliasDesc);
   { A type that NAMES an inline array -- TArr = array[Boolean] of Integer,
     array[TEnum], array[Byte], array[False..True] -- is written with the
     analysed type's literal bounds too, as a field's is: the importer parses
     only integer bounds, so the source spelling failed every warm rebuild
     ("Type alias TArr = array[@boolean] of integer: base not found", GH #240). }
   if Result.Def is TTypeAliasDef then
-  begin
-    AliasDesc := TTypeDesc(ASrc.ResolvedDesc);
-    if (AliasDesc = nil) and (ASymbolTable <> nil) then
-      AliasDesc := ASymbolTable.FindType(ASrc.Name);
     TTypeAliasDef(Result.Def).TypeName := ExportTypeSpelling(
       TTypeAliasDef(Result.Def).TypeName, AliasDesc);
-  end;
   if ASrc.Def is TRecordTypeDef then
     CanonicaliseFieldTypes(TRecordTypeDef(ASrc.Def).Fields,
       TRecordTypeDef(Result.Def).Fields)

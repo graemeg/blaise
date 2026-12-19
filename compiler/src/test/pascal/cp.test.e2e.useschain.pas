@@ -178,6 +178,10 @@ type
       data label each, reached bare, qualified and through an instance, cold
       and from the unit cache. }
     procedure TestRun_MemberArrayConst_TwoUnits_ColdAndWarm;
+    { constants, subranges, defaults and array elements written with a
+      qualified or shared enum member, declared in a unit and read by its
+      importer, built from source and from the cached interface }
+    procedure TestRun_QualifiedConstNames_ColdAndWarm;
     { an untyped set constant and one of more than 64 members keep their type
       and value when read from the cached interface }
     procedure TestRun_ImportedSetConst_ColdAndWarm;
@@ -2632,6 +2636,89 @@ const
     ''';
   Expected = '2 4 4' + LE + 'a0 b1 a1' + LE + '12 34' + LE + '1 2' + LE +
     '2' + LE;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('cold: ' + Output,
+    CompileAndRunWithUnits(UnitA, UnitB, Prog, Output, RCode));
+  AssertEquals('cold', Expected, Output);
+  AssertTrue('warm: ' + Output, CompileAndRunInScratch(Prog, Output, RCode));
+  AssertEquals('warm', Expected, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_QualifiedConstNames_ColdAndWarm;
+const
+  UnitA = '''
+    unit qualca;
+    interface
+    type
+      TEn = (eA, eB, dup);
+      TOther = (xA, dup, xC);
+      TSh = TOther.dup..TOther.xC;
+      TQual = TEn.eB..TEn.dup;
+      TLow = dup..xC;
+    const
+      K = TEn.dup;
+      H: TOther = dup;
+      F = 1.5;
+      AC: array[0..2] of TOther = (TOther.xC, dup, xA);
+      AF: array[0..2] of Float64 = (F, 2, -0.5);
+    var
+      GA: array[0..2] of TEn = (eB, TEn.dup, eA);
+      GB: array[0..1] of Boolean = (True, False);
+    type
+      TC = class
+      const
+        M = 7;
+        S = 'str';
+        CA: array[0..2] of Int32 = (M, $10, 3);
+        CE: array[0..1] of TOther = (dup, xC);
+      public
+        static function D(X: TOther = dup; Y: TEn = TEn.dup; Z: Int32 = TC.M): Int32;
+      end;
+    implementation
+    static function TC.D(X: TOther; Y: TEn; Z: Int32): Int32;
+    begin
+      Result := Ord(X) * 100 + Ord(Y) * 10 + Z
+    end;
+    end.
+    ''';
+  UnitB = '''
+    unit qualcb;
+    interface
+    implementation
+    end.
+    ''';
+  Prog = '''
+    program P;
+    uses qualca, qualcb;
+    const
+      Q = qualca.TEn.dup;
+      R = qualca.TC.M;
+      U = qualca.K;
+      S2 = TC.S + '!';
+      A2: array[0..1] of string = (TC.S, 'TC.S');
+      A3: array[0..1] of Int32 = (TC.M, TC.M or 8);
+      A4: array[0..1] of Float64 = (qualca.F, TC.M);
+    var
+      T: TSh;
+      A: array[TOther.xA..TOther.xC] of Int32;
+      B: array[TLow] of Int32;
+    begin
+      WriteLn(Ord(Q), R, Ord(U), S2, ' ', A2[0], A2[1], ' ', A3[0], ' ', A3[1]);
+      WriteLn(A4[0] = 1.5, A4[1] = 7, AF[0] = 1.5, AF[1] = 2, AF[2] = -0.5);
+      WriteLn(Ord(K), Ord(H), ' ', Ord(AC[0]), Ord(AC[1]), Ord(AC[2]));
+      WriteLn(Ord(GA[0]), Ord(GA[1]), Ord(GA[2]), ' ', GB[0], GB[1]);
+      WriteLn(TC.CA[0], ' ', TC.CA[1], ' ', TC.CA[2], ' ', Ord(TC.CE[0]), Ord(TC.CE[1]));
+      WriteLn(TC.D(), ' ', TC.D(xC));
+      WriteLn(Low(A), High(A), ' ', Low(B), High(B), ' ', Ord(High(TQual)));
+      T := TOther.dup;
+      WriteLn(Ord(T))
+    end.
+    ''';
+  Expected = '272str! strTC.S 7 15' + LE + 'TrueTrueTrueTrueTrue' + LE +
+    '21 210' + LE + '120 TrueFalse' + LE + '7 16 3 12' + LE + '127 227' + LE +
+    '02 12 2' + LE + '1' + LE;
 var Output: string; RCode: Int;
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;

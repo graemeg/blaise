@@ -639,6 +639,29 @@ type
     function  ResolveArrayBound(const ABoundText: string): Int;
     function  ResolveSubrangeSetType(const ASubrange: string): TSetTypeDesc;
     procedure ResolveStringConstArrayElems(ACD: TConstDecl; AElemType: TTypeDesc);
+    { Fold the element texts of array constant or initialiser ACD, whose
+      scalar element type is AElemType, to the values the data section
+      takes. }
+    procedure FoldConstArrayElements(ACD: TConstDecl; AElemType: TTypeDesc);
+    { The constant AName names, when the text is qualified (TEnum.Member,
+      TFoo.Max, Unit.K): a constant identifier or member access, analysed.
+      nil for an unqualified name; an error when it names no constant.  The
+      caller frees it. }
+    function  QualifiedConstRef(const AName: string;
+      ALine, ACol: Int): TASTExpr;
+    { AExpr, a member access in a constant expression, names a scalar
+      constant; it is analysed when it has not been. }
+    function  IsConstMember(AExpr: TASTExpr): Boolean;
+    { The data text of a constant named AElem, of type AType with value AInt
+      or AStr, as an element of type AElemType. }
+    function  ConstElemText(const AElem: string; AElemType, AType: TTypeDesc;
+      AInt: Int64; const AStr: string; ALine, ACol: Int): string;
+    { Resolve a bare enum member that is the whole value AExpr of a constant
+      of type ATyp, as an assignment to that type does. }
+    procedure HintConstMember(AExpr: TASTExpr; ATyp: TTypeDesc);
+    { ResolveEnumMember for a name that may be qualified by its type. }
+    function  EnumMemberNamed(const AName: string;
+      AExpectedType: TTypeDesc): TEnumMemberRef;
     function  ResolveConstArrayElem(const AElem: string; AElemType: TTypeDesc;
                                     ALine, ACol: Int): string;
     procedure AnalyseTypeDecls(ABlock: TBlock);
@@ -3585,6 +3608,30 @@ begin
   Result := (A = B) or
     ((A is TEnumTypeDesc) and (B is TEnumTypeDesc) and
      (TEnumTypeDesc(A).Host() = TEnumTypeDesc(B).Host()));
+end;
+
+{ The index of the last '.' in AName, or -1. }
+function LastDotPos(const AName: string): Int;
+begin
+  Result := Length(AName) - 1;
+  while (Result >= 0) and (StrAt(AName, Result) <> Ord('.')) do
+    Result := Result - 1;
+end;
+
+{ The ordinal of constant reference ARef (TSemanticAnalyser.QualifiedConstRef). }
+function ConstRefInt(ARef: TASTExpr): Int64;
+begin
+  if ARef is TIdentExpr then
+    Exit(TIdentExpr(ARef).ConstValue);
+  Result := TFieldAccessExpr(ARef).ConstValue;
+end;
+
+{ The text of a string or float constant reference. }
+function ConstRefString(ARef: TASTExpr): string;
+begin
+  if ARef is TIdentExpr then
+    Exit(TIdentExpr(ARef).ConstString);
+  Result := TFieldAccessExpr(ARef).ConstString;
 end;
 
 { The end of a type-mismatch message for a static array given to a dynamic
@@ -9324,15 +9371,24 @@ var
   Op:      string;
   Operand: Int64;
   RefSym:  TSymbol;
+  Ref:     TASTExpr;
 begin
   Result := 0;
   if (ATokens = nil) or (ATokens.Count = 0) then Exit;
   I := 0;
   while I < ATokens.Count do
   begin
+    Ref := nil;
     if ATokens.Objects[I] = TObject(1) then
+      Ref := Self.QualifiedConstRef(ATokens.Get(I), ALine, ACol);
+    if Ref <> nil then
     begin
-      RefSym := FTable.Lookup(ATokens.Get(I));
+      Operand := ConstRefInt(Ref);
+      Ref.Free();
+    end
+    else if ATokens.Objects[I] = TObject(1) then
+    begin
+      RefSym := Self.LookupConstSym(ATokens.Get(I));
       if (RefSym = nil) or (RefSym.Kind <> skConstant) then
       begin
         SemanticError(Format('Undeclared constant ''%s''', [ATokens.Get(I)]),
@@ -9492,6 +9548,9 @@ begin
   if AExpr is TIdentExpr then
   begin
     { Named-constant reference; also resolves True/False to 1/0. }
+    if TIdentExpr(AExpr).IsConstant and
+       (AExpr.ResolvedType is TEnumTypeDesc) then       { HintConstMember }
+      Exit(TIdentExpr(AExpr).ConstValue);
     if SameText(TIdentExpr(AExpr).Name, 'True') then Exit(1);
     if SameText(TIdentExpr(AExpr).Name, 'False') then Exit(0);
     IdSym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
@@ -9523,6 +9582,9 @@ begin
     end;
     Exit(IdSym.ConstValue);
   end;
+
+  if Self.IsConstMember(AExpr) then
+    Exit(TFieldAccessExpr(AExpr).ConstValue);
 
   if AExpr is TNotExpr then
   begin
@@ -9832,6 +9894,8 @@ begin
     Exit((Sym <> nil) and (Sym.Kind = skConstant) and
          (Sym.TypeDesc <> nil) and Sym.TypeDesc.IsString());
   end;
+  if Self.IsConstMember(AExpr) then
+    Exit(AExpr.ResolvedType.IsString());
   if (AExpr is TBinaryExpr) and (TBinaryExpr(AExpr).Op = boAdd) then
     Result := Self.IsStringConstExpr(TBinaryExpr(AExpr).Left) or
               Self.IsStringConstExpr(TBinaryExpr(AExpr).Right);
@@ -9857,6 +9921,8 @@ begin
         [TIdentExpr(AExpr).Name]), ALine, ACol);
     Exit(Sym.ConstString);
   end;
+  if Self.IsConstMember(AExpr) and AExpr.ResolvedType.IsString() then
+    Exit(TFieldAccessExpr(AExpr).ConstString);
   if (AExpr is TBinaryExpr) and (TBinaryExpr(AExpr).Op = boAdd) then
     Exit(Self.EvalConstStrExpr(TBinaryExpr(AExpr).Left, ALine, ACol) +
          Self.EvalConstStrExpr(TBinaryExpr(AExpr).Right, ALine, ACol));
@@ -9913,8 +9979,13 @@ begin
       Self.ConstIsBoolean(TBinaryExpr(AExpr).Right)) or
      ((AExpr is TNotExpr) and Self.ConstIsBoolean(TNotExpr(AExpr).Expr)) then
     Exit(FTable.TypeBoolean);
+  if Self.IsConstMember(AExpr) then
+    Exit(AExpr.ResolvedType);
   if AExpr is TIdentExpr then
   begin
+    if TIdentExpr(AExpr).IsConstant and
+       (AExpr.ResolvedType is TEnumTypeDesc) then       { HintConstMember }
+      Exit(AExpr.ResolvedType);
     if SameText(TIdentExpr(AExpr).Name, 'True') or
        SameText(TIdentExpr(AExpr).Name, 'False') then
       Exit(FTable.TypeBoolean);
@@ -9965,6 +10036,10 @@ begin
     Exit(((Sym = nil) or (Sym.Kind <> skConstant)) and
          (ResolveEnumMember(TIdentExpr(AExpr).Name, nil) = nil));
   end;
+  { TEnum.Member, TFoo.Max: waits for the type }
+  if AExpr is TFieldAccessExpr then
+    Exit((TFieldAccessExpr(AExpr).Base <> nil) or
+         (FTable.Lookup(TFieldAccessExpr(AExpr).RecordName) = nil));
   if AExpr is TBinaryExpr then
     Exit(Self.ConstExprAwaitsTypes(TBinaryExpr(AExpr).Left) or
          Self.ConstExprAwaitsTypes(TBinaryExpr(AExpr).Right));
@@ -10018,6 +10093,8 @@ begin
       Exit(True);
     Exit;
   end;
+  if Self.IsConstMember(AExpr) then
+    Exit(AExpr.ResolvedType.IsFloat());
   if AExpr is TNegExpr then
     Exit(IsFloatConstExpr(TNegExpr(AExpr).Expr));
   if AExpr is TBinaryExpr then
@@ -10074,6 +10151,14 @@ begin
       Exit(True);
     end;
     Exit;
+  end;
+
+  { TEnum.Member, as the expression pass annotated it }
+  if (AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant and
+     (AExpr.ResolvedType is TEnumTypeDesc) then
+  begin
+    AValue := TFieldAccessExpr(AExpr).ConstValue;
+    Exit(True);
   end;
 
   if AExpr is TNegExpr then
@@ -10460,6 +10545,13 @@ begin
       Exit(IntToStr(IdSym.ConstValue));
   end;
 
+  if Self.IsConstMember(AExpr) then
+  begin
+    if AExpr.ResolvedType.IsFloat() then
+      Exit(TFieldAccessExpr(AExpr).ConstString);
+    Exit(IntToStr(TFieldAccessExpr(AExpr).ConstValue));
+  end;
+
   { `not` is the unary member of the same family (`1.0 / (not 0 and 255)`),
     and is a separate node kind — TNotExpr, not TBinaryExpr.  Same reasoning:
     fold it as Int64. }
@@ -10594,14 +10686,13 @@ begin
     { An AMBIGUOUS member name (declared by more than one enum) has no type
       context here to disambiguate, and last-declared-wins would silently
       pick a wrong ordinal → a wrong array extent.  Reject it, mirroring the
-      EvalConstIntExpr precedent — but suggest a NAMED subrange type, since
-      a qualified 'TEnum.Member' does not parse in bound position. }
+      EvalConstIntExpr precedent. }
     if EnumMemberCandidateCount(ABoundText) > 1 then
       SemanticError(Format(
         'cannot determine which enum ''%s'' refers to as an array bound: it ' +
         'is declared by %s, and there is no type context here to choose. ' +
-        'Declare a named subrange type (type TSub = Lo..Hi) and index by that',
-        [ABoundText, EnumMemberOwners(ABoundText)]), 0, 0);
+        'Qualify it as <EnumType>.%s',
+        [ABoundText, EnumMemberOwners(ABoundText), ABoundText]), 0, 0);
     Exit(Int(EnumRef.Ordinal));
   end;
   Src := 'program _ab; const _ab_val = ' + ABoundText + '; begin end.';
@@ -10677,6 +10768,7 @@ procedure TSemanticAnalyser.ResolveStringConstArrayElems(ACD: TConstDecl;
 var
   J:   Int;
   Sym: TSymbol;
+  Ref: TASTExpr;
 begin
   if (AElemType = nil) or (AElemType.Kind <> tyString) or
      (ACD.ArrayElements = nil) then
@@ -10684,7 +10776,20 @@ begin
   for J := 0 to ACD.ArrayElements.Count - 1 do
     if ACD.ArrayElements.Objects[J] <> nil then
     begin
-      Sym := FTable.Lookup(ACD.ArrayElements[J]);
+      Ref := Self.QualifiedConstRef(ACD.ArrayElements[J], ACD.Line, ACD.Col);
+      if Ref <> nil then
+      try
+        if not Ref.ResolvedType.IsString() then
+          SemanticError(Format(
+            'Array const ''%s'' element ''%s'' is not a string constant',
+            [ACD.Name, ACD.ArrayElements[J]]), ACD.Line, ACD.Col);
+        ACD.ArrayElements.Put(J, ConstRefString(Ref));
+        ACD.ArrayElements.Objects[J] := nil;
+        Continue;
+      finally
+        Ref.Free();
+      end;
+      Sym := Self.LookupConstSym(ACD.ArrayElements[J]);
       if (Sym = nil) or (Sym.Kind <> skConstant) or (Sym.TypeDesc = nil) or
          (Sym.TypeDesc.Kind <> tyString) or (Sym.ConstArray <> nil) then
         SemanticError(Format(
@@ -10698,6 +10803,128 @@ begin
     end;
 end;
 
+procedure TSemanticAnalyser.FoldConstArrayElements(ACD: TConstDecl;
+  AElemType: TTypeDesc);
+var
+  J: Int;
+begin
+  { deferred bit-op expressions }
+  if ACD.ArrayElementParts <> nil then
+    for J := 0 to ACD.ArrayElementParts.Count - 1 do
+      if (ACD.ArrayElementParts.Items[J] <> nil) and
+         (J < ACD.ArrayElements.Count) then
+        ACD.ArrayElements.Put(J, IntToStr(FoldConstBitOpExpr(
+          TStringList(ACD.ArrayElementParts.Items[J]), ACD.Line, ACD.Col)));
+  { names: the parser stores them verbatim, not knowing the element type }
+  if (AElemType <> nil) and
+     ((AElemType.Kind = tyBoolean) or AElemType.IsNumeric()) then
+    for J := 0 to ACD.ArrayElements.Count - 1 do
+      ACD.ArrayElements.Put(J, Self.ResolveConstArrayElem(
+        ACD.ArrayElements[J], AElemType, ACD.Line, ACD.Col));
+  Self.ResolveStringConstArrayElems(ACD, AElemType);
+end;
+
+function TSemanticAnalyser.ConstElemText(const AElem: string;
+  AElemType, AType: TTypeDesc; AInt: Int64; const AStr: string;
+  ALine, ACol: Int): string;
+begin
+  if (AType <> nil) and ((not AType.IsOrdinal() and not AType.IsFloat()) or
+     (AType.IsFloat() and not AElemType.IsFloat())) then
+    SemanticError(Format(
+      'Type mismatch in array constant element ''%s'': expected ''%s'' but ' +
+      'got ''%s''', [AElem, AElemType.Name, AType.Name]), ALine, ACol);
+  if (AType <> nil) and AType.IsFloat() then
+    Exit(AStr);
+  Result := IntToStr(AInt);
+end;
+
+function TSemanticAnalyser.QualifiedConstRef(const AName: string;
+  ALine, ACol: Int): TASTExpr;
+var
+  Dot: Int;
+  Owner: string;
+  Member: TFieldAccessExpr;
+  Id: TIdentExpr;
+  IsConst: Boolean;
+begin
+  Result := nil;
+  Dot := LastDotPos(AName);
+  if Dot < 0 then Exit;
+  Owner := StrHead(AName, Dot);
+  if Self.LookupDeclaredType(Owner) <> nil then
+  begin
+    Member := TFieldAccessExpr.Create();
+    Member.FieldName := StrCopyTail(AName, Dot + 1);
+    Dot := LastDotPos(Owner);
+    if Dot >= 0 then
+      Member.QualifierUnit := StrHead(Owner, Dot);
+    Member.RecordName := StrCopyTail(Owner, Dot + 1);
+    Result := Member;
+  end
+  else
+  begin
+    Id := TIdentExpr.Create();
+    Id.QualifierUnit := Owner;
+    Id.Name := StrCopyTail(AName, Dot + 1);
+    Result := Id;
+  end;
+  Result.Line := ALine;
+  Result.Col := ACol;
+  Self.AnalyseExpr(Result);
+  if Result is TIdentExpr then
+    IsConst := TIdentExpr(Result).IsConstant and
+      (TIdentExpr(Result).ConstArraySymbol = '')
+  else
+    IsConst := Self.IsConstMember(Result);
+  if not IsConst then
+    SemanticError(Format('''%s'' is not a constant value', [AName]),
+      ALine, ACol);
+end;
+
+function TSemanticAnalyser.IsConstMember(AExpr: TASTExpr): Boolean;
+var
+  Member: TFieldAccessExpr;
+begin
+  if not (AExpr is TFieldAccessExpr) then Exit(False);
+  Member := TFieldAccessExpr(AExpr);
+  if Member.ResolvedType = nil then
+    Member.ResolvedType := Self.AnalyseFieldAccess(Member);
+  Result := Member.IsConstant and (Member.ConstArraySymbol = '');
+end;
+
+procedure TSemanticAnalyser.HintConstMember(AExpr: TASTExpr; ATyp: TTypeDesc);
+var
+  Sym: TSymbol;
+  Ref: TEnumMemberRef;
+begin
+  if not (AExpr is TIdentExpr) or not (ATyp is TEnumTypeDesc) or
+     TIdentExpr(AExpr).IsConstant then
+    Exit;
+  Sym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+  if (Sym <> nil) and (Sym.Kind = skConstant) then Exit;
+  Ref := ResolveEnumMember(TIdentExpr(AExpr).Name, ATyp);
+  if (Ref = nil) or not SameEnumeration(Ref.EnumDesc, ATyp) then Exit;
+  TIdentExpr(AExpr).IsConstant := True;
+  TIdentExpr(AExpr).ConstValue := Ref.Ordinal;
+  AExpr.ResolvedType := Ref.EnumDesc;
+end;
+
+function TSemanticAnalyser.EnumMemberNamed(const AName: string;
+  AExpectedType: TTypeDesc): TEnumMemberRef;
+var
+  Dot: Int;
+  Owner: TTypeDesc;
+begin
+  Dot := LastDotPos(AName);
+  if Dot < 0 then
+    Exit(ResolveEnumMember(AName, AExpectedType));
+  Owner := Self.LookupDeclaredType(StrHead(AName, Dot));
+  if not (Owner is TEnumTypeDesc) then Exit(nil);
+  Result := ResolveEnumMember(StrCopyTail(AName, Dot + 1), Owner);
+  if (Result <> nil) and not SameEnumeration(Result.EnumDesc, Owner) then
+    Result := nil;
+end;
+
 function TSemanticAnalyser.ResolveConstArrayElem(const AElem: string;
   AElemType: TTypeDesc; ALine, ACol: Int): string;
 { Resolve one array-const element to the numeric string codegen needs.  The
@@ -10708,6 +10935,7 @@ function TSemanticAnalyser.ResolveConstArrayElem(const AElem: string;
 var
   Sym:     TSymbol;
   EnumRef: TEnumMemberRef;
+  Ref:     TASTExpr;
   RadixVal: Int64;
   RadixIsU: Boolean;
 begin
@@ -10736,12 +10964,23 @@ begin
   if SameText(AElem, 'True') then Exit('1');
   if SameText(AElem, 'False') then Exit('0');
   { Named constant carrying its value in ConstValue. }
-  Sym := FTable.Lookup(AElem);
+  Ref := Self.QualifiedConstRef(AElem, ALine, ACol);
+  if Ref <> nil then
+  try
+    Self.CheckConstEnumeration(AElemType, Ref.ResolvedType,
+      'array constant element', ALine, ACol);
+    Exit(Self.ConstElemText(AElem, AElemType, Ref.ResolvedType,
+      ConstRefInt(Ref), ConstRefString(Ref), ALine, ACol));
+  finally
+    Ref.Free();
+  end;
+  Sym := Self.LookupConstSym(AElem);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
   begin
     Self.CheckConstEnumeration(AElemType, Sym.TypeDesc,
       'array constant element', ALine, ACol);
-    Exit(IntToStr(Sym.ConstValue));
+    Exit(Self.ConstElemText(AElem, AElemType, Sym.TypeDesc, Sym.ConstValue,
+      Sym.ConstString, ALine, ACol));
   end;
   { Bare enum member (no longer a global symbol) — resolve via the reverse
     index, using the array's element type as context when it is an enum. }
@@ -10769,20 +11008,43 @@ var
   Sym: TSymbol;
   Ref: TEnumMemberRef;
   Host: TEnumTypeDesc;
+  Named: TASTExpr;
+  Typ: TTypeDesc;
+  Value: Int64;
 begin
   if IsPlainInt(AMember) then
     Exit(Int(StrToInt(AMember)));
   { A named integer/ordinal constant (enum members are no longer symbols).
     One of an enumeration pins the set's base enum as a member does, unless
     the written type is a set of integers, which takes its ordinal. }
-  Sym := FTable.Lookup(AMember);
-  if (Sym <> nil) and (Sym.Kind = skConstant) then
+  Typ := nil;
+  Named := Self.QualifiedConstRef(AMember, ACD.Line, ACD.Col);
+  if Named <> nil then
   begin
-    if (Sym.TypeDesc is TEnumTypeDesc) and
+    Typ := Named.ResolvedType;
+    Value := ConstRefInt(Named);
+    Named.Free();
+  end
+  else
+  begin
+    Sym := Self.LookupConstSym(AMember);
+    if (Sym <> nil) and (Sym.Kind = skConstant) then
+    begin
+      Typ := Sym.TypeDesc;
+      Value := Sym.ConstValue;
+    end;
+  end;
+  if Typ <> nil then
+  begin
+    if not Typ.IsOrdinal() then
+      SemanticError(Format(
+        'Set constant ''%s'' member ''%s'' is not an ordinal constant',
+        [ACD.Name, AMember]), ACD.Line, ACD.Col);
+    if (Typ is TEnumTypeDesc) and
        not ((AWritten is TSetTypeDesc) and
             (TSetTypeDesc(AWritten).BaseType.Kind <> tyEnum)) then
     begin
-      Host := TEnumTypeDesc(Sym.TypeDesc).Host();
+      Host := TEnumTypeDesc(Typ).Host();
       if AEnumDesc = nil then
         AEnumDesc := Host
       else if not SameEnumeration(AEnumDesc, Host) then
@@ -10790,7 +11052,7 @@ begin
           'Set constant ''%s'' mixes members of ''%s'' and ''%s''',
           [ACD.Name, AEnumDesc.Name, Host.Name]), ACD.Line, ACD.Col);
     end;
-    Exit(Int(Sym.ConstValue));
+    Exit(Int(Value));
   end;
   { Bare enum member via the reverse index.  AWritten, the set type written in
     the declaration if any, chooses the first; the first enum member seen pins
@@ -11026,6 +11288,8 @@ begin
   if CD.IntExprTokens <> nil then
     CD.IntVal := FoldConstBitOpExpr(CD.IntExprTokens, CD.Line, CD.Col);
   OrdType := nil;
+  if CD.TypeName <> '' then
+    Self.HintConstMember(CD.IntValueExpr, LookupDeclaredType(CD.TypeName));
   if (CD.IntValueExpr <> nil) and Self.IsStringConstExpr(CD.IntValueExpr) then
   begin
     CD.StrVal   := Self.EvalConstStrExpr(CD.IntValueExpr, CD.Line, CD.Col);
@@ -11557,27 +11821,7 @@ begin
         end;
       end;
     end;
-    { Fold any deferred bit-op expressions into their final integer
-      strings in ArrayElements before publishing to the symbol. }
-    if CD.ArrayElementParts <> nil then
-      for J := 0 to CD.ArrayElementParts.Count - 1 do
-        if (CD.ArrayElementParts.Items[J] <> nil) and
-           (J < CD.ArrayElements.Count) then
-          CD.ArrayElements.Put(J, IntToStr(FoldConstBitOpExpr(
-            TStringList(CD.ArrayElementParts.Items[J]), CD.Line, CD.Col)));
-    { Resolve bare-identifier elements to their numeric values so codegen emits
-      integer constants, not symbol references.  The parser stores identifiers
-      verbatim (it does not know the element type yet); here ElemTD is known.
-      Covers Boolean literals (False/True -> 0/1), enum members (-> ordinal),
-      and named integer/boolean constants. }
-    if (ElemTD <> nil) and
-       ((ElemTD.Kind in [tyBoolean, tyEnum]) or
-        (ElemTD.IsNumeric() and not (ElemTD.Kind in [tyDouble, tySingle]))) then
-      for J := 0 to CD.ArrayElements.Count - 1 do
-        CD.ArrayElements.Put(J,
-          Self.ResolveConstArrayElem(CD.ArrayElements[J], ElemTD,
-                                     CD.Line, CD.Col));
-    Self.ResolveStringConstArrayElems(CD, ElemTD);
+    Self.FoldConstArrayElements(CD, ElemTD);
     CD.IsExportedConst := AIsInterface;
     if CD.ResolvedEmitName = '' then
       CD.ResolvedEmitName := Self.NewArrayConstLabel(CD.Name, AIsInterface);
@@ -12115,8 +12359,15 @@ begin
           enum descriptor (with the base enum's members copied, so every
           tyEnum-cast path stays valid) carrying IsSubrange + the ordinal bounds
           — the array-index resolver and the High/Low fold read them (GH #182). }
-        LowRef := ResolveEnumMember(AliasDef.SubrangeLowName, nil);
-        HighRef := ResolveEnumMember(AliasDef.SubrangeHighName, nil);
+        LowRef := Self.EnumMemberNamed(AliasDef.SubrangeLowName, nil);
+        HighRef := nil;
+        if LowRef <> nil then
+          HighRef := Self.EnumMemberNamed(AliasDef.SubrangeHighName,
+            LowRef.EnumDesc);
+        { a low name that several enumerations share follows the high one }
+        if (HighRef <> nil) and (HighRef.EnumDesc <> LowRef.EnumDesc) then
+          LowRef := Self.EnumMemberNamed(AliasDef.SubrangeLowName,
+            HighRef.EnumDesc);
         if (LowRef = nil) or (HighRef = nil) then
         begin
           SemanticError(Format(
@@ -12933,9 +13184,15 @@ begin
               ArrTD := FTable.StaticArrayTypeFor(ElemTD, ELo, EHi);
             end;
           end;
-          if ArrTD is TStaticArrayTypeDesc then
-            Self.ResolveStringConstArrayElems(CD,
-              TStaticArrayTypeDesc(ArrTD).ElementType);
+          ElemTD := ArrTD;
+          while ElemTD is TStaticArrayTypeDesc do
+            ElemTD := TStaticArrayTypeDesc(ElemTD).ElementType;
+          FConstOwner := TD.Name;
+          try
+            Self.FoldConstArrayElements(CD, ElemTD);
+          finally
+            FConstOwner := '';
+          end;
           Sym := TSymbol.Create(TD.Name + '.' + CD.Name, skConstant, ArrTD);
           Sym.IsGlobal := True;
           Sym.Visibility := CD.Visibility;
@@ -15885,7 +16142,6 @@ var
   CD:     TConstDecl;
   Typ:    TTypeDesc;
   SAT:    TStaticArrayTypeDesc;
-  J:      Int;
 begin
   CD  := ADecl.InitConst;
   Typ := ADecl.ResolvedType;
@@ -15922,13 +16178,7 @@ begin
         'Initialiser for ''%s'' has %d element(s) but the array needs %d',
         [ADecl.Names.Strings[0], CD.ArrayElements.Count,
          SAT.HighBound - SAT.LowBound + 1]), CD.Line, CD.Col);
-    { Fold any deferred bit-op element expressions to integer strings. }
-    if CD.ArrayElementParts <> nil then
-      for J := 0 to CD.ArrayElementParts.Count - 1 do
-        if (CD.ArrayElementParts.Items[J] <> nil) and
-           (J < CD.ArrayElements.Count) then
-          CD.ArrayElements.Put(J, IntToStr(FoldConstBitOpExpr(
-            TStringList(CD.ArrayElementParts.Items[J]), CD.Line, CD.Col)));
+    Self.FoldConstArrayElements(CD, SAT.ElementType);
     CD.IsExportedConst := AIsInterface;
     if CD.ResolvedEmitName = '' then
       CD.ResolvedEmitName := Self.NewArrayConstLabel(CD.Name, AIsInterface);
@@ -15995,6 +16245,7 @@ begin
       CD.Line, CD.Col);
   if CD.IntExprTokens <> nil then
     CD.IntVal := FoldConstBitOpExpr(CD.IntExprTokens, CD.Line, CD.Col);
+  Self.HintConstMember(CD.IntValueExpr, Typ);
   if (CD.IntValueExpr <> nil) and IsFloatConstExpr(CD.IntValueExpr) then
   begin
     CD.StrVal  := EvalConstFloatExpr(CD.IntValueExpr, CD.Line, CD.Col);
@@ -20783,16 +21034,30 @@ begin
           (APar.DefaultValue is TStringLiteral) or
           (APar.DefaultValue is TNilLiteral)    or
           (APar.DefaultValue is TIdentExpr)     or
+          (APar.DefaultValue is TFieldAccessExpr) or
           { a negated number: -1, -0.5, -K }
           ((APar.DefaultValue is TNegExpr) and
            ((TNegExpr(APar.DefaultValue).Expr is TIntLiteral) or
             (TNegExpr(APar.DefaultValue).Expr is TFloatLiteral) or
-            (TNegExpr(APar.DefaultValue).Expr is TIdentExpr)))) then
+            (TNegExpr(APar.DefaultValue).Expr is TIdentExpr) or
+            (TNegExpr(APar.DefaultValue).Expr is TFieldAccessExpr)))) then
     SemanticError(
       Format('Default value for parameter ''%s'' must be a literal or named constant',
         [APar.ParamName]),
       ALine, ACol);
-  T := Self.AnalyseExprSlot(APar.DefaultValue);
+  if TryResolveBareEnumIdent(APar.DefaultValue, APar.ResolvedType) then
+    T := APar.DefaultValue.ResolvedType
+  else
+    T := Self.AnalyseExprSlot(APar.DefaultValue);
+  if ((APar.DefaultValue is TFieldAccessExpr) and
+      not Self.IsConstMember(APar.DefaultValue)) or
+     ((APar.DefaultValue is TNegExpr) and
+      (TNegExpr(APar.DefaultValue).Expr is TFieldAccessExpr) and
+      not Self.IsConstMember(TNegExpr(APar.DefaultValue).Expr)) then
+    SemanticError(
+      Format('Default value for parameter ''%s'' must be a constant expression',
+        [APar.ParamName]),
+      ALine, ACol);
   if (APar.DefaultValue is TNegExpr) and
      (TNegExpr(APar.DefaultValue).Expr is TIdentExpr) and
      not TIdentExpr(TNegExpr(APar.DefaultValue).Expr).IsConstant then
@@ -20868,7 +21133,8 @@ begin
   for I := 0 to AExpr.Elements.Count - 1 do
   begin
     Elem := TASTExpr(AExpr.Elements.Items[I]);
-    if (Elem is TIdentExpr) and not TIdentExpr(Elem).IsConstant then
+    if ((Elem is TIdentExpr) and not TIdentExpr(Elem).IsConstant) or
+       ((Elem is TFieldAccessExpr) and not Self.IsConstMember(Elem)) then
       SemanticError(
         Format('Default value for parameter ''%s'' must be a set of constants',
           [APar.ParamName]), ALine, ACol);
@@ -20879,7 +21145,7 @@ end;
 function TSemanticAnalyser.IsDefaultSetConstNode(AExpr: TASTExpr): Boolean;
 begin
   Result := (AExpr is TIntLiteral) or (AExpr is TStringLiteral) or
-            (AExpr is TIdentExpr) or
+            (AExpr is TIdentExpr) or (AExpr is TFieldAccessExpr) or
             ((AExpr is TNegExpr) and (TNegExpr(AExpr).Expr is TIntLiteral));
 end;
 
@@ -20890,6 +21156,7 @@ var
   SLit: TStringLiteral;
   Ident: TIdentExpr;
   SrcId: TIdentExpr;
+  Member: TFieldAccessExpr;
   NegE:  TNegExpr;
   ALit:  TArrayLiteralExpr;
   SRng:  TSetRangeExpr;
@@ -20945,6 +21212,21 @@ begin
     Ident.Col         := SrcId.Col;
     Ident.ResolvedType := SrcId.ResolvedType;
     Result := Ident;
+  end
+  else if ASrc is TFieldAccessExpr then
+  begin
+    { TEnum.Member, TFoo.Max: a constant, so only its value is carried }
+    Member := TFieldAccessExpr.Create();
+    Member.RecordName    := TFieldAccessExpr(ASrc).RecordName;
+    Member.FieldName     := TFieldAccessExpr(ASrc).FieldName;
+    Member.QualifierUnit := TFieldAccessExpr(ASrc).QualifierUnit;
+    Member.IsConstant    := TFieldAccessExpr(ASrc).IsConstant;
+    Member.ConstValue    := TFieldAccessExpr(ASrc).ConstValue;
+    Member.ConstString   := TFieldAccessExpr(ASrc).ConstString;
+    Member.Line          := ASrc.Line;
+    Member.Col           := ASrc.Col;
+    Member.ResolvedType  := ASrc.ResolvedType;
+    Result := Member;
   end
   else if ASrc is TNegExpr then
   begin

@@ -131,6 +131,10 @@ type
     function  ParseQualifiedIdent: string;  { Ident ('.' Ident)* -- an is/as type operand }
     function  SubrangeAhead: Boolean; { current token starts an integer-literal subrange: IntLit.. or -IntLit.. }
     function  ParseIntegerSubrangeBaseType(out ALo, AHi: Int64): string; { parse lo..hi, return narrowest fitting standard integer type and the bounds }
+    { a name, qualified by a type and a unit: K, TEnum.Member, Unit.TEnum.Member }
+    function  ReadQualifiedName: string;
+    { the current token starts a subrange bounded by a name, qualified or not }
+    function  NamedSubrangeAhead: Boolean;
     function  ReadConstBoundText: string;  { read an array bound: literal, ident, or expr }
     function  ParseAnonEnumName: string;  { parse '(a,b,c)' → encoded member-list string }
 
@@ -687,6 +691,37 @@ begin
   Result := True;
 end;
 
+function TParser.ReadQualifiedName: string;
+begin
+  Result := FCurrent.Value;
+  Expect(tkIdent);
+  while Check(tkDot) and (PeekKind() = tkIdent) do
+  begin
+    Advance();
+    Result := Result + '.' + FCurrent.Value;
+    Advance();
+  end;
+end;
+
+function TParser.NamedSubrangeAhead: Boolean;
+var
+  N: Int;
+begin
+  if not Check(tkIdent) then Exit(False);
+  if PeekKind() <> tkDot then
+    Exit(PeekKind() = tkDotDot);
+  if PeekKind2() <> tkIdent then Exit(False);
+  { FAhead[N - 3] is the N-th token after the current one }
+  N := 3;
+  Self.EnsureAhead(N + 1);
+  while (FAhead[N - 3].Kind = tkDot) and (FAhead[N - 2].Kind = tkIdent) do
+  begin
+    N := N + 2;
+    Self.EnsureAhead(N + 1);
+  end;
+  Result := FAhead[N - 3].Kind = tkDotDot;
+end;
+
 function TParser.ReadConstBoundText: string;
 var
   Depth: Int;
@@ -716,10 +751,7 @@ begin
       Advance();
     end
     else if Check(tkIdent) then
-    begin
-      Result := Result + FCurrent.Value;
-      Advance();
-    end
+      Result := Result + Self.ReadQualifiedName()
     else if Check(tkMinus) then
     begin
       Result := Result + '-';
@@ -1763,7 +1795,7 @@ begin
         AD.SubrangeHigh := SubHi;
         TD.Def := AD;
       end
-      else if Check(tkIdent) and (PeekKind() = tkDotDot) then
+      else if Self.NamedSubrangeAhead() then
       begin
         { Enum-member (or named-const) subrange:  type TSub = zwei..drei;
           The bounds are identifiers whose ordinals are semantic-time knowledge,
@@ -1772,11 +1804,9 @@ begin
           pass supplies the base from the resolved enum. }
         AD := TTypeAliasDef.Create();
         AD.IsSubrange := True;
-        AD.SubrangeLowName := FCurrent.Value;
-        Advance();
+        AD.SubrangeLowName := Self.ReadQualifiedName();
         Expect(tkDotDot);
-        AD.SubrangeHighName := FCurrent.Value;
-        Expect(tkIdent);
+        AD.SubrangeHighName := Self.ReadQualifiedName();
         TD.Def := AD;
       end
       else if Check(tkArray) or Check(tkCaret) or Check(tkIdent) then
@@ -2031,8 +2061,7 @@ begin
             'Unary minus on named constant operand is not supported '+
             'in const bit-op expression at line %d col %d in %s',
             [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-        Result.AddObject(FCurrent.Value, TObject(1));
-        Advance();
+        Result.AddObject(Self.ReadQualifiedName(), TObject(1));
       end
       else
         raise EParseError.Create(Format(
@@ -2379,10 +2408,9 @@ begin
   begin
     { named constant or boolean literal; marked, so a string element type
       can tell it from a string literal of the same spelling }
-    FirstOperand := FCurrent.Value;
+    FirstOperand := Self.ReadQualifiedName();
     FirstIsIdent := True;
     CD.ArrayElements.AddObject(FirstOperand, TObject(1));
-    Advance();
   end
   else
     raise EParseError.Create(Format(
@@ -2613,25 +2641,31 @@ begin
         while True do
         begin
           if Check(tkIdent) then
-            ElemStr := FCurrent.Value
+            ElemStr := Self.ReadQualifiedName()
           else if Check(tkIntLit) then
-            ElemStr := FCurrent.Value
+          begin
+            ElemStr := FCurrent.Value;
+            Advance();
+          end
           else
             raise EParseError.Create(Format(
               'Expected set member (identifier or integer) at line %d col %d in %s',
               [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-          Advance();
           { Optional range continuation: lo..hi. }
           if Check(tkDotDot) then
           begin
             Advance();
-            if Check(tkIdent) or Check(tkIntLit) then
-              ElemStr := ElemStr + '..' + FCurrent.Value
+            if Check(tkIdent) then
+              ElemStr := ElemStr + '..' + Self.ReadQualifiedName()
+            else if Check(tkIntLit) then
+            begin
+              ElemStr := ElemStr + '..' + FCurrent.Value;
+              Advance();
+            end
             else
               raise EParseError.Create(Format(
                 'Expected set range upper bound at line %d col %d in %s',
                 [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-            Advance();
           end;
           CD.SetElements.Add(ElemStr);
           if Check(tkComma) then

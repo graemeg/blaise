@@ -318,7 +318,7 @@ IntSubrange
     ;
 
 EnumSubrange
-    = IDENT DOTDOT IDENT
+    = QualifiedConst DOTDOT QualifiedConst    (* TEnum.Member..TEnum.Member too *)
     ;
 
 (* A named integer subrange is an alias to the narrowest STANDARD integer type
@@ -707,8 +707,11 @@ DefaultValue
     | FloatLiteral
     | StrLiteral
     | NIL
-    | IDENT                                  (* must resolve to a named constant *)
-    | MINUS ( IntLiteral | FloatLiteral | IDENT )   (* a negated number: -1, -0.5, -K *)
+    | QualifiedConst                         (* must resolve to a constant; an
+                                                enum member that several
+                                                enumerations share follows the
+                                                parameter's type *)
+    | MINUS ( IntLiteral | FloatLiteral | QualifiedConst )   (* a negated number: -1, -0.5, -K *)
     ;
 
 (* VAR marks a by-reference parameter; OUT marks a write-only by-reference
@@ -794,8 +797,16 @@ ConstArrayRange
 ConstRhs
     = ConstExpr                                           (* scalar value *)
     | ConstArrayValue                                     (* array value list *)
-    | LBRACKET [ IDENT { COMMA IDENT } ] RBRACKET         (* set value: [a, b] or [] *)
+    | LBRACKET [ SetConstMember { COMMA SetConstMember } ] RBRACKET  (* set value: [a, b..c] or [] *)
     | RecordValue                                         (* record constant *)
+    ;
+
+SetConstMember
+    = SetConstBound [ DOTDOT SetConstBound ]
+    ;
+
+SetConstBound
+    = IntLit | QualifiedConst
     ;
 
 (* Record value: the fields of a record type, named, in declaration order.
@@ -861,9 +872,19 @@ ConstArrayValue
  * declared in the same block is folded after the block's types. *)
 ConstExpr
     = ConstArithExpr
-    | ( StrLit | IDENT ) { PLUS ( StrLit | IDENT ) }
+    | ( StrLit | QualifiedConst ) { PLUS ( StrLit | QualifiedConst ) }
                                (* string constant, with concatenation *)
-    | IDENT                    (* named constant / enum member, e.g. True *)
+    | QualifiedConst           (* named constant / enum member, e.g. True *)
+    ;
+
+(* A constant or enum member, optionally qualified by its type and its unit:
+ * Max, eB, TEnum.eB, TFoo.Max, Unit.Max, Unit.TEnum.eB.  Accepted wherever a
+ * constant is written: scalar and array constants, set constants, array
+ * bounds, subranges, initialisers and default parameter values.  A bare enum
+ * member that several enumerations declare takes the enumeration of the
+ * declared type; where no type settles it, it must be qualified. *)
+QualifiedConst
+    = { IDENT DOT } IDENT
     ;
 
 (* Arithmetic constant expression — covers both integer and float.  The
@@ -881,7 +902,7 @@ ConstArithTerm
 ConstArithFactor
     = IntLit
     | FloatLit
-    | IDENT                        (* named integer or float constant, or an
+    | QualifiedConst               (* named integer or float constant, or an
                                       enum member *)
     | IDENT LPAREN ConstArithExpr RPAREN
                                    (* Ord(X), an ordinal typecast T(X), or
