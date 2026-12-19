@@ -144,3 +144,6 @@ accident, and the compiler will report a missing override target if
 the descendant's signature matches no base-class slot.  When the two
 signatures match and only one of them carries `overload`, the error
 says which.
+
+An override replaces the method it overrides in the merged set: a call
+through the descendant finds one candidate of that signature, not two.

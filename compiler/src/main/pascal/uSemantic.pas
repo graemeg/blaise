@@ -13968,6 +13968,35 @@ var
   SawHiding:   Boolean;
   Walk:        TRecordTypeDesc;
   AllGeneric:  Boolean;
+
+  { A class nearer to AType than AOwner overrides, or redeclares, ADecl: the
+    two take the same arguments, so counting both made every call to an
+    overridden overload ambiguous. }
+  function RedeclaredIn(AOwner: TRecordTypeDesc; ADecl: TMethodDecl): Boolean;
+  var
+    T: TRecordTypeDesc;
+    L: TObjectList;
+    M: TMethodDecl;
+    N: Int;
+  begin
+    Result := False;
+    T := AType;
+    while (T <> nil) and (T <> AOwner) do
+    begin
+      L := MethodsDeclaredBy(T, AMethodName);
+      for N := 0 to L.Count - 1 do
+      begin
+        M := TMethodDecl(L.Items[N]);
+        { an override was matched to its method already, also where
+          SameOverloadSig does not judge the types }
+        if SameOverloadSig(M, ADecl) or
+           (M.IsOverride and (MangleParamSig(M) = MangleParamSig(ADecl))) then
+          Exit(True);
+      end;
+      T := T.Parent;
+    end;
+  end;
+
 begin
   Result    := nil;
   AllGeneric := True;
@@ -14015,8 +14044,9 @@ begin
           chain is not consulted.  Methods WITH `overload` merge with the
           inherited overload set, so the walk continues to the parent. }
         if not Cand.IsOverload then SawHiding := True;
-        if (Arity < 0) or
-           ((Arity >= MinArity(Cand)) and (Arity <= Cand.Params.Count)) then
+        if ((Arity < 0) or
+            ((Arity >= MinArity(Cand)) and (Arity <= Cand.Params.Count))) and
+           not RedeclaredIn(Walk, Cand) then
           ArityMatch.Add(Cand);
       end;
       { Delphi overload semantics: derived `overload` methods MERGE with the
