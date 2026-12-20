@@ -328,7 +328,9 @@ references are used, because each misleads on its own:
 * *Free Pascal* is an ahead-of-time compiler for the same language family,
   with comparable levels (`-O1`, `-O2`, `-O3`).  It shows what is reachable
   without run-time profiles, and it is the reference that users moving from
-  FPC or Delphi will check.
+  FPC or Delphi will check.  FPC 3.2.2's arm64 code generator is weaker
+  than its x86-64 one: its levels hardly differ there, and it is slower than
+  Blaise on `bench_fib`.  On arm64 the JVM is therefore the binding target.
 
 [cols="1,2,2",options="header"]
 |===
@@ -385,13 +387,17 @@ change.
 ** an ARC-heavy benchmark: string building, interface calls and dynamic
    array growth, the shapes where retain/release traffic dominates;
 ** a benchmark for a known divisor (`mod` and `div` by constants).
-* Restore the results log.  `tools/performance/README.adoc` refers to
+* Restore the results log.  `tools/performance/README.adoc` referred to
   `perf-optimisation-results.txt`, `docs/backend-strategy.adoc` and
-  `docs/inlining-design.adoc`, none of which exist in the tree.  Either
-  recreate the log or point the README at `docs/benchmark.txt`, which today
-  records only the `blaise_mem` allocator, measured on the former Ryzen 7
-  development machine.  New entries record the host, and start with a fresh
-  baseline on the M6.
+  `docs/inlining-design.adoc`, none of which exist in the tree.  The log is
+  now `tools/performance/results.txt`, whose entries record the host and
+  start with a baseline on the M6; `docs/benchmark.txt` stays the log of the
+  `blaise_mem` allocator, measured on the former Ryzen 7 development
+  machine.
+* Compare each release with the previous one before it is tagged:
+  `tools/performance/compare-releases.sh` builds the benchmarks with the
+  archived release and with the new compiler, and fails on a runtime
+  regression.  The release process runs it.
 * Record compile time (self-compile wall time and instruction counts,
   `run-benchmarks.sh --full`) beside run time, so the cost of each level is
   visible.

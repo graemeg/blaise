@@ -1,0 +1,76 @@
+================================================================
+Blaise generated code — benchmark log
+================================================================
+
+Tracks the speed of the code the Blaise compiler generates, against
+the reference targets of docs/codegen-optimisation-design.adoc and
+against earlier releases.  One entry per measurement session, newest
+first.  Each entry records:
+
+  - Date, git revision and what changed since the last entry
+  - Host (CPU, OS) and the reference toolchains (FPC, JDK)
+  - The reference comparison printed by run-benchmarks.sh
+  - The release comparison printed by compare-releases.sh, when one
+    was run
+
+Compare entries from the same host only.  The allocator has its own
+log, docs/benchmark.txt; its entries are from an AMD Ryzen 7 5800X
+(Ubuntu) and are not comparable with the entries here.
+
+All values in milliseconds.  Blaise and FPC: wall time of the whole
+process, best of 3 (best of 5 in a release comparison).  Java: best
+of 3 runs inside one process, after start-up.
+
+================================================================
+2026-12-20 — commit 91b26f5d — first entry on the M6 (Phase 0)
+================================================================
+
+  Host     : Apple M6 (arm64), macOS (Darwin 27.2.0)
+  Blaise   : v0.17.0-SNAPSHOT
+  FPC      : 3.2.2 (aarch64)
+  Java     : OpenJDK 25.0.4.1
+
+  Reference comparison (run-benchmarks.sh):
+
+  Benchmark   | Blaise | FPC -O1 | FPC -O2 | C1  | C1+C2 | vs -O2 | vs C1 | vs C1+C2
+  ------------+--------+---------+---------+-----+-------+--------+-------+---------
+  bench_fib   |   258  |   472   |   471   | 152 |  141  | 0.55x  | 1.70x |  1.83x
+  bench_loop  |    86  |    73   |    75   |  43 |   34  | 1.15x  | 2.00x |  2.53x
+  bench_calls |   171  |   154   |   119   |  47 |   43  | 1.44x  | 3.64x |  3.98x
+
+  bench_bytes phases (Blaise / Java):
+    sum 8 / 7, crc32 2 / 2, inflate 114 / 4 (Java: native zlib)
+
+  Release comparison (compare-releases.sh, v0.16.2 -> 91b26f5d):
+
+  Runtime             | v0.16.2 |  new | change
+  --------------------+---------+------+--------
+  bench_fib           |    595  |  258 | -56.6%
+  bench_loop          |    112  |   84 | -25.0%
+  bench_calls         |    362  |  170 | -53.0%
+  bench_bytes         |   2873  | 1272 | -55.7%
+  bench_bytes sum     |     45  |    8 | -82.2%
+  bench_bytes crc32   |    177  |    2 | -98.9%
+  bench_bytes inflate |    181  |  114 | -37.0%
+
+  Compile time, all four benchmarks (warm caches): 449 -> 250 ms.
+  Binary size: bench_fib/loop/calls 305 KB -> 256 KB (-16%);
+  bench_bytes 417 KB -> 401 KB (-4%).
+
+  Notes:
+    First entry of this log, and the baseline for the optimisation
+    work of docs/codegen-optimisation-design.adoc.  Java and FPC
+    references for bench_fib, bench_loop and bench_calls were added
+    in this session.
+
+    Against the targets of the design: -O1 asks for 1.3x of C1 and
+    1.2x of FPC -O1; Blaise is at 1.70x-3.64x of C1.  bench_calls is
+    furthest behind because arm64 does not inline yet.
+
+    FPC 3.2.2 on arm64 is a weak reference: its levels -O1 to -O4
+    stay within a few percent of each other, and on bench_fib it is
+    1.8x slower than Blaise.
+
+    The gains since v0.16.2 come from the arm64 work of December
+    2026: register promotion, operand loading and register operands
+    (see README.adoc), and the ARMv8 CRC instructions.

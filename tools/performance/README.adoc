@@ -32,11 +32,34 @@ toc::[]
 | The same buffer and phases on the JVM (JIT-compiled loop, CRC32 intrinsic,
   native zlib), as the reference point for `bench_bytes`.
 
+| `reference/BenchFib.java`, `BenchLoop.java`, `BenchCalls.java`
+| The same work as `bench_fib`, `bench_loop` and `bench_calls` on the JVM.
+  With `--times`, the best of three runs inside the process follows on
+  stderr, in milliseconds.
+
+| `reference/fpc/bench_fib.pp`, `bench_loop.pp`, `bench_calls.pp`
+| The same work in Free Pascal (`Int64` for Blaise's 64-bit `Int`).  The
+  `.pp` extension keeps them apart from the Blaise programs.
+
 | `run-benchmarks.sh`
 | Compiles each program, prints its output and times the EXECUTION (best of
   3).  Checks `bench_bytes`'s output, then prints its phase times beside
-  Java's.  `--full` also times the compiler self-compile and captures
-  valgrind instruction counts.  Runs on Linux and macOS.
+  Java's, then the reference comparison (FPC `-O1`/`-O2`, JVM C1 and C1+C2)
+  when `fpc` and `java` are installed.  `--full` also times the compiler
+  self-compile and captures valgrind instruction counts.  Runs on Linux and
+  macOS.
+
+| `compare-releases.sh`
+| Builds the benchmarks with an archived release (`releases/vX.Y.Z/blaise`,
+  against the stdlib of its git tag) and with the current compiler, and
+  reports runtime, compile time and binary size side by side.  Exits 1 when
+  a runtime figure regressed.  Part of the release process.
+
+| `bench-lib.sh`
+| Helpers shared by the two scripts: expected outputs, timing, output checks.
+
+| `results.txt`
+| The results log: one dated entry per measurement session.
 |===
 
 == bench_bytes against Java (2026-12-07, Apple silicon, arm64)
@@ -140,10 +163,62 @@ tools/performance/run-benchmarks.sh
 tools/performance/run-benchmarks.sh --full
 ----
 
-Record the results in `perf-optimisation-results.txt` (project root) as a new
-dated session, so the trend is tracked. That file is the single perf log we
-keep for the compiler/codegen; `docs/benchmark.txt` is a SEPARATE log for the
-`blaise_mem` allocator.
+Record the results in `tools/performance/results.txt` as a new dated entry,
+with the host, so the trend is tracked.  That file is the single perf log for
+the compiler and its generated code; `docs/benchmark.txt` is a SEPARATE log
+for the `blaise_mem` allocator.  Compare entries from the same machine only.
+
+== Reference comparison
+
+`run-benchmarks.sh` measures each benchmark beside the same work in Free
+Pascal and on the JVM, the reference targets of
+`docs/codegen-optimisation-design.adoc`:
+
+* FPC `-O1` and `-O2`: an ahead-of-time compiler, like Blaise;
+* the JVM with C1 only (`-XX:TieredStopAtLevel=1`) and with C1 followed by
+  C2 (the default).
+
+Blaise and FPC are timed as the whole process, best of three.  The Java
+references time their best of three runs inside one process, so JVM start-up
+and JIT warm-up are not counted.  Every implementation must print the
+expected output, or the runner stops.
+
+Apple M6, macOS, FPC 3.2.2 (aarch64), OpenJDK 25, commit `91b26f5d`
+(milliseconds; Blaise / reference, lower is better):
+
+[cols="2,1,1,1,1,1,1,1,1",options="header"]
+|===
+| Benchmark | Blaise | FPC -O1 | FPC -O2 | Java C1 | Java C1+C2 | vs FPC -O2 | vs C1 | vs C1+C2
+
+| `bench_fib`   | 258 | 472 | 471 | 152 | 141 | 0.55x | 1.70x | 1.83x
+| `bench_loop`  | 86  | 73  | 75  | 43  | 34  | 1.15x | 2.00x | 2.53x
+| `bench_calls` | 171 | 154 | 119 | 47  | 43  | 1.44x | 3.64x | 3.98x
+|===
+
+FPC 3.2.2's arm64 code generator barely changes between levels (`-O1` to
+`-O4` stay within a few percent), and on `bench_fib` it is slower than
+Blaise.  It is a weaker reference on arm64 than on x86-64.
+
+== Comparing releases
+
+`compare-releases.sh` guards against performance regressions between
+releases.  The release process (`.claude/skills/cut-blaise-release`) runs it
+before tagging; it can also be run at any time to compare the working tree
+with the last release:
+
+[source,shell]
+----
+tools/performance/compare-releases.sh                       # newest releases/vX.Y.Z
+tools/performance/compare-releases.sh --old releases/v0.16.2 --threshold 5
+----
+
+The old compiler builds the benchmarks against the stdlib of its own git tag,
+because a newer stdlib may use what an older compiler cannot compile.  A
+benchmark the old compiler cannot build is reported as `-`.  A runtime figure
+is a regression when it is more than the threshold (default 10%) and at least
+3 ms slower; smaller changes are noise at best-of-5 wall times.  Compile time
+and binary size are reported but do not fail the comparison.  It takes about
+45 seconds.
 
 == Two things are measured — don't conflate them
 
@@ -172,7 +247,7 @@ At that point *QBE generated faster code than native*, decisively for call/recur
 heavy code. Native's strengths are debugging fidelity (OPDF), cross-compilation,
 static/freestanding output, and toolchain independence — not raw speed. Closing
 this gap is a native-optimiser task (register allocation, inlining, mem2reg);
-see `docs/backend-strategy.adoc` and `docs/inlining-design.adoc`.
+see `docs/codegen-optimisation-design.adoc`.
 
 == Notes on methodology
 

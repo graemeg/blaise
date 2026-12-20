@@ -4,7 +4,8 @@ description: |
   Cut a new Blaise compiler release from the macOS arm64 development host.
   Bumps the version in Blaise.pas + project.xml + uCompilerId.pas, builds and
   verifies every self-hosting fixpoint on macOS, runs the full suite on macOS
-  and on the Linux x86-64 VM, commits, tags, archives the macOS stage-2 binary
+  and on the Linux x86-64 VM, compares benchmark performance with the
+  previous release (stopping on a regression), commits, tags, archives the macOS stage-2 binary
   under releases/vX.Y.Z/ (NOT committed -- releases/ is gitignored), cross-
   compiles the Linux, FreeBSD and Windows x86-64 binaries (the Linux one
   proven byte-identical to its own Linux self-build, the Windows one to its
@@ -231,6 +232,43 @@ in), and give each program its own `--unit-cache`.
 Every program must build and behave as its source says.  A failure here is
 a release blocker like any suite failure: fix it with a test (unit + e2e),
 then re-run Steps 2-3.
+
+### Step 3c -- compare performance with the previous release (macOS)
+
+A release must not make generated code slower without anyone deciding so.
+With the stage-2 compiler from Step 2 still in `compiler/target/blaise`, and
+before `releases/v<X.Y.Z>/` exists (so the newest archived release is the
+previous one):
+
+```bash
+tools/performance/compare-releases.sh > releases/benchmarks-v<X.Y.Z>.txt
+echo "exit=$?"                   # 0: no regression; 1: regression; 2: error
+cat releases/benchmarks-v<X.Y.Z>.txt
+tools/performance/run-benchmarks.sh | tee -a releases/benchmarks-v<X.Y.Z>.txt
+```
+
+`compare-releases.sh` builds `tools/performance/bench_*.pas` with the
+previous release (against the stdlib of its git tag) and with the new
+compiler, checks every output, and compares runtime (best of 5), compile
+time and binary size.  It takes about 45 seconds.  `run-benchmarks.sh` adds
+the reference comparison with FPC and the JVM.  Run nothing else on the Mac
+meanwhile: these are wall times.
+
+- **exit 0** -- go on.
+- **exit 1** (a `REGRESSION` row) -- run the script once more to rule out
+  noise.  If the regression stays, **stop** and show the table to the user,
+  then ask via AskUserQuestion whether to investigate before the release, or
+  to release anyway (for example, because a correctness fix made the code
+  slower).  If they accept it, record their reason in the results-log entry
+  and in the changelog.
+- **exit 2** -- a build or output error: a release blocker like a suite
+  failure.  An old release that cannot build a newer benchmark is not an
+  error; that row shows `-`.
+
+Then add a dated entry for the release to `tools/performance/results.txt`
+(newest first, in the format of the entries already there): the host, both
+tables, and a note on what changed.  It is committed in Step 8, after the
+version bump, so it does not disturb Step 4's three-file commit.
 
 ## Step 4 -- commit and tag
 
@@ -614,6 +652,14 @@ git diff --cached --stat   # three files, version lines only
 git commit -m "chore: begin v<next-minor>.0-dev cycle"
 ```
 
+Then commit the results-log entry from Step 3c on its own:
+
+```bash
+git add tools/performance/results.txt
+git diff --cached --stat   # one file
+git commit -m "Record the benchmarks of v<X.Y.Z>"
+```
+
 ### Step 8b -- advance the CI bootstrap anchor (REQUIRED)
 
 The anchor must always be the release just cut: set `STAGE1_TAG` in
@@ -663,6 +709,9 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
 - A "Release artefacts" section listing the four archives and how each
   binary was verified (the table under "Shipped targets"), and which carry
   pdr.  pdr's known limitations (Step 5b) go under "Debugging".
+- Under "Performance", the headline changes against the previous release
+  from `releases/benchmarks-v<X.Y.Z>.txt` (Step 3c), and any regression the
+  user accepted, with its reason.
 - Close with the fixpoint line count and the test count.
 
 ## Step 10 -- report to the user
@@ -673,6 +722,8 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
   INITORDER_FIXPOINT_OK, LINUX_SELFHOST_IDENTICAL, WINDOWS_SELFHOST_OK.
 - Test counts: macOS suite + stdlib; Linux VM suite + stdlib (and the Rosetta
   artefact).
+- The `RESULT:` line of `compare-releases.sh` (Step 3c), the largest changes
+  against the previous release, and any accepted regression.
 - `releases/v<X.Y.Z>/blaise`; the `-pre` dir renamed and refreshed.
 - The four archives to upload:
   `releases/blaise-v<X.Y.Z>-macos-arm64.tar.gz`,
