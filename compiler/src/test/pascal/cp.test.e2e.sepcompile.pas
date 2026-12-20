@@ -423,6 +423,9 @@ type
     procedure TestIncrementalRebuild_LeakedDependencyEdited;
     procedure TestIncrementalRebuild_NoFinalNewline_StaysCached;
     procedure TestIncrementalRebuild_CtorIdentity_Warm;
+    { ClassName on a class reference whose type comes from another unit,
+      cold and warm (BUG-20261214-metaclass-classname) }
+    procedure TestIncrementalRebuild_MetaclassClassName_Warm;
     procedure TestDebugOpdf_PerUnitSection_InDependencyObject;
     { Regression (GH #231): a UNIT passed as --source with --debug-opdf
       segfaulted the compiler.  The top-level OPDF block built a PROGRAM-mode
@@ -6488,6 +6491,74 @@ begin
     Rc := RunBinary(ProgBin, Captured);
     AssertEquals(Format('build%d run exit code', [Pass]), 0, Rc);
     AssertEquals(Format('build%d stdout', [Pass]), '42 3 200' + #10, Captured);
+  end;
+end;
+
+procedure TSepCompileTests.TestIncrementalRebuild_MetaclassClassName_Warm;
+const
+  LibSrc =
+    '''
+    unit MetaNameLib;
+    interface
+    type
+      TShape = class
+      end;
+      TShapeClass = class of TShape;
+      TCircle = class(TShape)
+      end;
+    function DescribeKind(AKind: TShapeClass): string;
+    implementation
+    function DescribeKind(AKind: TShapeClass): string;
+    begin
+      Result := 'kind ' + AKind.ClassName;
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program UseMetaNameLib;
+    uses MetaNameLib;
+    var K: TShapeClass;
+    begin
+      K := TCircle;
+      WriteLn(K.ClassName, ' ', TCircle.ClassName, ' ', DescribeKind(K), ' ',
+        DescribeKind(TShape), ' ', K.ClassType = TCircle)
+    end.
+    ''';
+var
+  LibPas, ProgPas, ProgBin, CacheDir, Captured: string;
+  Rc, Pass: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+
+  LibPas   := FScratch + '/MetaNameLib.pas';
+  ProgPas  := FScratch + '/use_metanamelib.pas';
+  ProgBin  := FScratch + '/use_metanamelib';
+  CacheDir := FScratch + '/units-metanamelib';
+
+  WriteFile(LibPas, LibSrc);
+  WriteFile(ProgPas, ProgSrc);
+  ForceDirectories(CacheDir);
+  for Pass := 0 to 1 do
+  begin
+    DeleteFile(ProgBin);
+    Rc := RunBlaise(['--source', ProgPas, '--output', ProgBin,
+                     '--unit-cache', CacheDir,
+                     '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build%d exit code (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(ProgBin, Captured);
+    AssertEquals(Format('build%d run exit code', [Pass]), 0, Rc);
+    AssertEquals(Format('build%d stdout', [Pass]),
+      'TCircle TCircle kind TCircle kind TShape True' + #10, Captured);
   end;
 end;
 

@@ -1,0 +1,100 @@
+[#adr-0149]
+= ADR-0149: ClassName and ClassType on Class References
+:status: Accepted
+:date: 2026-12-14
+:area: Classes
+
+// A copy of this file is a decision record: see README.adoc.
+
+== Status
+
+Accepted, 2026-12-14.  Extends the `ClassName` and `ClassType` intrinsics,
+until now available only on a class instance, to class references
+(ADR-0043).
+
+== Context
+
+`ClassName` and `ClassType` are compiler intrinsics in Blaise.  On an
+instance, `Obj.ClassName` reads the class name from the typeinfo that the
+instance's `vtable[0]` holds, and `Obj.ClassType` returns that typeinfo
+pointer.
+
+In Delphi and Free Pascal both are class functions of `TObject`, so they
+are also called on a class type name and on a class-reference
+(`class of T`) value:
+
+[source,delphi]
+----
+WriteLn(TButton.ClassName);   // TButton
+C := TButton;                 // C: TControlClass
+WriteLn(C.ClassName);         // TButton, the class C holds
+----
+
+Blaise rejected both forms (`Unknown class method 'ClassName' on type
+'TB'` and `Metaclass 'class of TA' has no method 'ClassName'`), so code
+that reports the class held in a class-reference parameter, such as an
+error message naming the hash class passed to a signature routine, had no
+way to do so short of constructing an instance.
+
+== Decision
+
+* `T.ClassName` and `T.ClassType`, with `T` a class type name, are
+  accepted: `ClassName` is the name of `T`, `ClassType` is the class
+  reference `T`.
+* `R.ClassName` and `R.ClassType`, with `R` any class-reference
+  expression (a variable, a parameter of any mode, a field, an array
+  element, a call result, a static variable), are accepted: `ClassName`
+  is the name of the class `R` holds at run time, not of its declared
+  base, and `ClassType` is `R` itself.
+* As on an instance, `ClassName` is a `string` and `ClassType` a
+  `Pointer`, and both are written without parentheses (the intrinsics do
+  not take the call form `C.ClassName()` on an instance either).
+* A member constant, static variable or static property of the class
+  named `ClassName` or `ClassType` keeps its precedence over the
+  intrinsic on a type name.
+* Calling either on a `nil` class reference is undefined, as it is on a
+  `nil` instance: no check is made, and the program faults on the read.
+
+== Rationale
+
+A class reference already is the typeinfo pointer an instance reaches
+through its vtable (ADR-0043), so the intrinsics on a class reference are
+the second half of the instance form: `ClassName` reads the name at
+typeinfo+16 and `ClassType` is the reference.  No new runtime support,
+type layout or AST flag is needed; code generation tells the receiver
+kind by the base expression's metaclass type.
+
+Reading the name through the reference, rather than folding a type name's
+`ClassName` to a string constant, keeps one lowering for both receivers
+and gives the name exactly as the typeinfo records it.
+
+== Alternatives rejected
+
+* *Keep the intrinsics instance-only.*  Every port of code that names a
+  class held in a class reference has to construct an instance or keep a
+  parallel table of names; Delphi and Free Pascal code uses the form
+  freely.
+* *Make `ClassName` a real class method of a root `TObject`.*  Blaise has
+  no class methods with an implicit metaclass `Self` (ADR-0123); the
+  intrinsic serves the need without introducing them.
+* *Check for `nil` and raise.*  The instance form performs no check; a
+  check on the class-reference form alone would make the two behave
+  differently for the same mistake.
+
+== Consequences
+
+Code that reports the class in a class-reference value ports unchanged.
+`ClassParent` and class-reference `InheritsFrom` on a type name
+(`TB.InheritsFrom(TA)`) remain unsupported; `InheritsFrom` on a
+class-reference value and on an instance already works.
+
+== References
+
+* ADR-0043 (metaclass references), ADR-0123 (static members, no class
+  methods).
+* Tests: `TClassOfTests.TestSemantic_ClassNameOnClassRef_IsString`,
+  `TestSemantic_ClassTypeOnClassRef_Accepted`,
+  `TestCodegen_ClassNameOnMetaclass_ReadsTypeinfoName`,
+  `TestCodegen_ClassNameOnTypeName_ReadsTypeinfoName`;
+  `TE2EClasses2Tests.TestRun_ClassNameOnClassRef`;
+  `TSepCompileTests.TestIncrementalRebuild_MetaclassClassName_Warm`.

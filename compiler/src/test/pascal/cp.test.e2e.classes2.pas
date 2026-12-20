@@ -39,6 +39,11 @@ type
     { nil in a class reference: assigned, passed, as a parameter's default,
       compared, and a field reset to it }
     procedure TestRun_MetaclassNil;
+    { ClassName and ClassType on a class reference: the static class for a
+      type name, the dynamic class for a metaclass value held in a global,
+      a local, a parameter (value, var, const), a field, an element and a
+      call result (BUG-20261214-metaclass-classname) }
+    procedure TestRun_ClassNameOnClassRef;
     { Class and record array consts written with a named array type
       (const CA: TArr = (...), const CN: TNames = (...)), read qualified, bare
       inside a method, passed as an open array and iterated.  The declaration was
@@ -4295,6 +4300,71 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'TB nil True nil nil TA True' + LE, 0);
+end;
+
+procedure TE2EClasses2Tests.TestRun_ClassNameOnClassRef;
+const
+  Src = '''
+    program P;
+    type
+      TA = class end;
+      TB = class(TA) end;
+      TC = class(TB) end;
+      TAClass = class of TA;
+      THolder = class
+        Cls: TAClass;
+        function Kind(): string;
+      end;
+    var
+      C: TAClass;
+      H: THolder;
+      M: array[0..1] of TAClass;
+
+    function THolder.Kind(): string;
+    begin
+      Result := Cls.ClassName + '/' + Self.Cls.ClassName;
+    end;
+
+    function Pick(AFirst: Boolean): TAClass;
+    begin
+      if AFirst then
+        Result := TC
+      else
+        Result := TA;
+    end;
+
+    procedure Show(AC: TAClass; var AV: TAClass; const AK: TAClass);
+    var
+      L: TAClass;
+    begin
+      L := AK;
+      WriteLn(AC.ClassName, ' ', AV.ClassName, ' ', AK.ClassName, ' ',
+        L.ClassName);
+    end;
+
+    begin
+      C := TB;
+      WriteLn(TB.ClassName, ' ', TA.ClassName, ' ', C.ClassName, ' ',
+        C.Create().ClassName);
+      WriteLn(C.ClassType = TB, ' ', TB.ClassType = C, ' ',
+        C.ClassType = TA);
+      Show(C, C, TC);
+      H := THolder.Create();
+      H.Cls := TC;
+      M[1] := TB;
+      WriteLn(H.Cls.ClassName, ' ', M[1].ClassName, ' ',
+        Pick(True).ClassName, ' ', Pick(False).ClassName);
+      WriteLn('[' + C.ClassName + ']', Length(TC.ClassName), ' ', H.Kind())
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'TB TA TB TB' + LE +
+    'True True False' + LE +
+    'TB TB TC TC' + LE +
+    'TC TB TC TA' + LE +
+    '[TB]2 TC/TC' + LE, 0);
 end;
 
 procedure TE2EClasses2Tests.TestRun_CallReceiverEvaluatedBeforeArgs;

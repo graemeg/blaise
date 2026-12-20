@@ -12279,8 +12279,13 @@ begin
         Self.Emit(#9'pushq %rax');
     end
     else Self.EmitVarBaseToReg(FAE.RecordName, False, '%rax');
-    Self.Emit(#9'movq (%rax), %rax');
-    Self.Emit(#9'movq (%rax), %rax');
+    { a class reference (TFoo.ClassName, C.ClassName) already IS the
+      typeinfo pointer; an instance reaches it through its vtable }
+    if not IsClassRefIntrinsicBase(FAE) then
+    begin
+      Self.Emit(#9'movq (%rax), %rax');
+      Self.Emit(#9'movq (%rax), %rax');
+    end;
     Self.Emit(#9'movq 16(%rax), %rax');
     if (FAE.Base <> nil) and NativeExprOwnsRef(FAE.Base) then
     begin
@@ -12304,8 +12309,11 @@ begin
         Self.Emit(#9'pushq %rax');
     end
     else Self.EmitVarBaseToReg(FAE.RecordName, False, '%rax');
-    Self.Emit(#9'movq (%rax), %rax');
-    Self.Emit(#9'movq (%rax), %rax');
+    if not IsClassRefIntrinsicBase(FAE) then
+    begin
+      Self.Emit(#9'movq (%rax), %rax');
+      Self.Emit(#9'movq (%rax), %rax');
+    end;
     if (FAE.Base <> nil) and NativeExprOwnsRef(FAE.Base) then
     begin
       Self.Emit(#9'popq %rdi');

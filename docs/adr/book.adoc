@@ -240,6 +240,8 @@ include::0124-member-visibility-enforcement-private-protected-strict.adoc[levelo
 
 include::0132-nested-types-a-type-as-a-namespace.adoc[leveloffset=+2]
 
+include::0149-classname-and-classtype-on-class-references.adoc[leveloffset=+2]
+
 include::0153-a-constructor-call-evaluates-its-arguments-before-allocating.adoc[leveloffset=+2]
 
 == Interfaces

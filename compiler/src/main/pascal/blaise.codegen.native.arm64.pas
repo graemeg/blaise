@@ -8625,8 +8625,13 @@ begin
     else
       EmitInstBase('x0', TFieldAccessExpr(AExpr).RecordName,
         TFieldAccessExpr(AExpr).IsVarParam, nil);
-    Self.Emit(#9'ldr x0, [x0]');    { vtable }
-    Self.Emit(#9'ldr x0, [x0]');    { typeinfo }
+    { a class reference (TFoo.ClassName, C.ClassName) already IS the
+      typeinfo pointer; an instance reaches it through its vtable }
+    if not IsClassRefIntrinsicBase(TFieldAccessExpr(AExpr)) then
+    begin
+      Self.Emit(#9'ldr x0, [x0]');    { vtable }
+      Self.Emit(#9'ldr x0, [x0]');    { typeinfo }
+    end;
     if TFieldAccessExpr(AExpr).IsClassNameAccess then
       Self.Emit(#9'ldr x0, [x0, #16]');   { name string ptr }
     if (TFieldAccessExpr(AExpr).Base <> nil) and

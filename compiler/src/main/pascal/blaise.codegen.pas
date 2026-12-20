@@ -207,6 +207,13 @@ function ThunkHoldsWeakSelf(ADecl: TMethodDecl): Boolean;
   method its own parameter. }
 function EnvHoldsWeakSelf(ADecl: TMethodDecl): Boolean;
 
+{ True when the ClassName / ClassType access AFA reads a class reference --
+  a type name or a metaclass value, which IS the class's typeinfo pointer --
+  rather than an instance, which reaches the typeinfo through its vtable
+  (BUG-20261214-metaclass-classname).  The semantic pass gives such an access
+  an analysed Base of metaclass type. }
+function IsClassRefIntrinsicBase(AFA: TFieldAccessExpr): Boolean;
+
 { The dynamic-array intrinsics both backends lower to runtime.str calls:
   Copy(A[, Index[, Count]]) on a dynamic array (_DynArrayCopy), and A + B of
   two dynamic arrays (_DynArrayConcat; Concat(...) reaches the backends as
@@ -836,6 +843,12 @@ begin
     not FA.IsStaticPropGet and not FA.IsConstructorCall and
     not FA.IsConstant and
     ((FA.PropRead = nil) or (FA.PropRead.ReadMethod = ''));
+end;
+
+function IsClassRefIntrinsicBase(AFA: TFieldAccessExpr): Boolean;
+begin
+  Result := (AFA.Base <> nil) and (AFA.Base.ResolvedType <> nil) and
+    (AFA.Base.ResolvedType.Kind = tyMetaClass);
 end;
 
 function ArcExprOwnsRef(AExpr: TASTExpr): Boolean;

@@ -1170,6 +1170,10 @@ type
     procedure ScaleIncDecPointerStep(ACall: TProcCall; APtrType: TTypeDesc);
     function  AnalyseNegExpr(ANeg: TNegExpr): TTypeDesc;
     function  AnalyseFieldAccess(AAccess: TFieldAccessExpr): TTypeDesc;
+    { ClassName / ClassType on a class-reference base (AAccess.Base already
+      analysed to a metaclass): flags the access and returns True, or False
+      for any other member name. }
+    function  ResolveClassRefIntrinsic(AAccess: TFieldAccessExpr): Boolean;
     function  AnalyseFieldSubscript(AAccess: TFieldAccessExpr;
       AFldType: TTypeDesc): TTypeDesc;
     function  LowerImplicitSelfProp(const APropName: string;
@@ -14315,6 +14319,28 @@ begin
   Result := FA;
 end;
 
+function TSemanticAnalyser.ResolveClassRefIntrinsic(
+  AAccess: TFieldAccessExpr): Boolean;
+begin
+  { A class reference is the class's typeinfo pointer (what an instance's
+    vtable[0] holds), so ClassName is the name at typeinfo+16 and ClassType
+    the reference itself.  Codegen tells this receiver from an instance by
+    the base's metaclass type. }
+  Result := True;
+  if SameText(AAccess.FieldName, 'ClassName') then
+  begin
+    AAccess.IsClassNameAccess := True;
+    AAccess.ResolvedType := FTable.TypeString;
+  end
+  else if SameText(AAccess.FieldName, 'ClassType') then
+  begin
+    AAccess.IsClassTypeAccess := True;
+    AAccess.ResolvedType := FTable.TypePointer;
+  end
+  else
+    Result := False;
+end;
+
 function TSemanticAnalyser.SelfMemberAccess(const AName: string;
   ALine, ACol: Int): TASTExpr;
 var
@@ -26898,6 +26924,7 @@ var
   MDecl:    TMethodDecl;
   EnumOrd:  Int;
   Inner:    TFieldAccessExpr;
+  IE:       TIdentExpr;
 begin
   { Already lowered to a subscript of the property value (re-analysis of a
     node no slot helper has swapped out yet). }
@@ -26969,6 +26996,11 @@ begin
         AAccess.ResolvedType      := MDecl.ResolvedReturnType;
         Exit(MDecl.ResolvedReturnType);
       end;
+      { ClassName / ClassType on a class reference -- a type name or a
+        metaclass value: read from the typeinfo the reference IS
+        (BUG-20261214-metaclass-classname) }
+      if Self.ResolveClassRefIntrinsic(AAccess) then
+        Exit(AAccess.ResolvedType);
       { TFoo.Method without () names a routine: say so, as for an instance
         method, rather than sending the reader looking for a typo
         (BUG-20261128-static-noparen-diagnostic) }
@@ -27178,9 +27210,11 @@ begin
       FldInfo := FCurrentClass.FindField(AAccess.RecordName);
       { FI.Sides, FI an interface field: the chained form with FI as its
         base, whose interface arm reads the property (and rejects a bare
-        method) -- this arm knows only record and class fields }
+        method) -- this arm knows only record and class fields.  FCls.ClassName,
+        FCls a class-reference field, likewise: the chained form's metaclass
+        arm reads it (BUG-20261214-metaclass-classname) }
       if (FldInfo <> nil) and (FldInfo.TypeDesc <> nil) and
-         (FldInfo.TypeDesc.Kind = tyInterface) then
+         (FldInfo.TypeDesc.Kind in [tyInterface, tyMetaClass]) then
       begin
         AAccess.Base := TIdentExpr.Create();
         AAccess.Base.Line := AAccess.Line;
@@ -27295,6 +27329,33 @@ begin
     SemanticError(
       Format('Undeclared identifier ''%s''', [AAccess.RecordName]),
       AAccess.Line, AAccess.Col);
+  end;
+
+  { ClassName / ClassType on a class type name (TFoo.ClassName) or a
+    metaclass variable (C.ClassName): re-analysed as the chained access on
+    the class-reference expression, which reads the typeinfo it holds -- the
+    static class for a type name, the dynamic one for a variable
+    (BUG-20261214-metaclass-classname).  A member const, static var or
+    static property of the name keeps precedence. }
+  if (SameText(AAccess.FieldName, 'ClassName') or
+      SameText(AAccess.FieldName, 'ClassType')) and
+     (RecSym.TypeDesc <> nil) and
+     (((RecSym.Kind = skType) and (RecSym.TypeDesc.Kind = tyClass) and
+       (FTable.Lookup(AAccess.RecordName + '.' + AAccess.FieldName) = nil) and
+       (TRecordTypeDesc(RecSym.TypeDesc).FindProperty(AAccess.FieldName) = nil)) or
+      ((RecSym.Kind in [skVariable, skParameter, skVarParameter]) and
+       (RecSym.TypeDesc.Kind = tyMetaClass))) then
+  begin
+    IE := TIdentExpr.Create();
+    IE.Line := AAccess.Line;
+    IE.Col := AAccess.Col;
+    IE.Name := AAccess.RecordName;
+    { Unit.TFoo.ClassName keeps naming that unit's TFoo }
+    IE.QualifierUnit := AAccess.QualifierUnit;
+    AAccess.Base := IE;
+    AAccess.RecordName := '';
+    AAccess.QualifierUnit := '';
+    Exit(Self.AnalyseFieldAccess(AAccess));
   end;
 
   AAccess.RecordName := StorageName(RecSym, AAccess.Line, AAccess.Col,

@@ -97,6 +97,16 @@ type
     procedure TestSemantic_CtorOnSelfOutsideCtor_Rejected;
     procedure TestSemantic_BareCtorOutsideCtor_Rejected;
     procedure TestSemantic_CtorChainingInCtor_Accepted;
+
+    { ClassName and ClassType on a class reference: a type name (TB.ClassName,
+      the static class) and a metaclass value -- a variable, a field, an
+      element, a call result -- (C.ClassName, the dynamic class), as Delphi
+      and FPC accept them (BUG-20261214-metaclass-classname: both were
+      rejected, only an instance had them) }
+    procedure TestSemantic_ClassNameOnClassRef_IsString;
+    procedure TestSemantic_ClassTypeOnClassRef_Accepted;
+    procedure TestCodegen_ClassNameOnMetaclass_ReadsTypeinfoName;
+    procedure TestCodegen_ClassNameOnTypeName_ReadsTypeinfoName;
   end;
 
 implementation
@@ -879,6 +889,124 @@ const
 begin
   AssertEquals('the typeinfo word is stored', '',
     AsmMissing(Src, 'leaq typeinfo_TB(%rip)', 'adrp x0, _typeinfo_TB@PAGE'));
+end;
+
+procedure TClassOfTests.TestSemantic_ClassNameOnClassRef_IsString;
+const Src = '''
+    program P;
+    type
+      TA = class end;
+      TB = class(TA) end;
+      TAClass = class of TA;
+      THolder = class
+        Cls: TAClass;
+      end;
+    var
+      C: TAClass;
+      H: THolder;
+      M: array[0..1] of TAClass;
+      S: string;
+    function Pick(): TAClass;
+    begin
+      Result := TB
+    end;
+    procedure Show(AC: TAClass; var AV: TAClass; const AK: TAClass);
+    begin
+      S := AC.ClassName + AV.ClassName + AK.ClassName
+    end;
+    begin
+      C := TB;
+      S := TB.ClassName;
+      S := C.ClassName;
+      H := THolder.Create();
+      H.Cls := TB;
+      S := H.Cls.ClassName;
+      M[0] := TA;
+      S := M[0].ClassName;
+      S := Pick().ClassName;
+      Show(C, C, C)
+    end.
+    ''';
+var
+  Prog: TProgram;
+  Asg: TAssignment;
+begin
+  Prog := Analyse(Src);
+  try
+    Asg := TAssignment(Prog.Block.Stmts[1]);
+    AssertTrue('TB.ClassName is a string',
+      Asg.Expr.ResolvedType.Kind = tyString);
+    Asg := TAssignment(Prog.Block.Stmts[2]);
+    AssertTrue('C.ClassName is a string',
+      Asg.Expr.ResolvedType.Kind = tyString);
+  finally
+    Prog.Free();
+  end;
+end;
+
+procedure TClassOfTests.TestSemantic_ClassTypeOnClassRef_Accepted;
+const Src = '''
+    program P;
+    type
+      TA = class end;
+      TB = class(TA) end;
+      TAClass = class of TA;
+    var
+      C: TAClass;
+      B: Boolean;
+    begin
+      C := TB;
+      B := C.ClassType = TB;
+      B := TB.ClassType = C
+    end.
+    ''';
+begin
+  AssertEquals('accepted', '', SemanticError(Src));
+end;
+
+procedure TClassOfTests.TestCodegen_ClassNameOnMetaclass_ReadsTypeinfoName;
+const
+  Src = '''
+      program P;
+      type
+        TA = class end;
+        TB = class(TA) end;
+        TAC = class of TA;
+      var
+        C: TAC;
+        S: string;
+      begin
+        C := TB;
+        S := C.ClassName
+      end.
+      ''';
+begin
+  { the class reference IS the typeinfo pointer: the name is read at +16
+    straight from it, with no instance -> vtable -> typeinfo walk }
+  AssertEquals('name read from the reference', '',
+    AsmMissing(Src,
+      'movq C(%rip), %rax' + #10#9 + 'movq 16(%rax), %rax',
+      'ldr x0, [x9, _g_C@PAGEOFF]' + #10#9 + 'ldr x0, [x0, #16]'));
+end;
+
+procedure TClassOfTests.TestCodegen_ClassNameOnTypeName_ReadsTypeinfoName;
+const
+  Src = '''
+      program P;
+      type
+        TA = class end;
+        TB = class(TA) end;
+      var
+        S: string;
+      begin
+        S := TB.ClassName
+      end.
+      ''';
+begin
+  AssertEquals('name read from the class typeinfo', '',
+    AsmMissing(Src,
+      'leaq typeinfo_TB(%rip), %rax' + #10#9 + 'movq 16(%rax), %rax',
+      'add x0, x0, _typeinfo_TB@PAGEOFF' + #10#9 + 'ldr x0, [x0, #16]'));
 end;
 
 initialization

@@ -53,6 +53,9 @@ no such method: where the behaviour must vary by class, use a virtual
 instance method, or a metaclass value (`TClass`, `class of TBase`), which
 Blaise supports, including virtual constructors called through it
 (ADR-0043, ADR-0045).
+`ClassName` and `ClassType` work on a metaclass value and on a class
+type name as in Delphi: `C.ClassName` is the name of the class `C` holds,
+and `TButton.ClassName` is `'TButton'` (ADR-0149).
 
 === Visibility
 
