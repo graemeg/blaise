@@ -32,6 +32,45 @@ destroyed, so a destructor that closes a file or a socket keeps working.
 There is no garbage collector and no pause: the release happens at a known
 point in the program.
 
+When an assignment replaces or clears a reference, the new value is
+stored first and the old object is released afterwards.  A destructor
+that looks at the variable being assigned therefore finds the new value,
+or `nil`, never the object being destroyed (ADR-0014):
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/destroy-order.pas[tag=body]
+----
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/destroy-order.pas[tag=use]
+----
+
+[source]
+----
+include::../examples/05-memory/destroy-order.out[]
+----
+
+A destructor must not let a reference to its own object outlive it.  In
+Delphi and Free Pascal such code leaves a dangling pointer that fails
+much later, far from the cause.  Blaise stops the program at the end of
+the destruction with runtime error 204, and names the class when the
+program is built with `--debug` (ADR-0037).  Storing `Self` in a global
+is the plain case; a closure that captures `Self` and is still queued
+when the object is destroyed, such as a task handed to a worker thread
+that the owner then joins, is the one that appears in ported code:
+
+[source,blaise,indent=0]
+----
+include::../examples/05-memory/outlive.pas[tag=body]
+----
+
+[source]
+----
+include::../examples/05-memory/outlive.out[]
+----
+
 [#memory-free-optional]
 === `Free` is optional
 

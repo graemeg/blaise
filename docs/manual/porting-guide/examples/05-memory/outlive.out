@@ -1,0 +1,2 @@
+before
+Runtime error 204: a reference to an instance outlived its destructor
