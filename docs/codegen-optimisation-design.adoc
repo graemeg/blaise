@@ -1,0 +1,667 @@
+= Code Generation Optimisation — Design
+:author: Graeme Geldenhuys
+:revdate: 2026-12-20
+:toc: left
+:toclevels: 3
+:source-highlighter: rouge
+:icons: font
+:sectanchors:
+:sectnums:
+
+== Context
+
+Blaise has reached the point where the backends, both ISAs and the
+self-hosting chain are stable enough for code quality to become a goal in
+its own right.  `docs/future-improvements.adoc` (_Compiler — Code Size and
+Optimisation_) deliberately deferred optimisation until that point; this
+document sets out how the deferred work is organised.
+
+The trigger was the Blaise microservice demo, which runs the same HTTP
+service in Blaise and in Java (Spring Boot, virtual threads) under the same
+load.  On the CPU-bound `/compute` endpoint Blaise served 59 requests per
+second against Java's 105.  The gap is entirely in generated code: the same
+Fibonacci work, timed in a single thread with no server or scheduler
+involved, takes 119 ms in Blaise and 68 ms on the JVM, a ratio of 1.75
+against the server's 1.78.  The I/O-bound and plain-HTTP endpoints, where
+code generation matters little, are at parity.
+
+The document covers four things:
+
+* the optimisation levels and the command-line contract (`-O0`, `-O1`,
+  `-O2`, `--debug-opdf`);
+* why the levels are chosen at compile time rather than tiered at run time
+  as in the JVM;
+* the order of the work, from local fixes in the current emitters to a
+  mid-level IR;
+* how optimisation interacts with `--debug` and `--debug-opdf`.
+
+== Current state
+
+=== Code generation pipeline
+
+Each native backend (`blaise.codegen.native.arm64.pas`, about 23,500 lines;
+`blaise.codegen.native.x86_64.pas`, about 30,500 lines) lowers the analysed
+AST directly to assembly text.  There is no intermediate representation
+between the AST and the backends, so every lowering exists twice, once per
+ISA.
+
+Expressions are evaluated into `x0` / `%rax`; the left operand of a binary
+operator is parked on the machine stack while the right operand is
+evaluated.  Locals and parameters live in frame slots addressed from the
+frame pointer, except where register promotion applies.
+
+The QBE backend, which generated faster call-heavy code than the native
+backends (see `tools/performance/README.adoc`, _Last QBE comparison_), was
+removed in v0.15.0.
+
+=== Optimisations that exist today
+
+Blaise has no `-O` option.  The optimisations below are always on, except
+where `--debug-opdf` disables them.  The authoritative inventory is in
+`docs/future-improvements.adoc`, _Current optimisation inventory_; it is
+summarised here.
+
+[cols="3,1,1,2",options="header"]
+|===
+| Optimisation | x86-64 | arm64 | Under `--debug-opdf`
+
+| Constant folding (semantic pass)
+| yes
+| yes
+| unchanged
+
+| Fused compare-and-branch (`EmitCondBranch`)
+| yes
+| no
+| unchanged
+
+| Push/pop pair folded into a move (peephole)
+| yes
+| yes
+| unchanged
+
+| Binary-operator left operand held in a register across a call
+| yes (`%r13`)
+| no
+| unchanged
+
+| Literal, constant and register operands loaded directly (no park)
+| partial
+| yes
+| unchanged
+
+| Register promotion of hot scalar locals and parameters
+| yes (`%r14`, `%r15`)
+| yes (`x24`-`x28`)
+| disabled
+
+| Inlining of small leaf functions (`IsInlineCandidate`)
+| yes
+| no
+| disabled
+|===
+
+A build without `--debug-opdf` is therefore already a modest optimising
+build.  It corresponds to the `-O1` level defined below, in a partial and
+ISA-dependent form.
+
+=== Measured baseline
+
+Apple M6, macOS, commit `4e046688`, `tools/performance/run-benchmarks.sh`
+(best of three, wall time of the whole process).  The Java column is the
+same workload in a JVM 25, timed inside the process after start-up.
+
+[cols="2,1,1,1",options="header"]
+|===
+| Benchmark | Blaise (arm64) | Java 25 | Blaise / Java
+
+| `bench_fib` (`Fib(34)` x20, recursion)
+| 256 ms
+| 141 ms
+| 1.8x
+
+| `bench_loop` (50M iterations, `mod`, multiply)
+| 83 ms
+| 27 ms
+| 3.1x
+
+| `bench_calls` (tiny leaf functions in a loop)
+| 170 ms
+| 45 ms
+| 3.8x
+
+| `bench_bytes` `sum` phase
+| 8 ms
+| 7 ms
+| 1.1x
+
+| `bench_bytes` `inflate` phase
+| 115 ms
+| 4 ms (native zlib)
+| 28x
+|===
+
+The single-threaded Fibonacci comparison with the JVM's own tiers shows
+how basic the missing optimisations are: the interpreter takes about
+2,000 ms, C1 alone 89 ms, C1 followed by C2 75 ms, and Blaise 119 ms.
+Blaise trails even C1, the JVM's quick compiler.
+
+=== Observed shortcomings
+
+The arm64 code for
+
+[source,pascal]
+----
+function Fibonacci(N: Int32): Int64;
+begin
+  if N <= 1 then
+    Exit(Int64(N));
+  Result := Fibonacci(N - 1) + Fibonacci(N - 2);
+end;
+----
+
+shows these defects, each of which costs time on every call:
+
+. *Oversized frame.*  The prologue reserves 224 bytes (`sub sp, sp, #0xe0`)
+  for a routine whose promoted variables need two 8-byte save slots.
+. *Materialised condition.*  `if N <= 1` becomes `cmp`, `cset`, `cbz`
+  followed by an unreachable `b`, instead of `cmp` and `b.gt`.
+. *Stack-parked call result.*  The result of the first recursive call is
+  stored with `str x0, [sp, #-0x10]!` and reloaded after the second call,
+  instead of being held in a callee-saved register.
+. *Redundant moves.*  `mov x0, x24` followed by `mov x25, x0`, and the
+  final `mov x0, x25`, where one move or none would do.
+
+The main block of `bench_loop` adds further defects:
+
+. *Main-program variables are not promoted.*  They are globals, so every
+  read and write of `i`, `j` and `acc` in the loop is a load or store
+  through a page address.
+. *Division by a constant.*  `i mod 7` emits `sdiv` and `msub`, and a
+  division-by-zero check on the literal `7` (`mov x1, #7`, `cbnz x1`).
+  A constant non-zero divisor needs no check, and a multiply by a
+  precomputed reciprocal is several times cheaper than `sdiv`.
+. *Parked operands.*  Sub-expressions are still parked on the stack where
+  neither side contains a call.
+
+`bench_calls` shows the effect of arm64 having no inliner: `Clamp` and `Mix`
+are real calls, with full prologues, on every iteration.
+
+== Goals and non-goals
+
+=== Goals
+
+* Close the measured gaps to the JVM's C1 tier at `-O1` and approach C2 at
+  `-O2`, on call-heavy, loop-heavy and ARC-heavy code.
+* Make optimisation explicit and selectable, with a default that is fast
+  for everyday use.
+* Keep `--debug-opdf` builds exactly as debuggable as they are today.
+* Keep both ISAs at parity: an optimisation lands on x86-64 and arm64
+  together, or a parity item is recorded.
+* Keep every optimisation individually testable and bisectable.
+
+=== Non-goals
+
+* A just-in-time compiler or run-time tiering (see
+  <<Why not tiered compilation as in the JVM>>).
+* Changing the calling convention or the ARC contract between levels:
+  code compiled at different levels must link and run together.
+* Auto-vectorisation.  It may follow later; it is not part of this plan.
+
+== Optimisation levels
+
+=== Command-line contract
+
+[cols="1,3",options="header"]
+|===
+| Option | Meaning
+
+| `-O0`
+| No optimisation.  Every variable lives in its frame slot, every call is a
+  real call, and statements are emitted in source order.  This is the shape
+  OPDF describes.
+
+| `-O1`
+| Cheap, local optimisations that keep compile time close to `-O0`:
+  everything in today's inventory on both ISAs, plus the Phase 1 items
+  below.
+
+| `-O2`
+| Everything in `-O1` plus the IR-based optimisations of Phase 2.
+  Compile time may grow noticeably; intended for release builds.
+
+| `--debug-opdf`
+| Implies `-O0`.
+|===
+
+Rules:
+
+* With no `-O` option and no `--debug-opdf`, the level is the default
+  level.  It is `-O1` from the release in which the `-O` options appear;
+  today's behaviour already approximates `-O1`, so no user sees a slow-down.
+* `--debug-opdf` together with an explicit `-O1` or `-O2` is an error until
+  OPDF can describe optimised code (<<Debugging optimised code>>).  An error
+  rather than a silent downgrade makes the trade-off visible.
+* `--debug` is independent of the level.  It enables run-time checks (the
+  ARC leak tracker and its allocation sites), which are part of the
+  program's behaviour, not of its code shape, and are valid at any level.
+* If an option is repeated, the last `-O` option wins, as in GCC and Clang.
+
+=== Internal representation of the level
+
+* A `TOptLevel` value (`olO0`, `olO1`, `olO2`) is parsed in `Blaise.pas`
+  and carried in the compiler options to the code generator, beside
+  `OPDFEnabled`.
+* Each backend asks `OptLevel >= olO1` (or a named predicate per
+  optimisation) instead of inferring "optimise" from `FDbgFacts = nil`, as
+  `PromoDecide` does today.  The OPDF check remains as an assertion: OPDF
+  facts with a level above `-O0` are an internal error.
+* The existing diagnostic environment variables (`BLAISE_PROMO_LIMIT`,
+  `BLAISE_PROMO_ONLY`, `BLAISE_PROMO_LOG`) remain.  Each new optimisation
+  gets the same three controls, so a miscompile can be bisected to one
+  optimisation in one routine.
+
+=== Units and the RTL
+
+* All levels share one ABI, so units compiled at different levels link
+  together.  This is a hard rule for every optimisation.
+* The RTL object cache key (`RTLCacheKey` in `blaise.codegen.driver.pas`)
+  does not include the level.  The RTL is built at one fixed level, at
+  first today's behaviour, later `-O2`, independent of the user's level.
+  A `-O0` user program then still runs on an optimised RTL, as a C debug
+  build links an optimised libc.  If a debuggable RTL is wanted later, the
+  level becomes part of the key.
+* The `.bif` unit interfaces carry `IsInlineCandidate` today
+  (`uSemanticExport.pas`).  Cross-unit inlining at `-O2` relies on this and
+  must be disabled when the importing unit is built at `-O0`.
+
+== Why not tiered compilation as in the JVM
+
+The JVM has two compilers because it compiles while the program runs.  C1
+compiles quickly so that warm code becomes native early; C2 spends more
+time, only on hot code, and uses the profile collected by C1-compiled code
+to inline and devirtualise speculatively.  The price is an interpreter, a
+code cache, de-optimisation support, and start-up and memory overhead: the
+Java version of the microservice needs about 700 ms and 200 MB to answer
+its first request, against about 30 ms and 2 MB for Blaise.
+
+Reproducing run-time tiering in Blaise would give up exactly the properties
+that distinguish it: a small native binary, immediate start-up, and no
+runtime compiler.  The ahead-of-time equivalents deliver most of the
+benefit without that cost:
+
+[cols="1,2",options="header"]
+|===
+| JVM mechanism | Blaise equivalent
+
+| C1 (fast, local optimisation)
+| `-O1`
+
+| C2 (slow, global optimisation, inlining)
+| `-O2`
+
+| Interpreter (start-up, debugging)
+| `-O0` / `--debug-opdf`
+
+| Profiling in tiered code
+| Profile-guided optimisation, as a later option: an instrumented build
+  writes a profile, and `-O2` reads it
+
+| Speculative devirtualisation
+| Devirtualisation from static knowledge (sealed classes, final methods,
+  whole-program class hierarchy)
+|===
+
+The level is therefore chosen per build, not per routine at run time.
+
+== Reference targets
+
+Each level has a measurable target, so that progress is judged against an
+external reference rather than against earlier Blaise builds alone.  Two
+references are used, because each misleads on its own:
+
+* *The JVM* is the comparison users make, and its tiers can be measured
+  separately: `-XX:TieredStopAtLevel=1` runs C1 only, the default runs C1
+  followed by C2.  It overstates what an ahead-of-time compiler can reach
+  where C2 relies on run-time profiles (speculative inlining and
+  devirtualisation of polymorphic calls).
+* *Free Pascal* is an ahead-of-time compiler for the same language family,
+  with comparable levels (`-O1`, `-O2`, `-O3`).  It shows what is reachable
+  without run-time profiles, and it is the reference that users moving from
+  FPC or Delphi will check.
+
+[cols="1,2,2",options="header"]
+|===
+| Level | Primary target | Second reference
+
+| `-O1`
+| Within 1.3x of JVM C1 only
+| Within 1.2x of FPC `-O1`
+
+| `-O2`
+| Within 1.2x of JVM C1+C2 on `bench_fib`, `bench_loop` and `bench_calls`
+| At or better than FPC `-O2`
+
+| Library routines (`inflate`, and later others)
+| A per-routine target against the Java library, set when the routine is
+  worked on
+| —
+|===
+
+Rules for the comparison:
+
+* *Code generation and library algorithms are judged separately.*  The
+  `inflate` gap is largely the algorithm of the Blaise stdlib against
+  native zlib, and is not a code-generation target.
+* *Like is compared with like.*  The JVM figures are measured inside the
+  process after start-up, the Blaise and FPC figures as the wall time of
+  the whole process.  Benchmarks run long enough (at least 100 ms) for
+  process start-up to be negligible, or Blaise and FPC are timed inside the
+  process as well.
+* *One machine per comparison.*  All columns of a results entry come from
+  the same machine on the same day.  The development machine is now an
+  Apple M6 (arm64, macOS); the existing entries in `docs/benchmark.txt`
+  were measured on an AMD Ryzen 7 5800X (x86-64, Ubuntu) and are not
+  comparable with new ones.
+* *The runner prints every reference column.*  `run-benchmarks.sh` reports
+  each benchmark beside its Java and FPC equivalents, as it already does for
+  `bench_bytes`, so every results entry shows the distance to each target.
+
+== Roadmap
+
+The work is ordered so that each phase is useful on its own, and so that
+the cheap, local improvements land before the large structural change.
+
+=== Phase 0 — Measurement
+
+No optimisation work starts without a baseline and a way to show the
+change.
+
+* Extend `tools/performance/` with:
+** Java references for `bench_fib`, `bench_loop` and `bench_calls`,
+   following `reference/BenchBytes.java`, run at C1 only and at C1+C2;
+** FPC references for the same benchmarks, built at `-O1` and `-O2`
+   (<<Reference targets>>);
+** an ARC-heavy benchmark: string building, interface calls and dynamic
+   array growth, the shapes where retain/release traffic dominates;
+** a benchmark for a known divisor (`mod` and `div` by constants).
+* Restore the results log.  `tools/performance/README.adoc` refers to
+  `perf-optimisation-results.txt`, `docs/backend-strategy.adoc` and
+  `docs/inlining-design.adoc`, none of which exist in the tree.  Either
+  recreate the log or point the README at `docs/benchmark.txt`, which today
+  records only the `blaise_mem` allocator, measured on the former Ryzen 7
+  development machine.  New entries record the host, and start with a fresh
+  baseline on the M6.
+* Record compile time (self-compile wall time and instruction counts,
+  `run-benchmarks.sh --full`) beside run time, so the cost of each level is
+  visible.
+
+=== Phase 1 — Complete `-O1` on both ISAs
+
+Local improvements inside the existing emitters.  None needs an IR.  Each
+item is guarded by a code-shape test (the expected instruction sequence for
+a small routine) and by the full test suite at `-O0` and `-O1`.
+
+[cols="3,1,1,2",options="header"]
+|===
+| Item | x86-64 | arm64 | Expected effect
+
+| Introduce `-O0`/`-O1`/`-O2` and `TOptLevel`; `-O2` initially equals `-O1`
+| new
+| new
+| none; enables the rest
+
+| Fused compare-and-branch
+| exists
+| port
+| `if`, `while`, `repeat` conditions; `bench_fib`
+
+| Left operand held in a callee-saved register across a call
+| exists
+| port
+| `bench_fib` (no stack park of the first result)
+
+| Frame sized from actual use; only used callee-saved registers saved
+| check
+| new
+| every call; `bench_fib`
+
+| Leaf-function inlining (`IsInlineCandidate`)
+| exists
+| port
+| `bench_calls`
+
+| Division and modulo by a constant: no zero check; multiply by
+  reciprocal; shift and mask for powers of two
+| new
+| new
+| `bench_loop`
+
+| Promotion of main-program variables used in loops (treated as locals of
+  the program block when not referenced from any routine)
+| new
+| new
+| `bench_loop`, scripts and tools written as a main block
+
+| Peephole: redundant move chains, jump to the next instruction, branch
+  over an unconditional branch, load from a just-stored slot
+| extend
+| extend
+| small, everywhere
+|===
+
+Exit criterion: the `-O1` targets of <<Reference targets>> are met for
+`bench_fib`, `bench_loop` and `bench_calls`, with no test regressions at
+either level.  Then make `-O1` the documented default.
+
+=== Phase 2 — Mid-level IR and `-O2`
+
+The remaining gaps (register allocation across a whole routine, inlining of
+non-leaf routines, ARC traffic, record fields and arrays in hot loops such
+as `inflate`) need analysis across statements, which a direct AST-to-text
+emitter cannot provide.
+
+*The IR.*  A linear, typed IR with an unbounded set of virtual registers
+and explicit basic blocks, between the analysed AST and the backends:
+
+* Lowering from the AST happens once, shared by both ISAs.  The backends
+  become instruction selectors over the IR, which removes the duplication
+  of lowering logic.
+* Locals are promoted to SSA values (mem2reg) when their address is never
+  taken; `CollectAddressTakenStmt` in `blaise.codegen.arcshapes.pas` already
+  computes the address-taken set.
+* ARC operations (retain, release, scope-exit release, exception-unwind
+  cleanup) are explicit IR instructions, so they can be analysed and
+  removed, and the unwind table is derived from the IR rather than built
+  alongside text emission.
+
+*Lessons from QBE.*  QBE's SSA IL was also an IR, and its problems are
+requirements for this one (see `docs/toolchain-independence.adoc`,
+_QBE retirement_):
+
+* *Debug information.*  QBE was an external program that chose its own
+  frame layout and register assignment and reported neither, so Blaise
+  could not tell OPDF where a variable lived.  The Blaise IR is internal:
+  the compiler decides every frame slot and register itself, so variable
+  locations are always known.  Keeping `--debug-opdf` at `-O0` avoids the
+  question for now; it does not remove the requirement.  The IR carries
+  source positions and a variable-to-location record through every pass
+  as first-class data, so that a later move of `-O0` onto the IR, or the
+  debugging of optimised code, loses nothing.
+* *A second backend that drifts.*  QBE was a complete parallel backend, and
+  the two lowerings drifted into silent miscompiles.  The Blaise IR is a
+  layer that the native backends consume, not a backend beside them.  The
+  fallback to the direct emitters is transitional: coverage is measured,
+  and once a construct is covered by the IR its direct lowering for `-O2`
+  is removed rather than kept in step.
+
+*Incremental adoption.*  The IR path is adopted routine by routine.  A
+routine whose constructs the IR does not yet cover falls back to the
+current emitter, as register promotion today rolls back and re-emits a
+routine it cannot promote.  A per-routine trace (`BLAISE_IR_LOG`) reports
+which path each routine took, so coverage is measurable.  Only `-O2` uses
+the IR; `-O0` and `-O1` keep the direct emitters until the IR covers the
+whole language and its output at `-O0` is at least as debuggable.
+
+*Passes, in order of expected value.*
+
+. Linear-scan register allocation over the whole routine, replacing the
+  fixed promotion pool.
+. Inlining beyond leaf functions, with a size budget, including across
+  units through the `.bif` interface.
+. ARC optimisation: removal of retain/release pairs on the same value with
+  no intervening escape, borrowing for `const` parameters and for locals
+  that do not outlive a callee's use (see
+  `docs/native-const-arg-arc-port.adoc`), and sinking of releases to the
+  end of a value's last use.
+. Constant propagation, dead-code and dead-store elimination.
+. Common-subexpression elimination and loop-invariant code motion,
+  including address computations for record fields and array elements.
+. Devirtualisation of method calls on classes with no overriding
+  descendant in the program, and on final methods.
+. Strength reduction and induction-variable simplification in counted
+  loops.
+
+Exit criterion: the `-O2` targets of <<Reference targets>> are met; the
+compiler self-compiles at `-O2` and reaches the fixpoint; the full suite
+passes at `-O2` on both ISAs.
+
+=== Phase 3 — Optional extensions
+
+* Debugging of optimised code (<<Debugging optimised code>>).
+* Profile-guided optimisation for `-O2`: inlining and block layout guided by
+  a recorded profile.
+* Dead-code elimination in the linkers, already designed in
+  `docs/future-improvements.adoc`; independent of the levels, but it
+  benefits from inlining removing the last call to small routines.
+
+== Debugging
+
+=== `--debug-opdf` today
+
+`--debug-opdf` already disables the optimisations that would invalidate
+its information.  `PromoDecide` (arm64) and the promotion setup on x86-64
+refuse promotion when OPDF facts are collected, and the x86-64 inliner is
+off.  The reason is the OPDF location model in `uDebugOPDF.pas`: a
+variable is at a fixed offset from the frame pointer (`LOC_RBP`), reached
+through a frame slot holding its address (`LOC_RBP_INDIRECT`), or an open
+array with a companion length slot (`LOC_OPENARRAY`).  There is no register
+location and no location that changes over the life of a routine.
+
+Making `--debug-opdf` imply `-O0` formalises this behaviour; it changes
+nothing for users of the debugger.
+
+=== What each optimisation does to debugging
+
+[cols="2,3,3",options="header"]
+|===
+| Optimisation | Effect in the debugger | Needed in OPDF
+
+| Register allocation, promotion
+| Variable cannot be located
+| A register location (`LOC_REG`)
+
+| Live ranges shorter than the routine
+| Value stale or unavailable after its last use
+| Locations valid over a code-address range; an "optimised out" marker
+
+| Inlining
+| Inlined routine absent from the call stack; cannot step into it
+| Inline-site records (callee, call line, code range)
+
+| Code motion, CSE, block reordering
+| Stepping moves backwards and forwards between lines
+| A line table allowing several ranges per line; an "is statement"
+  flag on the preferred stepping address
+
+| Dead-store elimination
+| An assignment appears to have no effect
+| None; inherent
+
+| Tail calls (if introduced)
+| Caller frames missing from the stack
+| None; usually accepted
+|===
+
+=== Debugging optimised code
+
+Supporting optimised code in the debugger is a later, optional step
+(Phase 3).  It requires the OPDF additions in the table above, matching
+support in `opdebugger`, and a level between `-O0` and `-O1` that keeps
+variables observable (as GCC's `-Og`).  Until then, `--debug-opdf` together
+with `-O1` or `-O2` is rejected, as specified in
+<<Command-line contract>>.
+
+=== Run-time diagnostics at every level
+
+These must be correct at every level, because they are not debugger
+features but program behaviour:
+
+* *Exception unwinding.*  The unwind table must describe every managed
+  value at every level.  Promotion already backs off in routines with
+  `try` statements; the IR must derive unwind ranges from its own ARC
+  instructions rather than from emission order.
+* *Leak tracker (`--debug`).*  Allocation sites record unit and line.  An
+  allocation inlined from another routine must still report the callee's
+  line, not the call site's.
+* *Run-time errors and stack traces.*  An error raised in inlined code
+  reports the line of the inlined statement.
+
+== Verification
+
+Optimisation bugs are miscompiles that appear only for particular code
+shapes; verification is therefore heavier than for a language feature.
+
+* *Test-first.*  Each optimisation starts with a code-shape test that fails
+  (the expected instruction sequence is absent), and with behavioural tests
+  for the edge cases it must not break (overflow, narrow types, `var`
+  parameters, exceptions in the middle of the optimised region).
+* *Every suite at every level.*  The unit, e2e and stdlib suites run at
+  `-O0`, `-O1` and `-O2` on both ISAs.  Any difference in program output
+  between levels is a bug.
+* *Fixpoint.*  The compiler self-compiles at the default level and at `-O2`,
+  and each reaches its fixpoint.  The self-compile is the largest
+  regression test available.
+* *Bisection.*  Each optimisation has limit, only and log controls (as
+  `BLAISE_PROMO_*` today), so a failure can be reduced to one optimisation
+  in one routine.
+* *Benchmarks.*  Every merged optimisation records its effect in the
+  results log.  A change that adds risk without a measured gain is not
+  merged.
+
+== Risks
+
+[cols="2,3",options="header"]
+|===
+| Risk | Mitigation
+
+| Miscompiles that pass the suite and appear in user programs
+| Suites at every level; output comparison between levels; bisection
+  controls; `-O0` remains available as a workaround while a bug is fixed
+
+| Parity drift between x86-64 and arm64
+| Phase 1 items land on both ISAs; Phase 2 lowers once, in the IR
+
+| The IR becomes a second compiler that never reaches full coverage
+| Routine-by-routine fallback; coverage measured from the start; only
+  `-O2` depends on it
+
+| Compile-time growth
+| Compile time recorded beside run time; `-O1`, the default, excludes
+  global passes
+
+| ARC optimisation breaks the ownership contract
+| ARC operations explicit in the IR; the leak tracker run over the suites
+  at `-O2`
+|===
+
+== Open questions
+
+. Should `-O1` become the default in the release that introduces the
+  options, or only after the Phase 1 exit criterion is met?
+. Should the RTL be built at `-O2` as soon as `-O2` differs from `-O1`, or
+  only after `-O2` has passed a full release cycle?
+. Which ISA leads in Phase 2: arm64 (the development machines) or x86-64
+  (the larger installed base)?
+. Is a debuggable optimised level (`-Og`) wanted, or is `-O0` for debugging
+  sufficient for the foreseeable future?
