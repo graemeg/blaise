@@ -695,6 +695,11 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
   compiles and runs: write it to the scratchpad and build it with
   `compiler/target/blaise`; for codegen-sensitive features also cross-compile
   with `--target linux-x86_64` and run it on the VM.
+- Include the headline speed-ups against the previous release from
+  `releases/benchmarks-v<X.Y.Z>.txt` (Step 3c): a short "faster" call-out
+  with the two or three largest runtime gains and the compile-time change,
+  in percent.  Quote only figures from that file, and mention none if
+  nothing improved noticeably.
 - Cover: headline wins, the platforms shipped (macOS arm64 is the primary
   development host from v0.15.0), language/stdlib additions, hardening, notable
   internals, the fixpoint line count and test count, and a call to action

@@ -1098,8 +1098,9 @@ checkout, two context switches, and the actual syscalls — the bottleneck moves
 from *thread count* to *CPU and network*, which is exactly why Go/Java-VT/Gatling
 reach 10k+ req/s on one host.
 
-Targets to measure (extending the existing `docs/benchmark.txt` methodology —
-median of repeated runs, recorded with git revision and host):
+Targets to measure (following the methodology of
+`tools/performance/results.txt` — repeated runs, recorded with git revision and
+host):
 
 * *Throughput* — req/s on a trivial handler (ping/pong), keep-alive on and off.
 * *Concurrency* — sustained concurrent connections at fixed memory (target

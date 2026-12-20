@@ -164,9 +164,10 @@ tools/performance/run-benchmarks.sh --full
 ----
 
 Record the results in `tools/performance/results.txt` as a new dated entry,
-with the host, so the trend is tracked.  That file is the single perf log for
-the compiler and its generated code; `docs/benchmark.txt` is a SEPARATE log
-for the `blaise_mem` allocator.  Compare entries from the same machine only.
+with the host, so the trend is tracked.  That file is the single performance
+log: generated code, releases and the memory allocator
+(`runtime/src/test/pascal/bench_blaise_mem_custom.pas` against
+`bench_libc_malloc.pas`).  Compare entries from the same machine only.
 
 == Reference comparison
 

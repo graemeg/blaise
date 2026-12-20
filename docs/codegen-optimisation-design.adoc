@@ -362,9 +362,8 @@ Rules for the comparison:
   process as well.
 * *One machine per comparison.*  All columns of a results entry come from
   the same machine on the same day.  The development machine is now an
-  Apple M6 (arm64, macOS); the existing entries in `docs/benchmark.txt`
-  were measured on an AMD Ryzen 7 5800X (x86-64, Ubuntu) and are not
-  comparable with new ones.
+  Apple M6 (arm64, macOS); figures from the former AMD Ryzen 7 5800X
+  (x86-64, Ubuntu) are not comparable with new ones.
 * *The runner prints every reference column.*  `run-benchmarks.sh` reports
   each benchmark beside its Java and FPC equivalents, as it already does for
   `bench_bytes`, so every results entry shows the distance to each target.
@@ -391,9 +390,9 @@ change.
   `perf-optimisation-results.txt`, `docs/backend-strategy.adoc` and
   `docs/inlining-design.adoc`, none of which exist in the tree.  The log is
   now `tools/performance/results.txt`, whose entries record the host and
-  start with a baseline on the M6; `docs/benchmark.txt` stays the log of the
-  `blaise_mem` allocator, measured on the former Ryzen 7 development
-  machine.
+  start with a baseline on the M6.  It also holds the allocator
+  measurements; the former allocator log, `docs/benchmark.txt`, held only
+  Ryzen 7 figures from the QBE era and was removed.
 * Compare each release with the previous one before it is tagged:
   `tools/performance/compare-releases.sh` builds the benchmarks with the
   archived release and with the new compiler, and fails on a runtime

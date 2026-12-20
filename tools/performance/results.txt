@@ -1,11 +1,12 @@
 ================================================================
-Blaise generated code — benchmark log
+Blaise performance log
 ================================================================
 
 Tracks the speed of the code the Blaise compiler generates, against
 the reference targets of docs/codegen-optimisation-design.adoc and
-against earlier releases.  One entry per measurement session, newest
-first.  Each entry records:
+against earlier releases, and the speed of the RTL's memory
+allocator against the system allocator.  One entry per measurement
+session, newest first.  Each entry records:
 
   - Date, git revision and what changed since the last entry
   - Host (CPU, OS) and the reference toolchains (FPC, JDK)
@@ -13,9 +14,10 @@ first.  Each entry records:
   - The release comparison printed by compare-releases.sh, when one
     was run
 
-Compare entries from the same host only.  The allocator has its own
-log, docs/benchmark.txt; its entries are from an AMD Ryzen 7 5800X
-(Ubuntu) and are not comparable with the entries here.
+Compare entries from the same host only.  Earlier measurements,
+from an AMD Ryzen 7 5800X (Ubuntu) and the QBE backend, were in
+docs/benchmark.txt, which was removed; they remain in its git
+history (last revision 7efae6d6).
 
 All values in milliseconds.  Blaise and FPC: wall time of the whole
 process, best of 3 (best of 5 in a release comparison).  Java: best
@@ -57,6 +59,18 @@ of 3 runs inside one process, after start-up.
   Binary size: bench_fib/loop/calls 305 KB -> 256 KB (-16%);
   bench_bytes 417 KB -> 401 KB (-4%).
 
+  Memory allocator (runtime/src/test/pascal, median of 3 runs):
+
+  Workload                        | libc malloc | blaise_mem | ratio
+  --------------------------------+-------------+------------+-------
+  S  Small alloc/free (1M x 32 B) |       8     |     11     | 1.38x
+  M  Mixed sizes (500k x 8-2048B) |       5     |      6     | 1.20x
+  R  Realloc growth (100k x 5)    |       6     |     10     | 1.67x
+  L  Large alloc/free (10k x 64K) |       0     |      0     |  -
+  H  Retain + free-all (100k x 64)|       1     |      2     | 2.00x
+
+  (libc malloc here is macOS's system allocator, not glibc.)
+
   Notes:
     First entry of this log, and the baseline for the optimisation
     work of docs/codegen-optimisation-design.adoc.  Java and FPC
@@ -70,6 +84,11 @@ of 3 runs inside one process, after start-up.
     FPC 3.2.2 on arm64 is a weak reference: its levels -O1 to -O4
     stay within a few percent of each other, and on bench_fib it is
     1.8x slower than Blaise.
+
+    On the Ryzen 7 under glibc, blaise_mem beat malloc on S, M and
+    H.  Against macOS's allocator on the M6 it is behind on every
+    workload; a new target for allocator work, not a regression of
+    blaise_mem (the hosts and system allocators differ).
 
     The gains since v0.16.2 come from the arm64 work of December
     2026: register promotion, operand loading and register operands
