@@ -402,11 +402,16 @@ const
     end.
     ''';
 begin
+  { the new array is stored through the address before the old one is
+    released (BUG-20261217-arc-store-releases-before-store) }
   AssertEquals('old value released through the var-param address', '',
     AsmMissing(Src,
-      #9'movq (%rcx), %rdi' + LineEnding + #9'subq $8, %rsp' + LineEnding +
-        #9'callq _DynArrayRelease',
-      #9'ldr x0, [x9]' + LineEnding + #9'bl __DynArrayRelease'));
+      #9'movq (%rcx), %rdi' + LineEnding + #9'movq (%rsp), %rax' +
+        LineEnding + #9'movq %rax, (%rcx)' + LineEnding +
+        #9'subq $8, %rsp' + LineEnding + #9'callq _DynArrayRelease',
+      #9'ldr x1, [x9]' + LineEnding + #9'ldr x0, [sp]' + LineEnding +
+        #9'str x0, [x9]' + LineEnding + #9'mov x0, x1' + LineEnding +
+        #9'bl __DynArrayRelease'));
 end;
 
 procedure TDynArrayTests.TestCodegen_DynArray_SubscriptOfCallResult_ReleasesIt;

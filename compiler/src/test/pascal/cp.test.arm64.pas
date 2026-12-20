@@ -2828,9 +2828,13 @@ begin
     Inner() is unused, so no blr-owned pattern is required — assert the
     borrow shape: field load feeding the call. }
   PosCall := Pos(#9'bl _TInner_Get', AsmT);
-  PosRel := Pos('ldr x0, [sp, #16]', AsmT);
-  AssertTrue('no owned-receiver bracket for borrowed chains', PosRel < 0);
   AssertTrue('call present', PosCall >= 0);
+  { from the call on: the class stores before it (O := ..., Result := ...)
+    reload the new value from [sp, #16] to store it before the old one's
+    release (BUG-20261217-arc-store-releases-before-store) }
+  PosRel := Pos('ldr x0, [sp, #16]',
+    Copy(AsmT, PosCall, Length(AsmT) - PosCall));
+  AssertTrue('no owned-receiver bracket for borrowed chains', PosRel < 0);
 end;
 
 procedure TArm64BackendTests.TestThreadvar_TlvDescriptorsAndAccess;
@@ -5174,7 +5178,8 @@ begin
     ''', TargetArm64);
   AssertTrue('setter body emitted', Pos('_TC_SetHandler:', AsmT) >= 0);
   AssertTrue('both closure words stored into the field (offset 16)',
-    Pos(#9'add x9, x9, #16'#10#9'stp x10, x11, [x9]', AsmT) >= 0);
+    Pos(#9'add x9, x9, #16'#10#9'ldr x0, [x9, #8]'#10 +
+      #9'stp x10, x11, [x9]'#10#9'bl __ClassRelease', AsmT) >= 0);
   AssertTrue('incoming Env retained', Pos(#9'bl __ClassAddRef', AsmT) >= 0);
 end;
 
@@ -5820,8 +5825,13 @@ begin
       B.Items[1] := nil;
     end.
     ''', TargetArm64);
+  { both halves are stored before the old obj is released
+    (BUG-20261217-arc-store-releases-before-store) }
   AssertTrue('old obj released', Pos(#9'bl __ClassRelease', AsmT) >= 0);
-  AssertTrue('both halves stored', Pos(#9'stp x0, x1, [x9]', AsmT) >= 0);
+  AssertTrue('both halves stored',
+    Pos(#9'ldr x2, [x9, #0]'#10#9'ldp x0, x1, [sp]'#10 +
+      #9'str x0, [x9, #0]'#10#9'str x1, [x9, #8]'#10#9'mov x0, x2'#10 +
+      #9'bl __ClassRelease', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestClassArgToInterfaceParam_PassesItab;
@@ -6401,12 +6411,14 @@ begin
     FIRST, then the data pointer is derefed (so a reallocating RHS is safe). }
   AssertTrue('scales index by element size',
     Pos(#9'mul x1, x1, x2' + LF + #9'add x0, x0, x1', AsmT) >= 0);
-  { string element ARC store: retain new, then release the OLD element (read
-    through the freshly-computed element address), then store the new }
+  { string element ARC store: retain new, read the OLD element through the
+    freshly-computed element address, store the new, then release the old
+    (BUG-20261217-arc-store-releases-before-store) }
   AssertTrue('retains the new element value',
     Pos(#9'bl __StringAddRef', AsmT) >= 0);
   AssertTrue('releases the old element string via the element address',
-    Pos(#9'ldr x0, [x0]' + LF + #9'bl __StringRelease', AsmT) >= 0);
+    Pos(#9'ldr x1, [x9]' + LF + #9'ldr x0, [sp]' + LF + #9'str x0, [x9]' +
+      LF + #9'mov x0, x1' + LF + #9'bl __StringRelease', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64fea.o');
   try
@@ -8048,10 +8060,14 @@ begin
       WriteLn(1)
     end.
     ''', TargetArm64);
-  { Free = release, then NIL the slot — a stale pointer here aliases the
-    next same-size allocation and a later ARC store double-releases it }
-  RelPos := Pos(#9'bl __ClassRelease' + LF + #9'movz x0, #0', AsmT);
-  AssertTrue('Free releases then nils the slot', RelPos >= 0);
+  { Free = NIL the slot, then release — a stale pointer here aliases the
+    next same-size allocation and a later ARC store double-releases it;
+    the slot is cleared first so the destructor finds it nil
+    (BUG-20261217-arc-store-releases-before-store) }
+  RelPos := Pos(#9'str xzr, [x9, _g_B@PAGEOFF]' + LF +
+    #9'ldr x0, [sp], #16' + LF + #9'bl __ClassRelease' + LF +
+    #9'movz x0, #1', AsmT);
+  AssertTrue('Free nils the slot then releases', RelPos >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64free.o');
   try

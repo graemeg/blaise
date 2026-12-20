@@ -1404,8 +1404,8 @@ begin
     AsmMissing(Src,
       #9'movq %rax, 8(%rcx)'#10#9'addq $8, %rsp'#10#9'popq %rdi'#10 +
         #9'callq _ClassRelease',
-      #9'str x0, [sp, #-16]!'#10#9'sub x9, x29, #16'#10#9'ldr x0, [x9, #8]'#10 +
-        #9'bl __ClassRelease'));
+      #9'ldp x10, x11, [x9]'#10#9'ldr x0, [x1, #8]'#10 +
+        #9'stp x10, x11, [x1]'#10#9'bl __ClassRelease'));
 end;
 
 procedure TAnonMethodTests.TestCodegen_CallThroughEnvHoistedClosure_UsesCapture;

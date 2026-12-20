@@ -541,16 +541,19 @@ begin
   Result := Pointer(Base + CLASS_HDR);
 end;
 
-{ The instance at UserPtr was destroyed, but its count is still above
-  CLASS_DYING: a reference taken during the destruction (Self stored in a
-  global or a field, or captured by a closure kept for later) was never
-  dropped, and would dangle once the block is freed.  A program error, not
-  memory damage -- nothing is freed yet -- so it is a runtime error, which
-  is also where the debugger stops, with the releasing call on the stack.
-  The class is named when the --debug leak tracker registered it: nothing
-  else is safe to read, as a closure environment shares this path and has
-  no vtable. }
-procedure ReferenceOutlivedDestructor(ClassName: Pointer);
+{ The instance at UserPtr was destroyed, but its count no longer reads
+  CLASS_DYING, where it was parked for the destruction.  Above it, a
+  reference taken during the destruction (Self stored in a global or a
+  field, or captured by a closure kept for later) was never dropped, and
+  would dangle once the block is freed.  Below it, the instance was
+  released more often than retained while it was being destroyed: a
+  reference that did not own it was dropped as if it did.  A program
+  error, not memory damage -- nothing is freed yet -- so it is a runtime
+  error, which is also where the debugger stops, with the releasing call
+  on the stack.  The class is named when the --debug leak tracker
+  registered it: nothing else is safe to read, as a closure environment
+  shares this path and has no vtable. }
+procedure DestructorCountMismatch(ClassName: Pointer; Count: Int);
 var
   What: string;
 begin
@@ -558,7 +561,11 @@ begin
     What := string(PChar(ClassName))
   else
     What := 'an instance';
-  _RuntimeError(204, 'a reference to ' + What + ' outlived its destructor');
+  if Count > CLASS_DYING then
+    _RuntimeError(204, 'a reference to ' + What + ' outlived its destructor')
+  else
+    _RuntimeError(204, What + ' was released during its destructor ' +
+      'by a reference that did not own it');
 end;
 
 procedure _ClassRelease(UserPtr: Pointer);
@@ -606,15 +613,14 @@ begin
       Cleanup(UserPtr);
     end;
     { Every retain made while the instance was being destroyed must have
-      been released by now: a count above CLASS_DYING is a reference that
-      would dangle.  A count below it is no danger -- the block is freed
-      once whatever the count says -- and is what a variable assigned while
-      its old value is being destroyed gives today: an assignment releases
-      the old value before it stores the new one, so a destructor that
-      clears the variable being released ('if G = Self then G := nil')
-      releases the instance a second time. }
-    if PInteger(Base)^ > CLASS_DYING then
-      ReferenceOutlivedDestructor(ClassName);
+      been released by now, and nothing else: a count above CLASS_DYING
+      is a reference that would dangle, one below it a release without a
+      matching retain.  An assignment stores its new value before it
+      releases the old one, so a destructor that clears the variable
+      being released ('if G = Self then G := nil') finds the variable
+      already holding the new value, and releases nothing a second time. }
+    if PInteger(Base)^ <> CLASS_DYING then
+      DestructorCountMismatch(ClassName, PInteger(Base)^);
     _BlaiseFreeMem(Pointer(Base));
   end;
 end;

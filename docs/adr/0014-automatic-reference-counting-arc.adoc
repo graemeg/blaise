@@ -113,9 +113,16 @@ of the destruction, so such a pair has no effect.
 A reference taken during the destruction must also be dropped before it
 ends.  A destructor that stores `Self` in a global or a field, or hands it to
 a closure kept for later (a worker thread queueing work while its owner joins
-it), would leave that reference pointing at freed memory.  Before it frees
-the block, the runtime checks that the count has not risen above where it
-was parked, and otherwise stops the program with runtime error 204 (xref:0037-fatal-runtime-errors.adoc#adr-0037[ADR-0037]).
+it), would leave that reference pointing at freed memory.  Nor may the destruction release the instance more often than it retains it,
+as a reference that never owned it would when dropped.  Before it frees the
+block, the runtime checks that the count is back where it was parked, and
+otherwise stops the program with runtime error 204 (xref:0037-fatal-runtime-errors.adoc#adr-0037[ADR-0037]).
+
+An assignment stores its new value before it releases the old one, so code
+that the release runs (the old instance's destructor) finds the new value,
+or nil, in the target, never the instance being destroyed.  A destructor
+that clears the variable it was released from (`if G = Self then G := nil`)
+therefore finds `G` already changed and releases nothing a second time.
 
 == Known limitation: reference cycles
 

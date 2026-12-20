@@ -73,6 +73,11 @@ type
       the function raises after assigning it; the caller's variable keeps its
       old value; an 'of object' result owns nothing }
     procedure TestDebug_ManagedResult_ReleasedOnUnwind;
+    { a managed record or 'reference to' call result built in a scratch
+      buffer before it moves into a field (BUG-20261217-arc-store-releases-
+      before-store) is released when the call raises: a field, an
+      implicit-Self field and a closure field }
+    procedure TestDebug_FieldCallResult_ReleasedOnUnwind;
     { owned string and class temporaries passed to a call that raises are
       released, whether the raise leaves the caller or is caught in it, with
       nested calls among the arguments; a result moved into a variable is
@@ -1279,6 +1284,55 @@ begin
       WriteLn('done');
     end.
     ''', 'locals 2' + #10 + 'params 0' + #10 + 'done');
+end;
+
+procedure TUnwindE2ETests.TestDebug_FieldCallResult_ReleasedOnUnwind;
+begin
+  AssertLeakFreeOnAll(
+    '''
+    program UnwField;
+    uses SysUtils;
+    type
+      TTrack = class Id: Int; end;
+      TRec = record S: string; O: TTrack; end;
+      TF = reference to function: Int;
+      THold = class
+        R: TRec;
+        F: TF;
+        procedure Run;
+      end;
+    function FRec(): TRec;
+    begin
+      Result.S := 's' + IntToStr(3);
+      Result.O := TTrack.Create();
+      raise Exception.Create('boom');
+    end;
+    function FClo(): TF;
+    var K: TTrack;
+    begin
+      K := TTrack.Create();
+      Result := function: Int begin Result := K.Id end;
+      raise Exception.Create('boom');
+    end;
+    procedure THold.Run;
+    begin
+      try R := FRec(); except on E: Exception do WriteLn('self rec'); end;
+    end;
+    procedure Go(H: THold);
+    var L: TRec;
+    begin
+      try H.R := FRec(); except on E: Exception do WriteLn('field rec'); end;
+      try H.F := FClo(); except on E: Exception do WriteLn('field clo'); end;
+      try L := FRec(); except on E: Exception do WriteLn('local rec'); end;
+      H.Run();
+    end;
+    begin
+      Go(THold.Create());
+      WriteLn('end');
+    end.
+    ''',
+    'field rec' + LineEnding + 'field clo' + LineEnding + 'local rec' +
+    LineEnding + 'self rec' + LineEnding + 'end' + LineEnding);
 end;
 
 procedure TUnwindE2ETests.TestDebug_ManagedResult_ReleasedOnUnwind;

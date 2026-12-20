@@ -129,11 +129,6 @@ type
     { aggregate types the unwind tables release, each through one hook }
     FUnwAggTypes: TList<TTypeDesc>;
     FUnwAggLbls: TStringList;
-    { EmitReleaseSlotAt zeroes a slot BEFORE its release (the unwind
-      release hooks): a destructor that raises mid-hook starts a walk that
-      may run the hook on the same aggregate again, which must then find
-      the field already nil }
-    FReleaseNilFirst: Boolean;
     { the open unwind range of each '__strtrans_<n>' park slot (-1: none) }
     FUnwTrans: TList<Int>;
     { the open unwind range of each '_pendrel_<n>' slot (-1: none) }
@@ -632,6 +627,13 @@ type
     procedure EmitAddSubImm(const AOp, ADst, ASrc: string; AImm: Int);
     procedure EmitPushX0;
     procedure EmitPopTo(const AReg: string);
+    procedure EmitArcSwapAt(const AAddrReg, ARelSym: string;
+      AOff: Int = 0);
+    procedure EmitArcSwapSlot(const AName, ARelSym: string);
+    procedure EmitArcClearAt(const AAddrReg, ARelSym: string);
+    procedure EmitArcClearSlot(const AName, ARelSym: string);
+    procedure EmitAggCopyReleaseOld(AType: TTypeDesc);
+    procedure EmitPairSwapAt(const AAddrReg: string; AOff, ARefOff: Int);
     procedure EmitIntLiteral(const AReg: string; AValue: Int64);
     { Float expression lowering (result in d0). }
     procedure EmitFloatConstToD0(const ALit: string; ASingle: Boolean);
@@ -3062,14 +3064,10 @@ begin
     end;
     EmitPushX0();
     EmitInstBase('x9', AInstSlot, AInstVarParam, ABaseInfo);
-    Self.Emit(Format(#9'ldr x0, [x9, #%d]', [Off]));
     if AFld.TypeDesc.IsString() then
-      EmitCallSym('_StringRelease')
+      EmitArcSwapAt('x9', '_StringRelease', Off)
     else
-      EmitCallSym('_ClassRelease');
-    EmitInstBase('x9', AInstSlot, AInstVarParam, ABaseInfo);
-    EmitPopTo('x0');
-    Self.Emit(Format(#9'str x0, [x9, #%d]', [Off]));
+      EmitArcSwapAt('x9', '_ClassRelease', Off);
     Exit;
   end;
   if AFld.TypeDesc.Kind = tyRecord then
@@ -3097,11 +3095,17 @@ begin
       if Off <> 0 then
         EmitAddSubImm('add', 'x22', 'x22', Off);
       if not RecretManagedClean(TRecordTypeDesc(AFld.TypeDesc)) then
-        Self.EmitRecordFieldReleases(TRecordTypeDesc(AFld.TypeDesc), 'x22');
-      Self.Emit(#9'mov x0, x22');
-      EmitSlotAddr('x1', '__rret');
-      EmitIntLiteral('x2', AFld.TypeDesc.RawSize());
-      EmitCallSym('memcpy');
+      begin
+        EmitSlotAddr('x19', '__rret');
+        Self.EmitAggCopyReleaseOld(AFld.TypeDesc);
+      end
+      else
+      begin
+        Self.Emit(#9'mov x0, x22');
+        EmitSlotAddr('x1', '__rret');
+        EmitIntLiteral('x2', AFld.TypeDesc.RawSize());
+        EmitCallSym('memcpy');
+      end;
       Self.Emit(#9'ldp x19, x22, [sp], #16');
       Exit;
     end;
@@ -3118,11 +3122,7 @@ begin
       Self.EmitRecordFieldRetains(TRecordTypeDesc(AFld.TypeDesc), 'x19');
       { copy site: no-zero release keeps a self-copy exact
         (BUG-20260720-managed-record-self-assign) }
-      Self.EmitRecordFieldReleases(TRecordTypeDesc(AFld.TypeDesc), 'x22', False);
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
-      EmitIntLiteral('x2', AFld.TypeDesc.RawSize());
-      EmitCallSym('memcpy');
+      Self.EmitAggCopyReleaseOld(TRecordTypeDesc(AFld.TypeDesc));
       Self.Emit(#9'ldp x19, x22, [sp], #16');
       Exit;
     end;
@@ -3222,11 +3222,7 @@ begin
     if AFld.Offset <> 0 then
       EmitAddSubImm('add', 'x22', 'x22', AFld.Offset);
     Self.EmitManagedAddRefAt(AFld.TypeDesc, 'x19');
-    Self.EmitManagedReleaseAt(AFld.TypeDesc, 'x22', False);
-    Self.Emit(#9'mov x0, x22');
-    Self.Emit(#9'mov x1, x19');
-    EmitIntLiteral('x2', AFld.TypeDesc.RawSize());
-    EmitCallSym('memcpy');
+    Self.EmitAggCopyReleaseOld(AFld.TypeDesc);
     Self.Emit(#9'ldp x19, x22, [sp], #16');
     Self.Emit(#9'add sp, sp, #16');                 { drop the base }
     Exit;
@@ -3258,10 +3254,7 @@ begin
       Self.Emit(#9'ldr x22, [sp, #16]');            { the parked base }
       if AFld.Offset <> 0 then
         EmitAddSubImm('add', 'x22', 'x22', AFld.Offset);
-      if not RecretManagedClean(Rec) then
-        Self.EmitRecordFieldReleases(Rec, 'x22');
-      Self.Emit(#9'mov x0, x22');
-      EmitSlotAddr('x1', '__rret');
+      EmitSlotAddr('x19', '__rret');
     end
     else
     begin
@@ -3272,14 +3265,10 @@ begin
       if AFld.Offset <> 0 then
         EmitAddSubImm('add', 'x22', 'x22', AFld.Offset);
       Self.EmitRecordFieldRetains(Rec, 'x19');
-      { copy site: no-zero release keeps a self-copy exact
-        (BUG-20260720-managed-record-self-assign) }
-      Self.EmitRecordFieldReleases(Rec, 'x22', False);
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
     end;
-    EmitIntLiteral('x2', Rec.RawSize());
-    EmitCallSym('memcpy');
+    { the old value is released after the copy; a self-copy stays exact
+      (BUG-20260720-managed-record-self-assign) }
+    Self.EmitAggCopyReleaseOld(Rec);
     Self.Emit(#9'ldp x19, x22, [sp], #16');
     Self.Emit(#9'add sp, sp, #16');                 { drop the base }
     Exit;
@@ -3314,16 +3303,12 @@ begin
     end;
     EmitPushX0();                       { [base][value] }
     Self.Emit(#9'ldr x9, [sp, #16]');
-    Self.Emit(Format(#9'ldr x0, [x9, #%d]', [AFld.Offset]));
     if AFld.TypeDesc.IsString() then
-      EmitCallSym('_StringRelease')
+      EmitArcSwapAt('x9', '_StringRelease', AFld.Offset)
     else if AFld.TypeDesc.Kind = tyDynArray then
-      EmitCallSym('_DynArrayRelease')
+      EmitArcSwapAt('x9', '_DynArrayRelease', AFld.Offset)
     else
-      EmitCallSym('_ClassRelease');
-    Self.Emit(#9'ldr x9, [sp, #16]');
-    EmitPopTo('x0');
-    Self.Emit(Format(#9'str x0, [x9, #%d]', [AFld.Offset]));
+      EmitArcSwapAt('x9', '_ClassRelease', AFld.Offset);
     Self.Emit(#9'add sp, sp, #16');     { drop the base }
     Exit;
   end;
@@ -3664,11 +3649,10 @@ begin
   if MD = nil then
     InternalError('anonymous method not lifted (the semantic pass lifts every literal)', AME);
   { x9 = the target's address (a slot, a capture, a var param's variable);
-    release the old Env half (nil-safe), then write Code and Env. }
+    write Code and Env, then release the old Env half (nil-safe), so code
+    the release runs finds the new value in the target. }
   Self.Emit(#9'ldr x0, [x9, #8]');            { old Env }
-  Self.Emit(#9'str x9, [sp, #-16]!');         { park &slot across the call }
-  EmitCallSym('_ClassRelease');
-  Self.Emit(#9'ldr x9, [sp], #16');
+  Self.Emit(#9'stp x0, x9, [sp, #-16]!');     { park it and &slot }
   Sym := RoutineSym(MD, '');
   Self.Emit(Format(#9'adrp x0, %s@PAGE', [Sym]));
   Self.Emit(Format(#9'add x0, x0, %s@PAGEOFF', [Sym]));
@@ -3681,13 +3665,15 @@ begin
       EmitLoadSlot('x0', MD.EnvSlotName)
     else
       EmitLoadSlot('x0', '__envp');
+    Self.Emit(#9'ldr x9, [sp, #8]');
     Self.Emit(#9'str x0, [x9, #8]');          { Env at +8 }
-    Self.Emit(#9'str x9, [sp, #-16]!');
     EmitCallSym('_ClassAddRef');
-    Self.Emit(#9'ldr x9, [sp], #16');
   end
   else
     Self.Emit(#9'str xzr, [x9, #8]');         { capture-free: Env = nil }
+  Self.Emit(#9'ldr x0, [sp]');
+  EmitCallSym('_ClassRelease');               { the old Env }
+  Self.Emit(#9'ldp x0, x9, [sp], #16');
   Self.Emit(#9'mov x0, x9');                  { yield the slot ADDRESS }
 end;
 
@@ -3988,9 +3974,12 @@ begin
     EmitFatTargetAddr('x9', AAsgn);
     if IsRef then
     begin
+      { cleared before the old Env is released, so code the release runs
+        finds the target nil }
       Self.Emit(#9'ldr x0, [x9, #8]');
+      Self.Emit(#9'stp xzr, xzr, [x9]');
       EmitCallSym('_ClassRelease');
-      EmitFatTargetAddr('x9', AAsgn);
+      Exit;
     end;
     Self.Emit(#9'stp xzr, xzr, [x9]');
     Exit;
@@ -4008,15 +3997,21 @@ begin
       Self.Emit(#9'ldr x0, [x0, #8]');
       EmitCallSym('_ClassAddRef');
     end;
-    EmitFatTargetAddr('x9', AAsgn);
-    Self.Emit(#9'ldr x0, [x9, #8]');
-    EmitCallSym('_ClassRelease');
   end;
   { the target's address first: a threadvar's is a call into the TLS
     accessor, which clobbers the scratch registers }
   EmitFatTargetAddr('x1', AAsgn);
   EmitPopTo('x9');
   Self.Emit(#9'ldp x10, x11, [x9]');
+  if IsRef then
+  begin
+    { the new pair is stored before the old Env is released, so code the
+      release runs finds the new value in the target }
+    Self.Emit(#9'ldr x0, [x1, #8]');
+    Self.Emit(#9'stp x10, x11, [x1]');
+    EmitCallSym('_ClassRelease');
+    Exit;
+  end;
   Self.Emit(#9'stp x10, x11, [x1]');
 end;
 
@@ -4823,16 +4818,13 @@ begin
            TProceduralTypeDesc(AFld.TypeDesc).IsReference;
   if AValueExpr is TNilLiteral then
   begin
-    if IsRef then
-    begin
-      Self.Emit(#9'ldr x9, [sp]');
-      EmitAddSubImm('add', 'x9', 'x9', AFld.Offset);
-      Self.Emit(#9'ldr x0, [x9, #8]');
-      EmitCallSym('_ClassRelease');
-    end;
     Self.Emit(#9'ldr x9, [sp], #16');
     EmitAddSubImm('add', 'x9', 'x9', AFld.Offset);
+    if IsRef then
+      Self.Emit(#9'ldr x0, [x9, #8]');          { the old Env }
     Self.Emit(#9'stp xzr, xzr, [x9]');
+    if IsRef then
+      EmitCallSym('_ClassRelease');             { once the field is clear }
     Exit;
   end;
   Owned := EmitFatSourceAddrToX0(AValueExpr, AFld.TypeDesc);
@@ -4845,16 +4837,16 @@ begin
       Self.Emit(#9'ldr x0, [x0, #8]');
       EmitCallSym('_ClassAddRef');               { the field's own Env ref }
     end;
-    Self.Emit(#9'ldr x9, [sp, #16]');
-    EmitAddSubImm('add', 'x9', 'x9', AFld.Offset);
-    Self.Emit(#9'ldr x0, [x9, #8]');
-    EmitCallSym('_ClassRelease');                { the old Env }
   end;
   Self.Emit(#9'ldr x1, [sp]');
   Self.Emit(#9'ldp x10, x11, [x1]');
   Self.Emit(#9'ldr x9, [sp, #16]');
   EmitAddSubImm('add', 'x9', 'x9', AFld.Offset);
+  if IsRef then
+    Self.Emit(#9'ldr x0, [x9, #8]');             { the old Env }
   Self.Emit(#9'stp x10, x11, [x9]');
+  if IsRef then
+    EmitCallSym('_ClassRelease');                { once the new pair is in }
   Self.Emit(#9'add sp, sp, #32');                { drop &value and base }
 end;
 
@@ -5596,12 +5588,7 @@ begin
       Self.EmitRecordFieldRetains(
         TRecordTypeDesc(AStmt.FieldInfo.TypeDesc), 'x19');
       { copy site: no-zero release (BUG-20260720-managed-record-self-assign) }
-      Self.EmitRecordFieldReleases(
-        TRecordTypeDesc(AStmt.FieldInfo.TypeDesc), 'x22', False);
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
-      EmitIntLiteral('x2', AStmt.FieldInfo.TypeDesc.RawSize());
-      EmitCallSym('memcpy');
+      Self.EmitAggCopyReleaseOld(TRecordTypeDesc(AStmt.FieldInfo.TypeDesc));
       Self.Emit(#9'ldp x19, x22, [sp], #16');
       Exit;
     end;
@@ -5610,22 +5597,21 @@ begin
     else
       EmitRecAddrToX0(AStmt.Expr);    { x0 = source record address (clean) }
     EmitPushX0();                     { [srcaddr] }
-    { the destination field's OLD managed refs must be released before a
-      call-source transfers its +1 refs in (dest may hold stale values) }
+    { the destination field's OLD managed refs are released once a
+      call-source has transferred its +1 refs in; the addresses live in
+      callee-saved x19 / x22 across the walk }
     if IsRecordCallArg(AStmt.Expr) and
        not RecretManagedClean(TRecordTypeDesc(AStmt.FieldInfo.TypeDesc)) then
     begin
-      { the walk calls _StringRelease/_ClassRelease per field, so its base
-        must survive calls: callee-saved x19, not x0 (with x0 the zeroing
-        store and every later field went through the release's return
-        value -- Result.Tool := MakeTool() segfaulted) }
-      Self.Emit(#9'str x19, [sp, #-16]!');
-      EmitRecordBaseAddr('x19', AStmt.RecordName, AStmt.IsVarParam);
+      Self.Emit(#9'stp x19, x22, [sp, #-16]!');
+      EmitRecordBaseAddr('x22', AStmt.RecordName, AStmt.IsVarParam);
       if AStmt.FieldInfo.Offset <> 0 then
-        EmitAddSubImm('add', 'x19', 'x19', AStmt.FieldInfo.Offset);
-      Self.EmitRecordFieldReleases(
-        TRecordTypeDesc(AStmt.FieldInfo.TypeDesc), 'x19');
-      Self.Emit(#9'ldr x19, [sp], #16');
+        EmitAddSubImm('add', 'x22', 'x22', AStmt.FieldInfo.Offset);
+      Self.Emit(#9'ldr x19, [sp, #16]');            { x19 = source }
+      Self.EmitAggCopyReleaseOld(AStmt.FieldInfo.TypeDesc);
+      Self.Emit(#9'ldp x19, x22, [sp], #16');
+      Self.Emit(#9'add sp, sp, #16');               { drop [srcaddr] }
+      Exit;
     end;
     EmitRecordBaseAddr('x0', AStmt.RecordName, AStmt.IsVarParam);
     if AStmt.FieldInfo.Offset <> 0 then
@@ -5700,14 +5686,10 @@ begin
     end;
     EmitPushX0();
     EmitRecordBaseAddr('x9', AStmt.RecordName, AStmt.IsVarParam);
-    Self.Emit(Format(#9'ldr x0, [x9, #%d]', [AStmt.FieldInfo.Offset]));
     if AStmt.FieldInfo.TypeDesc.IsString() then
-      EmitCallSym('_StringRelease')
+      EmitArcSwapAt('x9', '_StringRelease', AStmt.FieldInfo.Offset)
     else
-      EmitCallSym('_ClassRelease');
-    EmitRecordBaseAddr('x9', AStmt.RecordName, AStmt.IsVarParam);
-    EmitPopTo('x0');
-    Self.Emit(Format(#9'str x0, [x9, #%d]', [AStmt.FieldInfo.Offset]));
+      EmitArcSwapAt('x9', '_ClassRelease', AStmt.FieldInfo.Offset);
     Exit;
   end;
   if AStmt.FieldInfo.TypeDesc.Kind = tyDouble then
@@ -5888,12 +5870,14 @@ begin
     FFieldArmSet := True; FFieldArmElem := Elem; FFieldArmRec := False;
     EmitFieldElemAddrToX0(AStmt, Elem, IsDyn, Low);
     EmitPushX0();                                 { [pair][elemaddr] }
+    EmitPopTo('x9');
     if ArcTypeIsRefClosure(Elem) then
     begin
-      Self.Emit(#9'ldr x0, [x0, #8]');
-      EmitCallSym('_ClassRelease');
+      { the old Env is released once the new pair is in
+        (BUG-20261217-arc-store-releases-before-store) }
+      EmitPairSwapAt('x9', 0, 8);
+      Exit;
     end;
-    EmitPopTo('x9');
     Self.Emit(#9'ldp x0, x1, [sp], #16');
     Self.Emit(#9'stp x0, x1, [x9]');
     Exit;
@@ -5917,18 +5901,13 @@ begin
     EmitPushX0();                              { [val] }
     FFieldArmSet := True; FFieldArmElem := Elem; FFieldArmRec := False;
     EmitFieldElemAddrToX0(AStmt, Elem, IsDyn, Low);  { x0 = &element (fresh) }
-    EmitPushX0();                              { [val][elemaddr] }
-    Self.Emit(#9'ldr x0, [x0]');               { old element value }
+    Self.Emit(#9'mov x9, x0');
     if Elem.IsString() then
-      EmitCallSym('_StringRelease')
+      EmitArcSwapAt('x9', '_StringRelease')
     else if Elem.Kind = tyDynArray then
-      EmitCallSym('_DynArrayRelease')
+      EmitArcSwapAt('x9', '_DynArrayRelease')
     else
-      EmitCallSym('_ClassRelease');
-    Self.Emit(#9'ldr x9, [sp]');               { elem address }
-    Self.Emit(#9'ldr x0, [sp, #16]');          { new value }
-    Self.Emit(#9'str x0, [x9]');
-    Self.Emit(#9'add sp, sp, #32');            { drop [val][elemaddr] }
+      EmitArcSwapAt('x9', '_ClassRelease');
     Exit;
   end;
   if Elem.Kind in [tyDouble, tySingle] then
@@ -5970,11 +5949,14 @@ begin
       Self.Emit(#9'mov x22, x0');                      { x22 = element addr }
       Self.Emit(#9'ldr x19, [sp, #16]');               { x19 = the result }
       if not RecretManagedClean(TRecordTypeDesc(Elem)) then
-        Self.EmitRecordFieldReleases(TRecordTypeDesc(Elem), 'x22');
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
-      EmitIntLiteral('x2', Elem.RawSize());
-      EmitCallSym('memcpy');
+        Self.EmitAggCopyReleaseOld(Elem)
+      else
+      begin
+        Self.Emit(#9'mov x0, x22');
+        Self.Emit(#9'mov x1, x19');
+        EmitIntLiteral('x2', Elem.RawSize());
+        EmitCallSym('memcpy');
+      end;
       Self.Emit(#9'ldp x19, x22, [sp], #16');
       Self.Emit(#9'add sp, sp, #16');                  { drop [result] }
       Exit;
@@ -5988,13 +5970,17 @@ begin
     if not RecretManagedClean(TRecordTypeDesc(Elem)) then
     begin
       Self.EmitRecordFieldRetains(TRecordTypeDesc(Elem), 'x19');
-      { copy site: no-zero release (BUG-20260720-managed-record-self-assign) }
-      Self.EmitRecordFieldReleases(TRecordTypeDesc(Elem), 'x22', False);
+      { copy site: the source is retained first, so a self-copy stays exact
+        (BUG-20260720-managed-record-self-assign) }
+      Self.EmitAggCopyReleaseOld(Elem);
+    end
+    else
+    begin
+      Self.Emit(#9'mov x0, x22');
+      Self.Emit(#9'mov x1, x19');
+      EmitIntLiteral('x2', Elem.RawSize());
+      EmitCallSym('memcpy');
     end;
-    Self.Emit(#9'mov x0, x22');
-    Self.Emit(#9'mov x1, x19');
-    EmitIntLiteral('x2', Elem.RawSize());
-    EmitCallSym('memcpy');
     Self.Emit(#9'ldp x19, x22, [sp], #16');
     Self.Emit(#9'add sp, sp, #16');                    { drop srcaddr }
     Exit;
@@ -6012,12 +5998,8 @@ begin
     Self.Emit(#9'stp x0, x1, [sp, #-16]!');          { [pair] }
     FFieldArmSet := True; FFieldArmElem := Elem; FFieldArmRec := False;
     EmitFieldElemAddrToX0(AStmt, Elem, IsDyn, Low);
-    EmitPushX0();                                     { [pair][elemaddr] }
-    Self.Emit(#9'ldr x0, [x0]');                      { old obj }
-    EmitCallSym('_ClassRelease');
-    EmitPopTo('x9');
-    Self.Emit(#9'ldp x0, x1, [sp], #16');
-    Self.Emit(#9'stp x0, x1, [x9]');
+    Self.Emit(#9'mov x9, x0');
+    EmitPairSwapAt('x9', 0, 0);
     Exit;
   end;
   if IsJumboSetType(Elem) then
@@ -6052,12 +6034,15 @@ begin
     if AggHasManaged(Elem) then
     begin
       Self.EmitManagedAddRefAt(Elem, 'x19');
-      Self.EmitManagedReleaseAt(Elem, 'x22', False);
+      Self.EmitAggCopyReleaseOld(Elem);
+    end
+    else
+    begin
+      Self.Emit(#9'mov x0, x22');
+      Self.Emit(#9'mov x1, x19');
+      EmitIntLiteral('x2', Elem.RawSize());
+      EmitCallSym('memcpy');
     end;
-    Self.Emit(#9'mov x0, x22');
-    Self.Emit(#9'mov x1, x19');
-    EmitIntLiteral('x2', Elem.RawSize());
-    EmitCallSym('memcpy');
     Self.Emit(#9'ldp x19, x22, [sp], #16');
     Self.Emit(#9'add sp, sp, #16');                    { drop srcaddr }
     Exit;
@@ -6220,6 +6205,129 @@ begin
     Exit;
   end;
   Self.Emit(Format(#9'ldr %s, [sp], #16', [AReg]));
+end;
+
+{ The managed store: the new value (already retained) is pushed, and the
+  target is at [AAddrReg + AOff].  The old value is loaded, the new one
+  stored, and only then is the old one released, so code the release runs
+  (a destructor) already finds the new value in the target: one that
+  clears or reads the variable being assigned sees the new value, not the
+  instance it is destroying (BUG-20261217-arc-store-releases-before-store).
+  AAddrReg must not be x0 or x1.  Leaves the new value in x0, popped. }
+procedure TArm64Backend.EmitArcSwapAt(const AAddrReg, ARelSym: string;
+  AOff: Int);
+begin
+  if AOff = 0 then
+  begin
+    Self.Emit(Format(#9'ldr x1, [%s]', [AAddrReg]));
+    Self.Emit(#9'ldr x0, [sp]');
+    Self.Emit(Format(#9'str x0, [%s]', [AAddrReg]));
+  end
+  else
+  begin
+    Self.Emit(Format(#9'ldr x1, [%s, #%d]', [AAddrReg, AOff]));
+    Self.Emit(#9'ldr x0, [sp]');
+    Self.Emit(Format(#9'str x0, [%s, #%d]', [AAddrReg, AOff]));
+  end;
+  Self.Emit(#9'mov x0, x1');
+  EmitCallSym(ARelSym);
+  EmitPopTo('x0');
+end;
+
+{ As EmitArcSwapAt, for the variable slot AName (a frame slot or a global,
+  a threadvar included). }
+procedure TArm64Backend.EmitArcSwapSlot(const AName, ARelSym: string);
+begin
+  EmitLoadSlot('x0', AName);            { old }
+  EmitPushX0();                         { [old] [new] }
+  Self.Emit(#9'ldr x0, [sp, #16]');
+  EmitStoreSlot('x0', AName);           { new }
+  EmitPopTo('x0');                      { old }
+  EmitCallSym(ARelSym);
+  EmitPopTo('x0');                      { new }
+end;
+
+{ Release the managed value at [AAddrReg] and nil it (Obj.Free()): the
+  target is cleared before the release, so code the release runs finds it
+  nil (BUG-20261217-arc-store-releases-before-store).  AAddrReg must not
+  be x0. }
+procedure TArm64Backend.EmitArcClearAt(const AAddrReg, ARelSym: string);
+begin
+  Self.Emit(Format(#9'ldr x0, [%s]', [AAddrReg]));
+  Self.Emit(Format(#9'str xzr, [%s]', [AAddrReg]));
+  EmitCallSym(ARelSym);
+end;
+
+{ As EmitArcClearAt, for the variable slot AName. }
+procedure TArm64Backend.EmitArcClearSlot(const AName, ARelSym: string);
+begin
+  EmitLoadSlot('x0', AName);
+  EmitPushX0();
+  EmitStoreSlot('xzr', AName);
+  EmitPopTo('x0');
+  EmitCallSym(ARelSym);
+end;
+
+{ As EmitArcSwapAt, for a 16-byte pair stored at [AAddrReg + AOff] whose
+  reference half, at ARefOff within the pair, is released with
+  _ClassRelease: an interface (object at +0, itable at +8) or a
+  'reference to' closure (code at +0, environment at +8).  The pair, its
+  reference already retained, is pushed with stp.  The old reference is
+  loaded, the pair stored, and only then the old reference released.
+  AAddrReg must not be x0, x1 or x2.  Leaves the pair in x0 and x1,
+  popped. }
+procedure TArm64Backend.EmitPairSwapAt(const AAddrReg: string;
+  AOff, ARefOff: Int);
+begin
+  Self.Emit(Format(#9'ldr x2, [%s, #%d]', [AAddrReg, AOff + ARefOff]));
+  Self.Emit(#9'ldp x0, x1, [sp]');
+  Self.Emit(Format(#9'str x0, [%s, #%d]', [AAddrReg, AOff]));
+  Self.Emit(Format(#9'str x1, [%s, #%d]', [AAddrReg, AOff + 8]));
+  Self.Emit(#9'mov x0, x2');
+  EmitCallSym('_ClassRelease');
+  Self.Emit(#9'ldp x0, x1, [sp], #16');
+end;
+
+{ The managed aggregate copy (a record or static array with managed
+  content): x19 holds the source address and x22 the target's, both
+  callee-saved and saved by the caller, and the source's managed content
+  is already retained.  The target's old bytes are parked in a stack
+  buffer, the source copied in, and only then are the parked values
+  released, so a destructor that release runs finds the new value in the
+  target (BUG-20261217-arc-store-releases-before-store).  A self-copy
+  stays exact: the source was retained first.  Clobbers x22. }
+procedure TArm64Backend.EmitAggCopyReleaseOld(AType: TTypeDesc);
+var
+  Size, NBytes: Int;
+begin
+  Size := AType.RawSize();
+  NBytes := (Size + 15) and (not 15);
+  if NBytes <= 4095 then
+    Self.Emit(Format(#9'sub sp, sp, #%d', [NBytes]))
+  else
+  begin
+    Self.Emit(#9'mov x17, sp');
+    EmitAddSubImm('sub', 'x17', 'x17', NBytes);
+    Self.Emit(#9'mov sp, x17');
+  end;
+  Self.Emit(#9'mov x0, sp');
+  Self.Emit(#9'mov x1, x22');
+  EmitIntLiteral('x2', Size);
+  EmitCallSym('memcpy');                { park the old value }
+  Self.Emit(#9'mov x0, x22');
+  Self.Emit(#9'mov x1, x19');
+  EmitIntLiteral('x2', Size);
+  EmitCallSym('memcpy');                { store the new one }
+  Self.Emit(#9'mov x22, sp');
+  Self.EmitManagedReleaseAt(AType, 'x22', False);
+  if NBytes <= 4095 then
+    Self.Emit(Format(#9'add sp, sp, #%d', [NBytes]))
+  else
+  begin
+    Self.Emit(#9'mov x17, sp');
+    EmitAddSubImm('add', 'x17', 'x17', NBytes);
+    Self.Emit(#9'mov sp, x17');
+  end;
 end;
 
 procedure TArm64Backend.EmitIntLiteral(const AReg: string; AValue: Int64);
@@ -10401,14 +10509,20 @@ begin
     EmitCallSym('_ClassAddRef');
     Self.Emit(#9'ldp x0, x1, [sp], #16');
   end;
-  Self.Emit(#9'stp x0, x1, [sp, #-16]!');
+  Self.Emit(#9'stp x0, x1, [sp, #-16]!');      { [obj, itab] }
   EmitLoadSlot('x0', AAsgn.Name);
+  EmitPushX0();                                 { [old][obj, itab] }
+  { the new pair is stored before the old obj is released, so code the
+    release runs finds the new value in the variable.  Obj first: a
+    threadvar store parks only its own value register and returns through
+    x0 }
+  Self.Emit(#9'ldr x0, [sp, #16]');
+  EmitStoreSlot('x0', AAsgn.Name);
+  Self.Emit(#9'ldr x1, [sp, #24]');
+  EmitStoreSlot('x1', AAsgn.Name + '_itab');
+  EmitPopTo('x0');
   EmitCallSym('_ClassRelease');
   Self.Emit(#9'ldp x0, x1, [sp], #16');
-  { obj first: a threadvar store parks only its own value register and
-    returns through x0 }
-  EmitStoreSlot('x0', AAsgn.Name);
-  EmitStoreSlot('x1', AAsgn.Name + '_itab');
 end;
 
 function TArm64Backend.EmitIntfPairToX0X1(AExpr: TASTExpr;
@@ -10717,8 +10831,7 @@ begin
     Exit;
   end;
   { [base] is on top of the stack.  Retain the new obj unless the source
-    already owns it, release the old obj, then store both halves; the base
-    is re-read after the release call (it clobbers scratch registers). }
+    already owns it, store both halves, then release the old obj. }
   if not EmitIntfPairToX0X1(AValueExpr, AIntfType) then
   begin
     Self.Emit(#9'stp x0, x1, [sp, #-16]!');
@@ -10727,12 +10840,7 @@ begin
   end;
   Self.Emit(#9'stp x0, x1, [sp, #-16]!');      { [base][obj,itab] }
   Self.Emit(#9'ldr x9, [sp, #16]');
-  Self.Emit(Format(#9'ldr x0, [x9, #%d]', [AOff]));
-  EmitCallSym('_ClassRelease');
-  Self.Emit(#9'ldr x9, [sp, #16]');
-  Self.Emit(#9'ldp x0, x1, [sp], #16');
-  Self.Emit(Format(#9'str x0, [x9, #%d]', [AOff]));
-  Self.Emit(Format(#9'str x1, [x9, #%d]', [AOff + 8]));
+  EmitPairSwapAt('x9', AOff, 0);
   Self.Emit(#9'add sp, sp, #16');               { drop the base }
 end;
 
@@ -10836,19 +10944,17 @@ begin
     begin
       Self.Emit(#9'mov x22, x0');
       { retain the source's elements first and release the target's old ones
-        without zeroing, so A := A is exact; a call result's scratch keeps
-        its own +1, dropped at the statement end }
+        once the copy is in, so A := A is exact; a call result's scratch
+        keeps its own +1, dropped at the statement end }
       Self.EmitManagedAddRefAt(AAsgn.ResolvedLhsType, 'x19');
-      Self.EmitManagedReleaseAt(AAsgn.ResolvedLhsType, 'x22', False);
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
+      Self.EmitAggCopyReleaseOld(AAsgn.ResolvedLhsType);
+      Self.Emit(#9'ldp x19, x22, [sp], #16');
+      Exit;
     end;
     EmitIntLiteral('x2', AAsgn.ResolvedLhsType.RawSize());
     { an operator result lands in its own frame slot, so source and target
       never partially overlap (S := S is an exact self-copy) }
     EmitCallSym('memcpy');
-    if ManagedAgg then
-      Self.Emit(#9'ldp x19, x22, [sp], #16');
     Exit;
   end;
   { Captured managed writes (leg 17).  '_cap_<Name>' holds &<Name>, so the ARC
@@ -10895,13 +11001,7 @@ begin
     EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
     if AAsgn.IsVarParam then
       Self.Emit(#9'ldr x9, [x9]');
-    Self.Emit(#9'ldr x0, [x9]');
-    EmitCallSym('_ClassRelease');
-    EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
-    if AAsgn.IsVarParam then
-      Self.Emit(#9'ldr x9, [x9]');
-    EmitPopTo('x0');
-    Self.Emit(#9'str x0, [x9]');
+    EmitArcSwapAt('x9', '_ClassRelease');
     Exit;
   end;
   if UsesCapSlot(AAsgn.Name) and
@@ -10930,11 +11030,7 @@ begin
     end;
     EmitPushX0();
     EmitFatTargetAddr('x9', AAsgn);
-    Self.Emit(#9'ldr x0, [x9]');
-    EmitCallSym('_DynArrayRelease');
-    EmitFatTargetAddr('x9', AAsgn);
-    EmitPopTo('x0');
-    Self.Emit(#9'str x0, [x9]');
+    EmitArcSwapAt('x9', '_DynArrayRelease');
     Exit;
   end;
   if UsesCapSlot(AAsgn.Name) and
@@ -10950,13 +11046,15 @@ begin
     if not RecretManagedClean(TRecordTypeDesc(AAsgn.ResolvedLhsType)) then
     begin
       Self.EmitRecordFieldRetains(TRecordTypeDesc(AAsgn.ResolvedLhsType), 'x19');
-      Self.EmitRecordFieldReleases(TRecordTypeDesc(AAsgn.ResolvedLhsType),
-        'x22', False);
+      Self.EmitAggCopyReleaseOld(TRecordTypeDesc(AAsgn.ResolvedLhsType));
+    end
+    else
+    begin
+      Self.Emit(#9'mov x0, x22');
+      Self.Emit(#9'mov x1, x19');
+      EmitIntLiteral('x2', AAsgn.ResolvedLhsType.RawSize());
+      EmitCallSym('memcpy');
     end;
-    Self.Emit(#9'mov x0, x22');
-    Self.Emit(#9'mov x1, x19');
-    EmitIntLiteral('x2', AAsgn.ResolvedLhsType.RawSize());
-    EmitCallSym('memcpy');
     Self.Emit(#9'ldp x19, x22, [sp], #16');
     Exit;
   end;
@@ -11049,21 +11147,13 @@ begin
     EmitPushX0();
     if AAsgn.IsVarParam then
     begin
-      { var/out param: the slot holds the caller's ADDRESS.  Release the old
-        array through it, then store the new one there (the address is
-        re-loaded because the release call clobbers x9). }
+      { var/out param: the slot holds the caller's ADDRESS; the new array
+        is stored through it before the old one is released }
       EmitLoadSlot('x9', AAsgn.Name);
-      Self.Emit(#9'ldr x0, [x9]');
-      EmitCallSym('_DynArrayRelease');
-      EmitLoadSlot('x9', AAsgn.Name);
-      EmitPopTo('x0');
-      Self.Emit(#9'str x0, [x9]');
+      EmitArcSwapAt('x9', '_DynArrayRelease');
       Exit;
     end;
-    EmitLoadSlot('x0', AAsgn.Name);
-    EmitCallSym('_DynArrayRelease');
-    EmitPopTo('x0');
-    EmitStoreSlot('x0', AAsgn.Name);
+    EmitArcSwapSlot(AAsgn.Name, '_DynArrayRelease');
     Exit;
   end;
   if (AAsgn.ResolvedLhsType <> nil) and
@@ -11134,23 +11224,16 @@ begin
       EmitCallSym('_ClassAddRef');
       EmitPopTo('x0');
     end;
-    EmitPushX0();                       { [newval] — survives the release }
+    EmitPushX0();                       { [newval] }
     if AAsgn.IsVarParam then
     begin
-      { var-param class: the slot holds the caller's ADDRESS.  Release the
-        old value THROUGH the address, then store the new value there. }
+      { var-param class: the slot holds the caller's ADDRESS; the new value
+        is stored through it before the old one is released }
       EmitLoadSlot('x9', AAsgn.Name);   { caller var address }
-      Self.Emit(#9'ldr x0, [x9]');      { old value }
-      EmitCallSym('_ClassRelease');
-      EmitLoadSlot('x9', AAsgn.Name);   { re-load addr (release clobbers x9) }
-      EmitPopTo('x0');                  { newval }
-      Self.Emit(#9'str x0, [x9]');
+      EmitArcSwapAt('x9', '_ClassRelease');
       Exit;
     end;
-    EmitLoadSlot('x0', AAsgn.Name);
-    EmitCallSym('_ClassRelease');
-    EmitPopTo('x0');
-    EmitStoreSlot('x0', AAsgn.Name);
+    EmitArcSwapSlot(AAsgn.Name, '_ClassRelease');
     Exit;
   end;
   if (AAsgn.ResolvedLhsType <> nil) and (AAsgn.ImplicitSelfField <> nil) then
@@ -11182,12 +11265,14 @@ begin
       Self.Emit(#9'mov x19, x0');
       EmitLoadSlot('x22', AAsgn.Name);              { the caller's record }
       if not RecretManagedClean(TRecordTypeDesc(AAsgn.ResolvedLhsType)) then
-        Self.EmitRecordFieldReleases(
-          TRecordTypeDesc(AAsgn.ResolvedLhsType), 'x22', False);
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
-      EmitIntLiteral('x2', AAsgn.ResolvedLhsType.RawSize());
-      EmitCallSym('memcpy');
+        Self.EmitAggCopyReleaseOld(TRecordTypeDesc(AAsgn.ResolvedLhsType))
+      else
+      begin
+        Self.Emit(#9'mov x0, x22');
+        Self.Emit(#9'mov x1, x19');
+        EmitIntLiteral('x2', AAsgn.ResolvedLhsType.RawSize());
+        EmitCallSym('memcpy');
+      end;
       Self.Emit(#9'ldp x19, x22, [sp], #16');
       Exit;
     end;
@@ -11217,12 +11302,7 @@ begin
         TRecordTypeDesc(AAsgn.ResolvedLhsType), 'x19');
       { copy site: no-zero release keeps R := R exact
         (BUG-20260720-managed-record-self-assign) }
-      Self.EmitRecordFieldReleases(
-        TRecordTypeDesc(AAsgn.ResolvedLhsType), 'x22', False);
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
-      EmitIntLiteral('x2', AAsgn.ResolvedLhsType.RawSize());
-      EmitCallSym('memcpy');
+      Self.EmitAggCopyReleaseOld(TRecordTypeDesc(AAsgn.ResolvedLhsType));
       Self.Emit(#9'ldp x19, x22, [sp], #16');
       Exit;
     end;
@@ -12489,11 +12569,7 @@ begin
     ArmRngFailRelease(Elem, 0, False);
     EmitRefreshParkedElemAddr(Ref, RefIdx, ESz, 16);
     Self.Emit(#9'ldr x9, [sp, #16]');
-    Self.Emit(#9'ldr x0, [x9]');
-    EmitCallSym('_ClassRelease');
-    Self.Emit(#9'ldr x9, [sp, #16]');
-    Self.Emit(#9'ldp x0, x1, [sp], #16');
-    Self.Emit(#9'stp x0, x1, [x9]');
+    EmitPairSwapAt('x9', 0, 0);
     Self.Emit(#9'add sp, sp, #16');               { drop the address }
     Exit;
   end;
@@ -12517,16 +12593,12 @@ begin
     ArmRngFailRelease(Elem, 0, False);
     EmitRefreshParkedElemAddr(Ref, RefIdx, ESz, 16);
     Self.Emit(#9'ldr x9, [sp, #16]');
-    Self.Emit(#9'ldr x0, [x9]');
     if Elem.IsString() then
-      EmitCallSym('_StringRelease')
+      EmitArcSwapAt('x9', '_StringRelease')
     else if Elem.Kind = tyDynArray then
-      EmitCallSym('_DynArrayRelease')
+      EmitArcSwapAt('x9', '_DynArrayRelease')
     else
-      EmitCallSym('_ClassRelease');
-    Self.Emit(#9'ldr x9, [sp, #16]');
-    EmitPopTo('x0');
-    Self.Emit(#9'str x0, [x9]');
+      EmitArcSwapAt('x9', '_ClassRelease');
     Self.Emit(#9'add sp, sp, #16');
     Exit;
   end;
@@ -12560,8 +12632,9 @@ begin
     if ArcTypeIsRefClosure(Elem) then
     begin
       Self.Emit(#9'ldr x9, [sp, #16]');
-      Self.Emit(#9'ldr x0, [x9, #8]');
-      EmitCallSym('_ClassRelease');
+      EmitPairSwapAt('x9', 0, 8);
+      Self.Emit(#9'add sp, sp, #16');            { drop the address }
+      Exit;
     end;
     Self.Emit(#9'ldp x0, x1, [sp], #16');
     Self.Emit(#9'ldr x9, [sp], #16');
@@ -12599,11 +12672,14 @@ begin
       Self.Emit(#9'mov x19, x0');           { the result, across the walk }
       Self.Emit(#9'ldr x22, [sp, #16]');    { the parked element address }
       if not RecretManagedClean(TRecordTypeDesc(Elem)) then
-        Self.EmitRecordFieldReleases(TRecordTypeDesc(Elem), 'x22');
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
-      EmitIntLiteral('x2', Elem.RawSize());
-      EmitCallSym('memcpy');
+        Self.EmitAggCopyReleaseOld(Elem)
+      else
+      begin
+        Self.Emit(#9'mov x0, x22');
+        Self.Emit(#9'mov x1, x19');
+        EmitIntLiteral('x2', Elem.RawSize());
+        EmitCallSym('memcpy');
+      end;
       Self.Emit(#9'ldp x19, x22, [sp], #16');
       Self.Emit(#9'add sp, sp, #16');        { drop the element address }
       Exit;
@@ -12617,11 +12693,7 @@ begin
       Self.Emit(#9'ldr x22, [sp, #16]');   { the parked element address }
       Self.EmitRecordFieldRetains(TRecordTypeDesc(Elem), 'x19');
       { copy site: no-zero release (BUG-20260720-managed-record-self-assign) }
-      Self.EmitRecordFieldReleases(TRecordTypeDesc(Elem), 'x22', False);
-      Self.Emit(#9'mov x0, x22');
-      Self.Emit(#9'mov x1, x19');
-      EmitIntLiteral('x2', Elem.RawSize());
-      EmitCallSym('memcpy');
+      Self.EmitAggCopyReleaseOld(TRecordTypeDesc(Elem));
       Self.Emit(#9'ldp x19, x22, [sp], #16');
       Self.Emit(#9'add sp, sp, #16');      { drop the element address }
       Exit;
@@ -12663,12 +12735,15 @@ begin
     if AggHasManaged(Elem) then
     begin
       Self.EmitManagedAddRefAt(Elem, 'x19');
-      Self.EmitManagedReleaseAt(Elem, 'x22', False);
+      Self.EmitAggCopyReleaseOld(Elem);
+    end
+    else
+    begin
+      Self.Emit(#9'mov x0, x22');
+      Self.Emit(#9'mov x1, x19');
+      EmitIntLiteral('x2', Elem.RawSize());
+      EmitCallSym('memcpy');
     end;
-    Self.Emit(#9'mov x0, x22');
-    Self.Emit(#9'mov x1, x19');
-    EmitIntLiteral('x2', Elem.RawSize());
-    EmitCallSym('memcpy');
     Self.Emit(#9'ldp x19, x22, [sp], #16');
     Self.Emit(#9'add sp, sp, #16');      { drop the element address }
     Exit;
@@ -13716,11 +13791,7 @@ begin
     end;
     Self.Emit(#9'stp x0, x1, [sp, #-16]!');
     EmitForInVarAddr('x9', AStmt);
-    Self.Emit(#9'ldr x0, [x9]');
-    EmitCallSym('_ClassRelease');
-    EmitForInVarAddr('x9', AStmt);
-    Self.Emit(#9'ldp x0, x1, [sp], #16');
-    Self.Emit(#9'stp x0, x1, [x9]');
+    EmitPairSwapAt('x9', 0, 0);
     Exit;
   end;
   if IsMethodPtrType(AStmt.ResolvedVarType) then
@@ -13737,8 +13808,8 @@ begin
         EmitCallSym('_ClassAddRef');
       end;
       EmitForInVarAddr('x9', AStmt);
-      Self.Emit(#9'ldr x0, [x9, #8]');
-      EmitCallSym('_ClassRelease');
+      EmitPairSwapAt('x9', 0, 8);
+      Exit;
     end;
     Self.Emit(#9'ldp x0, x1, [sp], #16');
     EmitForInVarAddr('x9', AStmt);
@@ -13757,12 +13828,15 @@ begin
   begin
     if not AOwned then
       Self.EmitManagedAddRefAt(AStmt.ResolvedVarType, 'x19');
-    Self.EmitManagedReleaseAt(AStmt.ResolvedVarType, 'x22', False);
+    Self.EmitAggCopyReleaseOld(AStmt.ResolvedVarType);
+  end
+  else
+  begin
+    Self.Emit(#9'mov x0, x22');
+    Self.Emit(#9'mov x1, x19');
+    EmitIntLiteral('x2', AStmt.ResolvedVarType.RawSize());
+    EmitCallSym('memcpy');
   end;
-  Self.Emit(#9'mov x0, x22');
-  Self.Emit(#9'mov x1, x19');
-  EmitIntLiteral('x2', AStmt.ResolvedVarType.RawSize());
-  EmitCallSym('memcpy');
   Self.Emit(#9'ldp x19, x22, [sp], #16');
 end;
 
@@ -14317,14 +14391,11 @@ begin
       EmitSlotAddr('x9', '__rret');
       EmitRecRegsStore(Shape, ART.RawSize());
     end;
-    Self.Emit(#9'str x19, [sp, #-16]!');
-    EmitSlotAddr('x19', ASlot);
-    Self.EmitRecordFieldReleases(ART, 'x19');
-    Self.Emit(#9'ldr x19, [sp], #16');
-    EmitSlotAddr('x0', ASlot);
-    EmitSlotAddr('x1', '__rret');
-    EmitIntLiteral('x2', ART.RawSize());
-    EmitCallSym('memcpy');
+    Self.Emit(#9'stp x19, x22, [sp, #-16]!');
+    EmitSlotAddr('x22', ASlot);
+    EmitSlotAddr('x19', '__rret');
+    Self.EmitAggCopyReleaseOld(ART);
+    Self.Emit(#9'ldp x19, x22, [sp], #16');
     Exit;
   end;
   if Shape = 0 then
@@ -14895,18 +14966,13 @@ begin
     end;
     EmitPushX0();                          { [val] }
     Self.EmitExprToX0(AStmt.PtrExpr);
-    EmitPushX0();                          { [val][ptr] }
-    Self.Emit(#9'ldr x0, [x0]');
+    Self.Emit(#9'mov x9, x0');
     if AStmt.BaseTy.IsString() then
-      EmitCallSym('_StringRelease')
+      EmitArcSwapAt('x9', '_StringRelease')
     else if AStmt.BaseTy.Kind = tyDynArray then
-      EmitCallSym('_DynArrayRelease')
+      EmitArcSwapAt('x9', '_DynArrayRelease')
     else
-      EmitCallSym('_ClassRelease');
-    Self.Emit(#9'ldr x9, [sp]');
-    Self.Emit(#9'ldr x0, [sp, #16]');
-    Self.Emit(#9'str x0, [x9]');
-    Self.Emit(#9'add sp, sp, #32');
+      EmitArcSwapAt('x9', '_ClassRelease');
     Exit;
   end;
   { Interface pointee: a 16-byte fat pointer (obj at +0, itab at +8).  The
@@ -14928,21 +14994,19 @@ begin
     { P^ := V through a pointer to a closure / method pointer: the (Code,
       Env) pair, with EmitFatPairToX0X1's ownership (a 'reference to'
       target holds its own Env: a copied one is retained, a call result's
-      +1 transfers); the old Env is released after the new value is in
-      hand, so P^ := P^ stays safe.  It reached the closure-call refusal. }
+      +1 transfers); the old Env is released once the new value is stored,
+      so P^ := P^ stays safe.  It reached the closure-call refusal. }
     EmitFatPairToX0X1(AStmt.ValExpr, AStmt.BaseTy);
     Self.Emit(#9'stp x0, x1, [sp, #-16]!');        { [pair] }
     Self.EmitExprToX0(AStmt.PtrExpr);
-    EmitPushX0();                                  { [pair][ptr] }
+    Self.Emit(#9'mov x9, x0');
     if TProceduralTypeDesc(AStmt.BaseTy).IsReference then
     begin
-      Self.Emit(#9'ldr x0, [x0, #8]');
-      EmitCallSym('_ClassRelease');
+      EmitPairSwapAt('x9', 0, 8);
+      Exit;
     end;
-    Self.Emit(#9'ldr x9, [sp]');
-    Self.Emit(#9'ldp x0, x1, [sp, #16]');
+    Self.Emit(#9'ldp x0, x1, [sp], #16');
     Self.Emit(#9'stp x0, x1, [x9]');
-    Self.Emit(#9'add sp, sp, #32');
     Exit;
   end;
   if AStmt.BaseTy.Kind in [tyDouble, tySingle] then
@@ -14978,8 +15042,8 @@ begin
   if AStmt.BaseTy.Kind in [tyRecord, tyStaticArray] then
   begin
     { P^ := R (TList<TRec>.Add's Dest^ := Value): the x86-64 record-copy
-      discipline -- retain the source's managed fields, release the
-      destination's old ones (no-zero, so P^ := P^ stays exact), memcpy.  A
+      discipline -- retain the source's managed fields, copy, release the
+      destination's old ones (so P^ := P^ stays exact).  A
       record-returning call is materialised first and its +1 references
       TRANSFER, so it is not retained again; a static array's call result is
       borrowed scratch, so its elements are always retained.  The two
@@ -14998,19 +15062,21 @@ begin
     begin
       if not Owned then
         Self.EmitRecordFieldRetains(TRecordTypeDesc(AStmt.BaseTy), 'x19');
-      Self.EmitRecordFieldReleases(TRecordTypeDesc(AStmt.BaseTy), 'x22',
-        False);
+      Self.EmitAggCopyReleaseOld(AStmt.BaseTy);
     end
     else if (AStmt.BaseTy.Kind = tyStaticArray) and
             AggHasManaged(AStmt.BaseTy) then
     begin
       Self.EmitManagedAddRefAt(AStmt.BaseTy, 'x19');
-      Self.EmitManagedReleaseAt(AStmt.BaseTy, 'x22', False);
+      Self.EmitAggCopyReleaseOld(AStmt.BaseTy);
+    end
+    else
+    begin
+      Self.Emit(#9'mov x0, x22');
+      Self.Emit(#9'mov x1, x19');
+      EmitIntLiteral('x2', AStmt.BaseTy.RawSize());
+      EmitCallSym('memcpy');
     end;
-    Self.Emit(#9'mov x0, x22');
-    Self.Emit(#9'mov x1, x19');
-    EmitIntLiteral('x2', AStmt.BaseTy.RawSize());
-    EmitCallSym('memcpy');
     Self.Emit(#9'ldp x19, x22, [sp], #16');
     Self.Emit(#9'add sp, sp, #16');                { drop the pointer }
     Exit;
@@ -21214,11 +21280,8 @@ begin
     EmitLoadSlot('x0', 'Self');
     if AStmt.ImplicitBaseInfo.Offset <> 0 then
       EmitAddSubImm('add', 'x0', 'x0', AStmt.ImplicitBaseInfo.Offset);
-    EmitPushX0();
-    Self.Emit(#9'ldr x0, [x0]');
-    EmitCallSym('_ClassRelease');
-    EmitPopTo('x9');
-    Self.Emit(#9'str xzr, [x9]');
+    Self.Emit(#9'mov x9, x0');
+    EmitArcClearAt('x9', '_ClassRelease');
     Exit;
   end;
   if AStmt.IsImplicitSelf and (AStmt.ImplicitBaseInfo <> nil) and
@@ -21395,10 +21458,8 @@ begin
        TFieldAccessExpr(AStmt.ObjExpr).IsClassVarRead then
     begin
       { TFoo.StaticVar.Free(): release AND nil the shared global slot }
-      EmitLoadSlot('x0', TFieldAccessExpr(AStmt.ObjExpr).ClassVarEmitName);
-      EmitCallSym('_ClassRelease');
-      EmitSlotAddr('x9', TFieldAccessExpr(AStmt.ObjExpr).ClassVarEmitName);
-      Self.Emit(#9'str xzr, [x9]');
+      EmitArcClearSlot(TFieldAccessExpr(AStmt.ObjExpr).ClassVarEmitName,
+        '_ClassRelease');
       Exit;
     end;
     if (AStmt.ObjExpr is TFieldAccessExpr) and
@@ -21422,11 +21483,8 @@ begin
         { X.Arr[I].Free(): release AND nil the ELEMENT the index selects
           (the field's own address is element 0) }
         EmitFieldElemAddr(TFieldAccessExpr(AStmt.ObjExpr));
-        EmitPushX0();
-        Self.Emit(#9'ldr x0, [x0]');
-        EmitCallSym('_ClassRelease');
-        EmitPopTo('x9');
-        Self.Emit(#9'str xzr, [x9]');
+        Self.Emit(#9'mov x9, x0');
+        EmitArcClearAt('x9', '_ClassRelease');
         Exit;
       end;
       if TFieldAccessExpr(AStmt.ObjExpr).Base <> nil then
@@ -21463,11 +21521,8 @@ begin
         EmitAddSubImm('add', 'x9', 'x9',
           TFieldAccessExpr(AStmt.ObjExpr).FieldInfo.Offset);
       Self.Emit(#9'mov x0, x9');
-      EmitPushX0();
-      Self.Emit(#9'ldr x0, [x0]');
-      EmitCallSym('_ClassRelease');
-      EmitPopTo('x9');
-      Self.Emit(#9'str xzr, [x9]');
+      Self.Emit(#9'mov x9, x0');
+      EmitArcClearAt('x9', '_ClassRelease');
       Exit;
     end;
     if ArcIsArrayElemSlot(AStmt.ObjExpr) then
@@ -21482,11 +21537,8 @@ begin
       else
         EmitDynElemAddr(TStringSubscriptExpr(AStmt.ObjExpr));
       end;
-      EmitPushX0();
-      Self.Emit(#9'ldr x0, [x0]');
-      EmitCallSym('_ClassRelease');
-      EmitPopTo('x9');
-      Self.Emit(#9'str xzr, [x9]');
+      Self.Emit(#9'mov x9, x0');
+      EmitArcClearAt('x9', '_ClassRelease');
       Exit;
     end;
     if AStmt.ObjExpr <> nil then
@@ -21507,28 +21559,19 @@ begin
       { a variable captured from the enclosing routine has no frame slot of
         its own here: free through its storage address (the _cap_ pointer)
         and nil it there, in the enclosing routine's frame or env }
-      EmitPushX0();
-      Self.Emit(#9'ldr x0, [x0]');
-      EmitCallSym('_ClassRelease');
-      EmitPopTo('x9');
-      Self.Emit(#9'str xzr, [x9]');
+      Self.Emit(#9'mov x9, x0');
+      EmitArcClearAt('x9', '_ClassRelease');
       Exit;
     end;
     if AStmt.IsVarParam then
     begin
       { the slot holds the caller's ADDRESS: free through it, nil it }
       EmitLoadSlot('x0', AStmt.ObjectName);
-      EmitPushX0();
-      Self.Emit(#9'ldr x0, [x0]');
-      EmitCallSym('_ClassRelease');
-      EmitPopTo('x9');
-      Self.Emit(#9'str xzr, [x9]');
+      Self.Emit(#9'mov x9, x0');
+      EmitArcClearAt('x9', '_ClassRelease');
       Exit;
     end;
-    EmitLoadSlot('x0', AStmt.ObjectName);
-    EmitCallSym('_ClassRelease');
-    Self.Emit(#9'movz x0, #0');
-    EmitStoreSlot('x0', AStmt.ObjectName);
+    EmitArcClearSlot(AStmt.ObjectName, '_ClassRelease');
     Exit;
   end;
   MD := TMethodDecl(AStmt.ResolvedMethod);
@@ -22870,8 +22913,7 @@ begin
       case ArcScopeExitReleaseKind(VD.ResolvedType) of
         arkString:
           begin
-            EmitLoadSlot('x0', N);
-            EmitCallSym('_StringRelease');
+            EmitArcClearSlot(N, '_StringRelease');
           end;
         arkClass, arkIntf:
           if VD.IsWeak then
@@ -22881,25 +22923,24 @@ begin
           end
           else
           begin
-            EmitLoadSlot('x0', N);
-            EmitCallSym('_ClassRelease');
+            EmitArcClearSlot(N, '_ClassRelease');
           end;
         arkDynArray:
           begin
-            EmitLoadSlot('x0', N);
-            EmitCallSym('_DynArrayRelease');
+            EmitArcClearSlot(N, '_DynArrayRelease');
           end;
         arkRefEnv:
           begin
-            EmitSlotAddr('x0', N);
-            Self.Emit(#9'ldr x0, [x0, #8]');
+            EmitSlotAddr('x9', N);
+            Self.Emit(#9'ldr x0, [x9, #8]');
+            Self.Emit(#9'stp xzr, xzr, [x9]');
             EmitCallSym('_ClassRelease');
           end;
         arkAggregate:
           begin
             Self.Emit(#9'str x19, [sp, #-16]!');
             EmitSlotAddr('x19', N);
-            Self.EmitManagedReleaseAt(VD.ResolvedType, 'x19', False);
+            Self.EmitManagedReleaseAt(VD.ResolvedType, 'x19', True);
             Self.Emit(#9'ldr x19, [sp], #16');
           end;
       else
@@ -23095,14 +23136,14 @@ begin
   { Then the program's own globals, BEFORE any unit is finalised: teardown
     is reverse initialisation order and the program body ran after every
     unit's initialisation (x86-64 parity; language-rationale, "Unit
-    Teardown").  A unit-owned global is released by its unit's final below,
+    Teardown").  Each is cleared before its release, so a destructor the
+    release runs finds it nil, as after an assignment of nil.  A unit-owned global is released by its unit's final below,
     never here (FFiniReleased) -- in a whole-program build the unit's
     globals share these lists with the program's. }
   for I := 0 to FStrGlobals.Count - 1 do
   begin
     if FFiniReleased.IndexOf(FStrGlobals.Strings[I]) >= 0 then Continue;
-    EmitLoadSlot('x0', FStrGlobals.Strings[I]);
-    EmitCallSym('_StringRelease');
+    EmitArcClearSlot(FStrGlobals.Strings[I], '_StringRelease');
   end;
   for I := 0 to FRecGlobals.Count - 1 do
     if AggHasManaged(TTypeDesc(FRecGlobals.Objects[I])) and
@@ -23111,33 +23152,31 @@ begin
       Self.Emit(#9'str x19, [sp, #-16]!');
       EmitSlotAddr('x19', FRecGlobals.Strings[I]);
       Self.EmitManagedReleaseAt(TTypeDesc(FRecGlobals.Objects[I]),
-        'x19', False);
+        'x19', True);
       Self.Emit(#9'ldr x19, [sp], #16');
     end;
   for I := 0 to FObjGlobals.Count - 1 do
   begin
     if FFiniReleased.IndexOf(FObjGlobals.Strings[I]) >= 0 then Continue;
-    EmitLoadSlot('x0', FObjGlobals.Strings[I]);
-    EmitCallSym('_ClassRelease');
+    EmitArcClearSlot(FObjGlobals.Strings[I], '_ClassRelease');
   end;
   for I := 0 to FIntfGlobals.Count - 1 do
   begin
     if FFiniReleased.IndexOf(FIntfGlobals.Strings[I]) >= 0 then Continue;
-    EmitLoadSlot('x0', FIntfGlobals.Strings[I]);
-    EmitCallSym('_ClassRelease');
+    EmitArcClearSlot(FIntfGlobals.Strings[I], '_ClassRelease');
   end;
   for I := 0 to FDynGlobals.Count - 1 do
   begin
     if FFiniReleased.IndexOf(FDynGlobals.Strings[I]) >= 0 then Continue;
-    EmitLoadSlot('x0', FDynGlobals.Strings[I]);
-    EmitCallSym('_DynArrayRelease');
+    EmitArcClearSlot(FDynGlobals.Strings[I], '_DynArrayRelease');
   end;
   { release the Env half of 'reference to' closure globals (arkRefEnv) }
   for I := 0 to FRefGlobals.Count - 1 do
   begin
     if FFiniReleased.IndexOf(FRefGlobals.Strings[I]) >= 0 then Continue;
-    EmitSlotAddr('x0', FRefGlobals.Strings[I]);
-    Self.Emit(#9'ldr x0, [x0, #8]');
+    EmitSlotAddr('x9', FRefGlobals.Strings[I]);
+    Self.Emit(#9'ldr x0, [x9, #8]');
+    Self.Emit(#9'stp xzr, xzr, [x9]');
     EmitCallSym('_ClassRelease');
   end;
   { last, the unit teardowns in REVERSE initialisation order: each runs its
@@ -23173,30 +23212,28 @@ begin
     case ArcScopeExitReleaseKind(T) of
       arkString:
         begin
-          EmitLoadSlot('x0', N);
-          EmitCallSym('_StringRelease');
+          EmitArcClearSlot(N, '_StringRelease');
         end;
       arkClass, arkIntf:
         begin
-          EmitLoadSlot('x0', N);
-          EmitCallSym('_ClassRelease');
+          EmitArcClearSlot(N, '_ClassRelease');
         end;
       arkDynArray:
         begin
-          EmitLoadSlot('x0', N);
-          EmitCallSym('_DynArrayRelease');
+          EmitArcClearSlot(N, '_DynArrayRelease');
         end;
       arkRefEnv:
         begin
-          EmitSlotAddr('x0', N);
-          Self.Emit(#9'ldr x0, [x0, #8]');
+          EmitSlotAddr('x9', N);
+          Self.Emit(#9'ldr x0, [x9, #8]');
+          Self.Emit(#9'stp xzr, xzr, [x9]');
           EmitCallSym('_ClassRelease');
         end;
       arkAggregate:
         begin
           Self.Emit(#9'str x19, [sp, #-16]!');
           EmitSlotAddr('x19', N);
-          Self.EmitManagedReleaseAt(T, 'x19', False);
+          Self.EmitManagedReleaseAt(T, 'x19', True);
           Self.Emit(#9'ldr x19, [sp], #16');
         end;
     end;
@@ -23338,9 +23375,7 @@ begin
       Self.Emit(#9'mov x29, sp');
       Self.Emit(#9'str x19, [sp, #-16]!');
       Self.Emit(#9'mov x19, x0');
-      FReleaseNilFirst := True;
       Self.EmitManagedReleaseAt(FUnwAggTypes.Get(I), 'x19', True);
-      FReleaseNilFirst := False;
       Self.Emit(#9'ldr x19, [sp], #16');
       Self.Emit(#9'ldp x29, x30, [sp], #16');
       Self.Emit(#9'ret');
@@ -23430,8 +23465,13 @@ end;
 procedure TArm64Backend.EmitReleaseSlotAt(AType: TTypeDesc; AOffset: Int;
   const ABaseReg: string; AZero: Boolean);
 begin
+  { a zeroed slot is cleared BEFORE its release: code the release runs (a
+    destructor) then finds it nil, not the instance being destroyed
+    (BUG-20261217-arc-store-releases-before-store), and a destructor that
+    raises mid-walk, starting an unwind that may run the same release
+    hook again, finds the field already nil }
   Self.Emit(Format(#9'ldr x0, [%s, #%d]', [ABaseReg, AOffset]));
-  if AZero and FReleaseNilFirst then
+  if AZero then
     Self.Emit(Format(#9'str xzr, [%s, #%d]', [ABaseReg, AOffset]));
   if AType.IsString() then
     EmitCallSym('_StringRelease')
@@ -23440,8 +23480,6 @@ begin
   else
     { tyClass and tyInterface release the obj slot via _ClassRelease }
     EmitCallSym('_ClassRelease');
-  if AZero and not FReleaseNilFirst then
-    Self.Emit(Format(#9'str xzr, [%s, #%d]', [ABaseReg, AOffset]));
 end;
 
 procedure TArm64Backend.EmitRetainSlotAt(AType: TTypeDesc; AOffset: Int;

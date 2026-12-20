@@ -198,6 +198,8 @@ type
       Also: an instance being destroyed is not destroyed again by a
       retain/release pair made through an [Unretained] back-pointer. }
     procedure TestRun_MethodReceiver_HeldForTheCall;
+    procedure TestRun_StoreBeforeRelease_DestructorSeesNewValue;
+    procedure TestRun_StoreBeforeRelease_ClosureTargets;
     { The same for an interface receiver, a method pointer's receiver, a
       getter's receiver and a closure's environment (a handler that clears
       the field it is stored in). }
@@ -2513,6 +2515,185 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'freed 1' + LineEnding + 'freed 2' + LineEnding +
     'freed 3' + LineEnding + 'end' + LineEnding, 0);
+end;
+
+{ BUG-20261217-arc-store-releases-before-store: an assignment stores the
+  new value before it releases the old one, so the old instance's
+  destructor finds the new value (or nil) in the target, never the
+  instance being destroyed.  One case per store shape whose codegen
+  differs: global, field, implicit-Self field, static and dynamic element,
+  interface element, pointer target, var parameter, record field, and a
+  record returned by a call into a global, a field and an element. }
+procedure TE2EArcTests.TestRun_StoreBeforeRelease_DestructorSeesNewValue;
+const
+  Src = '''
+    program P;
+    type
+      IFoo = interface function Num: Int; end;
+      TA = class(TObject, IFoo)
+        Id: Int;
+        constructor Create(AId: Int);
+        destructor Destroy; override;
+        function Num: Int;
+      end;
+      TRec = record A: TA; S: string; end;
+      THold = class
+        F: TA;
+        R: TRec;
+        procedure SetF(X: TA);
+      end;
+    var
+      Look: function: Int;
+      G: TA;
+      H: THold;
+      GS: array[0..1] of TA;
+      GD: array of TA;
+      GI: array of IFoo;
+      PA: ^TA;
+      GR: TRec;
+      GRA: array[0..1] of TRec;
+    function IdOf(X: TA): Int;
+    begin
+      if X = nil then Result := 0 else Result := X.Id;
+    end;
+    constructor TA.Create(AId: Int); begin Id := AId end;
+    destructor TA.Destroy;
+    begin
+      if (Id = 1) and Assigned(Look) then WriteLn(' sees ', Look());
+      inherited Destroy();
+    end;
+    function TA.Num: Int; begin Result := Id end;
+    procedure THold.SetF(X: TA); begin F := X end;
+    function MkRec(I: Int): TRec;
+    begin
+      Result.A := TA.Create(I);
+      Result.S := 'r';
+    end;
+    procedure Assign2(var X: TA); begin X := TA.Create(2) end;
+    function LG: Int; begin Result := IdOf(G) end;
+    function LF: Int; begin Result := IdOf(H.F) end;
+    function LS: Int; begin Result := IdOf(GS[1]) end;
+    function LD: Int; begin Result := IdOf(GD[1]) end;
+    function LI: Int; begin if GI[0] = nil then Result := 0 else Result := GI[0].Num() end;
+    function LR: Int; begin Result := IdOf(GR.A) end;
+    function LHR: Int; begin Result := IdOf(H.R.A) end;
+    function LRA: Int; begin Result := IdOf(GRA[1].A) end;
+    begin
+      H := THold.Create();
+      SetLength(GD, 2);
+      SetLength(GI, 1);
+      G := TA.Create(1); Look := @LG; Write('global'); G := TA.Create(2); Look := nil;
+      G := TA.Create(1); Look := @LG; Write('global nil'); G := nil; Look := nil;
+      H.F := TA.Create(1); Look := @LF; Write('field'); H.F := TA.Create(2); Look := nil;
+      H.F := TA.Create(1); Look := @LF; Write('self field'); H.SetF(TA.Create(2)); Look := nil;
+      GS[1] := TA.Create(1); Look := @LS; Write('static element'); GS[1] := TA.Create(2); Look := nil;
+      GD[1] := TA.Create(1); Look := @LD; Write('dynamic element'); GD[1] := TA.Create(2); Look := nil;
+      GI[0] := TA.Create(1); Look := @LI; Write('interface element'); GI[0] := TA.Create(2); Look := nil;
+      PA := @G; G := TA.Create(1); Look := @LG; Write('pointer'); PA^ := TA.Create(2); Look := nil;
+      G := TA.Create(1); Look := @LG; Write('var param'); Assign2(G); Look := nil;
+      GR.A := TA.Create(1); Look := @LR; Write('record field'); GR.A := TA.Create(2); Look := nil;
+      GR := MkRec(1); Look := @LR; Write('record call'); GR := MkRec(2); Look := nil;
+      H.R := MkRec(1); Look := @LHR; Write('field record call'); H.R := MkRec(2); Look := nil;
+      GRA[1] := MkRec(1); Look := @LRA; Write('element record call'); GRA[1] := MkRec(2); Look := nil;
+      WriteLn('end');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'global sees 2' + LineEnding +
+    'global nil sees 0' + LineEnding +
+    'field sees 2' + LineEnding +
+    'self field sees 2' + LineEnding +
+    'static element sees 2' + LineEnding +
+    'dynamic element sees 2' + LineEnding +
+    'interface element sees 2' + LineEnding +
+    'pointer sees 2' + LineEnding +
+    'var param sees 2' + LineEnding +
+    'record field sees 2' + LineEnding +
+    'record call sees 2' + LineEnding +
+    'field record call sees 2' + LineEnding +
+    'element record call sees 2' + LineEnding +
+    'end' + LineEnding, 0);
+end;
+
+{ As TestRun_StoreBeforeRelease_DestructorSeesNewValue, for 'reference to'
+  targets: the old closure's Env is released after the new pair is in, so
+  the destructor of an instance it captured finds the new closure in the
+  target.  A field assigned a closure call result had its old Env
+  overwritten and leaked on x86-64, and arm64 released the old Env of an
+  array-field element before storing the new pair. }
+procedure TE2EArcTests.TestRun_StoreBeforeRelease_ClosureTargets;
+const
+  Src = '''
+    program P;
+    type
+      TF = reference to function: Int;
+      TA = class
+        Id: Int;
+        constructor Create(AId: Int);
+        destructor Destroy; override;
+      end;
+      TObj = class
+        C: array[0..1] of TF;
+        F: TF;
+        procedure SetF(X: TF);
+      end;
+    var
+      Look: function: Int;
+      GC: array[0..1] of TF;
+      GD: array of TF;
+      G, K: TF;
+      O: TObj;
+    constructor TA.Create(AId: Int); begin Id := AId end;
+    destructor TA.Destroy;
+    begin
+      if (Id = 1) and Assigned(Look) then WriteLn(' sees ', Look());
+      inherited Destroy();
+    end;
+    procedure TObj.SetF(X: TF); begin F := X end;
+    function Mk(I: Int): TF;
+    var A: TA;
+    begin
+      A := TA.Create(I);
+      Result := function: Int begin Result := A.Id end;
+    end;
+    function Call(const F: TF): Int;
+    begin
+      if F = nil then Result := 0 else Result := F();
+    end;
+    function LC: Int; begin Result := Call(GC[1]) end;
+    function LD: Int; begin Result := Call(GD[1]) end;
+    function LG: Int; begin Result := Call(G) end;
+    function LOC: Int; begin Result := Call(O.C[1]) end;
+    function LOF: Int; begin Result := Call(O.F) end;
+    begin
+      O := TObj.Create();
+      SetLength(GD, 2);
+      GC[1] := Mk(1); Look := @LC; Write('static element'); GC[1] := Mk(2); Look := nil;
+      GD[1] := Mk(1); Look := @LD; Write('dynamic element'); GD[1] := Mk(2); Look := nil;
+      G := Mk(1); Look := @LG; Write('global'); G := Mk(2); Look := nil;
+      G := Mk(1); Look := @LG; Write('global nil'); G := nil; Look := nil;
+      O.C[1] := Mk(1); Look := @LOC; Write('field element'); O.C[1] := Mk(2); Look := nil;
+      O.F := Mk(1); Look := @LOF; Write('field call'); O.F := Mk(2); Look := nil;
+      O.F := Mk(1); K := Mk(2); Look := @LOF; Write('field var'); O.F := K; Look := nil;
+      O.F := Mk(1); Look := @LOF; Write('self field'); O.SetF(Mk(2)); Look := nil;
+      K := nil;
+      WriteLn('end');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'static element sees 2' + LineEnding +
+    'dynamic element sees 2' + LineEnding +
+    'global sees 2' + LineEnding +
+    'global nil sees 0' + LineEnding +
+    'field element sees 2' + LineEnding +
+    'field call sees 2' + LineEnding +
+    'field var sees 2' + LineEnding +
+    'self field sees 2' + LineEnding +
+    'end' + LineEnding, 0);
 end;
 
 procedure TE2EArcTests.TestRun_MethodReceiver_HeldForTheCall;

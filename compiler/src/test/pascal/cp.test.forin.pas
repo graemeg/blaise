@@ -1211,23 +1211,23 @@ const
     ''';
 begin
   { BUG-023: the loop variable is a value copy of a static array of
-    strings.  Both strings of the element are retained and the variable's
-    old ones released BEFORE the 16-byte copy; x86-64 copied without ARC
-    and arm64 rejected the element as a 16-byte scalar load. }
+    strings.  Both strings of the element are retained, the variable's old
+    value is parked, the 16-byte copy made, and the parked strings released
+    AFTER it (BUG-20261217-arc-store-releases-before-store); x86-64 copied
+    without ARC and arm64 rejected the element as a 16-byte scalar load. }
   AssertEquals('the element strings are retained', '',
     AsmMissing(Src,
       #9'callq _StringAddRef' + #10 + #9'popq %r14' + #10 + #9'popq %r15' +
-        #10 + #9'pushq %r15',
+        #10 + #9'pushq %r12',
       #9'bl __StringAddRef' + #10 + #9'ldp x21, x20, [sp], #16' + #10 +
-        #9'stp x21, x20, [sp, #-16]!'));
-  AssertEquals('copy follows the release of the old value', '',
+        #9'sub sp, sp, #16'));
+  AssertEquals('the old value is released after the copy', '',
     AsmMissing(Src,
-      #9'callq _StringRelease' + #10 + #9'popq %r14' + #10 + #9'popq %r15' +
-        #10 + #9'movq %r15, %rdi' + #10 + #9'movq %rbx, %rsi' + #10 +
-        #9'movq $16, %rdx' + #10 + #9'callq memcpy',
-      #9'bl __StringRelease' + #10 + #9'ldp x21, x20, [sp], #16' + #10 +
-        #9'mov x0, x22' + #10 + #9'mov x1, x19' + #10 + #9'movz x2, #16' +
-        #10 + #9'bl _memcpy'));
+      #9'movq %r15, %rdi' + #10 + #9'movq %rbx, %rsi' + #10 +
+        #9'movq $16, %rdx' + #10 + #9'callq memcpy' + #10 +
+        #9'pushq %r15' + #10 + #9'pushq %r14' + #10 + #9'movq %r12, %r15',
+      #9'mov x0, x22' + #10 + #9'mov x1, x19' + #10 + #9'movz x2, #16' +
+        #10 + #9'bl _memcpy' + #10 + #9'mov x22, sp'));
 end;
 
 initialization
