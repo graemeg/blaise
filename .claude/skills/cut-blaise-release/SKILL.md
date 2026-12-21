@@ -395,11 +395,13 @@ test them against programs built by that compiler.
 **When an opdebugger release already covers this Blaise release, reuse its
 binaries instead of rebuilding.**  An opdebugger release (`gh release view
 v<pdr-ver> -R graemeg/opdebugger`) publishes `pdr-v<pdr-ver>-<target>.tar.gz`
-for each target, built and tested exactly as below.  It covers this
+for macOS, Linux and FreeBSD and `pdr-v<pdr-ver>-windows-x86_64.zip`, built
+and tested exactly as below.  It covers this
 release when its suites ran against the compiler source being released (the
 same master commit, give or take the version bump): copy `pdr` and `pdr-dap`
 from each archive into `releases/v$V/pdr/<target>/` and skip to Step 6.
-(v0.16.2 shipped pdr v0.5.0 this way.)  Otherwise build from opdebugger's
+(v0.16.2 shipped pdr v0.5.0 this way; pdr v0.6.0, the first with Windows,
+was cut from Blaise master 1861b8d5 for v0.17.0.)  Otherwise build from opdebugger's
 newest tag, or cut an opdebugger release first; ask the user which.
 
 Every binary is built **here**: macOS natively with PasBuild, Linux,
