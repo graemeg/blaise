@@ -20720,7 +20720,10 @@ begin
     end
     else
     begin
-      CheckTypesMatch(ParT, Slot.ResolvedType,
+      { a value check, as a direct call makes: a constant that fits adapts
+        to the parameter (100 for a UInt64), which a bare type match
+        rejected }
+      CheckValueMatches(ParT, Slot, Slot.ResolvedType,
         Format('argument %d of ''%s''', [I + 1, AName]), ALine, ACol);
       if GWarnNarrowing then
         Self.WarnIfNarrowing(ParT, Slot, ALine, ACol);

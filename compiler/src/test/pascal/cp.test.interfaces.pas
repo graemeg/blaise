@@ -77,6 +77,10 @@ type
     procedure TestSemantic_IntfCall_ArgTypeMismatch_RaisesError;
     procedure TestSemantic_IntfCall_TooManyArgs_RaisesError;
     procedure TestSemantic_IntfCall_IntArgToDoubleParam_OK;
+    { a non-negative constant adapts to a UInt64 parameter, as in a direct
+      call; a negative one is still rejected }
+    procedure TestSemantic_IntfCall_NonNegativeConstToUInt64_OK;
+    procedure TestSemantic_IntfCall_NegativeConstToUInt64_RaisesError;
     { ...and the backends classify them by the declared parameter }
     procedure TestCodegen_IntfCall_IntArgToDoubleParam_Converted;
     procedure TestSemantic_ClassWithInterfaceAsFirstParent_OK;
@@ -614,6 +618,42 @@ begin
       if G <> nil then WriteLn(G.Scale(K, 4))
     end.
     ''').Free();
+end;
+
+procedure TInterfaceTests.TestSemantic_IntfCall_NonNegativeConstToUInt64_OK;
+begin
+  AnalyseSrc(
+    '''
+    program P;
+    type
+      IG = interface
+        function Pick(A, B: UInt64; C: Boolean; out D: UInt64): Boolean;
+      end;
+    const
+      Big = 4000000000;
+    var G: IG; X: UInt64;
+    begin
+      X := 5;
+      if G <> nil then WriteLn(G.Pick(X + 1, 100, False, X));
+      if G <> nil then WriteLn(G.Pick(Big, 2 * 3, True, X))
+    end.
+    ''').Free();
+end;
+
+procedure TInterfaceTests.TestSemantic_IntfCall_NegativeConstToUInt64_RaisesError;
+begin
+  AnalyseExpectError(
+    '''
+    program P;
+    type
+      IG = interface
+        procedure Put(A: UInt64);
+      end;
+    var G: IG;
+    begin
+      if G <> nil then G.Put(-1)
+    end.
+    ''');
 end;
 
 procedure TInterfaceTests.TestCodegen_IntfCall_IntArgToDoubleParam_Converted;

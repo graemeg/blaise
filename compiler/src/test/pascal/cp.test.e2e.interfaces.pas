@@ -223,6 +223,9 @@ type
       Covers the statement, field-receiver, discarded-result and
       expression-position dispatch paths, plus nil and float neighbours. }
     procedure TestRun_IntfCall_ArgsTakeDeclaredParamType;
+    { a non-negative constant passed to a UInt64 parameter of an interface
+      method, as a direct call allows }
+    procedure TestRun_IntfCall_ConstToUInt64Param;
     procedure TestRun_IntfResult_FromArrayFieldElement;
     procedure TestCompile_CyclicIntfInheritance_ReportsNotHangs;
     { P := G(Q) where G returns an interface and takes Q as a var or out
@@ -2922,6 +2925,43 @@ begin
     '2 c2 0.5' + LE + 'xy' + LE + 'n chain' + LE + '1 4 5' + LE +
     'hello n' + LE + 'hello fld-tmp' + LE + '3 n 1.5' + LE + 'done' + LE, 0);
   AssertLeakFreeOnAll(Src, '');
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfCall_ConstToUInt64Param;
+const
+  Src = '''
+    program P;
+    type
+      IAdder = interface
+        function Add(A, B: UInt64; Twice: Boolean; out R: UInt64): Boolean;
+      end;
+      TAdder = class(TObject, IAdder)
+        function Add(A, B: UInt64; Twice: Boolean; out R: UInt64): Boolean;
+      end;
+    const
+      Big = 4000000000;
+    function TAdder.Add(A, B: UInt64; Twice: Boolean; out R: UInt64): Boolean;
+    begin
+      R := A + B;
+      if Twice then
+        R := R * 2;
+      Result := R > 100;
+    end;
+    var
+      G: IAdder;
+      X: UInt64;
+    begin
+      G := TAdder.Create();
+      X := 5;
+      WriteLn(G.Add(X + 1, 100, False, X), ' ', X);
+      WriteLn(G.Add(Big, 2 * 3, True, X), ' ', X);
+      WriteLn(G.Add(0, 1, False, X), ' ', X)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'True 106' + LE + 'True 8000000012' + LE + 'False 1' + LE, 0);
 end;
 
 procedure TE2EInterfaceTests.TestRun_InterfaceResult_VarOutAndFloatParams;
