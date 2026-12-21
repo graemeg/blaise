@@ -8,9 +8,93 @@ and language enhancements that are worth pursuing but are deliberately deferred
 from the current implementation phase. Each entry states what the improvement is,
 why it matters, and any known implementation notes.
 
-Items here are not committed to any release milestone. They exist so that good
-ideas are not lost and so that the rationale is available when the time comes to
-prioritise them.
+Items here are not committed to any release milestone, except those listed
+under <<v0.18.0 — Performance>>. They exist so that good ideas are not lost and
+so that the rationale is available when the time comes to prioritise them.
+
+== v0.18.0 — Performance
+
+v0.18.0 is a performance release.  This section lists the work planned for
+it, in two groups: the code the compiler generates, and the runtime and
+standard library.  The two are measured and judged separately: a slow library
+routine is not a code-generation target, and the reverse (see
+`docs/codegen-optimisation-design.adoc`, _Reference targets_).
+
+=== Compiler performance
+
+The design, the optimisation levels and the order of the work are in
+`docs/codegen-optimisation-design.adoc`.  The items planned for v0.18.0 are
+its Phase 0 and Phase 1:
+
+* *Measurement (Phase 0).*  Java and Free Pascal references for `bench_fib`,
+  `bench_loop` and `bench_calls`; an ARC-heavy benchmark; a constant-divisor
+  benchmark; compile time recorded beside run time.
+* *`-O0`, `-O1` and `-O2` options (Phase 1).*  A `TOptLevel` carried to both
+  backends, with `--debug-opdf` implying `-O0`.
+* *`-O1` on both ISAs (Phase 1).*  Port the fused compare-and-branch, the
+  left operand held across a call and leaf-function inlining to arm64; size
+  frames from their actual use; division and modulo by a constant without a
+  zero check and by reciprocal; promotion of main-program variables used in
+  loops; a wider peephole pass.
+
+The exit criterion is the design document's: the `-O1` targets are met for
+the three benchmarks, with no test regressions at either level.
+
+=== Runtime performance
+
+Reported in GH #280 (comment of 2026-12-19) from a production HTTP server
+ported to Blaise, measured on Linux x86-64 with 24 hardware threads, 100 000
+requests and 50 concurrent connections.  Each figure is the server's
+throughput before and after one change, with everything else equal.
+
+==== `TFiberMutex` on the uncontended path
+
+Replacing an operating-system mutex with `TFiberMutex` around shared stores
+lowered throughput from about 100 000 to 75 000 requests per second for a
+static file on a kept connection, and from 68 000 to 54 000 for a page.  The
+page takes the lock several times per request, and the lock is almost never
+contended.
+
+`TFiberMutex.Lock` and `Unlock` (`async.sync.pas`) each take and release an
+internal `pthread_mutex_t` and look up the current fiber task, even when the
+mutex is free and has no waiters.  An uncontended acquire and release should
+cost one atomic compare-and-swap each, with the internal mutex taken only to
+park or wake a waiter.
+
+*Next step:* a standalone benchmark (the reporter offered to isolate one),
+then a fast path guarded by the fiber-synchronisation tests in
+`stdlib/src/test/pascal/asyncsync.tests.pas`, including those added for
+GH #280 item 8.
+
+==== `TTcpServer.Serve` accept loop
+
+With `TTcpServer.Serve` in place of the server's own accept loop, throughput
+for a page over kept connections fell from about 52 000 to 43 000 requests
+per second, in five runs out of five.
+
+`Serve` (`net.tcp.pas`) accepts with `FiberAcceptT` and a 50 ms deadline
+(`ACCEPT_POLL_MS`), so that `Stop` takes effect without relying on a close
+of the listening descriptor to wake the parked fiber.  Whenever no
+connection is waiting, the timed wait starts a helper fiber
+(`async.io.DeadlineHelper`) to enforce the deadline, so the loop pays for a
+fiber spawn and a timer each time it parks, and every 50 ms while idle.  A
+loop that accepts without a deadline and is woken by `Stop` through the
+reactor would avoid that cost.
+
+*Next step:* a standalone benchmark (offered by the reporter), then measure
+whether the deadline helper alone accounts for the gap.
+
+==== Memory with read and write deadlines
+
+With per-connection read timeouts, the server's resident memory settles a
+few megabytes higher than without them, and under repeated 200 kB uploads it
+stays inside a band rather than growing.  One combination did not clearly
+settle: read timeouts together with `TFiberMutex`, `TFiberWaitGroup` and
+`TTcpServer.Serve`, which went from 29.5 MB to 32.3 MB over 20 000 uploads.
+
+*Next step:* a long upload run with the leak tracker and allocator
+statistics, to tell retained-but-reused memory from a slow leak in the
+deadline path.
 
 == Generics
 
