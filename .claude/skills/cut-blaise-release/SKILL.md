@@ -386,12 +386,11 @@ the user publishes, or have the user try the tarball on a FreeBSD box.
 
 ## Step 5b -- build and test pdr for the tarballs
 
-pdr is a Free Pascal project: `/nas/data/devel/opdebugger`
-(`github.com/graemeg/opdebugger`).  Its `project.xml` declares
-`<compilers>` fpc, so PasBuild uses FPC even when `PASBUILD_COMPILER` names
-Blaise.  Build `pdr-cli` (the `pdr` binary) and `pdr-dap` natively on each
-platform with FPC 3.2.2 or later, from an opdebugger **release tag**, and
-test them against programs built by **this release's** compiler.
+pdr is built with Blaise: `/nas/data/devel/opdebugger`
+(`github.com/graemeg/opdebugger`), whose `project.xml` requires Blaise
+0.17.0-SNAPSHOT or later.  Build `pdr-cli` (the `pdr` binary) and `pdr-dap`
+from an opdebugger **release tag** with **this release's** compiler, and
+test them against programs built by that compiler.
 
 **When an opdebugger release already covers this Blaise release, reuse its
 binaries instead of rebuilding.**  An opdebugger release (`gh release view
@@ -403,14 +402,55 @@ from each archive into `releases/v$V/pdr/<target>/` and skip to Step 6.
 (v0.16.2 shipped pdr v0.5.0 this way.)  Otherwise build from opdebugger's
 newest tag, or cut an opdebugger release first; ask the user which.
 
-| Target | Build | Test |
-|---|---|---|
-| `macos-arm64` | here: `pasbuild compile -m pdr-cli` and `-m pdr-dap` (Homebrew FPC) | `tests/integration-blaise/run_tests.sh`, `tests/dap-integration/run_tests.sh`, `tests/macos-adapter/run_tests.sh` |
-| `linux-x86_64` | a clone in the OrbStack VM (`apt` FPC) | the Debian 12 QEMU VM, `scripts/linux-qemu.sh` in opdebugger: Rosetta does not implement ptrace, so pdr cannot be tested in OrbStack |
-| `freebsd-x86_64` | in the FreeBSD VM (`scripts/freebsd-vm.sh`; `su -m root -c 'pkg install -y fpc git bash python3'`), with a FreeBSD Blaise cross-built here for the tests | the same two suites in the VM |
+Every binary is built **here**: macOS natively with PasBuild, Linux and
+FreeBSD by cross-compiling.  Only the tests run in the VMs.
 
-Run the suites with `BLAISE_ROOT=<a Blaise tree> BLAISE=<that platform's
-release compiler>`.  Every suite must pass, except a known pdr limitation
+| Target | Build (here) | Test |
+|---|---|---|
+| `macos-arm64` | `pasbuild compile -m pdr-cli --compiler releases/v$V/blaise`, then `-m pdr-dap` | `tests/integration-blaise/run_tests.sh`, `tests/dap-integration/run_tests.sh`, `tests/macos-adapter/run_tests.sh` |
+| `linux-x86_64` | cross-compile with `--target linux-x86_64` (below) | the two suites in the Debian 12 QEMU VM, `scripts/linux-qemu.sh` in opdebugger: Rosetta does not implement ptrace, so pdr cannot be tested in OrbStack |
+| `freebsd-x86_64` | cross-compile with `--target freebsd-x86_64` (below) | the two suites in the FreeBSD VM (`scripts/freebsd-vm.sh`) |
+
+Build macOS first: PasBuild writes `pdr-cli/target/version.inc` and
+`build-date.inc`, which `pdr_main.pas` embeds (EMBEDSTR) and the cross
+builds reuse.  For each VM target, stage a tree that holds that platform's
+Blaise (the release binary Step 5 built, with the compiler, RTL and stdlib
+source and a `blaise.cfg` beside it) and the cross-built pdr:
+
+```bash
+B=releases/v$V/blaise; OPD=/nas/data/devel/opdebugger; TAG=v<pdr-ver>
+for T in linux-x86_64 freebsd-x86_64; do
+  ST=/tmp/pdr-stage-$T; rm -rf $ST; UC=$(mktemp -d)
+  mkdir -p $ST/blaise/compiler/target $ST/blaise/compiler/src/main $ST/blaise/stdlib/src/main $ST/opdebugger
+  cp target/rel/${T%-x86_64}/blaise $ST/blaise/compiler/target/blaise   # from Step 5
+  cp -R compiler/src/main/pascal $ST/blaise/compiler/src/main/
+  cp -R stdlib/src/main/pascal $ST/blaise/stdlib/src/main/
+  printf 'rtl-src=../src/main/pascal\nunit-path=../../stdlib/src/main/pascal\n' \
+    > $ST/blaise/compiler/target/blaise.cfg
+  (cd $OPD && git archive $TAG) | tar x -C $ST/opdebugger
+  O=$ST/opdebugger; mkdir -p $O/pdr-cli/target $O/pdr-dap/target
+  cp $OPD/pdr-cli/target/*.inc $O/pdr-cli/target/
+  U=(--unit-path $O/opdf-lib/src/main/pascal --unit-path $O/pdr-core/src/main/pascal
+     --unit-path $O/pdr-adapters/src/main/pascal)
+  # blaise drops .o files in its working directory: run it from a scratch one
+  (cd $UC && $B --target $T --source $O/pdr-cli/src/main/pascal/pdr_main.pas \
+      --output $O/pdr-cli/target/pdr "${U[@]}" &&
+   $B --target $T --source $O/pdr-dap/src/main/pascal/pdr_dap.pas \
+      --output $O/pdr-dap/target/pdr-dap "${U[@]}")
+  COPYFILE_DISABLE=1 tar czf $ST.tgz --no-xattrs -C $ST .
+done
+```
+
+Unpack each in its guest from a file, not a pipe (`ssh ... 'mkdir -p
+~/work-pdr && tar xzf - -C ~/work-pdr' < /tmp/pdr-stage-$T.tgz`), then run
+both suites from `~/work-pdr/opdebugger` with
+`BLAISE_ROOT=~/work-pdr/blaise BLAISE=~/work-pdr/blaise/compiler/target/blaise`.
+The FreeBSD image has no `bash` or `python3`, which the suites need; root
+has no password there:
+`su -m root -c "env ASSUME_ALWAYS_YES=yes pkg install -y bash python3" < /dev/null`.
+Delete `~/work-pdr` afterwards, and stop a VM you started.
+
+Every suite must pass, except a known pdr limitation
 the release notes state (see opdebugger's `TODO.txt`; Linux has traced
 threads since opdebugger 13c4fd1, 2026-12-04, so `test_41_thread_breakpoint`
 must pass on every platform now).  A new failure is a pdr bug: fix it in
@@ -421,7 +461,13 @@ Keep the binaries where Step 6 reads them (`releases/` is gitignored):
 
 ```bash
 for T in macos-arm64 linux-x86_64 freebsd-x86_64; do
-  mkdir -p releases/v$V/pdr/$T      # then copy pdr and pdr-dap into each
+  mkdir -p releases/v$V/pdr/$T
+done
+cp /nas/data/devel/opdebugger/pdr-cli/target/pdr /nas/data/devel/opdebugger/pdr-dap/target/pdr-dap \
+  releases/v$V/pdr/macos-arm64/
+for T in linux-x86_64 freebsd-x86_64; do
+  cp /tmp/pdr-stage-$T/opdebugger/pdr-cli/target/pdr \
+     /tmp/pdr-stage-$T/opdebugger/pdr-dap/target/pdr-dap releases/v$V/pdr/$T/
 done
 releases/v$V/pdr/macos-arm64/pdr --version   # PDR (Pascal Debug Reference) <ver>
 ```
@@ -811,8 +857,11 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
   --no-mac-metadata`, GNU tar warns about `com.apple.provenance` for every
   file a Linux user unpacks (the v0.15.0 tarballs had this).
 - **Testing pdr in OrbStack.**  Rosetta has no ptrace: every breakpoint and
-  register read fails with "Success".  Build Linux pdr there, test it in the
-  QEMU VM.
+  register read fails with "Success".  Cross-build Linux pdr here, test it
+  in the QEMU VM.
+- **Cross-building pdr without `version.inc`.**  `pdr_main.pas` embeds
+  `pdr-cli/target/version.inc`, which only PasBuild writes: build macOS pdr
+  first and copy the `.inc` files into each stage.
 - **`pdr-dap --help`.**  It is a server: it waits on stdin and never exits.
 - **`gtimeout` on macOS.**  The Mac has `timeout`; scripts in this skill use
   that.
