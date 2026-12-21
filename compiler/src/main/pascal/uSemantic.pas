@@ -114,6 +114,11 @@ type
       ReleaseUnusedSelfCaptures checks them once their bodies are analysed }
     FSelfEnvThunks:       TObjectList;
     FSelfEnvEncls:        TObjectList;
+    { Thread closures (WarnThreadClosure): the lower-case names of classes a
+      constructor of which sets FreeOnTerminate := True; and each local
+      assigned Self in a method body, the method in Objects (non-owning). }
+    FFreeOnTerminateOwners: TStringList;
+    FSelfAliases:         TStringList;
     FPendingAnonDecls:    TObjectList;   { non-owning — lifted anonymous-method
                                            thunks awaiting registration + body
                                            analysis; drained in module scope by
@@ -1328,6 +1333,11 @@ type
     { A frame whose literals all leave Self unused holds it unretained in
       their shared env, so the closures do not keep the object alive. }
     procedure ReleaseUnusedSelfCaptures();
+    function ThreadClassOf(AMethod: TMethodDecl): TRecordTypeDesc;
+    procedure NoteThreadAssignment(AAssign: TAssignment);
+    function ThreadFreesOnTerminate(AClass: TRecordTypeDesc): Boolean;
+    { A closure in a method of a TThread descendant that holds the thread. }
+    procedure WarnThreadClosure(AThunk, AEncl: TMethodDecl; AEnv: TRecordTypeDesc);
     procedure RecordAnonNestedRoutines(AThunk: TMethodDecl);
     procedure BindHandlersToHiddenVars(ATry: TTryExceptStmt);
     function  HandlerBodyReleasesVar(H: TExceptHandlerClause): Boolean;
@@ -2319,6 +2329,8 @@ begin
   FPendingAnonDecls     := TObjectList.Create(False);
   FSelfEnvThunks        := TObjectList.Create(False);
   FSelfEnvEncls         := TObjectList.Create(False);
+  FFreeOnTerminateOwners := TStringList.Create();
+  FSelfAliases := TStringList.Create();
   FAnonNestedRoutines   := TObjectList.Create(True);
   FNestedRoutineAddrs   := TObjectList.Create(False);
   FAnonMethodCount      := 0;
@@ -2346,6 +2358,8 @@ begin
   FPendingAnonDecls.Free();
   FSelfEnvThunks.Free();
   FSelfEnvEncls.Free();
+  FFreeOnTerminateOwners.Free();
+  FSelfAliases.Free();
   FAnonNestedRoutines.Free();
   FNestedRoutineAddrs.Free();
   FPendingGenericRecordInstances.Free();
@@ -19704,6 +19718,7 @@ begin
     inside it (a closure in V) is }
   ExitValue := FInExitValue;
   FInExitValue := False;
+  NoteThreadAssignment(AAssign);
   { 'Unit.Var := ...' resolves against that unit's own exports, as a
     qualified read does; a bare target goes through the uses chain. }
   if AAssign.QualifierUnit <> '' then
@@ -30133,6 +30148,112 @@ begin
   end;
 end;
 
+function TSemanticAnalyser.ThreadClassOf(AMethod: TMethodDecl): TRecordTypeDesc;
+var
+  T: TTypeDesc;
+  Walk: TRecordTypeDesc;
+begin
+  { The class of AMethod when it descends from TThread (Classes.TThread,
+    found by name: a unit's own class of that name is a thread by intent);
+    nil otherwise, and for TThread itself. }
+  Result := nil;
+  if (AMethod = nil) or AMethod.IsAnonThunk or (AMethod.OwnerTypeName = '') then
+    Exit;
+  T := FTable.FindType(AMethod.OwnerTypeName);
+  if not (T is TRecordTypeDesc) then
+    Exit;
+  Walk := TRecordTypeDesc(T).Parent;
+  while Walk <> nil do
+  begin
+    if SameText(Walk.Name, 'TThread') then
+      Exit(TRecordTypeDesc(T));
+    Walk := Walk.Parent;
+  end;
+end;
+
+function TSemanticAnalyser.ThreadFreesOnTerminate(AClass: TRecordTypeDesc): Boolean;
+var
+  Walk: TRecordTypeDesc;
+begin
+  { A constructor of the class, or of an ancestor below TThread, sets
+    FreeOnTerminate := True: the thread holds itself while Execute runs. }
+  Result := False;
+  Walk := AClass;
+  while (Walk <> nil) and not SameText(Walk.Name, 'TThread') do
+  begin
+    if FFreeOnTerminateOwners.IndexOf(LowerCase(Walk.Name)) >= 0 then
+      Exit(True);
+    Walk := Walk.Parent;
+  end;
+end;
+
+procedure TSemanticAnalyser.WarnThreadClosure(AThunk, AEncl: TMethodDecl; AEnv: TRecordTypeDesc);
+var
+  Cls: TRecordTypeDesc;
+  Fld: TFieldInfo;
+  Through: string;
+  I: Int;
+begin
+  { TThread takes no reference of its own while Execute runs (classes.pas):
+    an owner releasing the last reference runs the destructor, which
+    terminates and joins the thread.  A closure that holds the thread
+    either keeps it alive past that (the owner's release no longer stops
+    it), or, when it outlives the call -- posted to another thread, stored
+    -- takes a new reference to the instance being destroyed, which
+    dangles once the destructor finishes.  FreeOnTerminate is the
+    documented remedy, so this is a warning. }
+  Cls := ThreadClassOf(AEncl);
+  if (Cls = nil) or ThreadFreesOnTerminate(Cls) then
+    Exit;
+  Through := '';
+  Fld := AEnv.FindField('Self');
+  if (Fld <> nil) and not Fld.IsWeak and ThunkUsesSelf(AThunk, AEncl) then
+    Through := 'Self'
+  else if AThunk.EnvCaptured <> nil then
+    for I := 0 to FSelfAliases.Count - 1 do
+      if (FSelfAliases.Objects[I] = AEncl) and
+         (AThunk.EnvCaptured.IndexOf(FSelfAliases.Strings[I]) >= 0) then
+      begin
+        Through := '''' + FSelfAliases.Strings[I] + '''';
+        Break;
+      end;
+  if Through = '' then
+    Exit;
+  SemanticWarning(
+    Format('closure in thread class ''%s'' holds the thread (through %s): ' +
+      'a thread is stopped and joined when its owner lets go, and a ' +
+      'closure holding it keeps it running past that or, outliving ' +
+      'Execute, takes a reference to the instance being destroyed -- set ' +
+      'FreeOnTerminate := True in the constructor, so the thread holds ' +
+      'itself until Execute returns, or capture [Weak Self]',
+      [Cls.Name, Through]),
+    AThunk.Line, AThunk.Col);
+end;
+
+procedure TSemanticAnalyser.NoteThreadAssignment(AAssign: TAssignment);
+var
+  Sym: TSymbol;
+begin
+  { Facts WarnThreadClosure needs, noted before the target is resolved (a
+    property written straight to a field is renamed to the field). }
+  if (FCurrentMethodDecl = nil) or (AAssign.QualifierUnit <> '') or
+     not (AAssign.Expr is TIdentExpr) then
+    Exit;
+  if FCurrentMethodDecl.IsConstructor and (FCurrentMethodOwner <> nil) and
+     SameText(AAssign.Name, 'FreeOnTerminate') and
+     SameText(TIdentExpr(AAssign.Expr).Name, 'True') then
+  begin
+    if FFreeOnTerminateOwners.IndexOf(LowerCase(FCurrentMethodOwner.Name)) < 0 then
+      FFreeOnTerminateOwners.Add(LowerCase(FCurrentMethodOwner.Name));
+  end
+  else if SameText(TIdentExpr(AAssign.Expr).Name, 'Self') then
+  begin
+    Sym := FTable.Lookup(AAssign.Name);
+    if (Sym <> nil) and (Sym.Kind = skVariable) and not Sym.IsWeak then
+      FSelfAliases.AddObject(AAssign.Name, FCurrentMethodDecl);
+  end;
+end;
+
 procedure TSemanticAnalyser.ReleaseUnusedSelfCaptures();
 { A literal written in an instance method captures Self CONSERVATIVELY when
   it is lifted (bare member uses are only known once its body is analysed),
@@ -30166,6 +30287,7 @@ begin
         Envs.Add(Env);
       if (Used.IndexOf(Env) < 0) and ThunkUsesSelf(Thunk, Encl) then
         Used.Add(Env);
+      WarnThreadClosure(Thunk, Encl, Env);
     end;
     for K := 0 to Envs.Count - 1 do
     begin
@@ -30181,6 +30303,7 @@ begin
     Envs.Free();
     FSelfEnvThunks.Clear();
     FSelfEnvEncls.Clear();
+    FSelfAliases.Clear();
   end;
 end;
 

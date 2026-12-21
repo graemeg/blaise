@@ -24,6 +24,13 @@ thread is asked to stop (`Terminated` becomes `True`) and waited for, as
 thread should run.  A thread that nothing waits for sets
 `FreeOnTerminate` before it starts.
 
+For the same reason, a closure made in a thread's methods should not hold
+the thread: one that names `Self`, or a variable holding it, keeps the
+thread running after its owner has let go or, posted to another thread,
+can revive it while it is being destroyed.  The compiler warns about such
+a closure unless the thread's constructor sets `FreeOnTerminate := True`,
+which makes the thread hold itself until `Execute` returns (ADR-0091).
+
 === Fibers
 
 For work that spends its time waiting, on sockets, timers or other

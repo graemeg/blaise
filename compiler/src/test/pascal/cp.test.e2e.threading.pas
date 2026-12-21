@@ -38,6 +38,8 @@ type
     procedure TestRun_Thread_FreeOnTerminate_OwnerOutlives;
     procedure TestRun_Thread_FreeOnTerminate_AfterStart_Rejected;
     procedure TestRun_Thread_SubclassFieldsSetBeforeExecute;
+    { a closure holding the thread past Execute: warned unless FreeOnTerminate }
+    procedure TestRun_ThreadClosure_WarnedUnlessFreeOnTerminate;
     procedure TestRun_ThreadVar_MainThread_ReadWrite;
     procedure TestRun_ThreadVar_MixedWithGlobalVar;
     procedure TestRun_ThreadVar_RecordField_PerThreadIsolation;
@@ -751,6 +753,94 @@ begin
   AssertTrue('compile+run', CompileAndRunWithRTL(SrcDestroyCleanExit, Output, RCode));
   AssertEquals('exit code', 0, RCode);
   AssertEquals('stdout', 'ran' + LE + 'clean' + LE, Output)
+end;
+
+const
+  { A job whose owner lets it go while Execute runs, and whose Execute hands
+    the job to a closure that outlives the call (as a UI's posted callback
+    names its job).  CTOR is replaced by the constructor's extra statement. }
+  SrcThreadClosure =
+    '''
+    program P;
+    uses SysUtils, Classes;
+    type
+      TProc = reference to procedure;
+      TJob = class(TThread)
+      protected
+        procedure Execute; override;
+      public
+        constructor Create();
+      end;
+    var
+      Posted: TProc;
+      Lock: TCriticalSection;
+    constructor TJob.Create();
+    begin
+      inherited Create(False);
+      CTOR
+    end;
+    procedure TJob.Execute;
+    var
+      Job: TJob;
+    begin
+      Sleep(100);
+      Job := Self;
+      Lock.Enter();
+      try
+        Posted := procedure begin if Job <> nil then WriteLn('delivered'); end;
+      finally
+        Lock.Leave();
+      end;
+    end;
+    var
+      J: TJob;
+      Done: Boolean;
+    begin
+      Lock := TCriticalSection.Create();
+      J := TJob.Create();
+      J := nil;
+      repeat
+        Lock.Enter();
+        try
+          Done := Posted <> nil;
+        finally
+          Lock.Leave();
+        end;
+        if not Done then
+          Sleep(5);
+      until Done;
+      Posted();
+      Posted := nil;
+      WriteLn('done')
+    end.
+    ''';
+
+function ThreadClosureSrc(const ACtor: string): string;
+var
+  I: Int;
+begin
+  I := Pos('CTOR', SrcThreadClosure);
+  Result := Copy(SrcThreadClosure, 0, I) + ACtor +
+    Copy(SrcThreadClosure, I + 4, Length(SrcThreadClosure));
+end;
+
+{ A closure that holds the thread and outlives Execute is warned at compile
+  time unless the constructor sets FreeOnTerminate; with it set, the job an
+  owner let go of mid-Execute delivers and is destroyed cleanly. }
+procedure TE2EThreadingTests.TestRun_ThreadClosure_WarnedUnlessFreeOnTerminate;
+var
+  BinFile, ToolOut, Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertEquals('compiles', 0, CompileNativeCLI(ThreadClosureSrc(''),
+    False, '', BinFile, ToolOut));
+  AssertTrue('warned: ' + ToolOut, Pos('holds the thread (through ''Job'')', ToolOut) >= 0);
+  AssertEquals('compiles', 0, CompileNativeCLI(ThreadClosureSrc('FreeOnTerminate := True;'), False, '', BinFile, ToolOut));
+  AssertFalse('not warned: ' + ToolOut, Pos('holds the thread', ToolOut) >= 0);
+  AssertTrue('compile+run', CompileAndRunWithRTL(ThreadClosureSrc('FreeOnTerminate := True;'), Output, RCode));
+  AssertEquals('exit code', 0, RCode);
+  AssertEquals('stdout', 'delivered' + LE + 'done' + LE, Output)
 end;
 
 const

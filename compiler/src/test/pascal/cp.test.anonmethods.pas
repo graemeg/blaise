@@ -43,6 +43,14 @@ type
       internal error inside the closure, and the idle frame slot (garbage
       Self) outside it. }
     procedure TestCodegen_PropertyOnCapturedLocal_UsesCapSlot;
+    { A closure written in a method of a TThread descendant that holds the
+      thread -- through Self, or through a local assigned Self -- is warned:
+      an owner letting go while Execute runs destroys the thread under it,
+      and the closure revives it.  Not when a constructor of the class sets
+      FreeOnTerminate (the thread holds itself until Execute returns), nor
+      for [Weak Self], a closure that copies what it needs, or a class that
+      is not a thread. }
+    procedure TestWarn_ThreadClosureHoldsTheThread;
     { A closure made in a loop that captures the loop variable, or a
       routine-level local the loop assigns, shares it with every other
       iteration's closure (capture is by reference): warned, naming the
@@ -2259,6 +2267,97 @@ begin
     reference), and still the getter's Self }
   AssertEquals('the getter is called on it', '',
     AsmMissing(Src, #9'callq TFoo_GetCount', #9'bl _TFoo_GetCount'));
+end;
+
+const
+  WarnThreadHead = '''
+    program P;
+    type
+      TProc = reference to procedure;
+      TPost = reference to procedure(AProc: TProc);
+      { Classes.TThread's shape: the harness compiles no units }
+      TThread = class
+      private
+        FFree: Boolean;
+        procedure SetFree(AValue: Boolean);
+      protected
+        procedure Execute; virtual;
+      public
+        constructor Create(ASuspended: Boolean);
+        property FreeOnTerminate: Boolean read FFree write SetFree;
+      end;
+      TJob = class(TThread)
+      private
+        FPost: TPost;
+        FCount: Int;
+      protected
+        procedure Execute; override;
+      public
+        constructor Create(APost: TPost);
+      end;
+    procedure TThread.SetFree(AValue: Boolean); begin FFree := AValue; end;
+    procedure TThread.Execute; begin end;
+    constructor TThread.Create(ASuspended: Boolean); begin end;
+    constructor TJob.Create(APost: TPost);
+    begin
+      FPost := APost;
+
+    ''';
+
+function ThreadWarned(const AWarnings: string): Boolean;
+begin
+  Result := Pos('holds the thread', AWarnings) >= 0;
+end;
+
+function ThreadSrc(const ACtor, ABody: string): string;
+begin
+  Result := WarnThreadHead + ACtor + ' inherited Create(False); end;' + #10 +
+    'procedure TJob.Execute; var Job: TJob; N: Int; begin ' + ABody +
+    ' end; begin end.';
+end;
+
+procedure TAnonMethodTests.TestWarn_ThreadClosureHoldsTheThread;
+var
+  W: string;
+begin
+  W := SemanticWarnings(ThreadSrc('',
+    'Job := Self; FPost(procedure begin Job.FCount := 1; end);'));
+  AssertTrue('through a local assigned Self: ' + W, ThreadWarned(W));
+  AssertTrue('names the local', Pos('''Job''', W) >= 0);
+  AssertTrue('names the remedy', Pos('FreeOnTerminate', W) >= 0);
+
+  W := SemanticWarnings(ThreadSrc('',
+    'FPost(procedure begin FCount := 1; end);'));
+  AssertTrue('through Self: ' + W, ThreadWarned(W));
+
+  W := SemanticWarnings(ThreadSrc('FreeOnTerminate := True;',
+    'Job := Self; FPost(procedure begin Job.FCount := 1; end);'));
+  AssertFalse('FreeOnTerminate set: ' + W, ThreadWarned(W));
+
+  W := SemanticWarnings(ThreadSrc('',
+    'FPost(procedure [Weak Self] begin if Self <> nil then Self.FCount := 1; end);'));
+  AssertFalse('[Weak Self]: ' + W, ThreadWarned(W));
+
+  W := SemanticWarnings(ThreadSrc('',
+    'N := FCount; FPost(procedure begin N := N + 1; end);'));
+  AssertFalse('a copy, not the thread: ' + W, ThreadWarned(W));
+
+  W := SemanticWarnings('''
+    program P;
+    type
+      TProc = reference to procedure;
+      TThing = class
+        FCount: Int;
+        FDone: TProc;
+        procedure Go;
+      end;
+    procedure TThing.Go;
+    begin
+      FDone := procedure begin FCount := 1; end;
+    end;
+    begin end.
+    ''');
+  AssertFalse('not a thread: ' + W, ThreadWarned(W));
 end;
 
 const

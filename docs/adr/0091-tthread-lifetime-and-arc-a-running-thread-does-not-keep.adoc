@@ -6,7 +6,9 @@
 
 == Status
 
-Accepted, 2026-11-13.
+Accepted, 2026-11-13.  Amended 2026-12-21: the compiler warns about a
+closure that holds the thread (see *A closure that holds the thread is
+warned*).
 
 Moved from `docs/language-rationale.adoc`, section "`TThread` Lifetime and ARC — A Running Thread Does Not Keep Itself Alive", on 2026-12-09.
 
@@ -55,6 +57,36 @@ being silently ignored.
 
 `WaitFor` called from the thread itself raises: it would wait for ever.
 
+=== A closure that holds the thread is warned
+
+The compiler warns about an anonymous method written in an instance method
+of a `TThread` descendant that holds the thread: one that uses `Self`
+(explicitly or through a member) without `[Weak Self]`, or that captures a
+local of the method assigned `Self`.  No warning is given when a
+constructor of the class, or of an ancestor below `TThread`, sets
+`FreeOnTerminate := True`.
+
+[source,pascal]
+----
+procedure TJob.Execute;
+var
+  Job: TJob;
+begin
+  Job := Self;
+  Post(procedure begin Done(Job); end);   { warned }
+end;
+----
+
+Such a closure breaks the rule above in one of two ways.  Called within
+`Execute` (a `Terminated` test handed to a long computation), it keeps the
+thread alive, so the owner's release no longer stops it.  Outliving
+`Execute` (posted to another thread, as a UI's completion callback that
+names its job is), it takes a new reference while the owner's release is
+destroying the instance: `Destroy` joins the thread, the closure's
+reference revives the instance, and it dangles once `Destroy` returns.
+Which happens depends on timing, so the failure is intermittent -- a nil
+field read on the worker, a double free, or runtime error 204.
+
 == Rationale
 
 Under ARC, "the worker holds a reference while it runs" and "releasing the
@@ -89,6 +121,13 @@ anywhere that outlives the call.  A reference the worker holds when the
 owner lets go makes the worker's release the last one, and the instance is
 then destroyed under the running `Execute`.  Calls on `Self` and reads of its
 fields take no reference.
+
+A warning rather than an error, because the pattern is correct once the
+thread holds itself while `Execute` runs (`FreeOnTerminate`), and that is set
+in a constructor the analysis can see but in code it cannot always follow.
+`TThread` is recognised by name, so a unit's own `TThread` stand-in is
+checked too; a local assigned `Self` through a cast, or a `Self` stored in a
+field or another object, is not traced.
 
 == Alternatives considered
 
