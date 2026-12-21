@@ -249,15 +249,32 @@ production-tested; targeting Linux/macOS first avoids this risk.
 *ARM64 (macOS/Linux):* QBE supports ARM64 with the same `abi` calling convention
 directive; no special handling required. Added in Phase 2.
 
-=== UTF-8 String Memory Layout — Locked Before Phase 1
+=== UTF-8 String Memory Layout
 
-The single string type is a managed reference type. On the heap, a string block is:
+The single string type is a managed reference type. On the heap, a string block
+is a 24-byte header followed by the data. A string variable holds the data
+pointer, and the header lives at negative offsets from it:
 
 ....
-+--[4 bytes]--+--[4 bytes]------+--[4 bytes]--+--[N bytes]--+--[1 byte]--+
-| RefCount    | Length (bytes)  | Capacity    | UTF-8 data  | NUL        |
-+-------------+-----------------+-------------+-------------+------------+
++--[8]--+--[4]--+--[4]--+--[8]--+--[N bytes]--+--[1 byte]--+
+|  Cap  |  pad  |  RC   |  Len  |  UTF-8 data  |    NUL     |
++-------+-------+-------+-------+--------------+------------+
+^--- base                       ^--- data pointer (stored in the variable)
+
+data_ptr - 24  Capacity  (Int64, bytes)
+data_ptr - 12  RefCount  (Int32, atomic; -1 marks an immortal literal)
+data_ptr -  8  Length    (Int64, bytes)
+data_ptr +  0  UTF-8 data, then a NUL terminator
 ....
+
+The layout was locked before Phase 1 as three 4-byte fields (RefCount, Length
+and Capacity: a 12-byte header), which capped a string at 2 GiB. Phase 4.5 of
+`type-standardisation-design.adoc` (2026-10-29) widened Length and Capacity to
+64 bits, giving the 24-byte header above with the data 8-aligned and no 2 GiB
+ceiling. The RefCount stays a 32-bit atomic at
+`data_ptr - 12`, shared with the class reference-count helpers. The
+authoritative definition is the block of `STR_*` constants in
+`runtime.str.pas`.
 
 * A `string` variable on the stack is a single pointer (8 bytes on 64-bit).
 * Nil pointer = empty string. No separate empty-string allocation.
@@ -266,8 +283,10 @@ The single string type is a managed reference type. On the heap, a string block 
 * Concatenation with `nil` treats `nil` as an empty string.
 * ARC: compiler inserts `_StringAddRef` / `_StringRelease` at assignment and
   scope exit. `_StringRelease` decrements RefCount; frees when RefCount reaches 0.
-* `RawBytes`: identical layout but the compiler does not insert encoding validation.
-  Assignments between `string` and `RawBytes` require explicit conversion.
+* `RawBytes` (designed, not implemented as of 2026-12-21): identical layout,
+  and so the same 64-bit Length, but the compiler does not insert encoding
+  validation. Assignments between `string` and `RawBytes` require explicit
+  conversion.
 
 === Compiler CLI Interface — Locked Before Phase 1
 

@@ -12,17 +12,18 @@
   String memory layout — data-pointer convention:
 
     Allocation:
-      +--[4 bytes]--+--[4 bytes]--+--[4 bytes]--+--[N bytes]--+--[1 byte]--+
-      | RefCount    | Length      | Capacity    | UTF-8 data  | NUL        |
-      +-------------+-------------+-------------+-------------+------------+
-      ^--- base (raw malloc result)             ^--- DATA POINTER (stored in var)
+      +--[8]--+--[4]--+--[4]--+--[8]--+--[N bytes]--+--[1 byte]--+
+      |  Cap  |  pad  |  RC   |  Len  |  UTF-8 data  |    NUL     |
+      +-------+-------+-------+-------+--------------+------------+
+      ^--- base (raw allocation)      ^--- DATA POINTER (stored in var)
 
   The variable slot holds the DATA POINTER (pointing at the first character
-  byte).  The 12-byte header lives immediately before it at negative offsets:
+  byte).  The 24-byte header lives immediately before it at negative offsets
+  (the STR_*_OFS constants below):
 
-      data_ptr − 12  RefCount  (Integer, 4 bytes)
-      data_ptr −  8  Length    (Integer, 4 bytes)
-      data_ptr −  4  Capacity  (Integer, 4 bytes)
+      data_ptr − 24  Capacity  (Int64, 8 bytes)
+      data_ptr − 12  RefCount  (Int32, 4 bytes)
+      data_ptr −  8  Length    (Int64, 8 bytes)
       data_ptr +  0  char data (Length bytes + NUL terminator)
 
   nil represents an empty / unassigned string.
