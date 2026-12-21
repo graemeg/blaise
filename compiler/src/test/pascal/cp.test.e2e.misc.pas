@@ -231,6 +231,7 @@ type
     procedure TestRun_ForIn_String_IntegerVar_PrintsCodePoints;
     procedure TestRun_ForIn_String_IntegerVar_CodePoints_TwoByte;
     procedure TestRun_ForIn_String_IntegerVar_CodePoints_ThreeByte;
+    procedure TestRun_ForIn_String_IntegerVar_CodePoints_FourByte;
     procedure TestRun_ForIn_Array_Integer_PrintsElements;
     procedure TestRun_ForIn_ClassEnumerator_PrintsElements;
 
@@ -1124,6 +1125,21 @@ const
       I: Int32;
     begin
       S := '€X';
+      for I in S do
+        WriteLn(I)
+    end.
+    ''';
+
+  { A code point above U+FFFF is one iteration of one value, not a UTF-16
+    surrogate pair: U+1F600 (128512) and U+10FFFF (1114111) are each 4 UTF-8
+    bytes. }
+  SrcForInStringCP4Byte = '''
+    program Prg;
+    var
+      S: string;
+      I: Int32;
+    begin
+      S := '😀' + #$10FFFF + 'X';
       for I in S do
         WriteLn(I)
     end.
@@ -2376,6 +2392,13 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(SrcForInStringCP3Byte,
     '8364' + LE + '88' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_ForIn_String_IntegerVar_CodePoints_FourByte;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(SrcForInStringCP4Byte,
+    '128512' + LE + '1114111' + LE + '88' + LE, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_ForIn_Array_Integer_PrintsElements;

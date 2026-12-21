@@ -78,6 +78,17 @@ function-call per iteration.
 Both synthetic variables (`__idx` and `__adv`) are injected into the
 local scope.
 
+== Code points above U+FFFF
+
+Codepoint iteration decodes UTF-8 directly, so a code point outside the
+Basic Multilingual Plane (an emoji such as U+1F600, or any value up to
+U+10FFFF) is one iteration with one `Int32` value, decoded from its 4-byte
+sequence.  There are no surrogate pairs to reassemble.  Languages whose
+strings are UTF-16 (Delphi, Java, C#) iterate such a character as two 16-bit
+units, a high and a low surrogate, and a loop that counts or slices by unit
+splits it.  A Blaise loop cannot, since each iteration is a whole code point.
+Guarded by `TE2EMiscTests.TestRun_ForIn_String_IntegerVar_CodePoints_FourByte`.
+
 == Alternatives rejected
 
 * *Loop variable typed as `Char`* — rejected.  Blaise has no `Char` type.

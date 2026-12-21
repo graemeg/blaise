@@ -116,6 +116,12 @@ include::../examples/03-strings/indexing.pas[tag=iterate]
 include::../examples/03-strings/indexing.out[lines=7..9]
 ----
 
+The `Int32` loop yields whole code points, including those above U+FFFF
+(an emoji is one iteration).  A Delphi `UnicodeString` is UTF-16, where such a
+character is two units, a surrogate pair, and indexing or a `for` loop over
+it sees the halves.  Code ported from Delphi that special-cases surrogates
+does not need that logic on a Blaise string.
+
 A string loop variable, the common Delphi form, is rejected, because the
 loop would otherwise have to decide what a character is:
 

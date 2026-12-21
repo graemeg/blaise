@@ -114,6 +114,9 @@ include::../examples/04-strings/utf8.pas[tag=body]
 include::../examples/04-strings/utf8.out[]
 ----
 
+A code point beyond U+FFFF, such as an emoji, is still one iteration: the
+loop decodes UTF-8, so there are no UTF-16 surrogate pairs to handle.
+
 Byte positions are what `Pos`, `Copy` and `Delete` use, and they are
 always right for searching and slicing: UTF-8 never mistakes part of one
 character for another.  Count code points only when the count itself
