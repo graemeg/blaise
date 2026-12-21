@@ -52,6 +52,12 @@ type
       never held: the owner's object was destroyed while in use and released
       again later (BUG-20261219-weak-free-overrelease). }
     procedure TestRun_FreeOnNonOwningReference_ClearsOnly;
+    { for W in C with W a [Weak] or [Unretained] variable -- a local, a
+      global, an interface, one captured by a nested routine, in a generic
+      method -- over an array, an open array and an enumerator: W names each
+      element and owns none.  The loop stored an owning reference: with a
+      [Weak] W it crashed, with an [Unretained] W the last element leaked. }
+    procedure TestRun_ForIn_NonOwningLoopVariable;
     { Weak references in bulk cost time in proportion to their number: many
       slots on one target (a tree's children naming their parent) and many
       targets.  Unregistering a slot scanned its target's whole slot list,
@@ -1534,6 +1540,160 @@ begin
     backend.  Native is the arm regression path: the pre-fix AddRef-pin left
     the transient graph unreleased here. }
   AssertLeakFreeOnAll(Src, '7');
+end;
+
+procedure TE2EArcTests.TestRun_ForIn_NonOwningLoopVariable;
+const
+  Src = '''
+    program ForInNonOwning;
+    uses Generics.Collections;
+    type
+      INamed = interface
+        function Id(): Int;
+      end;
+      TT = class(TObject, INamed)
+        N: Int;
+        constructor Create(AN: Int);
+        destructor Destroy; override;
+        function Id(): Int;
+      end;
+      TWalk<T> = class
+        function Sum(L: TList<TT>): Int;
+      end;
+    var
+      Dtors: Int;
+      [Weak] GW: TT;
+    constructor TT.Create(AN: Int);
+    begin N := AN end;
+    destructor TT.Destroy;
+    begin Dtors := Dtors + 1; inherited Destroy() end;
+    function TT.Id(): Int;
+    begin Result := N end;
+    function TWalk<T>.Sum(L: TList<TT>): Int;
+    var [Weak] W: TT;
+    begin
+      Result := 0;
+      for W in L do
+        Result := Result + W.N
+    end;
+    procedure OpenArr(const A: array of TT);
+    var
+      [Weak] W: TT;
+      [Unretained] U: TT;
+      S: Int;
+    begin
+      S := 0;
+      for W in A do S := S + W.N;
+      for U in A do S := S + U.N;
+      WriteLn('open ', S)
+    end;
+    function Find(L: TList<TT>; AN: Int): TT;
+    var [Weak] W: TT;
+    begin
+      Result := nil;
+      for W in L do
+        if W.N = AN then
+          Exit(W)
+    end;
+    procedure Nested(L: TList<TT>);
+    var
+      [Weak] W: TT;
+      S: Int;
+      procedure Go();
+      begin
+        for W in L do S := S + W.N
+      end;
+    begin
+      S := 0;
+      Go();
+      WriteLn('nested ', S, ' ', W = L[1])
+    end;
+    procedure Run();
+    var
+      D: array of TT;
+      F: array[0..1] of TT;
+      ID: array of INamed;
+      L: TList<TT>;
+      [Weak] W: TT;
+      [Weak] V: TT;
+      [Unretained] U: TT;
+      [Weak] WI: INamed;
+      [Unretained] UI: INamed;
+      G: TWalk<Int>;
+      S: Int;
+    begin
+      SetLength(D, 2);
+      SetLength(ID, 2);
+      L := TList<TT>.Create();
+      D[0] := TT.Create(1);
+      D[1] := TT.Create(2);
+      F[0] := D[0];
+      F[1] := D[1];
+      ID[0] := D[0];
+      ID[1] := D[1];
+      L.Add(D[0]);
+      L.Add(D[1]);
+      S := 0;
+      for W in D do S := S + W.N;
+      for W in F do S := S + W.N;
+      for W in L do S := S + W.N;
+      for U in D do S := S + U.N;
+      for U in F do S := S + U.N;
+      for U in L do S := S + U.N;
+      for WI in ID do S := S + WI.Id();
+      for UI in ID do S := S + UI.Id();
+      for W in L do
+        for V in D do
+          if V = W then
+            Continue
+          else
+            S := S + V.N;
+      for W in L do
+        if W.N = 1 then
+          Break;
+      WriteLn('sum ', S, ' ', W.N);
+      OpenArr(D);
+      WriteLn('find ', Find(L, 2).N);
+      Nested(L);
+      G := TWalk<Int>.Create();
+      WriteLn('generic ', G.Sum(L));
+      for W in L do
+        WriteLn('last ', W.N);
+      ID := nil;
+      D := nil;
+      F[0] := nil;
+      F[1] := nil;
+      WriteLn('alive ', Dtors);
+      WI := nil;
+      L := nil;
+      WriteLn('dead ', Dtors, ' ', W = nil)
+    end;
+    var
+      GL: TList<TT>;
+    begin
+      Run();
+      GL := TList<TT>.Create();
+      GL.Add(TT.Create(5));
+      for GW in GL do
+        WriteLn('global ', GW.N);
+      GL := nil;
+      WriteLn('end ', Dtors, ' ', GW = nil)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'sum 27 1' + LE +
+    'open 6' + LE +
+    'find 2' + LE +
+    'nested 3 True' + LE +
+    'generic 3' + LE +
+    'last 1' + LE +
+    'last 2' + LE +
+    'alive 0' + LE +
+    'dead 2 True' + LE +
+    'global 5' + LE +
+    'end 3 True' + LE, 0);
 end;
 
 procedure TE2EArcTests.TestRun_WeakRefs_InBulk_ScaleLinearly;

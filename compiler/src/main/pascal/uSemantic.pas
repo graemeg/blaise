@@ -776,6 +776,16 @@ type
       takes another path (a class enumerator, an array, a string, a set). }
     function LowerForInEnumerator(AStmt: TForInStmt; ACollType: TTypeDesc;
       AColl: TASTExpr): Boolean;
+    { for X in C with X a [Weak] or [Unretained] variable: the loop's own
+      store hands each element's reference to its variable, which X cannot
+      hold, so the loop steps a hidden owning variable H and its body becomes
+      begin X := H; H := nil; Body end.  The store into X is then the
+      ordinary assignment, which each attribute, scope and capture has.
+      HoldForInElement names H as the loop's variable and returns X's name,
+      or '' for any other X; StoreHeldForInElement, called once the loop is
+      analysed, adds the two statements to the body. }
+    function HoldForInElement(AStmt: TForInStmt): string;
+    procedure StoreHeldForInElement(AStmt: TForInStmt; const AVar: string);
     procedure AnalyseStmt(AStmt: TASTStmt);
     procedure AnalyseStmtCore(AStmt: TASTStmt);
     { Generic-instance availability (see FUnavailCallers).  NoteRoutineUse
@@ -17589,6 +17599,76 @@ begin
   Result := True;
 end;
 
+function TSemanticAnalyser.HoldForInElement(AStmt: TForInStmt): string;
+var
+  VarSym, Sym: TSymbol;
+  Decl: TVarDecl;
+begin
+  Result := '';
+  VarSym := FTable.Lookup(AStmt.VarName);
+  if (VarSym = nil) or (VarSym.Kind <> skVariable) or
+     not (VarSym.IsWeak or VarSym.IsUnretained) or
+     (VarSym.TypeDesc = nil) or
+     not (VarSym.TypeDesc.Kind in [tyClass, tyInterface]) then
+    Exit;
+  if FCurrentLocalBlock = nil then
+    SemanticError('for-in with a [Weak] or [Unretained] loop variable is ' +
+      'not supported here', AStmt.Line, AStmt.Col);
+  { a global at program level, as LowerForInEnumerator's enumerator is }
+  Decl := TVarDecl.Create();
+  Decl.Line := AStmt.Line;
+  Decl.Col := AStmt.Col;
+  Decl.Names.Add('__forin_' + IntToStr(FForInCounter));
+  Inc(FForInCounter);
+  Decl.TypeName := VarSym.TypeDesc.Name;
+  Decl.ResolvedType := VarSym.TypeDesc;
+  Decl.IsGlobal := FScopeDepth = 1;
+  FCurrentLocalBlock.Decls.Add(Decl);
+  Sym := TSymbol.Create(Decl.Names.Strings[0], skVariable, VarSym.TypeDesc);
+  Sym.IsGlobal := Decl.IsGlobal;
+  if not FTable.Define(Sym) then
+    Sym.Free();
+  Result := VarSym.Name;
+  AStmt.VarName := Decl.Names.Strings[0];
+end;
+
+procedure TSemanticAnalyser.StoreHeldForInElement(AStmt: TForInStmt;
+  const AVar: string);
+var
+  Store, Drop: TAssignment;
+  Held: TIdentExpr;
+  NilLit: TNilLiteral;
+  Body: TCompoundStmt;
+begin
+  Held := TIdentExpr.Create();
+  Held.Line := AStmt.Line;
+  Held.Col := AStmt.Col;
+  Held.Name := AStmt.VarName;
+  Store := TAssignment.Create();
+  Store.Line := AStmt.Line;
+  Store.Col := AStmt.Col;
+  Store.Name := AVar;
+  Store.Expr := Held;
+  NilLit := TNilLiteral.Create();
+  NilLit.Line := AStmt.Line;
+  NilLit.Col := AStmt.Col;
+  Drop := TAssignment.Create();
+  Drop.Line := AStmt.Line;
+  Drop.Col := AStmt.Col;
+  Drop.Name := AStmt.VarName;
+  Drop.Expr := NilLit;
+  Body := TCompoundStmt.Create();
+  Body.Line := AStmt.Line;
+  Body.Col := AStmt.Col;
+  Body.Stmts.Add(Store);
+  Body.Stmts.Add(Drop);
+  if AStmt.Body <> nil then
+    Body.Stmts.Add(AStmt.Body);
+  AStmt.Body := Body;
+  Self.AnalyseStmt(Store);
+  Self.AnalyseStmt(Drop);
+end;
+
 procedure TSemanticAnalyser.AnalyseStmt(AStmt: TASTStmt);
 var
   SavedLine, SavedCol, SavedDepth: Int;
@@ -17727,6 +17807,9 @@ var
   SavedBlockSite: TObject;
   ForS:   TForStmt;
   ForInS: TForInStmt;
+  UserBody: TASTStmt;
+  UserVar: string;
+  Lowered: Boolean;
   CollClone: TASTExpr;
   WS:     TWhileStmt;
   RS:     TRepeatStmt;
@@ -17833,7 +17916,12 @@ begin
       SemanticError('for-in collection has unknown type',
         ForInS.Line, ForInS.Col);
 
-    if Self.LowerForInEnumerator(ForInS, CollType, CollClone) then
+    UserBody := ForInS.Body;
+    UserVar := '';
+    Lowered := Self.LowerForInEnumerator(ForInS, CollType, CollClone);
+    if not Lowered then
+      UserVar := Self.HoldForInElement(ForInS);
+    if Lowered then
       { record / interface enumerator: lowered and analysed, body included }
     else if CollType.Kind = tyStaticArray then
     begin
@@ -18195,14 +18283,18 @@ begin
 
     if ForInS.Lowered = nil then
     begin
-      LoopMark := Self.LoopEnter(ForInS.VarName);
+      if UserVar <> '' then
+        Self.StoreHeldForInElement(ForInS, UserVar)
+      else
+        UserVar := ForInS.VarName;
+      LoopMark := Self.LoopEnter(UserVar);
       { Track the loop variable so a write to it inside the body is diagnosed
         (BUG-001): the mutation goes to a per-iteration copy and is discarded.
         Nested for-in loops push/pop, so an inner loop's variable does not mask
         an outer one. }
-      FForInLoopVars.Add(ForInS.VarName);
+      FForInLoopVars.Add(UserVar);
       try
-        AnalyseStmt(ForInS.Body);
+        AnalyseStmt(UserBody);
       finally
         FForInLoopVars.Delete(FForInLoopVars.Count - 1);
         Self.LoopLeave(LoopMark);

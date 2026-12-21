@@ -149,6 +149,11 @@ type
       releases nothing; on an [Unretained] one it only stores nil
       (BUG-20261219-weak-free-overrelease) }
     procedure TestCodegen_FreeOnNonOwningReference_ClearsOnly;
+    { for W in A with a [Weak] W stores each element through _WeakAssign; the
+      loop stored the object into W's slot itself, which holds a weak box
+      (BUG-20261220-forin-weak-loop-variable).  Run-time coverage:
+      TE2EArcTests.TestRun_ForIn_NonOwningLoopVariable }
+    procedure TestCodegen_ForInWeakVariable_AssignsThroughWeakTable;
     { a [Weak] or [Unretained] slot passed as a var or out argument, or
       its address taken, is rejected: the callee would store into it as an
       owning slot.  Every form -- a local, a global, a field of Self or of
@@ -1162,6 +1167,25 @@ begin
     Format('x86-64 assign %d release %d, arm64 assign %d release %d',
       [CountOf(X86, #9'callq _WeakAssign'), CountOf(X86, '_ClassRelease'),
        CountOf(Arm, #9'bl __WeakAssign'), CountOf(Arm, '_ClassRelease')]));
+end;
+
+procedure TWeakRefTests.TestCodegen_ForInWeakVariable_AssignsThroughWeakTable;
+const
+  Src = '''
+    program P;
+    procedure Go(const A: array of TObject);
+    var [Weak] W: TObject;
+    begin
+      for W in A do
+        WriteLn(Assigned(W));
+    end;
+    begin
+    end.
+    ''';
+begin
+  AssertEquals('for-in over a weak variable',
+    'x86-64 assign 1 load 0 clear 1, arm64 assign 1 load 0 clear 1',
+    WeakCalls(GenAsm(Src, TargetX86_64), GenAsm(Src, TargetArm64)));
 end;
 
 const
