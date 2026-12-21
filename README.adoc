@@ -18,7 +18,7 @@ complexity — five language modes, five string types, and thousands of include 
 This compiler takes a different approach:
 
 * *One language mode.* No `{$mode}` switches; no legacy dialect support.
-* *One string type.* UTF-8 reference-counted string and 0-based indexing. `RawBytes` for binary data.
+* *One string type.* UTF-8 reference-counted string and 0-based indexing. A string is length-prefixed (64-bit) and can hold embedded NUL bytes, so it also carries binary data.
 * *Type names that say what they mean.* `Int` / `UInt` are the machine's
   pointer-sized integers; `Int8` .. `Int64`, `UInt8` .. `UInt64`, `Float32` and
   `Float64` state their width, and `Float` is always `Float64`.  FPC's
