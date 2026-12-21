@@ -108,6 +108,12 @@ type
     { In a method whose class has a field GV, ug.GV := 50 writes the unit's
       variable, as ug.GV reads it.  The write went to the field. }
     procedure TestRun_QualifiedAssignment_PastSameNamedField;
+    { ua.W, W a [Weak] global of ua, is that unit's W in every receiver form
+      -- a call, a field read and write, @ua.W.Show, Free -- with a W in
+      another used unit, and in a method of a class with a field W.  The
+      forms dropped the unit: they used the other unit's W, or took the
+      field's weak slot for the object itself. }
+    procedure TestRun_QualifiedWeakReceiver_IsThatUnitsVariable;
     { A unit qualifies its own declarations with its own name (ADR-0117):
       routines and overloads, constants (in an interface constant too),
       variables, types (in signatures, is and as), enum members, a private
@@ -978,6 +984,113 @@ begin
   AssertTrue('compile+link+run: ' + Output,
     CompileAndRunWithUnit('ug', UgSrc, DrvSrc, Output, RCode));
   AssertEquals('1 50' + LE + '50' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_QualifiedWeakReceiver_IsThatUnitsVariable;
+const
+  UaSrc = '''
+    unit ua;
+    interface
+    type
+      TT = class
+        Name: string;
+        constructor Create(const AName: string);
+        procedure Show();
+        function Get(): string;
+      end;
+    var
+      [Weak] W: TT;
+      S: TT;
+    implementation
+    constructor TT.Create(const AName: string);
+    begin Name := AName end;
+    procedure TT.Show();
+    begin WriteLn('show ', Name) end;
+    function TT.Get(): string;
+    begin Result := Name end;
+    end.
+    ''';
+  UbSrc = '''
+    unit ub;
+    interface
+    uses ua;
+    var
+      [Weak] W: TT;
+      S: TT;
+    implementation
+    end.
+    ''';
+  DrvSrc = '''
+    program P;
+    uses ua, ub;
+    type
+      TProc = procedure of object;
+      TC = class
+        W: TT;
+        [Weak] S: TT;
+        procedure Run();
+        procedure Drop();
+      end;
+    var A, B, C: TT;
+    procedure TC.Run();
+    var M: TProc;
+    begin
+      ua.W.Show();
+      ua.S.Show();
+      M := @ua.W.Show;
+      M();
+      M := @ua.S.Show;
+      M();
+      ua.W.Name := ua.W.Name + '1';
+      ua.S.Name := ua.S.Name + '2';
+      WriteLn(ua.W.Get(), ' ', ua.S.Get(), ' ', ub.W.Name, ' ', W.Name);
+    end;
+    procedure TC.Drop();
+    begin
+      ua.W.Free();
+      WriteLn(ua.W = nil, ' ', ub.W = nil, ' ', W = nil);
+      ua.S.Free();
+      WriteLn(ua.S = nil, ' ', ub.S = nil, ' ', S = nil);
+    end;
+    var O: TC; M: TProc;
+    begin
+      A := TT.Create('A');
+      B := TT.Create('B');
+      C := TT.Create('C');
+      ua.W := A;
+      ua.S := A;
+      ub.W := B;
+      ub.S := B;
+      ua.W.Show();
+      ub.W.Show();
+      M := @ua.W.Show;
+      M();
+      M := @ua.S.Show;
+      M();
+      ua.W.Name := 'a';
+      WriteLn(ua.W.Name, ub.W.Name, ua.W.Get(), ub.W.Get());
+      O := TC.Create();
+      O.W := C;
+      O.S := C;
+      O.Run();
+      O.Drop();
+      WriteLn(A.Name, ' ', B.Name, ' ', C.Name);
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+link+run: ' + Output,
+    CompileAndRunWithUnits(UaSrc, UbSrc, DrvSrc, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals(
+    'show A' + LE + 'show B' + LE + 'show A' + LE + 'show A' + LE +
+    'aBaB' + LE +
+    'show a' + LE + 'show a' + LE + 'show a' + LE + 'show a' + LE +
+    'a12 a12 B C' + LE +
+    'True False False' + LE +
+    'True False False' + LE +
+    'a12 B C' + LE, Output);
 end;
 
 procedure TE2EUsesChainTests.TestRun_UnitQualifiesItsOwnNames_ColdAndWarm;

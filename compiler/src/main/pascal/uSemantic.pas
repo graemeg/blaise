@@ -948,13 +948,20 @@ type
       ATarget: TTypeDesc);
     { Rebind ASlot if it is a lowered TBinaryExpr; no-op otherwise. }
     procedure UnwrapLoweredOperator(var ASlot: TASTExpr);
+    { What receiver AName names, in the resolution order of a bare
+      identifier: a local or parameter, then a field of Self (AField, and the
+      result is nil), then a unit-level symbol.  With AUnit <> '' it is that
+      unit's own symbol, whatever shadows the bare name (ADR-0117). }
+    function  RecvVariable(const AUnit, AName: string;
+      out AField: TFieldInfo): TSymbol;
     { A receiver or base written by name (W.M(), W.F, W.F := X) that names a
       [Weak] variable or a [Weak] field of Self, as an identifier expression
       for the receiver-expression path; nil for any other name.  A weak
       reference is read through _WeakLoad, which only the expression path
       does: the by-name paths load the slot plainly (BUG-20261219-weak-read-
       race). }
-    function  WeakRecvIdent(const AName: string; ALine, ACol: Int): TIdentExpr;
+    function  WeakRecvIdent(const AUnit, AName: string;
+      ALine, ACol: Int): TIdentExpr;
     { X.Free() where X is a [Weak] or [Unretained] variable, field or static
       var, as the statement 'X := nil' (unanalysed), or nil for any other
       receiver.  Such an X holds no reference: Free releasing one released
@@ -15010,7 +15017,21 @@ begin
   Bin.Free();
 end;
 
-function TSemanticAnalyser.WeakRecvIdent(const AName: string;
+function TSemanticAnalyser.RecvVariable(const AUnit, AName: string;
+  out AField: TFieldInfo): TSymbol;
+begin
+  AField := nil;
+  if AUnit <> '' then
+    Exit(ResolveQualified(AUnit, AName));
+  Result := FTable.Lookup(AName);
+  if not Self.SelfMemberShadows(Result) then
+    Exit;
+  AField := FCurrentClass.FindField(AName);
+  if AField <> nil then
+    Result := nil;
+end;
+
+function TSemanticAnalyser.WeakRecvIdent(const AUnit, AName: string;
   ALine, ACol: Int): TIdentExpr;
 var
   Sym: TSymbol;
@@ -15020,27 +15041,17 @@ begin
   Result := nil;
   if (AName = '') or (StrPos('.', AName) >= 0) then
     Exit;
-  { the resolution order of a bare identifier: a local or parameter, then a
-    field of Self, then a unit-level symbol }
   IsWeak := False;
-  Sym := FTable.Lookup(AName);
-  if (FCurrentClass <> nil) and
-     ((Sym = nil) or Sym.IsGlobal or
-      not (Sym.Kind in [skVariable, skParameter, skVarParameter])) then
-  begin
-    FldInfo := FCurrentClass.FindField(AName);
-    if FldInfo <> nil then
-    begin
-      IsWeak := FldInfo.IsWeak;
-      Sym := nil;
-    end;
-  end;
+  Sym := Self.RecvVariable(AUnit, AName, FldInfo);
+  if FldInfo <> nil then
+    IsWeak := FldInfo.IsWeak;
   if (Sym <> nil) and (Sym.Kind = skVariable) then
     IsWeak := Sym.IsWeak;
   if not IsWeak then
     Exit;
   Result := TIdentExpr.Create();
   Result.Name := AName;
+  Result.QualifierUnit := AUnit;
   Result.Line := ALine;
   Result.Col := ACol;
 end;
@@ -15089,18 +15100,12 @@ begin
       parameter, then a field of Self, then a unit-level symbol }
     if (ACall.ObjectName = '') or (StrPos('.', ACall.ObjectName) >= 0) then
       Exit;
-    Sym := FTable.Lookup(ACall.ObjectName);
-    if (FCurrentClass <> nil) and
-       ((Sym = nil) or Sym.IsGlobal or
-        not (Sym.Kind in [skVariable, skParameter, skVarParameter])) then
+    Sym := Self.RecvVariable(ARecvUnit, ACall.ObjectName, FldInfo);
+    if FldInfo <> nil then
     begin
-      FldInfo := FCurrentClass.FindField(ACall.ObjectName);
-      if FldInfo <> nil then
-      begin
-        NonOwning := FldInfo.IsWeak or FldInfo.IsUnretained;
-        RecvType := FldInfo.TypeDesc;
-        Sym := nil;
-      end;
+      NonOwning := FldInfo.IsWeak or FldInfo.IsUnretained;
+      RecvType := FldInfo.TypeDesc;
+      Sym := nil;
     end;
     if (Sym <> nil) and (Sym.Kind = skVariable) then
     begin
@@ -18620,8 +18625,8 @@ begin
   if (ACall.ObjExpr = nil) and (ACall.ObjectName <> '') and
      not SameText(ACall.Name, 'Free') then
   begin
-    ACall.ObjExpr := Self.WeakRecvIdent(ACall.ObjectName, ACall.Line,
-      ACall.Col);
+    ACall.ObjExpr := Self.WeakRecvIdent(RecvUnit, ACall.ObjectName,
+      ACall.Line, ACall.Col);
     if ACall.ObjExpr <> nil then
       ACall.ObjectName := '';
   end;
@@ -20861,12 +20866,18 @@ var
   ForInRoot: string;
   VarSym:   TSymbol;
   Qualified: Boolean;
+  RecvUnit: string;
 begin
+  { X.Free() on a static var, built as its store (NonOwningFreeStmt) }
+  if AAssign.IsClassVarWrite then
+    Exit;
   { Unit.V.F := X, Unit.TFoo.StaticVar := X }
+  RecvUnit := '';
   RecSym := Self.QualifiedRecvSym(AAssign.ObjExpr);
   Qualified := RecSym <> nil;
   if Qualified then
   begin
+    RecvUnit := TIdentExpr(AAssign.ObjExpr).QualifierUnit;
     AAssign.RecordName := RecSym.Name;
     AAssign.ObjExpr.Free();
     AAssign.ObjExpr := nil;
@@ -20874,8 +20885,8 @@ begin
   { W.F := X on a [Weak] W: the receiver is read through _WeakLoad }
   if (AAssign.ObjExpr = nil) and (AAssign.RecordName <> '') then
   begin
-    AAssign.ObjExpr := Self.WeakRecvIdent(AAssign.RecordName, AAssign.Line,
-      AAssign.Col);
+    AAssign.ObjExpr := Self.WeakRecvIdent(RecvUnit, AAssign.RecordName,
+      AAssign.Line, AAssign.Col);
     if AAssign.ObjExpr <> nil then
       AAssign.RecordName := '';
   end;
@@ -25579,10 +25590,13 @@ begin
   { W.M() on a [Weak] W: the receiver is read through _WeakLoad }
   if (AExpr.ObjExpr = nil) and (AExpr.ObjectName <> '') then
   begin
-    AExpr.ObjExpr := Self.WeakRecvIdent(AExpr.ObjectName, AExpr.Line,
-      AExpr.Col);
+    AExpr.ObjExpr := Self.WeakRecvIdent(AExpr.QualifierUnit,
+      AExpr.ObjectName, AExpr.Line, AExpr.Col);
     if AExpr.ObjExpr <> nil then
+    begin
       AExpr.ObjectName := '';
+      AExpr.QualifierUnit := '';
+    end;
   end;
   { Call on an arbitrary expression (e.g. TCast(x).Method(y)) }
   if AExpr.ObjExpr <> nil then
@@ -26480,7 +26494,6 @@ begin
             TIdentExpr(AExpr).ImplicitFieldInfo := FldInfo;
             TIdentExpr(AExpr).IsWeakRef := FldInfo.IsWeak;
             TIdentExpr(AExpr).IsUnretainedRef := FldInfo.IsUnretained;
-        TIdentExpr(AExpr).IsUnretainedRef := FldInfo.IsUnretained;
             Result := FldInfo.TypeDesc;
             AExpr.ResolvedType := Result;
             Exit;
@@ -27038,10 +27051,13 @@ begin
   { W.F on a [Weak] W: the base is read through _WeakLoad }
   if (AAccess.Base = nil) and (AAccess.RecordName <> '') then
   begin
-    AAccess.Base := Self.WeakRecvIdent(AAccess.RecordName, AAccess.Line,
-      AAccess.Col);
+    AAccess.Base := Self.WeakRecvIdent(AAccess.QualifierUnit,
+      AAccess.RecordName, AAccess.Line, AAccess.Col);
     if AAccess.Base <> nil then
+    begin
       AAccess.RecordName := '';
+      AAccess.QualifierUnit := '';
+    end;
   end;
   { Chained access: A.B.C — base is another expression whose type must be
     a record or class.  Leaf lookup uses Base.ResolvedType; RecordName path
@@ -30512,6 +30528,7 @@ end;
 
 function TSemanticAnalyser.AnalyseAddrOfExpr(AExpr: TAddrOfExpr): TTypeDesc;
 var
+  FldInfo: TFieldInfo;
   InnerType: TTypeDesc;
   PT: TPointerTypeDesc;
   Sym, FSym: TSymbol;
@@ -30625,8 +30642,10 @@ begin
     { Determine base type from either RecordName or Base expression }
     if FldExpr.Base = nil then
     begin
-      { Simple form: @VarName.MethodName — look up VarName }
-      Sym := FTable.Lookup(FldExpr.RecordName);
+      { Simple form: @VarName.MethodName — look up VarName, which a field of
+        Self hides when it is a global, as in the call VarName.MethodName() }
+      Sym := Self.RecvVariable(FldExpr.QualifierUnit, FldExpr.RecordName,
+        FldInfo);
       { @W.M on a [Weak] W: the receiver is read through _WeakLoad, as for
         a call W.M(), not loaded plainly from the slot -- an explicit base
         expression, as for @Self.FObj.M }
@@ -30635,9 +30654,10 @@ begin
          (FindMethodDecl(TRecordTypeDesc(Sym.TypeDesc),
            FldExpr.FieldName) <> nil) then
       begin
-        FldExpr.Base := Self.WeakRecvIdent(FldExpr.RecordName, FldExpr.Line,
-          FldExpr.Col);
+        FldExpr.Base := Self.WeakRecvIdent(FldExpr.QualifierUnit,
+          FldExpr.RecordName, FldExpr.Line, FldExpr.Col);
         FldExpr.RecordName := '';
+        FldExpr.QualifierUnit := '';
         Sym := nil;
       end;
     end;
@@ -30651,17 +30671,18 @@ begin
         BaseType := nil;
       if BaseType <> nil then
       begin
-        FldExpr.RecordName := Sym.Name;  { normalise to declared casing }
+        { the declared casing, or the owner-prefixed symbol of a global named
+          through its unit or exported by several }
+        FldExpr.RecordName := StorageName(Sym, FldExpr.Line, FldExpr.Col,
+          FldExpr.QualifierUnit <> '');
         FldExpr.IsGlobal := Sym.IsGlobal;
         { a var or out parameter's slot holds the caller's variable address:
           the receiver is one load further }
         FldExpr.IsVarParam := RecvSlotHoldsAddress(Sym);
       end
-      else if (Sym = nil) and (FCurrentClass <> nil) and
-              (FCurrentClass.Kind = tyClass) and
-              (FCurrentClass.FindField(FldExpr.RecordName) <> nil) and
-              (FCurrentClass.FindField(FldExpr.RecordName).TypeDesc <> nil) and
-              (FCurrentClass.FindField(FldExpr.RecordName).TypeDesc.Kind = tyClass) then
+      else if (FldInfo <> nil) and (FCurrentClass.Kind = tyClass) and
+              (FldInfo.TypeDesc <> nil) and
+              (FldInfo.TypeDesc.Kind = tyClass) then
       begin
         { @FObj.M inside a method, FObj a field of Self: the receiver is that
           field's value -- an explicit base expression (the implicit-Self

@@ -58,6 +58,10 @@ type
       element and owns none.  The loop stored an owning reference: with a
       [Weak] W it crashed, with an [Unretained] W the last element leaked. }
     procedure TestRun_ForIn_NonOwningLoopVariable;
+    { A field of the class hides a global of its name in @W.Run as in
+      W.Run(), whichever of the two is [Weak] (it bound the global, or
+      failed with "Undeclared identifier ''"). }
+    procedure TestRun_MethodPointer_FieldHidesGlobal;
     { Prop := V in a method writes the property's field, also when a local
       shares that field's name (the local was written). }
     procedure TestRun_PropertyWrite_PastLocalNamedLikeItsField;
@@ -1697,6 +1701,66 @@ begin
     'dead 2 True' + LE +
     'global 5' + LE +
     'end 3 True' + LE, 0);
+end;
+
+procedure TE2EArcTests.TestRun_MethodPointer_FieldHidesGlobal;
+const
+  Src = '''
+    program AddrHidden;
+    type
+      TT = class
+        N: Int;
+        constructor Create(AN: Int);
+        procedure Show();
+      end;
+      TProc = procedure of object;
+      TC = class
+        W: TT;
+        S: TT;
+        [Weak] F: TT;
+        procedure Run();
+      end;
+    var
+      [Weak] W: TT;
+      S: TT;
+      F: TT;
+    constructor TT.Create(AN: Int);
+    begin N := AN end;
+    procedure TT.Show();
+    begin WriteLn(N) end;
+    procedure TC.Run();
+    var M: TProc;
+    begin
+      M := @W.Show;
+      M();
+      M := @S.Show;
+      M();
+      M := @F.Show;
+      M()
+    end;
+    procedure Go();
+    var G, O: TT; C: TC; M: TProc;
+    begin
+      G := TT.Create(1);
+      O := TT.Create(2);
+      W := G;
+      S := G;
+      F := G;
+      C := TC.Create();
+      C.W := O;
+      C.S := O;
+      C.F := O;
+      C.Run();
+      M := @W.Show;
+      M()
+    end;
+    begin
+      Go()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '2' + LE + '2' + LE + '2' + LE + '1' + LE, 0);
 end;
 
 procedure TE2EArcTests.TestRun_PropertyWrite_PastLocalNamedLikeItsField;
