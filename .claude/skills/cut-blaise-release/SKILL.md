@@ -11,7 +11,7 @@ description: |
   proven byte-identical to its own Linux self-build, the Windows one to its
   self-build in the Windows guest), builds self-contained macOS, Linux and
   FreeBSD release tarballs and a Windows zip (binary + blaise.cfg + RTL +
-  stdlib source; the three tarballs also carry the pdr debugger and pdr-dap,
+  stdlib source; every archive also carries the pdr debugger and pdr-dap,
   built and tested on each platform),
   renames + refreshes the -pre bootstrap dir, writes the community post +
   changelog into releases/, then bumps to the next -SNAPSHOT version.  Use
@@ -48,10 +48,10 @@ suffix (0.15.0 -> 0.16.0-SNAPSHOT).  Confirm with the user if unsure.
 | `freebsd-x86_64` | cross-compiled on the Mac | ELF shape + version string here; the master CI `freebsd-crosscheck` job runs the self-host fixpoint and the full suite in a FreeBSD VM |
 | `windows-x86_64` | cross-compiled on the Mac | `scripts/windows-vm.sh selfhost` (byte-identical self-build in the Windows guest, `WINDOWS_SELFHOST_OK`) + the zip unpacked and used there; the CI `windows-check` job repeats the gate on real x64 hardware |
 
-The macOS, Linux and FreeBSD tarballs also ship the **pdr** debugger and
-**pdr-dap** (its Debug Adapter Protocol server, which Hexagram uses), built
-from the opdebugger repository (Step 5b).  The Windows zip has no pdr until
-its Windows adapter (`pdr_windows_debug.pas`, never run) works.
+Every archive also ships the **pdr** debugger and **pdr-dap** (its Debug
+Adapter Protocol server, which Hexagram uses), built from the opdebugger
+repository (Step 5b): `pdr.exe` and `pdr-dap.exe` in the Windows zip, which
+needs opdebugger 471a780 (2026-12-21) or later.
 
 The compiler also accepts `linux-i386` and `linux-arm64`.  They are NOT
 release targets: no tarball, unless the user asks for one.
@@ -395,21 +395,22 @@ test them against programs built by that compiler.
 **When an opdebugger release already covers this Blaise release, reuse its
 binaries instead of rebuilding.**  An opdebugger release (`gh release view
 v<pdr-ver> -R graemeg/opdebugger`) publishes `pdr-v<pdr-ver>-<target>.tar.gz`
-for the three targets, built and tested exactly as below.  It covers this
+for each target, built and tested exactly as below.  It covers this
 release when its suites ran against the compiler source being released (the
 same master commit, give or take the version bump): copy `pdr` and `pdr-dap`
 from each archive into `releases/v$V/pdr/<target>/` and skip to Step 6.
 (v0.16.2 shipped pdr v0.5.0 this way.)  Otherwise build from opdebugger's
 newest tag, or cut an opdebugger release first; ask the user which.
 
-Every binary is built **here**: macOS natively with PasBuild, Linux and
-FreeBSD by cross-compiling.  Only the tests run in the VMs.
+Every binary is built **here**: macOS natively with PasBuild, Linux,
+FreeBSD and Windows by cross-compiling.  Only the tests run in the VMs.
 
 | Target | Build (here) | Test |
 |---|---|---|
 | `macos-arm64` | `pasbuild compile -m pdr-cli --compiler releases/v$V/blaise`, then `-m pdr-dap` | `tests/integration-blaise/run_tests.sh`, `tests/dap-integration/run_tests.sh`, `tests/macos-adapter/run_tests.sh` |
 | `linux-x86_64` | cross-compile with `--target linux-x86_64` (below) | the two suites in the Debian 12 QEMU VM, `scripts/linux-qemu.sh` in opdebugger: Rosetta does not implement ptrace, so pdr cannot be tested in OrbStack |
 | `freebsd-x86_64` | cross-compile with `--target freebsd-x86_64` (below) | the two suites in the FreeBSD VM (`scripts/freebsd-vm.sh`) |
+| `windows-x86_64` | cross-compile with `--target windows-x86_64` (below) | the two suites run here, driving pdr in the Windows guest over ssh (below) |
 
 Build macOS first: PasBuild writes `pdr-cli/target/version.inc` and
 `build-date.inc`, which `pdr_main.pas` embeds (EMBEDSTR) and the cross
@@ -450,6 +451,41 @@ has no password there:
 `su -m root -c "env ASSUME_ALWAYS_YES=yes pkg install -y bash python3" < /dev/null`.
 Delete `~/work-pdr` afterwards, and stop a VM you started.
 
+**Windows** needs no staged Blaise: the suites run on the Mac, cross-compile
+their programs with `PDR_TARGET`, and copy them with pdr into the guest
+(`scripts/windows-pdr-run.sh` and `scripts/windows-pdr-dap.sh` in
+opdebugger).  Build from the same opdebugger tree as above, run from the
+untarred tag:
+
+```bash
+T=windows-x86_64; ST=/tmp/pdr-stage-$T; rm -rf $ST; UC=$(mktemp -d)
+mkdir -p $ST/opdebugger; (cd $OPD && git archive $TAG) | tar x -C $ST/opdebugger
+O=$ST/opdebugger; mkdir -p $O/pdr-cli/target $O/pdr-dap/target
+cp $OPD/pdr-cli/target/*.inc $O/pdr-cli/target/
+U=(--unit-path $O/opdf-lib/src/main/pascal --unit-path $O/pdr-core/src/main/pascal
+   --unit-path $O/pdr-adapters/src/main/pascal)
+(cd $UC && $B --target $T --source $O/pdr-cli/src/main/pascal/pdr_main.pas \
+    --output $O/pdr-cli/target/pdr.exe "${U[@]}" &&
+ $B --target $T --source $O/pdr-dap/src/main/pascal/pdr_dap.pas \
+    --output $O/pdr-dap/target/pdr-dap.exe "${U[@]}")
+scripts/windows-vm.sh start      # if it is not running
+cd $O
+PDR_TARGET=$T PDR_RUNNER=$O/scripts/windows-pdr-run.sh PDR_WIN_PDR=$O/pdr-cli/target/pdr.exe \
+  PDR_SKIP_TESTS=test_22_watchpoint BLAISE=$OLDPWD/$B BLAISE_ROOT=$OLDPWD \
+  bash tests/integration-blaise/run_tests.sh
+PDR_TARGET=$T PDR_DAP=$O/scripts/windows-pdr-dap.sh PDR_STAGE=$O/scripts/windows-pdr-dap.sh \
+  PDR_WIN_PDR_DAP=$O/pdr-dap/target/pdr-dap.exe BLAISE=$OLDPWD/$B BLAISE_ROOT=$OLDPWD \
+  bash tests/dap-integration/run_tests.sh
+cd -
+scripts/windows-vm.sh ssh 'cd /d C:\blaise-test && rmdir /s /q pdr-it pdr-dap'
+```
+
+The guest is Windows on Arm running the x64 programs under emulation, which
+keeps no debug registers: `test_22_watchpoint` is skipped there (pdr reports
+that watchpoints are unavailable), so watchpoints on Windows are untested and
+the release notes say so.  Everything else must pass.  If the guest cannot be
+started, ship the zip without pdr and say so in the report.
+
 Every suite must pass, except a known pdr limitation
 the release notes state (see opdebugger's `TODO.txt`; Linux has traced
 threads since opdebugger 13c4fd1, 2026-12-04, so `test_41_thread_breakpoint`
@@ -460,7 +496,7 @@ same source.
 Keep the binaries where Step 6 reads them (`releases/` is gitignored):
 
 ```bash
-for T in macos-arm64 linux-x86_64 freebsd-x86_64; do
+for T in macos-arm64 linux-x86_64 freebsd-x86_64 windows-x86_64; do
   mkdir -p releases/v$V/pdr/$T
 done
 cp /nas/data/devel/opdebugger/pdr-cli/target/pdr /nas/data/devel/opdebugger/pdr-dap/target/pdr-dap \
@@ -469,6 +505,9 @@ for T in linux-x86_64 freebsd-x86_64; do
   cp /tmp/pdr-stage-$T/opdebugger/pdr-cli/target/pdr \
      /tmp/pdr-stage-$T/opdebugger/pdr-dap/target/pdr-dap releases/v$V/pdr/$T/
 done
+cp /tmp/pdr-stage-windows-x86_64/opdebugger/pdr-cli/target/pdr.exe \
+   /tmp/pdr-stage-windows-x86_64/opdebugger/pdr-dap/target/pdr-dap.exe \
+   releases/v$V/pdr/windows-x86_64/
 releases/v$V/pdr/macos-arm64/pdr --version   # PDR (Pascal Debug Reference) <ver>
 ```
 
@@ -496,7 +535,8 @@ blaise-v<X.Y.Z>-<os>-<cpu>/
   hello.pas         a sample program
   USAGE.txt         quick start
   README.adoc  NOTICE  LICENSE
-  pdr  pdr-dap      the debugger and its DAP server (not in the Windows zip)
+  pdr  pdr-dap      the debugger and its DAP server (pdr.exe, pdr-dap.exe
+                    in the Windows zip)
   LICENSE-pdr       pdr's licence (BSD-3-Clause, opdebugger's LICENSE)
 ```
 
@@ -586,6 +626,10 @@ cp target/rel/windows/blaise.exe "$D/blaise.exe"
 cp compiler/src/main/pascal/*.pas "$D/rtl-src/"
 cp stdlib/src/main/pascal/*.pas   "$D/stdlib-src/"
 cp README.adoc NOTICE LICENSE "$D/"
+P=releases/v$V/pdr/windows-x86_64
+[ -f "$P/pdr.exe" ] && [ -f "$P/pdr-dap.exe" ] || { echo "missing pdr for windows-x86_64"; exit 1; }
+cp "$P/pdr.exe" "$P/pdr-dap.exe" "$D/"
+cp /nas/data/devel/opdebugger/LICENSE "$D/LICENSE-pdr"
 printf '%s\r\n' '# Blaise compiler configuration.  Relative paths resolve against this' \
   "# file's directory, so the compiler finds its RTL + stdlib source." \
   'rtl-src=rtl-src' 'unit-path=stdlib-src' > "$D/blaise.cfg"
@@ -597,7 +641,14 @@ printf '%s\r\n' 'Blaise -- self-contained toolchain.  From this directory:' \
   'blaise.exe itself, keep blaise.cfg, rtl-src\ and stdlib-src\ beside it, or' \
   'pass --rtl-src DIR --unit-path DIR explicitly.  A program that uses' \
   'Net.Tls needs OpenSSL 3 (libssl-3-x64.dll, libcrypto-3-x64.dll) on the' \
-  'DLL search path.  See README.adoc.' > "$D/USAGE.txt"
+  'DLL search path.  See README.adoc.' '' \
+  'Debugger: pdr (Pascal Debug Reference, BSD-3-Clause -- LICENSE-pdr) is' \
+  'included.  Build with --debug-opdf, then debug:' \
+  '    blaise.exe --source hello.pas --output hello --debug-opdf' \
+  '    pdr.exe hello.exe' \
+  'pdr-dap.exe is the same debugger as a Debug Adapter Protocol server, for' \
+  'IDEs.  Hardware watchpoints need the x64 debug registers, which Windows' \
+  'on Arm does not emulate.' > "$D/USAGE.txt"
 ( cd "$STAGING" && rm -f "$OLDPWD/releases/$DIRNAME.zip" && zip -qr -X "$OLDPWD/releases/$DIRNAME.zip" "$DIRNAME" )
 rm -rf "$STAGING"
 unzip -l releases/$DIRNAME.zip | head -6
@@ -643,8 +694,10 @@ And the Windows zip, unpacked and used in the guest (`tar` there reads zip):
 KEY=${BLAISE_WINDOWS_KEY:-$HOME/.ssh/blaise_windows}
 scp -q -i "$KEY" -P 2222 releases/blaise-v$V-windows-x86_64.zip blaise@127.0.0.1:C:/blaise-test/rel.zip
 scripts/windows-vm.sh ssh "cd /d C:\blaise-test && rmdir /s /q relzip 2>nul & mkdir relzip && tar -xf rel.zip -C relzip && cd relzip\blaise-v$V-windows-x86_64 && blaise.exe --source hello.pas --output hello && hello.exe"
+scripts/windows-vm.sh ssh "cd /d C:\blaise-test\relzip\blaise-v$V-windows-x86_64 && blaise.exe --source hello.pas --output dbg --debug-opdf && (echo run& echo break hello.pas:3& echo continue& echo callstack& echo continue& echo quit) > cmds && pdr.exe --source cmds dbg.exe"
 scripts/windows-vm.sh ssh "cd /d C:\blaise-test && rmdir /s /q relzip & del rel.zip"
-# must print: Hello from Blaise!
+# must print: Hello from Blaise!  The pdr session shows a frame in
+# hello.pas and exits 0.
 ```
 
 **Never `git add` binaries or tarballs.**  `releases/` and `target/` are
