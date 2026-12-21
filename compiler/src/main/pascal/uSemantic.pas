@@ -25813,6 +25813,9 @@ begin
     end;
     ResolveDeferredArrowArgs(AExpr.Args, MDecl);
     AppendDefaultArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
+    { The literal args take their formals' types, as on every other call
+      path: see the variable-receiver path below }
+    RetypeSetLiteralArgs(AExpr.Args, MDecl);
     ValidateMethodVarArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
     AExpr.ResolvedClassType := RT;
     AExpr.ResolvedMethod    := MDecl;
@@ -26346,6 +26349,13 @@ begin
     begin
       InferArrowFromTarget(TASTExpr(AExpr.Args.Items[I]), Par.ResolvedType);
       ArgType := Self.AnalyseListSlot(AExpr.Args, I);
+      { A bracket literal takes its formal's type, as on every other call
+        path (RetypeSetLiteralArgs): an open-array literal of records is
+        built as a temporary dynamic array (OALitNeedsDynArray).  Left
+        untyped, the backends stored each record's address in the in-frame
+        element block, and the callee read the address as the record }
+      Self.RetypeBracketLiteralArg(TASTExpr(AExpr.Args.Items[I]),
+        Par.ResolvedType);
       if not Par.IsVarParam then
         Self.AdaptArrayConstArg(AExpr.Args, I, Par.ResolvedType);
       if IsArrayConstCopy(TASTExpr(AExpr.Args.Items[I])) then

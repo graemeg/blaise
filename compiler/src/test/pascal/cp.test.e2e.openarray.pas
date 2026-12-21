@@ -32,6 +32,14 @@ type
       never releasing an owned element.  Through a function, a method, a
       procedural variable and an interface dispatch }
     procedure TestRun_OpenArrayLiteral_RichElements;
+    { ... also as the argument of a method call in expression position:
+      that path typed each argument without the formal's retyping, so the
+      literal stayed an in-frame block holding each record's ADDRESS, and
+      the callee read garbage.  A method through a variable, a field and
+      a call result, an argument to WriteLn, an implicit-Self call, an
+      inherited call, a cast receiver, a record method and an operand; a
+      static method and interface dispatches for comparison }
+    procedure TestRun_OpenArrayLiteral_RecordsInExpressionCalls;
     { a concatenation in a string open-array literal (['f', 'a' + S]) is
       kept alive for the call: a callee that took and dropped a reference to
       the element (Comp := AData; Comp := ...) freed it while the literal
@@ -1552,6 +1560,97 @@ begin
     'r r6 6' + LE + 'r r6 6' + LE + 'p 14' + LE + 'i 8' + LE + 'i 8' + LE +
     'pt 14' + LE + 'sa cb' + LE + 'hello o 0' + LE + 'hello o 1' + LE +
     'meth r10' + LE + 'proc r11' + LE + 'free 8' + LE + 'end' + LE, 0);
+end;
+
+procedure TE2EOpenArrayTests.TestRun_OpenArrayLiteral_RecordsInExpressionCalls;
+const
+  Src = '''
+    program P;
+    type
+      TRec = record S: string; K: Int; end;
+      IFoo = interface
+        function Sum(const A: array of TRec): Int;
+      end;
+      TObj = class(TObject, IFoo)
+        Tag: Int;
+        function Sum(const A: array of TRec): Int; virtual;
+        function Twice(const A: array of TRec): Int;
+        static function Count(const A: array of TRec): Int;
+      end;
+      TSub = class(TObj)
+        function Sum(const A: array of TRec): Int; override;
+      end;
+      TBox = record
+        B: Int;
+        function Sum(const A: array of TRec): Int;
+      end;
+      THolder = class
+        O: TObj;
+        F: IFoo;
+        function Get(): TObj;
+      end;
+    function MkR(A: Int): TRec; begin Result.S := 'r' + IntToStr(A); Result.K := A; end;
+    function TObj.Sum(const A: array of TRec): Int;
+    var I: Int;
+    begin
+      Result := Tag;
+      for I := 0 to High(A) do Result := Result + A[I].K;
+    end;
+    function TObj.Twice(const A: array of TRec): Int;
+    begin
+      Result := 2 * Sum([MkR(A[0].K), MkR(1)]);
+    end;
+    static function TObj.Count(const A: array of TRec): Int;
+    begin
+      Result := Length(A) * 100 + A[High(A)].K;
+    end;
+    function TSub.Sum(const A: array of TRec): Int;
+    begin
+      Result := inherited Sum([MkR(A[0].K), MkR(100)]);
+    end;
+    function TBox.Sum(const A: array of TRec): Int;
+    var I: Int;
+    begin
+      Result := B;
+      for I := 0 to High(A) do Result := Result + A[I].K;
+    end;
+    function THolder.Get(): TObj; begin Result := O; end;
+    var
+      O: TObj; F: IFoo; X: TBox; N: Int; R: TRec; H: THolder;
+    begin
+      O := TObj.Create();
+      O.Tag := 1000;
+      N := O.Sum([MkR(2), MkR(3)]);
+      WriteLn('obj ', N);
+      WriteLn('arg ', O.Sum([MkR(4)]));
+      WriteLn('self ', O.Twice([MkR(5)]));
+      WriteLn('static ', TObj.Count([MkR(6), MkR(7)]));
+      F := O;
+      WriteLn('intf ', F.Sum([MkR(8)]));
+      X.B := 10;
+      WriteLn('record ', X.Sum([MkR(9), MkR(1)]));
+      R := MkR(20);
+      WriteLn('operand ', O.Sum([R, R]) + 1);
+      H := THolder.Create();
+      H.O := O;
+      H.F := O;
+      WriteLn('field ', H.O.Sum([MkR(2), MkR(3)]));
+      WriteLn('call ', H.Get().Sum([MkR(4)]));
+      WriteLn('intf field ', H.F.Sum([MkR(5)]));
+      H.O := TSub.Create();
+      WriteLn('inherited ', H.O.Sum([MkR(9)]));
+      WriteLn('cast ', TObj(H.O).Sum([MkR(10)]));
+    end.
+    ''';
+var
+  LE: string;
+begin
+  LE := LineEnding;
+  AssertRunsOnAll(Src,
+    'obj 1005' + LE + 'arg 1004' + LE + 'self 2012' + LE + 'static 207' + LE +
+    'intf 1008' + LE + 'record 20' + LE + 'operand 1041' + LE +
+    'field 1005' + LE + 'call 1004' + LE + 'intf field 1005' + LE +
+    'inherited 109' + LE + 'cast 110' + LE, 0);
 end;
 
 procedure TE2EOpenArrayTests.TestRun_OpenArray_ThroughInterfaceDispatch;
