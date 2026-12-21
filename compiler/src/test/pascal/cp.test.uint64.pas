@@ -66,6 +66,10 @@ type
       positions.  The QBE backend once emitted a 'w'-typed operand here and
       QBE rejected the IR ("invalid type for first operand ... in arg"). }
     procedure TestRun_Int64_LargeLiteralCast;
+    { BUG-20261221-array-const-uint64-cast: a cast literal or an operand
+      above High(Int64) is accepted in an array constant's element as it is
+      in a scalar constant }
+    procedure TestRun_UInt64_ArrayConstElements;
     { BUG-026: an unsigned 32-bit RHS (Cardinal) stored into a 64-bit slot
       must ZERO-extend (extuw), not sign-extend — otherwise a Cardinal >= 2^31
       is smeared to a negative Int64.  Covers variable, field, array-element,
@@ -367,6 +371,30 @@ const
     end.
     ''';
 
+  SrcUInt64ArrayConstElements =
+    '''
+    program P;
+    const
+      cTop = UInt64($8000000000000000);
+      cAll: array[0..7] of UInt64 = ($8000000000000000,
+        UInt64($8000000000000000), UInt64(18446744073709551615), cTop,
+        UInt64($8000000000000000) or 5, 1 or $8000000000000000,
+        UInt64($8000000000000000) shr 63, $FFFFFFFFFFFFFFFF xor cTop);
+      cSigned: array[0..1] of Int64 = (Int64($8000000000000000),
+        Int64(-9223372036854775808));
+      cNarrow: array[0..1] of UInt32 = (UInt32($FFFFFFFF80000001),
+        UInt32(-1));
+    var I: Int;
+    begin
+      for I := 0 to High(cAll) do
+        WriteLn(cAll[I]);
+      for I := 0 to High(cSigned) do
+        WriteLn(cSigned[I]);
+      for I := 0 to High(cNarrow) do
+        WriteLn(cNarrow[I])
+    end.
+    ''';
+
   { BUG-026: Cardinal 4000000000 (>= 2^31) stored into Int64 slots through
     every store site must keep its unsigned value, not become negative.
     QBE previously emitted extsw at each site and printed -294967296. }
@@ -522,6 +550,24 @@ begin
     '922337203685477580' + LE +
     '92233720368547758' + LE +
     '922337203685477580' + LE, 0);
+end;
+
+procedure TUInt64E2ETests.TestRun_UInt64_ArrayConstElements;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(SrcUInt64ArrayConstElements,
+    '9223372036854775808' + LE +
+    '9223372036854775808' + LE +
+    '18446744073709551615' + LE +
+    '9223372036854775808' + LE +
+    '9223372036854775813' + LE +
+    '9223372036854775809' + LE +
+    '1' + LE +
+    '9223372036854775807' + LE +
+    '-9223372036854775808' + LE +
+    '-9223372036854775808' + LE +
+    '2147483649' + LE +
+    '4294967295' + LE, 0);
 end;
 
 procedure TUInt64E2ETests.TestRun_CardinalToInt64_AllStoreSites;

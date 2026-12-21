@@ -187,6 +187,10 @@ type
     function  NegatedIntLiteral(const S: string): Int64;
     { The integer literal S, negated when ANegative }
     function  SignedIntLiteral(const S: string; ANegative: Boolean): Int64;
+    { The 64 bits of the integer literal S, an operand of a constant: as
+      SignedIntLiteral, but a literal above High(Int64) gives its bit
+      pattern, as it does for a scalar constant. }
+    function  ConstLiteralBits(const S: string; ANegative: Boolean): Int64;
     function  TryParseConstIntTypecast(out AValue: Int64): Boolean;
     function  IsConstExprOp(AKind: TTokenKind): Boolean;
     function  ConstRhsStartsIntExpr: Boolean;
@@ -1903,10 +1907,10 @@ begin
     raise EParseError.Create(Format(
       'Expected integer literal inside ''%s(...)'' const cast at line %d col %d in %s',
       [TypeName, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-  Raw := Self.SignedIntLiteral(FCurrent.Value, Negate);
+  Raw := Self.ConstLiteralBits(FCurrent.Value, Negate);
   Advance();
   Expect(tkRParen);
-  { No truncation needed for 64-bit targets — the literal already fits. }
+  { No truncation for 64-bit targets: the bits are the value. }
   if Width < 64 then
   begin
     Mask    := (Int64(1) shl Width) - 1;
@@ -2059,7 +2063,7 @@ begin
       end
       else if Check(tkIntLit) then
       begin
-        Raw := Self.SignedIntLiteral(FCurrent.Value, Sign < 0);
+        Raw := Self.ConstLiteralBits(FCurrent.Value, Sign < 0);
         Result.AddObject(IntToStr(Raw), nil);
         Advance();
       end
@@ -2502,6 +2506,21 @@ begin
     Exit(Self.NegatedIntLiteral(S));
   try
     Result := ParseIntLiteral(S);
+  except
+    on E: EConvertError do
+      raise EParseError.Create(Format('%s at line %d col %d in %s',
+        [E.Message, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+  end;
+end;
+
+function TParser.ConstLiteralBits(const S: string; ANegative: Boolean): Int64;
+var
+  IsU: Boolean;
+begin
+  if ANegative then
+    Exit(Self.NegatedIntLiteral(S));
+  try
+    ParseIntOrUInt64Literal(S, Result, IsU);
   except
     on E: EConvertError do
       raise EParseError.Create(Format('%s at line %d col %d in %s',
