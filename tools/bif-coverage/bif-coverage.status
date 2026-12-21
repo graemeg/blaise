@@ -361,6 +361,7 @@ TRoutineSig.VTableSlot  serialise
 TRoutineSig.ResolvedEmitName  serialise
 TRoutineSig.IsVirtual  serialise
 TRoutineSig.IsOverride  serialise
+TRoutineSig.IsAbstract  serialise
 TRoutineSig.IsConstructor  serialise
 TRoutineSig.IsStatic  serialise
 TRoutineSig.IsOverload  serialise

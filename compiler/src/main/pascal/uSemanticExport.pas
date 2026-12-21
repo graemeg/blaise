@@ -513,6 +513,10 @@ begin
   Result.ResolvedEmitName := ASrc.ResolvedEmitName;
   Result.IsVirtual    := ASrc.IsVirtual;
   Result.IsOverride   := ASrc.IsOverride;
+  { Carry abstractness: the importer marks the vtable slot abstract, so a
+    descendant compiled from source gets the abstract-method stub there,
+    not the method's own symbol, which no object defines. }
+  Result.IsAbstract   := ASrc.IsAbstract;
   { Carry static-ness so a cross-unit TypeName.StaticMethod() call resolves —
     VTableSlot alone cannot distinguish a static method from a final
     non-virtual instance method (both are -1). }

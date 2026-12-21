@@ -421,6 +421,12 @@ begin
   if ASig.ResolvedEmitName = '' then Exit;
   ImplName := '$' + ASig.ResolvedEmitName;
   ART.SetVTableSlotAt(ASig.VTableSlot, ASig.Name, ImplName);
+  { As the source path does: an abstract slot gets the abstract-method stub
+    and makes the class abstract; an override clears what the parent's copy
+    carried.  Unmarked, a descendant compiled from source named the abstract
+    method's own symbol, which no object defines, and could be instantiated
+    (BUG-20261221-cached-abstract-slot-loses-abstract). }
+  ART.VTableEntryAt(ASig.VTableSlot).IsAbstract := ASig.IsAbstract;
 end;
 
 { Register the shared globals for a `static var` (class variable) imported

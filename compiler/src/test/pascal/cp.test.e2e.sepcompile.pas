@@ -281,6 +281,15 @@ type
       destructor silently never ran (a TThread subclass then was never
       joined). }
     procedure TestWarmRebuild_InheritedDestructorOfImportedClassRuns;
+    { An abstract method of a cached unit's class stays abstract: a class
+      compiled from source that inherits it without overriding gets the
+      abstract-method stub in its vtable, and a descendant's override is
+      still dispatched.  The cached interface did not record abstractness,
+      so the warm rebuild filled the slot with the abstract method's own
+      symbol, which no object defines: the link failed on macOS and the
+      program could not start on Linux (GH #280,
+      BUG-20261221-cached-abstract-slot-loses-abstract). }
+    procedure TestWarmRebuild_InheritedAbstractSlotOfImportedClass;
     { Generic methods (method-level <T>) of a cached unit's ordinary class
       and record -- instance, static, inherited, called from the program --
       instantiate on a warm rebuild.  The .bif carried no template body, so
@@ -4354,6 +4363,112 @@ begin
   Rc := RunBinary(Dir + '/dtorapp2', Captured);
   AssertEquals('warm rebuild: the inherited destructor still runs',
     'base destroy' + #10 + 'end' + #10, Captured)
+end;
+
+procedure TSepCompileTests.TestWarmRebuild_InheritedAbstractSlotOfImportedClass;
+const
+  BaseSrc =
+    '''
+    unit uabsbase;
+    interface
+    type
+      TBase = class
+      public
+        function HasMember(const Member: string): Boolean; virtual; abstract;
+        function Name: string; virtual;
+      end;
+    implementation
+    function TBase.Name: string;
+    begin
+      Result := 'base';
+    end;
+    end.
+    ''';
+  AppSrc =
+    '''
+    program AbsApp;
+    uses uabsbase;
+    type
+      TMid = class(TBase)
+      public
+        function Name: string; override;
+      end;
+      TChild = class(TMid)
+      public
+        function HasMember(const Member: string): Boolean; override;
+      end;
+    function TMid.Name: string;
+    begin
+      Result := 'mid';
+    end;
+    function TChild.HasMember(const Member: string): Boolean;
+    begin
+      Result := Length(Member) < 5;
+    end;
+    var
+      Obj: TBase;
+    begin
+      Obj := TChild.Create();
+      if Obj.HasMember('x') then
+        WriteLn('yes ', Obj.Name())
+    end.
+    ''';
+  { TMid leaves HasMember abstract, so it cannot be instantiated, whether
+    uabsbase is compiled from source or read from its cached interface. }
+  BadSrc =
+    '''
+    program AbsBad;
+    uses uabsbase;
+    type
+      TMid = class(TBase)
+      end;
+    var
+      Obj: TBase;
+    begin
+      Obj := TMid.Create();
+      WriteLn(Obj.Name())
+    end.
+    ''';
+var
+  Dir, CacheDir, AppPas, BadPas, Captured: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  Dir      := FScratch + '/imported_abstract_slot';
+  ForceDirectories(Dir);
+  CacheDir := Dir + '/units';
+  ForceDirectories(CacheDir);
+  AppPas   := Dir + '/absapp.pas';
+  BadPas   := Dir + '/absbad.pas';
+  WriteFile(Dir + '/uabsbase.pas', BaseSrc);
+  WriteFile(AppPas, AppSrc);
+  WriteFile(BadPas, BadSrc);
+
+  Rc := RunBlaise(['--source', AppPas, '--output', Dir + '/absapp1',
+                   '--unit-cache', CacheDir, '--unit-path', Dir], Captured);
+  AssertEquals('cold build exit code (out: ' + Captured + ')', 0, Rc);
+  Rc := RunBinary(Dir + '/absapp1', Captured);
+  AssertEquals('cold build output', 'yes mid' + #10, Captured);
+  AssertEquals('cold build run exit code', 0, Rc);
+
+  { The program, which declares TMid, is compiled again from source while
+    uabsbase comes from its cached interface. }
+  Rc := RunBlaise(['--source', AppPas, '--output', Dir + '/absapp2',
+                   '--unit-cache', CacheDir, '--unit-path', Dir], Captured);
+  AssertEquals('warm rebuild exit code (out: ' + Captured + ')', 0, Rc);
+  Rc := RunBinary(Dir + '/absapp2', Captured);
+  AssertEquals('warm rebuild output', 'yes mid' + #10, Captured);
+  AssertEquals('warm rebuild run exit code', 0, Rc);
+
+  Rc := RunBlaise(['--source', BadPas, '--output', Dir + '/absbad',
+                   '--unit-cache', CacheDir, '--unit-path', Dir], Captured);
+  AssertTrue('a cached abstract method still makes TMid abstract (rc ' +
+    IntToStr(Rc) + ', out: ' + Captured + ')',
+    (Rc <> 0) and (Pos('Cannot instantiate abstract class', Captured) >= 0))
 end;
 
 procedure TSepCompileTests.TestWarmRebuild_GenericMethodsOfImportedTypes;

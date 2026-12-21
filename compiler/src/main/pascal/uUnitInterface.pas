@@ -90,6 +90,11 @@ type
     IsVirtual:    Boolean;       { virtual method that allocates a new
                                    vtable slot }
     IsOverride:   Boolean;       { override that replaces a parent slot }
+    IsAbstract:   Boolean;       { declared `abstract`: its vtable slot holds
+                                   the abstract-method stub, as no object
+                                   defines the method's own symbol
+                                   (BUG-20261221-cached-abstract-slot-loses-
+                                   abstract) }
     IsConstructor: Boolean;      { declared `constructor` (not inferred from
                                    the name) }
     IsStatic:     Boolean;       { static (class-level) method — takes no

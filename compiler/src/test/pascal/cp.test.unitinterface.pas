@@ -274,6 +274,7 @@ type
     procedure TestRoundTrip_Record_WithProperties;
     procedure TestRoundTrip_Class_WithVirtualMethod;
     procedure TestRoundTrip_Class_WithOverloadedMethods;
+    procedure TestRoundTrip_Class_AbstractMethodStaysAbstract;
     procedure TestRoundTrip_Interface_WithOverloadedMethods;
     procedure TestRoundTrip_Interface;
     procedure TestRoundTrip_Interface_WithProperty;
@@ -3070,7 +3071,8 @@ begin
   Iface := TUnitInterface.Create('U');
   try
     Buf := WriteUnitInterface(Iface);
-    { Blaise Pos is 0-based; match-at-start returns 0.  Version is 45 since
+    { Blaise Pos is 0-based; match-at-start returns 0.  Version is 46 since
+      a method sig carries its abstract flag; 45 since
       a [Weak] slot holds a weak box; it was 44 since a VAR entry carries its [Weak] and [Unretained] flags; it was 43 since
       a set constant over 64 members carries its data; 42 since
       a member array constant carries its type, label and elements; it was
@@ -3111,7 +3113,7 @@ begin
       integer subranges, v7's LinkLibs, v6's `overload` directive, v5's member
       Visibility, v4's TRoutineSig.IsStatic, and v3's static-member facts). }
     AssertTrue('starts with magic',
-      Pos('BLAISE-IFACE 45', Buf) = 0);
+      Pos('BLAISE-IFACE 46', Buf) = 0);
   finally
     Iface.Free();
   end;
@@ -3727,6 +3729,55 @@ begin
         M := TRoutineSig(E.Methods.Items[I]);
         AssertEquals('overload method name', 'Add', M.Name);
         AssertTrue('IsOverload preserved for ' + M.ResolvedEmitName, M.IsOverload);
+      end;
+    finally
+      Round.Free();
+    end;
+  finally
+    Iface.Free();
+  end;
+end;
+
+procedure TIfaceIOTests.TestRoundTrip_Class_AbstractMethodStaysAbstract;
+{ An abstract method must round-trip as abstract: the importer rebuilds the
+  vtable from the .bif, and a slot it believes concrete is filled with the
+  method's own symbol, which no object defines
+  (BUG-20261221-cached-abstract-slot-loses-abstract, GH #280). }
+const
+  SRC =
+    '''
+    unit U;
+    interface
+    type TFoo = class
+      function Has(const S: string): Boolean; virtual; abstract;
+      function Name: string; virtual;
+    end;
+    implementation
+    function TFoo.Name: string; begin Result := 'foo'; end;
+    end.
+    ''';
+var
+  Iface, Round: TUnitInterface;
+  Buf:          string;
+  E:            TTypeEntry;
+  M:            TRoutineSig;
+  I:            Int;
+begin
+  Iface := ParseAnalyseAndExport(SRC);
+  try
+    Buf   := WriteUnitInterface(Iface);
+    Round := ReadUnitInterface(Buf);
+    try
+      E := Round.FindType('TFoo');
+      AssertTrue('TFoo present', E <> nil);
+      AssertEquals('2 methods', 2, E.Methods.Count);
+      for I := 0 to E.Methods.Count - 1 do
+      begin
+        M := TRoutineSig(E.Methods.Items[I]);
+        if SameText(M.Name, 'Has') then
+          AssertTrue('Has stays abstract', M.IsAbstract)
+        else
+          AssertFalse('Name is not abstract', M.IsAbstract);
       end;
     finally
       Round.Free();

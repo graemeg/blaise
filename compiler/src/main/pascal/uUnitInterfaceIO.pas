@@ -54,7 +54,12 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 45; { v45: the same format; a [Weak] slot holds a counted
+  IFACE_VERSION = 46; { v46: a method sig carries IsAbstract after
+                          IsOverride, so an importer marks the vtable slot
+                          abstract instead of naming a symbol no object
+                          defines (BUG-20261221-cached-abstract-slot-loses-
+                          abstract).
+                        v45: the same format; a [Weak] slot holds a counted
                           weak box, not the object's address, so objects
                           compiled before cannot be linked with those
                           compiled after.
@@ -756,6 +761,8 @@ begin
     EncodeQualRefParts(AR.ReturnType.UnitName, AR.ReturnType.TypeName) +
     EncodeBool (AR.IsVirtual) +
     EncodeBool (AR.IsOverride) +
+    { v46: abstract flag }
+    EncodeBool (AR.IsAbstract) +
     EncodeLpstr(AR.ResolvedEmitName) +
     EncodeLpstr(IntToStr(AR.VTableSlot)) +
     { static-method flag — distinct from VTableSlot (both static and final
@@ -2722,6 +2729,7 @@ begin
   Result.ReturnType  := MakeQualRef(RefUnit, RefType);
   Result.IsVirtual   := DecodeBool(AText, APos);
   Result.IsOverride  := DecodeBool(AText, APos);
+  Result.IsAbstract  := DecodeBool(AText, APos);
   Result.ResolvedEmitName := ReadLpstrAt(AText, APos);
   Result.VTableSlot  := StrToInt(ReadLpstrAt(AText, APos));
   { Order must mirror EncodeMethodSig: IsStatic follows VTableSlot, then
