@@ -53,6 +53,9 @@ type
       with the companion offset trailing the LocationData. }
     IsOpenArray: Boolean;
     HighRbpOffset: Int;
+    { Declared [Weak]: the slot holds a weak box, not the instance, and is
+      described by a recWeakRef. }
+    IsWeak: Boolean;
   end;
 
   { One statement-level line marker: the backend emitted LabelName ('.Ldbg_N')

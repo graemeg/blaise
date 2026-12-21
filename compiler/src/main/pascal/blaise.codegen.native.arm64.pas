@@ -1666,7 +1666,10 @@ begin
       begin
         V := FDbgCur.FindVar(VD.Names.Strings[J]);
         if V <> nil then
+        begin
           V.TypeDesc := VD.ResolvedType;
+          V.IsWeak := VD.IsWeak;
+        end;
       end;
     end;
   for I := 0 to ADecl.Params.Count - 1 do

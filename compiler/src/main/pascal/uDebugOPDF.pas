@@ -70,7 +70,7 @@ type
     procedure EmitClass(AType: TRecordTypeDesc);
     procedure EmitUtf8Str;
     procedure EmitGlobalVar(const AVarName: string; AType: TTypeDesc;
-      AIsClassVar: Boolean = False);
+      AIsClassVar: Boolean = False; AIsWeak: Boolean = False);
     procedure EmitFunctionScope(AMethod: TMethodDecl; AScopeID: Int;
                                 ADeclIdx: Int; const ANextLabel: string;
                                 const ALabel: string);
@@ -81,6 +81,16 @@ type
     procedure EmitRuntimeHelper(AKind: Int; const ASymbol: string);
     procedure EmitRuntimeHelpers;
     procedure EmitPointer(AType: TPointerTypeDesc);
+    { A [Weak] slot holds a weak box, not the value: the type of such a
+      slot is a recWeakRef naming AType, under WeakRefName(AType). }
+    function  WeakRefName(AType: TTypeDesc): string;
+    procedure EmitWeakRef(AType: TTypeDesc);
+    { Emit the type of a slot of type AType, weak when AIsWeak, and return
+      the canonical name its TypeID is allocated under. }
+    function  EmitSlotType(AType: TTypeDesc; AIsWeak: Boolean): string;
+    { The canonical name of a slot's type, as EmitSlotType, without
+      emitting anything. }
+    function  SlotTypeName(AType: TTypeDesc; AIsWeak: Boolean): string;
     procedure EmitOpaquePointer(AType: TTypeDesc);
     procedure EmitArray(AType: TTypeDesc);
     procedure EmitSet(AType: TSetTypeDesc);
@@ -167,6 +177,7 @@ const
   REC_UNITDIR   = 19;
   REC_CONSTANT  = 20;
   REC_RUNTIMEHELPER = 25;
+  REC_WEAKREF   = 26;
 
   { TRuntimeHelperKind ordinals (mirror opdf_types.TRuntimeHelperKind) }
   RHK_STRING_RELEASE   = 0;
@@ -483,10 +494,7 @@ begin
   for I := 0 to ARec.Fields.Count - 1 do
   begin
     F := TFieldInfo(ARec.Fields.Items[I]);
-    if F.TypeDesc <> nil then
-      FTypeName := CanonicalName(F.TypeDesc)
-    else
-      FTypeName := 'Pointer';
+    FTypeName := Self.SlotTypeName(F.TypeDesc, F.IsWeak);
     L('    # field: ' + F.Name);
     L('    .4byte ' + IntToStr(GetOrAllocTypeID(FTypeName)) + '  # FieldTypeID');
     L('    .4byte ' + IntToStr(F.Offset) + '  # Offset');
@@ -637,8 +645,7 @@ begin
   for I := 0 to AType.Fields.Count - 1 do
   begin
     F := TFieldInfo(AType.Fields.Items[I]);
-    if F.TypeDesc <> nil then
-      EmitTypeDesc(F.TypeDesc);
+    EmitSlotType(F.TypeDesc, F.IsWeak);
   end;
 
   RecSize := 14 + Length(ShownName(AType)) + FieldsPayloadSize(AType);
@@ -726,8 +733,7 @@ begin
   for I := 0 to AType.Fields.Count - 1 do
   begin
     F := TFieldInfo(AType.Fields.Items[I]);
-    if F.TypeDesc <> nil then
-      EmitTypeDesc(F.TypeDesc);
+    EmitSlotType(F.TypeDesc, F.IsWeak);
   end;
 
   RecSize := 26 + Length(ShownName(AType)) + FieldsPayloadSize(AType);
@@ -792,18 +798,12 @@ begin
 end;
 
 procedure TOPDFEmitter.EmitGlobalVar(const AVarName: string; AType: TTypeDesc;
-  AIsClassVar: Boolean);
+  AIsClassVar: Boolean; AIsWeak: Boolean);
 var
   CName: string;
   RecSize: Int;
 begin
-  if AType <> nil then
-  begin
-    CName := CanonicalName(AType);
-    EmitTypeDesc(AType);
-  end
-  else
-    CName := 'Pointer';
+  CName := EmitSlotType(AType, AIsWeak);
 
   RecSize := 14 + Length(AVarName);
 
@@ -920,8 +920,11 @@ begin
     if V.IsGlobal then Continue;
     if V.ResolvedType <> nil then
     begin
-      CName  := CanonicalName(V.ResolvedType);
+      CName  := Self.SlotTypeName(V.ResolvedType, V.IsWeak);
       RawSz  := V.ResolvedType.RawSize();
+      { the slot's recWeakRef exists only for weak slots: emit it here }
+      if V.IsWeak then
+        Self.EmitSlotType(V.ResolvedType, True);
     end
     else
     begin
@@ -1061,6 +1064,66 @@ begin
   L('    .4byte ' + IntToStr(GetOrAllocTypeID(CName)) + '  # TypeID');
   L('    .4byte ' + IntToStr(TargetID) + '  # TargetTypeID (0 = untyped)');
   EmitStrField(ShownName(AType));
+end;
+
+{ Only a class or an interface can be [Weak]; any other type keeps its own
+  record, so a stray flag cannot describe a value as a box. }
+function IsWeakable(AType: TTypeDesc): Boolean;
+begin
+  Result := (AType <> nil) and
+            ((AType.Kind = tyClass) or (AType.Kind = tyInterface));
+end;
+
+function TOPDFEmitter.WeakRefName(AType: TTypeDesc): string;
+begin
+  Result := 'weak ' + CanonicalName(AType);
+end;
+
+function TOPDFEmitter.SlotTypeName(AType: TTypeDesc; AIsWeak: Boolean): string;
+begin
+  if AType = nil then
+    Result := 'Pointer'
+  else if AIsWeak and IsWeakable(AType) then
+    Result := WeakRefName(AType)
+  else
+    Result := CanonicalName(AType);
+end;
+
+function TOPDFEmitter.EmitSlotType(AType: TTypeDesc; AIsWeak: Boolean): string;
+begin
+  Result := Self.SlotTypeName(AType, AIsWeak);
+  if AType = nil then
+    Exit;
+  if AIsWeak and IsWeakable(AType) then
+    Self.EmitWeakRef(AType)
+  else
+    EmitTypeDesc(AType);
+end;
+
+{ recWeakRef (26): the type of a [Weak] slot.  The slot holds the address of
+  a weak box, or nil; the box's first word is the instance, nil once it has
+  been destroyed, and for an interface its second word is the interface
+  table, so the box reads as a strong value of the target type.  Laid out as
+  recPointer: TypeID, TargetTypeID, Name. }
+procedure TOPDFEmitter.EmitWeakRef(AType: TTypeDesc);
+var
+  CName, Shown: string;
+  RecSize: Int;
+begin
+  CName := WeakRefName(AType);
+  if HasBeenEmitted(CName) then Exit;
+  MarkEmitted(CName);
+  EmitTypeDesc(AType);
+
+  Shown := '[Weak] ' + ShownName(AType);
+  RecSize := 10 + Length(Shown);
+  L('');
+  L('    # recWeakRef: ' + CanonicalName(AType));
+  EmitRecHdr(REC_WEAKREF, RecSize);
+  L('    .4byte ' + IntToStr(GetOrAllocTypeID(CName)) + '  # TypeID');
+  L('    .4byte ' + IntToStr(GetOrAllocTypeID(CanonicalName(AType))) +
+    '  # TargetTypeID');
+  EmitStrField(Shown);
 end;
 
 procedure TOPDFEmitter.EmitOpaquePointer(AType: TTypeDesc);
@@ -1488,8 +1551,7 @@ begin
     for J := 0 to F.Vars.Count - 1 do
     begin
       V := TDbgVar(F.Vars.Items[J]);
-      if V.TypeDesc <> nil then
-        EmitTypeDesc(V.TypeDesc);
+      EmitSlotType(V.TypeDesc, V.IsWeak);
     end;
   end;
 end;
@@ -1507,7 +1569,7 @@ begin
       record would point at nothing }
     if V.IsThreadVar and (FTargetArch = 4) then Continue;
     for J := 0 to V.Names.Count - 1 do
-      EmitGlobalVar(V.Names.Strings[J], V.ResolvedType);
+      EmitGlobalVar(V.Names.Strings[J], V.ResolvedType, False, V.IsWeak);
   end;
 end;
 
@@ -1532,7 +1594,7 @@ begin
         Nm := FDecl.ClassVarEmitName
       else
         Continue;  { multi-name static vars carry no per-name emit label yet }
-      EmitGlobalVar(Nm, FDecl.ResolvedType, True);
+      EmitGlobalVar(Nm, FDecl.ResolvedType, True, FDecl.IsWeak);
     end;
   end;
 end;
@@ -1602,10 +1664,7 @@ var
   CName: string;
   RecSize: Int;
 begin
-  if AVar.TypeDesc <> nil then
-    CName := CanonicalName(AVar.TypeDesc)
-  else
-    CName := 'Pointer';
+  CName := Self.SlotTypeName(AVar.TypeDesc, AVar.IsWeak);
   RecSize := 9 + Length(AVar.Name);
   L('');
   L('    # recParameter: ' + AVar.Name);
@@ -1631,10 +1690,7 @@ var
   CName: string;
   RecSize: Int;
 begin
-  if AVar.TypeDesc <> nil then
-    CName := CanonicalName(AVar.TypeDesc)
-  else
-    CName := 'Pointer';
+  CName := Self.SlotTypeName(AVar.TypeDesc, AVar.IsWeak);
   RecSize := 17 + Length(AVar.Name);
   { Open-array locals carry an extra trailing 4-byte field: the companion
     '_high' slot offset.  Account for it in the record size. }

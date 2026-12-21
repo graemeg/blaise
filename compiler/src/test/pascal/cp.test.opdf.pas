@@ -34,6 +34,10 @@ type
     function RecordText(const AHeader: string): string;
     function TypeIDOf(const AHeader: string): string;
     procedure CheckSameNamedTypes(const ATarget: string);
+    { The TypeID line of the first record whose header starts with APrefix,
+      or of field AField inside it when AField is not empty. }
+    function TypeIDAt(const APrefix, AField: string): string;
+    procedure CheckWeakRefs(const ATarget: string);
   published
     { BUG-20261214-opdf-unit-global-bare-symbol.  A unit compiled on its own
       with --debug-opdf describes its module variables with the symbols the
@@ -133,6 +137,14 @@ type
       own, and a variable refers to the one it has }
     procedure TestOPDF_SameNamedUnitTypes_EachDescribed_X86_64;
     procedure TestOPDF_SameNamedUnitTypes_EachDescribed_Arm64;
+    { a [Weak] slot holds a weak box, not the instance: every weak field,
+      global and local is typed by a recWeakRef naming its class or
+      interface, and a strong slot keeps the class itself }
+    procedure TestOPDF_WeakSlots_TypedByWeakRef_X86_64;
+    procedure TestOPDF_WeakSlots_TypedByWeakRef_Arm64;
+    { without backend facts, a weak local is described from its declaration
+      and its recWeakRef is emitted with it }
+    procedure TestOPDF_WeakLocal_WithoutFacts;
   end;
 
 implementation
@@ -1745,6 +1757,149 @@ end;
 procedure TOPDFTests.TestOPDF_SameNamedUnitTypes_EachDescribed_Arm64;
 begin
   CheckSameNamedTypes(TargetArm64);
+end;
+
+function TOPDFTests.TypeIDAt(const APrefix, AField: string): string;
+var
+  Lines: TStringList;
+  I: Int;
+  InRec, InField: Boolean;
+  Ln: string;
+begin
+  Result := '';
+  Lines := TStringList.Create();
+  try
+    Lines.Text := FOPDF;
+    InRec := False;
+    InField := AField = '';
+    for I := 0 to Lines.Count - 1 do
+    begin
+      Ln := Trim(Lines.Strings[I]);
+      if not InRec then
+      begin
+        InRec := Pos('# ' + APrefix, Ln) = 0;
+        Continue;
+      end;
+      if Ln = '' then
+        Exit;
+      if not InField then
+      begin
+        InField := Ln = '# field: ' + AField;
+        Continue;
+      end;
+      if (AField = '') and (Pos('# TypeID', Ln) >= 0) then
+        Exit(Copy(Ln, 0, Pos('  #', Ln)));
+      if (AField <> '') and (Pos('# FieldTypeID', Ln) >= 0) then
+        Exit(Copy(Ln, 0, Pos('  #', Ln)));
+    end;
+  finally
+    Lines.Free();
+  end;
+end;
+
+const
+  WeakUnitSrc =
+    '''
+    unit WeakU;
+    interface
+    implementation
+    end.
+    ''';
+  WeakProgSrc =
+    '''
+    program P;
+    type
+      IGreeter = interface
+        function Greet(): string;
+      end;
+      TNode = class
+      public
+        Child: TNode;
+        [Weak] Parent: TNode;
+        [Weak] Greeter: IGreeter;
+      end;
+      TLink = record
+        [Weak] Target: TNode;
+      end;
+    var
+      Root: TNode;
+      [Weak] GWeak: TNode;
+      GLink: TLink;
+    procedure Probe;
+    var
+      [Weak] LWeak: TNode;
+      Strong: TNode;
+    begin
+      Strong := Root;
+      LWeak := Root;
+      WriteLn(LWeak = Strong)
+    end;
+    begin
+      Root := TNode.Create();
+      GWeak := Root;
+      GLink.Target := Root;
+      Probe()
+    end.
+    ''';
+
+procedure TOPDFTests.CheckWeakRefs(const ATarget: string);
+var
+  ClassID, IntfID, WeakID, WeakIntfID, Rec: string;
+begin
+  AssertEquals('every symbol is defined', '',
+    UnitOPDFUndefinedSyms(WeakUnitSrc, WeakProgSrc, ATarget));
+  ClassID := TypeIDAt('recClass: TNode', '');
+  IntfID := TypeIDAt('recInterface: IGreeter', '');
+  WeakID := TypeIDAt('recWeakRef: TNode', '');
+  WeakIntfID := TypeIDAt('recWeakRef: IGreeter', '');
+  AssertTrue('the class', ClassID <> '');
+  AssertTrue('the interface', IntfID <> '');
+  AssertTrue('a recWeakRef for the class', WeakID <> '');
+  AssertTrue('a recWeakRef for the interface', WeakIntfID <> '');
+  AssertTrue('a type of its own', WeakID <> ClassID);
+
+  Rec := RecordText('recWeakRef: TNode');
+  AssertTrue('record type 26', Contains(Rec, '.byte 26  # RecType'));
+  AssertTrue('it names the class',
+    Contains(Rec, Copy(ClassID, 7, MaxInt) + '  # TargetTypeID'));
+  AssertTrue('the interface one names the interface',
+    Contains(RecordText('recWeakRef: IGreeter'),
+      Copy(IntfID, 7, MaxInt) + '  # TargetTypeID'));
+
+  AssertEquals('a strong field keeps the class', ClassID,
+    TypeIDAt('recClass: TNode', 'Child'));
+  AssertEquals('a weak class field', WeakID,
+    TypeIDAt('recClass: TNode', 'Parent'));
+  AssertEquals('a weak interface field', WeakIntfID,
+    TypeIDAt('recClass: TNode', 'Greeter'));
+  AssertEquals('a weak record field', WeakID,
+    TypeIDAt('recRecord: TLink', 'Target'));
+  AssertEquals('a strong global', ClassID, TypeIDAt('recGlobalVar: Root', ''));
+  AssertEquals('a weak global', WeakID, TypeIDAt('recGlobalVar: GWeak', ''));
+  AssertEquals('a strong local', ClassID, TypeIDAt('recLocalVar: Strong', ''));
+  AssertEquals('a weak local', WeakID, TypeIDAt('recLocalVar: LWeak', ''));
+end;
+
+procedure TOPDFTests.TestOPDF_WeakLocal_WithoutFacts;
+var
+  WeakID: string;
+begin
+  FOPDF := GenOPDF(WeakProgSrc);
+  WeakID := TypeIDAt('recWeakRef: TNode', '');
+  AssertTrue('a recWeakRef for the class', WeakID <> '');
+  AssertEquals('a weak local', WeakID, TypeIDAt('recLocalVar: LWeak', ''));
+  AssertEquals('a strong local keeps the class',
+    TypeIDAt('recClass: TNode', ''), TypeIDAt('recLocalVar: Strong', ''));
+end;
+
+procedure TOPDFTests.TestOPDF_WeakSlots_TypedByWeakRef_X86_64;
+begin
+  CheckWeakRefs(TargetX86_64);
+end;
+
+procedure TOPDFTests.TestOPDF_WeakSlots_TypedByWeakRef_Arm64;
+begin
+  CheckWeakRefs(TargetArm64);
 end;
 
 initialization

@@ -8200,7 +8200,8 @@ end;
 
 procedure TX86_64Backend.DbgMarkParams(ADecl: TMethodDecl);
 var
-  I: Int;
+  I, J: Int;
+  VD: TVarDecl;
   P: TMethodParam;
   V: TDbgVar;
   DV: TDbgVar;
@@ -8208,6 +8209,19 @@ var
   MDEncl: TMethodDecl;
 begin
   if (FDbgCur = nil) or (ADecl = nil) then Exit;
+  { A [Weak] local's slot holds a weak box: the emitter describes it so. }
+  if ADecl.Body <> nil then
+    for I := 0 to ADecl.Body.Decls.Count - 1 do
+    begin
+      VD := TVarDecl(ADecl.Body.Decls.Items[I]);
+      if not VD.IsWeak then Continue;
+      for J := 0 to VD.Names.Count - 1 do
+      begin
+        V := FDbgCur.FindVar(VD.Names.Strings[J]);
+        if V <> nil then
+          V.IsWeak := True;
+      end;
+    end;
   V := FDbgCur.FindVar('Self');
   if V <> nil then
   begin
