@@ -19641,6 +19641,19 @@ begin
   if (AAssign.QualifierUnit = '') and Self.SelfMemberShadows(VarSym) then
   begin
     FldInfo := FCurrentClass.FindField(AAssign.Name);
+    if FldInfo = nil then
+    begin
+      { Prop := V, Prop written straight to a field of Self: that field, even
+        when a local of the routine shares its name }
+      PropInfo := FCurrentClass.FindProperty(AAssign.Name);
+      if (PropInfo <> nil) and not PropInfo.IsStatic and
+         (PropInfo.IndexParamName = '') and (PropInfo.WriteField <> '') then
+      begin
+        FldInfo := FCurrentClass.FindField(PropInfo.WriteField);
+        if FldInfo <> nil then
+          AAssign.Name := FldInfo.Name;
+      end;
+    end;
     if FldInfo <> nil then
     begin
       AAssign.ImplicitSelfField := FldInfo;

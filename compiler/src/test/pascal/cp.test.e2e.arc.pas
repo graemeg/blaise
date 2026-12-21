@@ -58,6 +58,9 @@ type
       element and owns none.  The loop stored an owning reference: with a
       [Weak] W it crashed, with an [Unretained] W the last element leaked. }
     procedure TestRun_ForIn_NonOwningLoopVariable;
+    { Prop := V in a method writes the property's field, also when a local
+      shares that field's name (the local was written). }
+    procedure TestRun_PropertyWrite_PastLocalNamedLikeItsField;
     { Weak references in bulk cost time in proportion to their number: many
       slots on one target (a tree's children naming their parent) and many
       targets.  Unregistering a slot scanned its target's whole slot list,
@@ -1694,6 +1697,36 @@ begin
     'dead 2 True' + LE +
     'global 5' + LE +
     'end 3 True' + LE, 0);
+end;
+
+procedure TE2EArcTests.TestRun_PropertyWrite_PastLocalNamedLikeItsField;
+const
+  Src = '''
+    program PropPastLocal;
+    type
+      TC = class
+        FN: Int;
+        FS: string;
+        property N: Int read FN write FN;
+        property S: string read FS write FS;
+        procedure Run();
+      end;
+    procedure TC.Run();
+    var FN: Int; FS: string;
+    begin
+      FN := 1;
+      FS := 'local';
+      N := 2;
+      S := 'field';
+      WriteLn(FN, ' ', FS, ' ', Self.FN, ' ', Self.FS)
+    end;
+    begin
+      TC.Create().Run()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '1 local 2 field' + LE, 0);
 end;
 
 procedure TE2EArcTests.TestRun_WeakRefs_InBulk_ScaleLinearly;
