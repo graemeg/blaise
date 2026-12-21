@@ -192,6 +192,7 @@ type
     IsArrayAccess: Boolean;   { set by uSemantic — PropIndexExpr subscripts an array field: R.Arr[I] }
     IsClassVarRead:   Boolean; { set by uSemantic — TypeName.StaticVar read; lower as a global load of ClassVarEmitName }
     ClassVarEmitName: string;  { mangled global label for an IsClassVarRead access }
+    [Unretained] ClassVarSym: TSymbol;  { set by uSemantic with IsClassVarRead -- the static var }
     IsWeakRef:        Boolean; { set by uSemantic with IsClassVarRead -- the static
                                  var is [Weak]: codegen reads it through _WeakLoad,
                                  never as a plain load }

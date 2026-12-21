@@ -114,6 +114,9 @@ type
       forms dropped the unit: they used the other unit's W, or took the
       field's weak slot for the object itself. }
     procedure TestRun_QualifiedWeakReceiver_IsThatUnitsVariable;
+    { ua.TH.SW.Free(), SW a [Weak] static var, clears that TH's var and not
+      the one of a same-named class in another used unit. }
+    procedure TestRun_FreeQualifiedStaticVar_SameNamedClasses;
     { A unit qualifies its own declarations with its own name (ADR-0117):
       routines and overloads, constants (in an interface constant too),
       variables, types (in signatures, is and as), enum members, a private
@@ -1091,6 +1094,62 @@ begin
     'True False False' + LE +
     'True False False' + LE +
     'a12 B C' + LE, Output);
+end;
+
+procedure TE2EUsesChainTests.TestRun_FreeQualifiedStaticVar_SameNamedClasses;
+const
+  UaSrc = '''
+    unit ua;
+    interface
+    type
+      TT = class
+        N: Int;
+      end;
+      TH = class
+        static var [Weak] SW: TT;
+        static property P: TT read SW;
+      end;
+    implementation
+    end.
+    ''';
+  UbSrc = '''
+    unit ub;
+    interface
+    uses ua;
+    type
+      TH = class
+        static var [Weak] SW: TT;
+        static property P: TT read SW;
+      end;
+    implementation
+    end.
+    ''';
+  DrvSrc = '''
+    program P;
+    uses ua, ub;
+    var A: TT;
+    begin
+      A := TT.Create();
+      A.N := 7;
+      ua.TH.SW := A;
+      ub.TH.SW := A;
+      ua.TH.SW.Free();
+      WriteLn(ua.TH.SW = nil, ' ', ub.TH.SW = nil, ' ', A.N);
+      ua.TH.SW := A;
+      ua.TH.P.Free();
+      WriteLn(ua.TH.SW = nil, ' ', ub.TH.SW = nil, ' ', A.N);
+      ub.TH.P.Free();
+      WriteLn(ub.TH.SW = nil, ' ', A.N);
+    end.
+    ''';
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+link+run: ' + Output,
+    CompileAndRunWithUnits(UaSrc, UbSrc, DrvSrc, Output, RCode));
+  AssertEquals('exit 0', 0, RCode);
+  AssertEquals('True False 7' + LE + 'True False 7' + LE + 'True 7' + LE,
+    Output);
 end;
 
 procedure TE2EUsesChainTests.TestRun_UnitQualifiesItsOwnNames_ColdAndWarm;

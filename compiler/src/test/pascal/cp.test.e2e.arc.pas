@@ -58,6 +58,21 @@ type
       element and owns none.  The loop stored an owning reference: with a
       [Weak] W it crashed, with an [Unretained] W the last element leaked. }
     procedure TestRun_ForIn_NonOwningLoopVariable;
+    { Prop.Free() where Prop reads a [Weak] or [Unretained] field: the field
+      is cleared and the object stays with its owner, inside a method (the
+      object was destroyed) and through a read-only property ("has no
+      field"); a setter is not run, as for an owning field. }
+    procedure TestRun_FreeThroughNonOwningProperty_ClearsOnly;
+    { Free through a cast, TC(X) or X as TC, nested to any depth, clears X
+      and releases only what X owns: `as` and nested casts of a [Weak] or
+      [Unretained] slot destroyed the owner's object, and a nested cast of
+      an owning one left it dangling. }
+    procedure TestRun_FreeThroughCasts_ClearsTheSlot;
+    { Prop.Free() in a method, Prop a property or static property reading a
+      field straight, clears that field.  An owning field was left naming
+      the freed object, a non-owning one released its owner's object, and in
+      a static method it was "Undeclared variable". }
+    procedure TestRun_FreeOnBareProperty_ClearsItsField;
     { A field of the class hides a global of its name in @W.Run as in
       W.Run(), whichever of the two is [Weak] (it bound the global, or
       failed with "Undeclared identifier ''"). }
@@ -1701,6 +1716,244 @@ begin
     'dead 2 True' + LE +
     'global 5' + LE +
     'end 3 True' + LE, 0);
+end;
+
+procedure TE2EArcTests.TestRun_FreeThroughNonOwningProperty_ClearsOnly;
+const
+  Src = '''
+    program FreeProp;
+    type
+      TT = class
+        N: Int;
+        destructor Destroy; override;
+      end;
+      THolder = class
+      strict private
+        [Weak] FW: TT;
+        [Unretained] FU: TT;
+        procedure SetVia(V: TT);
+      public
+        procedure Put(V: TT);
+        procedure DropOwn();
+        property W: TT read FW write FW;
+        property U: TT read FU write FU;
+        property RO: TT read FW;
+        property Via: TT read FW write SetVia;
+      end;
+      TSub = class(THolder)
+        procedure DropInherited();
+      end;
+    var
+      Dtors: Int;
+    destructor TT.Destroy;
+    begin Dtors := Dtors + 1; inherited Destroy() end;
+    procedure THolder.SetVia(V: TT);
+    begin WriteLn('setter'); FW := V end;
+    procedure THolder.Put(V: TT);
+    begin FW := V; FU := V end;
+    procedure THolder.DropOwn();
+    var FW: TT;
+    begin
+      FW := Self.FW;
+      W.Free();
+      U.Free();
+      WriteLn('own ', W = nil, ' ', U = nil, ' ', FW <> nil);
+    end;
+    procedure TSub.DropInherited();
+    begin
+      RO.Free();
+      U.Free();
+      WriteLn('inherited ', W = nil, ' ', U = nil)
+    end;
+    procedure Run();
+    var S: TT; H: TSub;
+    begin
+      S := TT.Create();
+      S.N := 7;
+      H := TSub.Create();
+      H.Put(S);
+      H.DropOwn();
+      H.Put(S);
+      H.DropInherited();
+      H.Put(S);
+      H.RO.Free();
+      WriteLn('read-only ', H.RO = nil);
+      H.Put(S);
+      H.Via.Free();
+      WriteLn('via ', H.Via = nil);
+      H.Put(S);
+      H.W.Free();
+      H.U.Free();
+      WriteLn('other ', H.W = nil, ' ', H.U = nil);
+      WriteLn('alive ', Dtors, ' ', S.N)
+    end;
+    begin
+      Run();
+      WriteLn('done ', Dtors)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'own True True True' + LE +
+    'inherited True True' + LE +
+    'read-only True' + LE +
+    'via True' + LE +
+    'other True True' + LE +
+    'alive 0 7' + LE +
+    'done 1' + LE, 0);
+end;
+
+procedure TE2EArcTests.TestRun_FreeThroughCasts_ClearsTheSlot;
+const
+  Src = '''
+    program FreeCasts;
+    type
+      TT = class
+        N: Int;
+        destructor Destroy; override;
+      end;
+      THolder = class
+        [Weak] FW: TT;
+        [Unretained] FU: TT;
+        FS: TT;
+        static var [Weak] SW: TT;
+        property W: TT read FW;
+        property U: TT read FU;
+      end;
+    var
+      Dtors: Int;
+    destructor TT.Destroy;
+    begin Dtors := Dtors + 1; inherited Destroy() end;
+    procedure Run();
+    var
+      S, O: TT;
+      H: THolder;
+      [Weak] W: TT;
+      [Unretained] U: TT;
+    begin
+      S := TT.Create();
+      S.N := 7;
+      H := THolder.Create();
+      W := S;
+      U := S;
+      TObject(TObject(W)).Free();
+      (TObject(U) as TT).Free();
+      WriteLn('vars ', W = nil, ' ', U = nil);
+      H.FW := S;
+      H.FU := S;
+      (H.FW as TObject).Free();
+      TObject(H.FU as TObject).Free();
+      WriteLn('fields ', H.FW = nil, ' ', H.FU = nil);
+      H.FW := S;
+      H.FU := S;
+      TObject(H.W).Free();
+      (H.U as TObject).Free();
+      WriteLn('props ', H.W = nil, ' ', H.U = nil);
+      THolder.SW := S;
+      (THolder.SW as TObject).Free();
+      WriteLn('static ', THolder.SW = nil);
+      WriteLn('alive ', Dtors, ' ', S.N);
+      O := TT.Create();
+      TObject(TObject(O)).Free();
+      WriteLn('owned ', O = nil, ' ', Dtors);
+      H.FS := TT.Create();
+      TObject(H.FS as TObject).Free();
+      WriteLn('owned field ', H.FS = nil, ' ', Dtors)
+    end;
+    begin
+      Run();
+      WriteLn('done ', Dtors)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'vars True True' + LE +
+    'fields True True' + LE +
+    'props True True' + LE +
+    'static True' + LE +
+    'alive 0 7' + LE +
+    'owned True 1' + LE +
+    'owned field True 2' + LE +
+    'done 3' + LE, 0);
+end;
+
+procedure TE2EArcTests.TestRun_FreeOnBareProperty_ClearsItsField;
+const
+  Src = '''
+    program FreeBareProp;
+    type
+      TT = class
+        destructor Destroy; override;
+      end;
+      TBase = class
+      strict private
+        FS: TT;
+        static var [Weak] SW: TT;
+        static var SS: TT;
+      public
+        property S: TT read FS write FS;
+        static property W: TT read SW;
+        static property G: TT read SS write SS;
+        static procedure Put(V: TT);
+        static procedure DropStatic();
+        procedure Drop();
+      end;
+      TSub = class(TBase)
+        procedure DropInherited();
+      end;
+    var
+      Dtors: Int;
+    destructor TT.Destroy;
+    begin Dtors := Dtors + 1; inherited Destroy() end;
+    static procedure TBase.Put(V: TT);
+    begin SW := V end;
+    static procedure TBase.DropStatic();
+    begin
+      W.Free();
+      G.Free();
+      WriteLn('static ', W = nil, ' ', G = nil, ' ', Dtors)
+    end;
+    procedure TBase.Drop();
+    begin
+      S.Free();
+      W.Free();
+      WriteLn('own ', S = nil, ' ', W = nil, ' ', Dtors)
+    end;
+    procedure TSub.DropInherited();
+    begin
+      TObject(S).Free();
+      W.Free();
+      WriteLn('inherited ', S = nil, ' ', W = nil, ' ', Dtors)
+    end;
+    procedure Run();
+    var O: TT; H: TSub;
+    begin
+      O := TT.Create();
+      H := TSub.Create();
+      TBase.Put(O);
+      H.S := TT.Create();
+      H.Drop();
+      TBase.Put(O);
+      H.S := TT.Create();
+      H.DropInherited();
+      TBase.Put(O);
+      TBase.G := TT.Create();
+      TBase.DropStatic()
+    end;
+    begin
+      Run();
+      WriteLn('done ', Dtors)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'own True True 1' + LE +
+    'inherited True True 2' + LE +
+    'static True True 3' + LE +
+    'done 4' + LE, 0);
 end;
 
 procedure TE2EArcTests.TestRun_MethodPointer_FieldHidesGlobal;

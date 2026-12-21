@@ -226,6 +226,13 @@ type pool that outlives the AST).
 `Free` on a `[Weak]` or `[Unretained]` reference releases nothing, since
 the reference holds nothing: `W.Free()` is `W := nil`, which leaves the
 object to its owners.
+The receiver is the slot itself, however it is written: through a cast
+(`TBase(W).Free()`, `(W as TBase).Free()`) or through a property that reads
+a field directly, `Free` clears that variable or field.  It runs no setter,
+and a read-only property is no obstacle, as for an owning field.
+
+A `for`-`in` loop variable may be `[Weak]` or `[Unretained]`: each step is
+the assignment `W := element`, so the loop variable owns no element either.
 
 A `[Weak]` or `[Unretained]` variable, field or static var cannot be
 passed as a `var` or `out` argument, and its address cannot be taken
