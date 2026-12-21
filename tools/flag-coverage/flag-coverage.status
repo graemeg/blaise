@@ -15,29 +15,29 @@
 #
 # Regenerate with: flag-coverage --reset
 
-TFieldAccessExpr.FieldInfo                247  141
-TFieldAccessExpr.IsConstant               10  23
+TFieldAccessExpr.FieldInfo                239  156
+TFieldAccessExpr.IsConstant               12  29
 TFieldAccessExpr.IsConstructorCall        10  18
 TFieldAccessExpr.IsClassAccess            54  13
-TFieldAccessExpr.IsImplicitSelf           54  34
+TFieldAccessExpr.IsImplicitSelf           58  39
 TFieldAccessExpr.IsMethodCall             4  4
 TFieldAccessExpr.IsInterfaceCall          2  2
-TFieldAccessExpr.IsGlobal                 30  5
+TFieldAccessExpr.IsGlobal                 31  7
 TFieldAccessExpr.IsClassNameAccess        1  2
 TFieldAccessExpr.IsClassTypeAccess        1  1
 TFieldAccessExpr.IsBuiltinToString        1  1
-TFieldAccessExpr.IsVarParam               149  112
-TFieldAccessExpr.PropIndexExpr            26  25
+TFieldAccessExpr.IsVarParam               169  128
+TFieldAccessExpr.PropIndexExpr            27  34
 TFieldAccessExpr.IsCharAccess             2  2
-TFieldAccessExpr.IsArrayAccess            12  6
-TFieldAccessExpr.IsClassVarRead           6  7
+TFieldAccessExpr.IsArrayAccess            16  6
+TFieldAccessExpr.IsClassVarRead           7  8
 TFieldAccessExpr.IsWeakRef                unused  unused
 TFieldAccessExpr.IsStaticPropGet          10  7
 TMethodCallExpr.IsConstructorCall         10  18
-TMethodCallExpr.IsMetaclassDispatch       4  4
+TMethodCallExpr.IsMetaclassDispatch       5  4
 TMethodCallExpr.IsStaticCall              7  7
-TMethodCallExpr.IsGlobal                  30  5
-TMethodCallExpr.IsVarParam                149  112
+TMethodCallExpr.IsGlobal                  31  7
+TMethodCallExpr.IsVarParam                169  128
 TMethodCallExpr.IsBuiltinToString         1  1
 TMethodCallExpr.IsBuiltinInheritsFrom     1  1
 TMethodCallExpr.IsProcFieldCall           8  10
