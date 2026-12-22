@@ -417,6 +417,7 @@ type
       field of Self, a field of an object -- reads it through _WeakLoad,
       calls the right virtual method, and leaves no reference behind }
     procedure TestDebug_WeakMethodPointerReceivers_NoLeak;
+    procedure TestDebug_LeakAfterManyLiveObjects_Reported;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6313,6 +6314,50 @@ begin
     'after True True'#10 +
     'destroy 1'#10 +
     'done');
+end;
+
+{ The --debug tracker with more live objects than its first table holds
+  (BUG-20261222-leak-tracker-fixed-table): the table had 4096 buckets
+  and never grew, so a leak made while it was full went unreported, and
+  every insert and miss probed the whole table. }
+procedure TE2ELeakCheckTests.TestDebug_LeakAfterManyLiveObjects_Reported;
+const
+  Src = '''
+    program manylive;
+    type
+      TBox = class
+        V: Int;
+      end;
+      TLost = class
+        Me: TLost;
+      end;
+    var
+      Boxes: array of TBox;
+      I: Int;
+      L: TLost;
+    begin
+      SetLength(Boxes, 10000);
+      for I := 0 to 9999 do
+        Boxes[I] := TBox.Create();
+      L := TLost.Create();
+      L.Me := L;
+      L := nil;
+      Boxes := nil;
+      for I := 0 to 20000 do
+        TBox.Create().V := I;
+      WriteLn('done');
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertTrue('one leak, got: ' + Output, Pos('  1 leak(s)', Output) >= 0);
+  AssertTrue('TLost named, got: ' + Output, Pos('TLost', Output) >= 0);
 end;
 
 initialization

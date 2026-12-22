@@ -240,13 +240,20 @@ end;
 }
 
 const
-  LT_BUCKETS   = 4096;   { must be power of two; larger for string/dynarray tracking }
+  LT_BUCKETS   = 4096;   { the first table's buckets; a power of two }
   LT_BUCKET_SZ = 32;     { 4 × 8-byte slots: key, classname, unitname, line }
 
 var
   GLTEnabled:   Boolean;
-  GLTTable:     PChar;    { raw bucket array, LT_BUCKETS * LT_BUCKET_SZ bytes }
+  GLTTable:     PChar;    { raw bucket array, GLTCap * LT_BUCKET_SZ bytes }
   GLTCount:     Int;
+  { The table grows: it had LT_BUCKETS buckets for good, so a leak made
+    while they were all in use went unreported, and with no bucket left
+    empty every insert and every miss probed them all
+    (BUG-20261222-leak-tracker-fixed-table).  GLTCap is a power of two;
+    GLTTombs counts the tombstones a rehash drops. }
+  GLTCap:       Int;
+  GLTTombs:     Int;
   GLTTombstone: Pointer;  { sentinel for deleted slots, set to Pointer(1) at init }
   GLTTagString:  Pointer; { sentinel classname tag for leaked strings, Pointer(2) }
   GLTTagDynArray: Pointer; { sentinel classname tag for leaked dyn-arrays, Pointer(3) }
@@ -257,14 +264,19 @@ var
     only, and held for a few stores. }
   GLTLock:      Int32;
 
-function LTHash(P: Pointer): Int;
+function LTHashIn(P: Pointer; ACap: Int): Int;
 var
   V: UInt;
 begin
   V := UInt(P);
   V := V xor (V shr 13);
   V := V xor (V shr 7);
-  Result := Int32(V and (LT_BUCKETS - 1));
+  Result := Int(V and UInt(ACap - 1));
+end;
+
+function LTHash(P: Pointer): Int;
+begin
+  Result := LTHashIn(P, GLTCap);
 end;
 
 procedure LTAcquire;
@@ -278,20 +290,63 @@ begin
   _AtomicCASInt32(@GLTLock, 1, 0);
 end;
 
+{ Moves the live entries to a table of ACap buckets, tombstones left
+  behind; the lock is held.  Without the memory the table stays. }
+procedure LTRehash(ACap: Int);
+var
+  NewTable: PChar;
+  I, Idx: Int;
+  Src, Dst: ^Pointer;
+begin
+  NewTable := PChar(_BlaiseGetMem(ACap * LT_BUCKET_SZ));
+  if NewTable = nil then Exit;
+  _libc_memset(NewTable, 0, Int64(ACap * LT_BUCKET_SZ));
+  for I := 0 to GLTCap - 1 do
+  begin
+    Src := Pointer(GLTTable + I * LT_BUCKET_SZ);
+    if (Src^ <> nil) and (Src^ <> GLTTombstone) then
+    begin
+      Idx := LTHashIn(Src^, ACap);
+      Dst := Pointer(NewTable + Idx * LT_BUCKET_SZ);
+      while Dst^ <> nil do
+      begin
+        Idx := (Idx + 1) and (ACap - 1);
+        Dst := Pointer(NewTable + Idx * LT_BUCKET_SZ);
+      end;
+      _libc_memcpy(Dst, Src, LT_BUCKET_SZ);
+    end;
+  end;
+  _BlaiseFreeMem(GLTTable);
+  GLTTable := NewTable;
+  GLTCap := ACap;
+  GLTTombs := 0;
+end;
+
 procedure LTInsert(Key, ClassName, UnitName: Pointer; Line: Int64);
 var
   Idx, Step: Int;
   Slot: ^Pointer;
   LineSlot: ^Int64;
 begin
+  LTAcquire();
+  { at three quarters in use, live or tombstone, a table twice the size
+    when the live entries need it, else one as big without tombstones }
+  if (GLTCount + GLTTombs + 1) * 4 > GLTCap * 3 then
+  begin
+    if (GLTCount + 1) * 2 > GLTCap then
+      LTRehash(GLTCap * 2)
+    else
+      LTRehash(GLTCap);
+  end;
   Idx := LTHash(Key);
   Step := 0;
-  LTAcquire();
-  while Step < LT_BUCKETS do
+  while Step < GLTCap do
   begin
     Slot := Pointer(GLTTable + Idx * LT_BUCKET_SZ);
     if (Slot^ = nil) or (Slot^ = GLTTombstone) then
     begin
+      if Slot^ = GLTTombstone then
+        Dec(GLTTombs);
       Slot^ := Key;
       Slot  := Pointer(Pointer(Slot) + 8);
       Slot^ := ClassName;
@@ -302,7 +357,7 @@ begin
       Inc(GLTCount);
       Break;
     end;
-    Idx := (Idx + 1) and (LT_BUCKETS - 1);
+    Idx := (Idx + 1) and (GLTCap - 1);
     Inc(Step);
   end;
   LTReleaseLock();
@@ -317,10 +372,11 @@ var
   NameSlot: ^Pointer;
 begin
   Result := nil;
+  { the hash after the lock: a rehash changes GLTCap }
+  LTAcquire();
   Idx := LTHash(Key);
   Step := 0;
-  LTAcquire();
-  while Step < LT_BUCKETS do
+  while Step < GLTCap do
   begin
     Slot := Pointer(GLTTable + Idx * LT_BUCKET_SZ);
     if Slot^ = nil then Break;
@@ -330,9 +386,10 @@ begin
       Result := NameSlot^;
       Slot^ := GLTTombstone;
       Dec(GLTCount);
+      Inc(GLTTombs);
       Break;
     end;
-    Idx := (Idx + 1) and (LT_BUCKETS - 1);
+    Idx := (Idx + 1) and (GLTCap - 1);
     Inc(Step);
   end;
   LTReleaseLock();
@@ -434,7 +491,7 @@ begin
   WriteInt(GLTCount);
   WriteStr(' leak(s) not released:', 22);
   WriteNL();
-  for I := 0 to LT_BUCKETS - 1 do
+  for I := 0 to GLTCap - 1 do
   begin
     Slot := Pointer(GLTTable + I * LT_BUCKET_SZ);
     if (Slot^ <> nil) and (Slot^ <> GLTTombstone) then
@@ -528,6 +585,8 @@ begin
   GLTTable := PChar(_BlaiseGetMem(TableSize));
   if GLTTable = nil then begin GLTEnabled := False; Exit end;
   _libc_memset(GLTTable, 0, Int64(TableSize));
+  GLTCap := LT_BUCKETS;
+  GLTTombs := 0;
   _libc_cxa_atexit(Pointer(@_LeakTrackerReport), nil, nil);
 end;
 
