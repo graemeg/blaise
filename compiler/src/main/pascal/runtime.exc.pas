@@ -103,6 +103,13 @@ procedure _SetRangeErrorHook(AHook: Pointer);
   the installed hook, else a fatal runtime error with exit code 201, FPC's
   range-check error.  Never returns. }
 procedure _Raise_RangeError;
+{ SysUtils installs a routine that raises its EOutOfMemory, made in advance
+  since there may be no memory to make one. }
+procedure _SetOutOfMemoryHook(AHook: Pointer);
+{ A request for memory the system refused (the allocator calls it, and so
+  never returns nil): EOutOfMemory through the installed hook, else a fatal
+  runtime error with exit code 203, FPC's heap error.  Never returns. }
+procedure _OutOfMemory;
 procedure _CheckNil(Obj: Pointer);
 { Exception unwind cleanup (docs/exception-unwind-cleanup-design.adoc).
   Generated _main passes the bounds of the linked unwind section. }
@@ -289,6 +296,7 @@ var
   g_div_by_zero_hook: Pointer;
   g_invalid_cast_hook: Pointer;
   g_range_error_hook: Pointer;
+  g_out_of_memory_hook: Pointer;
   g_exc_message_hook: Pointer;
 
 var
@@ -819,6 +827,23 @@ begin
     Hook();
   end;
   _RuntimeError(201, 'range check error');
+end;
+
+procedure _SetOutOfMemoryHook(AHook: Pointer);
+begin
+  g_out_of_memory_hook := AHook;
+end;
+
+procedure _OutOfMemory;
+var
+  Hook: TRuntimeErrorHook;
+begin
+  if g_out_of_memory_hook <> nil then
+  begin
+    Hook := TRuntimeErrorHook(g_out_of_memory_hook);
+    Hook();
+  end;
+  _RuntimeError(203, 'out of memory');
 end;
 
 procedure _CheckNil(Obj: Pointer);

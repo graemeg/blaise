@@ -68,6 +68,10 @@ interface
 uses
   runtime.atomic;
 
+{ Never nil for a Size above zero: a request the system refuses goes to
+  _OutOfMemory (runtime.exc), which raises EOutOfMemory or ends the program
+  with runtime error 203.  So does a refused grow of _BlaiseReallocMem,
+  which leaves the old block as it was. }
 function  _BlaiseGetMem(Size: Int64): Pointer;
 procedure _BlaiseFreeMem(Ptr: Pointer);
 function  _BlaiseReallocMem(Ptr: Pointer; NewSize: Int64): Pointer;
@@ -1124,6 +1128,9 @@ begin
   Result := ReclaimAbandonedSweep();
 end;
 
+{ runtime.exc: raises EOutOfMemory, or runtime error 203; never returns }
+procedure _OutOfMemory; external name '_OutOfMemory';
+
 { ------------------------------------------------------------------ }
 { Public API                                                           }
 { ------------------------------------------------------------------ }
@@ -1138,6 +1145,10 @@ begin
     Result := LargeGetMem(Size)
   else
     Result := SmallGetMem(Size);
+  { A nil here was written through by the caller, or left an empty string
+    or array behind (BUG-20261222-silent-out-of-memory) }
+  if Result = nil then
+    _OutOfMemory();
 end;
 
 procedure _BlaiseMove(Src, Dst: Pointer; N: Int64);

@@ -302,6 +302,8 @@ type
       and a call's result as its code word, where the callee reads the
       address of the pair: it crashed) }
     procedure TestRun_ClosureArgsOfOverflowingMethodCalls;
+    procedure TestRun_RefusedAllocation_RaisesEOutOfMemory;
+    procedure TestRun_NoSysUtils_RefusedAllocation_ExitCode203;
     { Nested proc captures an outer VAR ARRAY PARAMETER (element read + write).
       The captured var-param array slot is reached through the _cap_ pointer
       with one extra dereference; without it the element address resolved to a
@@ -6417,6 +6419,86 @@ begin
     ''', '2 2 2 True True' + LineEnding + '1 True 3' + LineEnding +
     'en en int' + LineEnding + '2 2 1 True False' + LineEnding +
     '0 2 0 2 ' + LineEnding, 0);
+end;
+
+{ A request the system refuses (BUG-20261222-silent-out-of-memory): GetMem
+  returned nil, which the caller then wrote through, and SetLength left an
+  empty string or array behind.  Every allocation raises EOutOfMemory now,
+  and the program goes on. }
+procedure TE2EMiscTests.TestRun_RefusedAllocation_RaisesEOutOfMemory;
+const
+  Src = '''
+    program OomRaises;
+    uses SysUtils;
+    var
+      P: Pointer;
+      S: string;
+      A: array of Int;
+      N: Int;
+    begin
+      N := 0;
+      try
+        P := GetMem(Int64(1) shl 50);
+        WriteLn('GetMem returned');
+      except
+        on E: EOutOfMemory do
+        begin
+          WriteLn(E.Message);
+          N := N + 1;
+        end;
+      end;
+      P := GetMem(64);
+      try
+        P := ReallocMem(P, Int64(1) shl 50);
+        WriteLn('ReallocMem returned');
+      except
+        on E: EOutOfMemory do
+          N := N + 1;
+      end;
+      FreeMem(P);
+      try
+        SetLength(S, Int64(1) shl 50);
+        WriteLn('SetLength of a string returned ', Length(S));
+      except
+        on E: EOutOfMemory do
+          N := N + 1;
+      end;
+      try
+        SetLength(A, Int64(1) shl 50);
+        WriteLn('SetLength of an array returned ', Length(A));
+      except
+        on E: EOutOfMemory do
+          N := N + 1;
+      end;
+      S := 'raised ' + IntToStr(N);
+      WriteLn(S);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'Out of memory' + LE + 'raised 4' + LE, 0);
+end;
+
+{ Without SysUtils there is no exception class to raise: a refused request
+  is the fatal runtime error 203, FPC's heap error, not an access violation
+  later. }
+procedure TE2EMiscTests.TestRun_NoSysUtils_RefusedAllocation_ExitCode203;
+const
+  Src = '''
+    program OomFatal;
+    var
+      P: Pointer;
+    begin
+      WriteLn('before');
+      P := GetMem(Int64(1) shl 50);
+      WriteLn('not reached')
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  { the harness captures stderr with stdout }
+  AssertRunsOnAll(Src, 'before' + LE + 'Runtime error 203: out of memory' +
+    LE, 203);
 end;
 
 initialization

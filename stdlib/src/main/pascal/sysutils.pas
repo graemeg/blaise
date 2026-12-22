@@ -81,6 +81,15 @@ type
   ERangeError = class(Exception)
   end;
 
+  { Raised when the system refuses a request for memory.  Every allocation
+    (GetMem, ReallocMem, strings, dynamic arrays, objects) reports a refusal
+    to the RTL, which raises this unit's single instance, made at start-up
+    since there may be no memory to make one then; without SysUtils it is a
+    fatal runtime error (exit code 203).  Matches Delphi, where EOutOfMemory
+    lives in System.SysUtils. }
+  EOutOfMemory = class(Exception)
+  end;
+
 { _RaiseDivByZero — raises EDivByZero('Division by zero').  The RTL's
   division-by-zero hook, installed by this unit's initialization; not
   intended for direct use.  It stays in the interface because code compiled
@@ -263,6 +272,8 @@ function _ParseWholeInt(S: Pointer; ABits: Int32; AUnsigned: Boolean;
   out AValue: UInt64): Boolean; external name '_ParseWholeInt';
 procedure _SetRangeErrorHook(AHook: Pointer);
   external name '_SetRangeErrorHook';
+procedure _SetOutOfMemoryHook(AHook: Pointer);
+  external name '_SetOutOfMemoryHook';
 procedure _SetFileErrorHook(AHook: Pointer);
   external name '_SetFileErrorHook';
 procedure _SetExceptionMessageHook(AHook: Pointer);
@@ -574,6 +585,17 @@ end;
 procedure RaiseRangeError;
 begin
   raise ERangeError.Create('Range check error')
+end;
+
+var
+  { The instance RaiseOutOfMemory raises, made by the initialization }
+  GOutOfMemory: EOutOfMemory;
+
+{ The RTL's out-of-memory hook.  It raises the instance made in advance:
+  making one here could be refused too. }
+procedure RaiseOutOfMemory;
+begin
+  raise GOutOfMemory;
 end;
 
 function TryStrToInt(const S: string; out AValue: Int32): Boolean;
@@ -1039,13 +1061,15 @@ begin
 end;
 
 initialization
-  { From here on the RTL raises EDivByZero, EInvalidCast, EConvertError and
-    ERangeError for the runtime errors every unit's code reports to it,
-    whether or not that unit uses SysUtils (docs/language-rationale.adoc,
-    "Integer division by zero"). }
+  { From here on the RTL raises EDivByZero, EInvalidCast, EConvertError,
+    ERangeError and EOutOfMemory for the runtime errors every unit's code
+    reports to it, whether or not that unit uses SysUtils
+    (docs/language-rationale.adoc, "Integer division by zero"). }
   _SetRuntimeErrorHooks(Pointer(@_RaiseDivByZero), Pointer(@_RaiseInvalidCast));
   _SetConvertErrorHook(Pointer(@RaiseConvertError));
   _SetRangeErrorHook(Pointer(@RaiseRangeError));
+  GOutOfMemory := EOutOfMemory.Create('Out of memory');
+  _SetOutOfMemoryHook(Pointer(@RaiseOutOfMemory));
   _SetFileErrorHook(Pointer(@RaiseFileError));
   _SetExceptionMessageHook(Pointer(@ExceptionMessageOf));
 

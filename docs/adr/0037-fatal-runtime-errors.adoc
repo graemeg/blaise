@@ -28,6 +28,8 @@ runtime-error number for the same condition:
 | `division by zero`
 | 201 | dynamic-array index out of range, without `SysUtils`
 | `range check error`
+| 203 | the system refused a request for memory, without `SysUtils`
+| `out of memory`
 | 204 | a reference to an instance taken during its destruction outlived it,
 or the destruction released the instance through a reference that did not own
 it (xref:0014-automatic-reference-counting-arc.adoc#adr-0014[ADR-0014])
@@ -44,9 +46,12 @@ place of the class unless the program was built with `--debug`
 | `invalid typecast`
 |===
 
-With `SysUtils` linked, 101, 200, 201 and 219 are exceptions instead
-(`EInOutError`, `EDivByZero`, `ERangeError`, `EInvalidCast`), and reach
-runtime error 217 only when nothing catches them.  For the unhandled
+With `SysUtils` linked, 101, 200, 201, 203 and 219 are exceptions instead
+(`EInOutError`, `EDivByZero`, `ERangeError`, `EOutOfMemory`,
+`EInvalidCast`), and reach runtime error 217 only when nothing catches
+them.  The allocator never returns nil for a request above zero bytes: a
+refusal goes to `_OutOfMemory`, and `SysUtils` raises an `EOutOfMemory`
+it made at start-up, since there may be no memory to make one then.  For the unhandled
 exception report, `SysUtils` installs a hook
 (`_SetExceptionMessageHook`) that returns an `Exception`'s message.
 Without it, the runtime names only the class, which it reads from the
