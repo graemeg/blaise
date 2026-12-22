@@ -39,7 +39,7 @@ type
   TBackend = TBackendKind;
 
 const
-  Version = '0.17.0';
+  Version = '0.18.0-SNAPSHOT';
   CompilerName = 'Blaise';
 
 { Build the --backend usage fragment from the registered drivers, with
