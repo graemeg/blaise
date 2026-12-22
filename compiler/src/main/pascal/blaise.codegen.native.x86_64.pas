@@ -6527,14 +6527,16 @@ begin
   end
   else if AFA.IsClassAccess then
   begin
-    Self.Emit(Format(#9'movq %s, %s', [Self.VarOperand(AFA.RecordName), ADstReg]));
+    { the object, through '_cap_' when the variable is an enclosing
+      routine's (VarOperand alone named an undefined global) }
+    Self.EmitVarBaseToReg(AFA.RecordName, False, ADstReg);
     if AFA.IsVarParam then
       { var-param class: slot -> caller var -> instance }
       Self.Emit(Format(#9'movq (%s), %s', [ADstReg, ADstReg]));
   end
   else if AFA.IsVarParam then
   begin
-    Self.Emit(Format(#9'movq %s, %s', [Self.VarOperand(AFA.RecordName), ADstReg]));
+    Self.EmitVarBaseToReg(AFA.RecordName, False, ADstReg);
   end
   else
     Self.EmitVarAddr(AFA.RecordName, ADstReg);

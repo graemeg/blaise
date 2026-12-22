@@ -291,6 +291,11 @@ type
       passed on, two levels down (arm64 refused them; x86-64 dropped every
       assignment and crashed passing a var interface param on) }
     procedure TestRun_CapturedAndVarInterfaces;
+    { an interface field of an enclosing routine's local object, var object
+      and var record, read from a nested routine; a no-argument method of
+      the var object and record (x86-64 loaded the local object from an
+      undefined global of its name: the program did not link) }
+    procedure TestRun_CapturedObjectInterfaceFields;
     { Nested proc captures an outer VAR ARRAY PARAMETER (element read + write).
       The captured var-param array slot is reached through the _cap_ pointer
       with one extra dereference; without it the element address resolved to a
@@ -5355,6 +5360,58 @@ begin
   AssertRunsOnAll(Src3,
     'True False False False False False True' + LE +
     'False True True True True True False' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_CapturedObjectInterfaceFields;
+const
+  Src = '''
+    program cf;
+    type
+      IFoo = interface function Get(): Int; end;
+      THold = class(TObject, IFoo) N: Int; function Get(): Int; end;
+      TKit = class F: IFoo; function Num(): Int; end;
+      TRec = record F: IFoo; N: Int; function Num(): Int; end;
+    function THold.Get(): Int; begin Result := N; end;
+    function TKit.Num(): Int; begin Result := 10; end;
+    function TRec.Num(): Int; begin Result := N; end;
+    function Mk(N: Int): IFoo; var H: THold; begin H := THold.Create(); H.N := N; Result := H; end;
+    procedure Show(const F: IFoo); begin WriteLn(F.Get()); end;
+    procedure Outer(var KV: TKit; var RV: TRec);
+    var
+      KL: TKit;
+      procedure Inner();
+      var
+        L: IFoo;
+      begin
+        Show(KL.F);
+        L := KL.F;
+        WriteLn(L.Get() + 1);
+        Show(KV.F);
+        Show(RV.F);
+        WriteLn(KV.Num(), ' ', RV.Num());
+      end;
+    begin
+      KL := TKit.Create();
+      KL.F := Mk(1);
+      Inner();
+    end;
+    var
+      GK: TKit;
+      GR: TRec;
+    begin
+      GK := TKit.Create();
+      GK.F := Mk(3);
+      GR.F := Mk(4);
+      GR.N := 20;
+      Outer(GK, GR);
+    end.
+    ''';
+var
+  LE: string;
+begin
+  LE := LineEnding;
+  AssertRunsOnAll(Src, '1' + LE + '2' + LE + '3' + LE + '4' + LE +
+    '10 20' + LE, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_CapturedAndVarInterfaces;

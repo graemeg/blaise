@@ -41,6 +41,13 @@ type
       as an inline pair -- a crash); a captured one goes through _cap_ and
       that address (arm64: "load of variable 'V_itab'") }
     procedure TestCodegen_VarAndCapturedInterface_PairThroughPointer;
+    { an enclosing routine's variable read from a nested one through a
+      member: an interface field of a local object, of a var object and of
+      a var record, and a no-argument method of a var object and of a var
+      record, reach the variable through its '_cap_' slot (x86-64 loaded
+      the object or the var parameter's address from an undefined global
+      of the variable's name, which failed to link) }
+    procedure TestCodegen_CapturedMemberReceivers_NoGlobal;
     { ------------------------------------------------------------------ }
     { Parser                                                               }
     { ------------------------------------------------------------------ }
@@ -588,6 +595,53 @@ begin
         #9'movq 8(%r11), %rcx',
       #9'ldur x9, [x29, #-8]' + #10 + #9'ldr x9, [x9]' + #10 +
         #9'ldp x0, x1, [x9]'));
+end;
+
+procedure TProcFuncTests.TestCodegen_CapturedMemberReceivers_NoGlobal;
+const
+  Src = '''
+    program P;
+    type
+      IFoo = interface function Get(): Int; end;
+      TKit = class F: IFoo; function Num(): Int; end;
+      TRec = record F: IFoo; N: Int; function Num(): Int; end;
+    function TKit.Num(): Int; begin Result := 1; end;
+    function TRec.Num(): Int; begin Result := N; end;
+    procedure Show(const F: IFoo); begin end;
+    procedure Outer(var KV: TKit; var RV: TRec);
+    var
+      KL: TKit;
+      procedure Inner();
+      var
+        L: IFoo;
+      begin
+        Show(KL.F);
+        L := KV.F;
+        Show(RV.F);
+        WriteLn(KV.Num(), RV.Num());
+      end;
+    begin
+      KL := KV;
+      Inner();
+    end;
+    var
+      GK: TKit;
+      GR: TRec;
+    begin
+      GK := TKit.Create();
+      Outer(GK, GR);
+    end.
+    ''';
+var
+  Code: string;
+begin
+  Code := GenAsm(Src, TargetX86_64);
+  AssertEquals('the local object is not read as a global', -1,
+    Pos(#9'movq KL(%rip)', Code));
+  AssertEquals('the var object is not read as a global', -1,
+    Pos(#9'movq KV(%rip)', Code));
+  AssertEquals('the var record is not read as a global', -1,
+    Pos(#9'movq RV(%rip)', Code));
 end;
 
 initialization
