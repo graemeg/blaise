@@ -24,6 +24,7 @@ type
     procedure SetUp; override;
   published
     procedure TestRun_ClassThreadVar_PerThreadAndBalanced;
+    procedure TestRun_LeakTracker_ThreadsAllocating_NoFalseReport;
     procedure TestRun_Thread_FinishesInsideConstructor_ObjectSurvives;
     procedure TestRun_Thread_BasicExecute;
     procedure TestRun_Thread_WaitForBlocksUntilDone;
@@ -109,6 +110,56 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRTLRunsOnAll(Src, 'main worker' + LineEnding, 0);
   AssertLeakFreeOnAll(Src, 'main worker');
+end;
+
+{ The --debug leak tracker under threads that allocate and free at once
+  (BUG-20261222-leak-tracker-unsynchronised): its table and count had no
+  lock, so lost updates left a count with no entries behind it -- 'N
+  leak(s) not released:' followed by nothing -- or a negative one, whose
+  report raised ERangeError writing the count. }
+procedure TE2EThreadingTests.TestRun_LeakTracker_ThreadsAllocating_NoFalseReport;
+const
+  Src = '''
+    program ltthreads;
+    uses SysUtils, Classes;
+    type
+      TBox = class
+        V: Int;
+      end;
+      TW = class(TThread)
+        procedure Execute; override;
+      end;
+    procedure TW.Execute;
+    var
+      I: Int;
+      B: TBox;
+      S: string;
+    begin
+      for I := 1 to 20000 do
+      begin
+        B := TBox.Create();
+        B.V := I;
+        S := IntToStr(B.V) + 'x';
+        B := nil;
+        S := '';
+      end;
+    end;
+    var
+      T: array[0..3] of TW;
+      I: Int;
+    begin
+      for I := 0 to 3 do
+        T[I] := TW.Create(False);
+      for I := 0 to 3 do
+        T[I].WaitFor();
+      for I := 0 to 3 do
+        T[I] := nil;
+      WriteLn('done');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertLeakFreeOnAll(Src, 'done');
 end;
 
 procedure TE2EThreadingTests.TestRun_StringThreadVar_PerThreadAndBalanced;

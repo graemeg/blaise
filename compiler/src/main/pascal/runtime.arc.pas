@@ -250,6 +250,12 @@ var
   GLTTombstone: Pointer;  { sentinel for deleted slots, set to Pointer(1) at init }
   GLTTagString:  Pointer; { sentinel classname tag for leaked strings, Pointer(2) }
   GLTTagDynArray: Pointer; { sentinel classname tag for leaked dyn-arrays, Pointer(3) }
+  { held around every table change and the report: threads allocate and
+    free at once, and the table and count had no lock, so lost updates
+    left a count with no entries behind it, or a negative one
+    (BUG-20261222-leak-tracker-unsynchronised).  A spin lock: --debug
+    only, and held for a few stores. }
+  GLTLock:      Int32;
 
 function LTHash(P: Pointer): Int;
 var
@@ -261,6 +267,17 @@ begin
   Result := Int32(V and (LT_BUCKETS - 1));
 end;
 
+procedure LTAcquire;
+begin
+  while _AtomicCASInt32(@GLTLock, 0, 1) <> 0 do
+    ;
+end;
+
+procedure LTReleaseLock;
+begin
+  _AtomicCASInt32(@GLTLock, 1, 0);
+end;
+
 procedure LTInsert(Key, ClassName, UnitName: Pointer; Line: Int64);
 var
   Idx, Step: Int;
@@ -269,6 +286,7 @@ var
 begin
   Idx := LTHash(Key);
   Step := 0;
+  LTAcquire();
   while Step < LT_BUCKETS do
   begin
     Slot := Pointer(GLTTable + Idx * LT_BUCKET_SZ);
@@ -282,11 +300,12 @@ begin
       LineSlot := Pointer(Pointer(Slot) + 8);
       LineSlot^ := Line;
       Inc(GLTCount);
-      Exit;
+      Break;
     end;
     Idx := (Idx + 1) and (LT_BUCKETS - 1);
     Inc(Step);
   end;
+  LTReleaseLock();
 end;
 
 { Unregister Key; the result is the name it was registered with (a class
@@ -300,21 +319,23 @@ begin
   Result := nil;
   Idx := LTHash(Key);
   Step := 0;
+  LTAcquire();
   while Step < LT_BUCKETS do
   begin
     Slot := Pointer(GLTTable + Idx * LT_BUCKET_SZ);
-    if Slot^ = nil then Exit;
+    if Slot^ = nil then Break;
     if Slot^ = Key then
     begin
       NameSlot := Pointer(Pointer(Slot) + 8);
       Result := NameSlot^;
       Slot^ := GLTTombstone;
       Dec(GLTCount);
-      Exit;
+      Break;
     end;
     Idx := (Idx + 1) and (LT_BUCKETS - 1);
     Inc(Step);
   end;
+  LTReleaseLock();
 end;
 
 procedure LTDelete(Key: Pointer);
@@ -400,7 +421,13 @@ var
   RC: Int;
 begin
   if not GLTEnabled then Exit;
-  if GLTCount = 0 then Exit;
+  { the count and the entries as one, though a thread still runs }
+  LTAcquire();
+  if GLTCount = 0 then
+  begin
+    LTReleaseLock();
+    Exit;
+  end;
   WriteStr('Blaise leak report:', 19);
   WriteNL();
   WriteStr('  ', 2);
@@ -450,6 +477,7 @@ begin
       WriteNL();
     end;
   end;
+  LTReleaseLock();
 end;
 
 procedure _LeakTrackDynArray(Ptr: Pointer; ANew: Int32);
