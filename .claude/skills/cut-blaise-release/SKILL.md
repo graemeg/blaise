@@ -709,6 +709,38 @@ scripts/windows-vm.sh ssh "cd /d C:\blaise-test && rmdir /s /q relzip & del rel.
 gitignored; the user keeps binaries local and uploads the tarballs to the
 GitHub release themselves.
 
+## Step 6b -- build the books (HTML, PDF, EPUB)
+
+Every release carries the books in `docs/manual/` (see its `README.adoc`)
+as HTML, PDF and EPUB: today _The Blaise Language Guide_
+(`language-guide`), _Coming to Blaise from Delphi and Free Pascal_
+(`porting-guide`) and _Blaise Language Design Rationale_ (`rationale`).
+`pasbuild docs` builds every book, so a new book is picked up without
+changing this step.
+
+Build them from a clean worktree of the tag: the plugin takes the version
+from `project.xml`, so a build from master after Step 8 names and stamps
+the books `<next>-SNAPSHOT`.  It needs asciidoctor, asciidoctor-pdf and
+asciidoctor-epub3 (`gem list | grep epub3`; install notes in
+`docs/manual/README.adoc`).
+
+```bash
+git worktree add -q --detach .claude/worktrees/docs-v$V v$V
+( cd .claude/worktrees/docs-v$V && pasbuild-dev docs )   # [docs] built into .../target/docs
+S=.claude/worktrees/docs-v$V/target/docs; D=releases/v$V/docs
+mkdir -p $D
+cp $S/blaise-$V-*.pdf $S/blaise-$V-*.epub $D/
+for H in $S/html/*.html; do cp "$H" "$D/blaise-$V-$(basename "$H")"; done
+git worktree remove --force .claude/worktrees/docs-v$V
+ls $D        # blaise-<X.Y.Z>-<book>.{html,pdf,epub} for every book
+```
+
+Each HTML file is self-contained (styles inlined, no images); it only
+loads web fonts.  The file names carry the plain version, with no
+`-SNAPSHOT`: if they do not, the build was not from the tag.  PDF and
+EPUB embed the build time, so two builds of the same source differ in
+bytes; that is expected.
+
 ## Step 7 -- refresh the -pre bootstrap dir and README
 
 Rename the rolling `-pre` directory to the cycle being OPENED and refresh it
@@ -781,9 +813,10 @@ ended.
 
 ## Step 9 -- community post and changelog
 
-Write `releases/community-post-v<X.Y.Z>.md` and
-`releases/changelog-v<X.Y.Z>.md` (gitignored working files; never `git add`
-them).  Both cover only `<prev-tag>..v<X.Y.Z>`:
+Write `releases/community-post-v<X.Y.Z>.md`,
+`releases/changelog-v<X.Y.Z>.md`, `releases/reddit-post-v<X.Y.Z>.md` and
+`releases/bluesky-post-v<X.Y.Z>.md` (gitignored working files; never
+`git add` them).  Both cover only `<prev-tag>..v<X.Y.Z>`:
 
 ```bash
 PREV=$(git describe --tags --abbrev=0 v<X.Y.Z>^)
@@ -810,6 +843,42 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
   pointing at the GitHub release.  End with "Onwards to v<next>! 🙌" and point
   at the changelog.
 
+### reddit-post
+
+For readers who have never heard of Blaise (r/pascal, r/Compilers,
+r/ProgrammingLanguages), and sceptical of claims:
+
+- Line 1 is the title: `Blaise v<X.Y.Z>: <what Blaise is>, <the one or two
+  headlines>`.  The rest is the body, in Reddit markdown.
+- Open with one paragraph on what Blaise is: a self-hosting Pascal compiler
+  with ARC and a modern Object Pascal dialect, native x86-64 and arm64 code
+  from its own assembler and linker (no LLVM, no C compiler), the platforms
+  shipped, and the licence (Apache 2.0 with a runtime library exception).
+- Then the headlines as a bullet list, one or two sentences each, with at
+  most one short code example.  No emoji headings, no exclamation marks.
+  Every figure comes from the community post or the benchmarks file, and
+  says what it is measured against (e.g. "against v0.16.2 on an Apple
+  silicon Mac mini").
+- Close with the fixpoint line and test counts, links to the GitHub release
+  and the Announcements discussion (Step 11 gives its number: fill it in,
+  or leave a placeholder and say so), and an offer to answer questions
+  about the design.
+
+### bluesky-post
+
+A thread of two or three posts, separated by `---` lines.  **Each post must
+be at most 300 characters**, links included; check with:
+
+```bash
+python3 -c "import sys; [print(i, len(p.strip())) for i, p in enumerate(open(sys.argv[1]).read().split('\n---\n'), 1)]" releases/bluesky-post-v<X.Y.Z>.md
+```
+
+- Post 1: "Blaise v<X.Y.Z> is out 🎉", what Blaise is in one sentence, the
+  headlines in one sentence, and the release link.
+- The next posts: one headline each (an emoji to start, the figures from
+  the benchmarks file), the books, and the link to the Announcements
+  discussion.  End the last post with `#Pascal #compilers`.
+
 ### changelog
 
 - Grouped by area (Platforms, Native backend, Toolchain, Language,
@@ -817,7 +886,9 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
   Tooling/CI); one concise line per entry.
 - A "Release artefacts" section listing the four archives and how each
   binary was verified (the table under "Shipped targets"), and which carry
-  pdr.  pdr's known limitations (Step 5b) go under "Debugging".
+  pdr, then a sentence naming the books attached as HTML, PDF and EPUB
+  (Step 6b) and their file names.  pdr's known limitations (Step 5b) go
+  under "Debugging".
 - Under "Performance", the headline changes against the previous release
   from `releases/benchmarks-v<X.Y.Z>.txt` (Step 3c), and any regression the
   user accepted, with its reason.
@@ -841,8 +912,9 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
   master `freebsd-crosscheck` job, or on a FreeBSD box), and
   `releases/blaise-v<X.Y.Z>-windows-x86_64.zip` (WINDOWS_SELFHOST_OK in the
   guest, or the master `windows-check` job).
+- The books in `releases/v<X.Y.Z>/docs/` (Step 6b), three files per book.
 - The pdr suite results per platform and any known limitation in the notes.
-- The post and changelog paths.
+- The post, changelog, Reddit and Bluesky paths.
 - What waits on the user: pushing (via `ci-verify-then-master`), pushing the
   tag, publishing the GitHub release, and only then the Step 8b anchor
   commit.
@@ -853,14 +925,20 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
    every job green, including `freebsd-crosscheck`), then
    `git push github v<X.Y.Z>`.
 2. The GitHub release, titled `Blaise v<X.Y.Z>`, with the changelog as its
-   notes and the four archives:
+   notes, the four archives and the books from Step 6b:
 
    ```bash
    gh release create v<X.Y.Z> -R graemeg/blaise --title "Blaise v<X.Y.Z>" \
      --notes-file releases/changelog-v<X.Y.Z>.md --verify-tag \
      releases/blaise-v<X.Y.Z>-{macos-arm64,linux-x86_64,freebsd-x86_64}.tar.gz \
-     releases/blaise-v<X.Y.Z>-windows-x86_64.zip
+     releases/blaise-v<X.Y.Z>-windows-x86_64.zip \
+     releases/v<X.Y.Z>/docs/*
+   gh api repos/graemeg/blaise/releases/tags/v<X.Y.Z> --jq '.assets[].name'
    ```
+
+   Check that the asset list holds four archives and three files per book.
+   Each asset's `digest` (from `--jq '.assets[] | .digest'`) must match
+   `shasum -a 256` of the local file.
 
 3. The community post in the **Announcements** discussion category: its
    `# ` heading is the discussion title and the rest is the body (as for
@@ -877,8 +955,14 @@ git log $PREV..v<X.Y.Z> --oneline | grep ' feat'   # features; also ' fix', ' pe
    ```
 
 4. Step 8b's anchor commit.
+5. Fill the discussion link into the Reddit and Bluesky posts.  The user
+   publishes those two by hand: there is no tool for either.
 
 ## Common pitfalls
+
+- **Books built from master.**  After Step 8 they come out as
+  `blaise-<next>-SNAPSHOT-*`, with that version on their title pages.
+  Build them from a worktree of the tag (Step 6b).
 
 - **Overwriting a signed macOS binary in place.**  Exit 137 on every later
   run of that path.  Copy beside it and `mv` over (Steps 5 and 7).
