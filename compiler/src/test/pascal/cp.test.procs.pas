@@ -52,6 +52,7 @@ type
       registers is the address of a zeroed pair, as on the push path
       (x86-64 stored a bare 0, which the callee dereferenced) }
     procedure TestCodegen_OverflowingMethodCall_NilClosureIsAPair;
+    procedure TestCodegen_PointerCastOfCallResult_ReleasedX86;
     { ------------------------------------------------------------------ }
     { Parser                                                               }
     { ------------------------------------------------------------------ }
@@ -671,6 +672,57 @@ begin
   AssertTrue('a zeroed pair is built for nil',
     Pos(#9'movq $0, (%rax)' + #10 + #9'movq $0, 8(%rax)' + #10 +
       #9'movq %rax, 48(%rsp)', Code) >= 0);
+end;
+
+{ BUG-20261222-pointer-cast-transient-leak on x86-64 (the e2e test runs the
+  native backend of the host only): the reference Get() and MakeObj()
+  return is parked for the statement end's release, not dropped. }
+procedure TProcFuncTests.TestCodegen_PointerCastOfCallResult_ReleasedX86;
+const
+  Src = '''
+    program P;
+    type
+      TObj = class
+      end;
+    var
+      GLive: string;
+      Q: Pointer;
+      C: PChar;
+    function Get(): string;
+    begin
+      Result := GLive;
+    end;
+    function MakeObj(): TObj;
+    begin
+      Result := TObj.Create();
+    end;
+    begin
+      Q := Pointer(Get());
+      C := PChar(Get());
+      Q := Pointer(MakeObj());
+    end.
+    ''';
+var
+  Code, Rest: string;
+  Parked: string;
+  N: Int;
+begin
+  Code := GenAsm(Src, TargetX86_64);
+  Parked := #10#9'movq %rax, _pendrel_0(%rip)';
+  AssertTrue('Pointer(Get()) parks the string',
+    Pos('callq Get' + Parked + #10'.Lunw_rl', Code) >= 0);
+  N := 0;
+  Rest := Code;
+  while Pos('callq Get' + Parked, Rest) >= 0 do
+  begin
+    N := N + 1;
+    Rest := Copy(Rest, Pos('callq Get' + Parked, Rest) + 9, Length(Rest));
+  end;
+  AssertEquals('PChar(Get()) parks the string too', 2, N);
+  AssertTrue('Pointer(MakeObj()) parks the object',
+    Pos('callq MakeObj' + Parked, Code) >= 0);
+  AssertTrue('the object is released',
+    Pos('callq _ClassRelease', Code) >= 0);
 end;
 
 initialization

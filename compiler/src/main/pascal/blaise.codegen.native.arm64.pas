@@ -471,6 +471,11 @@ type
     procedure DeferNativeClassRelease;
     function  DeferAggRelease(AType: TTypeDesc): Boolean;
     procedure DeferNativeRelease(const AReleaseSym: string);
+    { The string or object a PChar()/Pointer() cast reinterprets, in x0,
+      when a call returned it: released at the statement end, as
+      GetS()[I]'s string is, so the pointer is good for the statement
+      (BUG-20261222-pointer-cast-transient-leak: it leaked).  x0 is kept. }
+    procedure DeferCastOperandRelease(AOperand: TASTExpr);
     procedure FlushNativePendingReleases(AMark: Int);
     procedure EmitPendRelSlotsZero;
     { Load a captured var's field-access base / method receiver through its
@@ -7769,6 +7774,7 @@ begin
     { PChar(x)/Pointer(x): bit-level reinterpret — a Blaise string data
       pointer is already NUL-terminated, so it IS the PChar value }
     Self.EmitExprToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
+    Self.DeferCastOperandRelease(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
     Exit;
   end;
   if (AExpr is TFuncCallExpr) and
@@ -9413,6 +9419,31 @@ begin
   end;
   InternalError('expression ' + AExpr.ClassName + ' in an integer context ' +
     '(every integer-valued form is lowered above)', AExpr);
+end;
+
+procedure TArm64Backend.DeferCastOperandRelease(AOperand: TASTExpr);
+var
+  T: TTypeDesc;
+begin
+  T := AOperand.ResolvedType;
+  if T = nil then
+    Exit;
+  if T.Kind = tyString then
+  begin
+    { by refcount shape, as EmitStrDisposeX0: a +1 is released, an rc = 0
+      transient retained first }
+    if ArcExprOwnsRef(AOperand) then
+      DeferNativeRelease('_StringRelease')
+    else if ArcExprIsUnownedStrTransient(AOperand) then
+    begin
+      EmitPushX0();
+      EmitCallSym('_StringAddRef');
+      EmitPopTo('x0');
+      DeferNativeRelease('_StringRelease');
+    end;
+  end
+  else if (T.Kind = tyClass) and ArcExprOwnsRef(AOperand) then
+    DeferNativeClassRelease();
 end;
 
 procedure TArm64Backend.EmitStrDisposeX0(AExpr: TASTExpr);

@@ -1379,6 +1379,12 @@ type
     function  DeferNativeClassRelease: Boolean;
     function  DeferNativeRelease(const AReleaseSym: string): Boolean;
     procedure DeferOwnedDynArrayBase(ABase: TASTExpr);
+    { The string or object a PChar()/Pointer() cast reinterprets, in %rax,
+      when a call returned it: released at the statement end, as
+      GetS()[I]'s string is, so the pointer is good for the statement
+      (BUG-20261222-pointer-cast-transient-leak: it leaked).  %rax is
+      kept. }
+    procedure DeferCastOperandRelease(AOperand: TASTExpr);
     { [TOS] := the data pointer of the dynamic / open array ABase, %rax :=
       the index AIndex, evaluated left to right (ABase first) except that a
       NAMED array is loaded after an index that may run code (the index
@@ -9190,6 +9196,32 @@ begin
   Self.EmitExprToEax(AIndex);
 end;
 
+procedure TX86_64Backend.DeferCastOperandRelease(AOperand: TASTExpr);
+var
+  T: TTypeDesc;
+begin
+  T := AOperand.ResolvedType;
+  if T = nil then
+    Exit;
+  if T.Kind = tyString then
+  begin
+    { by refcount shape: a +1 is released, an rc = 0 transient retained
+      first so the release balances }
+    if NativeExprOwnsRef(AOperand) then
+      Self.DeferNativeRelease('_StringRelease')
+    else if ArcExprIsUnownedStrTransient(AOperand) then
+    begin
+      Self.Emit(#9'pushq %rax');
+      Self.Emit(#9'movq %rax, %rdi');
+      Self.Emit(#9'callq _StringAddRef');
+      Self.Emit(#9'popq %rax');
+      Self.DeferNativeRelease('_StringRelease');
+    end;
+  end
+  else if (T.Kind = tyClass) and NativeExprOwnsRef(AOperand) then
+    Self.DeferNativeClassRelease();
+end;
+
 procedure TX86_64Backend.DeferOwnedDynArrayBase(ABase: TASTExpr);
 begin
   { The dyn array in %rax is about to be subscripted in place.  When it is an
@@ -10826,6 +10858,7 @@ begin
     begin
       Self.EmitExprToEax(TASTExpr(FC.Args.Items[0]));
       { PChar(str) is identity — the Blaise string data pointer IS the char data. }
+      Self.DeferCastOperandRelease(TASTExpr(FC.Args.Items[0]));
       Exit;
     end;
     if IsBuiltinCall(FC, 'string') and (FC.Args.Count = 1) then
@@ -11464,7 +11497,14 @@ begin
         Self.Emit(#9'movq (%rax), %rax');
       end
       else
+      begin
         Self.EmitExprToEax(CastArg);
+        { Pointer(GetS()) / Pointer(MakeObj()): only a cast to an unmanaged
+          pointer drops the operand's reference; a class cast hands it on }
+        if (FC.ResolvedType <> nil) and
+           (FC.ResolvedType.Kind in [tyPointer, tyPChar]) then
+          Self.DeferCastOperandRelease(CastArg);
+      end;
       Self.EmitNarrowToType(FC.ResolvedType);
       Exit;
     end;

@@ -156,14 +156,31 @@ implementation
   ... result kept a reference nobody released. }
 function _StringDisown(Ptr: Pointer): Pointer; external name '_StringDisown';
 
+{ Hands the reference AStr holds to the caller as such an unowned result:
+  AStr is emptied without a release, so its own scope exit releases
+  nothing.  (A cast of the call result, Pointer(GRtlPlatform.F()), only
+  worked while a cast leaked its operand's reference:
+  BUG-20261222-pointer-cast-transient-leak.) }
+function HandOffStr(var AStr: string): Pointer;
+var
+  Slot: ^Pointer;
+begin
+  Slot := Pointer(@AStr);
+  Result := _StringDisown(Slot^);
+  Slot^ := nil;
+end;
+
 function _ParamCount: Int32;
 begin
   Result := GRtlPlatform.ParamCount();
 end;
 
 function _ParamStr(Index: Int32): Pointer;
+var
+  S: string;
 begin
-  Result := _StringDisown(Pointer(GRtlPlatform.ParamStr(Index)));
+  S := GRtlPlatform.ParamStr(Index);
+  Result := HandOffStr(S);
 end;
 
 function _FileExists(const Path: string): Int32;
@@ -182,8 +199,11 @@ begin
 end;
 
 function _ReadFile(const Path: string): Pointer;
+var
+  S: string;
 begin
-  Result := _StringDisown(Pointer(GRtlPlatform.ReadFile(Path)));
+  S := GRtlPlatform.ReadFile(Path);
+  Result := HandOffStr(S);
 end;
 
 type
@@ -277,8 +297,11 @@ begin
 end;
 
 function _GetCurrentDir: Pointer;
+var
+  S: string;
 begin
-  Result := _StringDisown(Pointer(GRtlPlatform.GetCurrentDir()));
+  S := GRtlPlatform.GetCurrentDir();
+  Result := HandOffStr(S);
 end;
 
 function _SetCurrentDir(const Path: string): Int32;
@@ -287,18 +310,27 @@ begin
 end;
 
 function _ListDir(const Path: string): Pointer;
+var
+  S: string;
 begin
-  Result := _StringDisown(Pointer(GRtlPlatform.ListDir(Path)));
+  S := GRtlPlatform.ListDir(Path);
+  Result := HandOffStr(S);
 end;
 
 function _GetTempDir: Pointer;
+var
+  S: string;
 begin
-  Result := _StringDisown(Pointer(GRtlPlatform.GetTempDir()));
+  S := GRtlPlatform.GetTempDir();
+  Result := HandOffStr(S);
 end;
 
 function _GetTempFileName(const Dir, Prefix: string): Pointer;
+var
+  S: string;
 begin
-  Result := _StringDisown(Pointer(GRtlPlatform.GetTempFileName(Dir, Prefix)));
+  S := GRtlPlatform.GetTempFileName(Dir, Prefix);
+  Result := HandOffStr(S);
 end;
 
 function _GetProcessID: Int32;
@@ -322,8 +354,11 @@ begin
 end;
 
 function _GetEnvVar(const Name: string): Pointer;
+var
+  S: string;
 begin
-  Result := _StringDisown(Pointer(GRtlPlatform.GetEnvVar(Name)));
+  S := GRtlPlatform.GetEnvVar(Name);
+  Result := HandOffStr(S);
 end;
 
 procedure _Sleep(Ms: Int32);

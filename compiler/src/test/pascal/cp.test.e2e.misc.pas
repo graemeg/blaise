@@ -304,6 +304,7 @@ type
     procedure TestRun_ClosureArgsOfOverflowingMethodCalls;
     procedure TestRun_RefusedAllocation_RaisesEOutOfMemory;
     procedure TestRun_NoSysUtils_RefusedAllocation_ExitCode203;
+    procedure TestRun_PointerCastOfCallResult_ReleasedAtStatementEnd;
     { Nested proc captures an outer VAR ARRAY PARAMETER (element read + write).
       The captured var-param array slot is reached through the _cap_ pointer
       with one extra dereference; without it the element address resolved to a
@@ -6499,6 +6500,69 @@ begin
   { the harness captures stderr with stdout }
   AssertRunsOnAll(Src, 'before' + LE + 'Runtime error 203: out of memory' +
     LE, 203);
+end;
+
+{ PChar(F()) / Pointer(F()) of a managed call result
+  (BUG-20261222-pointer-cast-transient-leak): the cast is a reinterpret, and
+  the reference the call returned was never released, so every such read
+  leaked the value for good (a binary search over a TList<string> through
+  PChar(L[Mid]) kept every string it touched).  The value now lives to the
+  end of the statement, as GetS()[I]'s does.  The string's reference count
+  shows it: GLive alone holds it after each statement. }
+procedure TE2EMiscTests.TestRun_PointerCastOfCallResult_ReleasedAtStatementEnd;
+const
+  Src = '''
+    program PointerCastTransient;
+    type
+      PInt32 = ^Int32;
+      TObj = class
+        destructor Destroy; override;
+      end;
+    var
+      GLive: string;
+      I, Sum: Int;
+      P: Pointer;
+
+    destructor TObj.Destroy;
+    begin
+      WriteLn('freed');
+      inherited Destroy();
+    end;
+
+    function Get(): string;
+    begin
+      Result := GLive;
+    end;
+
+    function MakeObj(): TObj;
+    begin
+      Result := TObj.Create();
+    end;
+
+    function RefCount(AData: Pointer): Int32;
+    begin
+      Result := PInt32(PByte(AData) - 12)^;
+    end;
+
+    begin
+      GLive := 'abc';
+      GLive := GLive + 'def';
+      Sum := 0;
+      for I := 1 to 5 do
+        Sum := Sum + Int(PByte(PChar(Get()))^);
+      WriteLn(Sum, ' ', RefCount(Pointer(GLive)));
+      for I := 1 to 5 do
+        Sum := Sum + Int(PByte(Pointer(Get()))^);
+      WriteLn(Sum, ' ', RefCount(Pointer(GLive)));
+      WriteLn('before');
+      P := Pointer(MakeObj());
+      WriteLn('after');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '485 1' + LE + '970 1' + LE + 'before' + LE +
+    'freed' + LE + 'after' + LE, 0);
 end;
 
 initialization
