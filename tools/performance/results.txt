@@ -24,6 +24,50 @@ process, best of 3 (best of 5 in a release comparison).  Java: best
 of 3 runs inside one process, after start-up.
 
 ================================================================
+2026-12-22 — commit 9e5b31f8 — v0.17.0 release
+================================================================
+
+  Host     : Apple M6 (arm64), macOS (Darwin 27.2.0)
+  Blaise   : v0.17.0
+  FPC      : 3.2.2 (aarch64)
+  Java     : OpenJDK 25.0.4.1
+
+  Changes since the last entry: correctness fixes only (store a
+  managed value before releasing the old one, [Weak] for-in
+  variables, the abstract-method unit-cache fix, interface-call
+  constant arguments); no optimisation work.  The figures match the
+  2026-12-20 entry within noise.
+
+  Reference comparison (run-benchmarks.sh):
+
+  Benchmark   | Blaise | FPC -O1 | FPC -O2 | C1  | C1+C2 | vs -O2 | vs C1 | vs C1+C2
+  ------------+--------+---------+---------+-----+-------+--------+-------+---------
+  bench_fib   |   260  |   488   |   484   | 148 |  140  | 0.54x  | 1.76x |  1.86x
+  bench_loop  |    86  |    86   |    81   |  44 |   34  | 1.06x  | 1.95x |  2.53x
+  bench_calls |   172  |   155   |   121   |  47 |   43  | 1.42x  | 3.66x |  4.00x
+
+  bench_bytes phases (Blaise / Java):
+    sum 8 / 7, crc32 2 / 2, inflate 116 / 4 (Java: native zlib)
+
+  Release comparison (compare-releases.sh, v0.16.2 -> v0.17.0):
+
+  Runtime             | v0.16.2 |  new | change
+  --------------------+---------+------+--------
+  bench_fib           |    617  |  260 | -57.9%
+  bench_loop          |    114  |   86 | -24.6%
+  bench_calls         |    368  |  171 | -53.5%
+  bench_bytes         |   2912  | 1268 | -56.5%
+  bench_bytes sum     |     45  |    8 | -82.2%
+  bench_bytes crc32   |    177  |    2 | -98.9%
+  bench_bytes inflate |    183  |  115 | -37.2%
+
+  Compile time, all four benchmarks (warm caches): 455 -> 250 ms.
+  Binary size: bench_fib/loop/calls 305 KB -> 256 KB (-16%);
+  bench_bytes 417 KB -> 401 KB (-4%).
+
+  RESULT: no runtime regression against v0.16.2.
+
+================================================================
 2026-12-20 — commit 91b26f5d — first entry on the M6 (Phase 0)
 ================================================================
 
