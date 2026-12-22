@@ -15484,6 +15484,14 @@ begin
       Self.EmitVarArgAddrToRax(Arg);
       Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [Dest]));
     end
+    else if IsMethodPtrType(Par.ResolvedType) then
+    begin
+      { the address of the pair, as on the push path (EmitMethodArgPush):
+        EmitExprToEax gave nil as a bare 0 and a call's result as its code
+        word, and the callee read 16 bytes through either }
+      Self.EmitFatArgAddrToRax(Arg);
+      Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [Dest]));
+    end
     else if Self.OverflowArgIsFloat(AParams, I) then
     begin
       Self.EmitExprToXmm0(Arg);

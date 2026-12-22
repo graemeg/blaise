@@ -48,6 +48,10 @@ type
       the object or the var parameter's address from an undefined global
       of the variable's name, which failed to link) }
     procedure TestCodegen_CapturedMemberReceivers_NoGlobal;
+    { a nil closure argument of a method call whose arguments overflow the
+      registers is the address of a zeroed pair, as on the push path
+      (x86-64 stored a bare 0, which the callee dereferenced) }
+    procedure TestCodegen_OverflowingMethodCall_NilClosureIsAPair;
     { ------------------------------------------------------------------ }
     { Parser                                                               }
     { ------------------------------------------------------------------ }
@@ -642,6 +646,31 @@ begin
     Pos(#9'movq KV(%rip)', Code));
   AssertEquals('the var record is not read as a global', -1,
     Pos(#9'movq RV(%rip)', Code));
+end;
+
+procedure TProcFuncTests.TestCodegen_OverflowingMethodCall_NilClosureIsAPair;
+const
+  Src = '''
+    program P;
+    type
+      TConv = reference to function(A: Int): Int;
+      TK = class
+        procedure M(A, B, D, E, F: Int; const C: TConv);
+      end;
+    procedure TK.M(A, B, D, E, F: Int; const C: TConv); begin end;
+    var K: TK;
+    begin
+      K := TK.Create();
+      K.M(1, 2, 3, 4, 5, nil);
+    end.
+    ''';
+var
+  Code: string;
+begin
+  Code := GenAsm(Src, TargetX86_64);
+  AssertTrue('a zeroed pair is built for nil',
+    Pos(#9'movq $0, (%rax)' + #10 + #9'movq $0, 8(%rax)' + #10 +
+      #9'movq %rax, 48(%rsp)', Code) >= 0);
 end;
 
 initialization

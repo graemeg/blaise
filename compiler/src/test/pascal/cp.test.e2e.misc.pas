@@ -296,6 +296,12 @@ type
       the var object and record (x86-64 loaded the local object from an
       undefined global of its name: the program did not link) }
     procedure TestRun_CapturedObjectInterfaceFields;
+    { a closure argument of a method call whose arguments overflow the
+      registers, in a register slot or on the stack: nil, a variable, a
+      literal, a field and a call's result (x86-64 passed nil as a bare 0
+      and a call's result as its code word, where the callee reads the
+      address of the pair: it crashed) }
+    procedure TestRun_ClosureArgsOfOverflowingMethodCalls;
     { Nested proc captures an outer VAR ARRAY PARAMETER (element read + write).
       The captured var-param array slot is reached through the _cap_ pointer
       with one extra dereference; without it the element address resolved to a
@@ -5360,6 +5366,65 @@ begin
   AssertRunsOnAll(Src3,
     'True False False False False False True' + LE +
     'False True True True True True False' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_ClosureArgsOfOverflowingMethodCalls;
+const
+  Src = '''
+    program co;
+    type
+      TConv = reference to function(A: Int): Int;
+      TK = class
+        Fld: TConv;
+        function M(A, B, D, E, F: Int; const C: TConv): Int;
+        function V(A, B, D, E, F: Int; C: TConv): Int;
+        function R(const C: TConv; A, B, D, E, F, G: Int): Int;
+      end;
+    function Apply(const C: TConv; N: Int): Int;
+    begin
+      if C = nil then Result := -N else Result := C(N);
+    end;
+    function TK.M(A, B, D, E, F: Int; const C: TConv): Int;
+    begin
+      Result := Apply(C, A + B + D + E + F);
+    end;
+    function TK.V(A, B, D, E, F: Int; C: TConv): Int;
+    begin
+      Result := Apply(C, A + B + D + E + F);
+    end;
+    function TK.R(const C: TConv; A, B, D, E, F, G: Int): Int;
+    begin
+      Result := Apply(C, A + B + D + E + F + G);
+    end;
+    function MakeConv(N: Int): TConv;
+    begin
+      Result := function(A: Int): Int begin Result := A * N; end;
+    end;
+    var
+      K: TK;
+      Q: TConv;
+      N: Int;
+    begin
+      K := TK.Create();
+      N := 100;
+      Q := function(A: Int): Int begin Result := A + N; end;
+      K.Fld := MakeConv(3);
+      WriteLn(K.M(1, 2, 3, 4, 5, nil), ' ', K.V(1, 2, 3, 4, 5, nil));
+      WriteLn(K.M(1, 2, 3, 4, 5, Q), ' ', K.V(1, 2, 3, 4, 5, Q));
+      WriteLn(K.M(1, 2, 3, 4, 5,
+        function(A: Int): Int begin Result := A * 2; end));
+      WriteLn(K.M(1, 2, 3, 4, 5, K.Fld), ' ', K.V(1, 2, 3, 4, 5, K.Fld));
+      WriteLn(K.M(1, 2, 3, 4, 5, MakeConv(10)), ' ',
+        K.V(1, 2, 3, 4, 5, MakeConv(4)));
+      WriteLn(K.R(nil, 1, 2, 3, 4, 5, 6), ' ', K.R(MakeConv(2), 1, 2, 3, 4, 5, 6));
+    end.
+    ''';
+var
+  LE: string;
+begin
+  LE := LineEnding;
+  AssertRunsOnAll(Src, '-15 -15' + LE + '115 115' + LE + '30' + LE +
+    '45 45' + LE + '150 60' + LE + '-21 42' + LE, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_CapturedObjectInterfaceFields;
