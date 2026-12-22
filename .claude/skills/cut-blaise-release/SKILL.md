@@ -175,9 +175,9 @@ cp compiler/target/blaise ../blaise-wt-relvm/compiler/target/blaise
 git worktree remove --force ../blaise-wt-relvm
 ```
 
-Expected: OK on both suites, except the one known Rosetta artefact
-`TLinkerE2ETests.TestRun_SyscallHelloWorld` (passes on real Linux).  Any
-other failure: stop.  Record N, the macOS total, for the README and the post.
+Expected: OK on both suites.  (`TLinkerE2ETests.TestRun_SyscallHelloWorld`
+failed under Rosetta until static executables stopped emitting an empty
+writable segment; it passes since v0.17.0.)  Any failure: stop.  Record N, the macOS total, for the README and the post.
 
 ### Step 3b -- build and run every program in the repository (macOS)
 
@@ -513,11 +513,14 @@ cp /tmp/pdr-stage-windows-x86_64/opdebugger/pdr-cli/target/pdr.exe \
 releases/v$V/pdr/macos-arm64/pdr --version   # PDR (Pascal Debug Reference) <ver>
 ```
 
-The Linux binaries link glibc dynamically (the compiler is static): check
-the newest symbol version they need, for the release notes:
+The Linux binaries link glibc dynamically (the compiler is static).  Built
+by Blaise since pdr v0.6.0, they import unversioned symbols (NEEDED
+libc.so.6 and libpthread.so.0), so there is no GLIBC_x.y floor to report:
+the notes say which glibc they were tested on (Debian 12).  Check that this
+still holds (`objdump` from the Xcode tools reads ELF):
 
 ```bash
-objdump -T pdr | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1   # 2.34 in 2026-11
+objdump -T pdr | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1   # nothing since v0.6.0
 ```
 
 ## Step 6 -- release tarballs
@@ -604,7 +607,7 @@ pdr-dap is the same debugger as a Debug Adapter Protocol server, for IDEs
 TXT
   if [ "$OS" = linux ]; then
     cat >> "$D/USAGE.txt" <<'TXT'
-On Linux, pdr and pdr-dap need glibc 2.34 or later.
+On Linux, pdr and pdr-dap link glibc dynamically (tested on Debian 12).
 TXT
   fi
   COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata \
