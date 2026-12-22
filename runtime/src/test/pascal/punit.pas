@@ -836,18 +836,18 @@ begin
     end;
   N := AName;
   L := AList;
-  P := 0;
-  for I := 1 to Length(N) do
+  P := -1;
+  for I := 0 to Length(N) - 1 do
     if N[I] = '.' then
       P := I;
-  if P > 0 then
+  if P >= 0 then
     begin
-    Result := GetSuiteByName(L, Copy(N, 1, P - 1));
+    Result := GetSuiteByName(L, Copy(N, 0, P));
     if Result <> nil then
       L := @Result^.Suites
     else
       L := nil;
-    Delete(N, 1, P);
+    Delete(N, 0, P + 1);
     end;
   I := GetSuiteIndexInternal(L, N);
   if I < 0 then
@@ -1087,14 +1087,14 @@ begin
   Result := nil;
   N := ATestName;
   S := ASuite;
-  P := 0;
-  for I := 1 to Length(N) do
-    if ATestName[I] = '.' then
+  P := -1;
+  for I := 0 to Length(N) - 1 do
+    if N[I] = '.' then
       P := I;
-  if P > 0 then
+  if P >= 0 then
     begin
-    S := GetSuite(Copy(N, 1, P - 1), S);
-    Delete(N, 1, P);
+    S := GetSuite(Copy(N, 0, P), S);
+    Delete(N, 0, P + 1);
     end;
   if S = nil then
     begin
@@ -2275,7 +2275,7 @@ var
   Stats : TSuiteStats;
 begin
   if CurrentRunMode = rvFailures then
-    Delete(SysSuiteIndent, 1, 2);
+    Delete(SysSuiteIndent, 0, 2);
   if CurrentRunMode in [rvQuiet, rvFailures] then
     exit;
   Write(SysSuiteIndent + SSuite + ' ' + ASuite^.Name + ' ' + SSummary + ': ');
@@ -2287,7 +2287,7 @@ begin
   if RequirePassed then
     Write(' ' + SUnimplementedCount + ': ' + IntToStr(Stats.TestsUnimplemented));
   WriteLn();
-  Delete(SysSuiteIndent, 1, 2);
+  Delete(SysSuiteIndent, 0, 2);
 end;
 
 procedure SysRunStartHandler(Count : Int; Suites : PSuiteArray);
@@ -2448,9 +2448,9 @@ begin
     begin
     LO := '--' + Long + '=';
     L := Length(LO);
-    Result := Copy(AStr, 1, L) = LO;
+    Result := Copy(AStr, 0, L) = LO;
     if Result then
-      Delete(AStr, 1, L);
+      Delete(AStr, 0, L);
     end;
 end;
 
@@ -2548,15 +2548,15 @@ begin
   T := nil;
   ProcessSysCommandline();
   P := Pos('.', SysTestName);
-  if P > 0 then
+  if P >= 0 then
     begin
-    SysSuiteName := Copy(SysTestName, 1, P - 1);
-    Delete(SysTestName, 1, P);
+    SysSuiteName := Copy(SysTestName, 0, P);
+    Delete(SysTestName, 0, P + 1);
     P := Pos('.', SysTestName);
-    while P <> 0 do
+    while P >= 0 do
       begin
-      SysSuiteName := SysSuiteName + '.' + Copy(SysTestName, 1, P - 1);
-      Delete(SysTestName, 1, P);
+      SysSuiteName := SysSuiteName + '.' + Copy(SysTestName, 0, P);
+      Delete(SysTestName, 0, P + 1);
       P := Pos('.', SysTestName);
       end;
     end;
