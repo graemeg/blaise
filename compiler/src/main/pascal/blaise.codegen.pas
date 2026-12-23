@@ -1176,8 +1176,15 @@ begin
   else if AExpr is TAsExpr then
     Result := ExprMayDeferTransientBase(TAsExpr(AExpr).Obj)
   else if AExpr is TStringSubscriptExpr then
+  begin
+    { GetS()[I] parks the string it indexes until the statement ends
+      (BUG-20261223-x86-loop-condition-parked-leak) }
+    if ArcExprOwnsRef(TStringSubscriptExpr(AExpr).StrExpr) or
+       ArcExprIsUnownedStrTransient(TStringSubscriptExpr(AExpr).StrExpr) then
+      Exit(True);
     Result := ExprMayDeferTransientBase(TStringSubscriptExpr(AExpr).StrExpr) or
               ExprMayDeferTransientBase(TStringSubscriptExpr(AExpr).IndexExpr)
+  end
   else if AExpr is TDerefExpr then
     Result := ExprMayDeferTransientBase(TDerefExpr(AExpr).Expr)
   else if AExpr is TMethodCallExpr then
@@ -1201,6 +1208,17 @@ begin
       environment / the method pointer's receiver }
     if TFuncCallExpr(AExpr).IsIndirectCall or
        TFuncCallExpr(AExpr).IsProcFieldCall then
+      Exit(True);
+    { a cast or builtin of a string or class transient -- PChar(GetS()),
+      Pointer(MakeObj()), UInt(MakeObj()) -- parks its operand until the
+      statement ends: a loop condition that took the fused branch never
+      released it, once per iteration on x86-64
+      (BUG-20261223-x86-loop-condition-parked-leak) }
+    if (TFuncCallExpr(AExpr).ResolvedDecl = nil) and
+       (TFuncCallExpr(AExpr).Args <> nil) and
+       (TFuncCallExpr(AExpr).Args.Count = 1) and
+       (ArcExprOwnsRef(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])) or
+        ArcExprIsUnownedStrTransient(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]))) then
       Exit(True);
     if TFuncCallExpr(AExpr).Args <> nil then
       for I := 0 to TFuncCallExpr(AExpr).Args.Count - 1 do

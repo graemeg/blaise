@@ -309,6 +309,7 @@ type
     procedure TestRun_RefusedAllocation_ShrinkKeepsBlock;
     procedure TestRun_PointerCastOfCallResult_ReleasedAtStatementEnd;
     procedure TestRun_TypedAndIntegerCastOfCallResult_Released;
+    procedure TestRun_LoopConditionParkedOperand_Released;
     { Nested proc captures an outer VAR ARRAY PARAMETER (element read + write).
       The captured var-param array slot is reached through the _cap_ pointer
       with one extra dereference; without it the element address resolved to a
@@ -6785,6 +6786,81 @@ begin
   AssertRunsOnAll(Src, 'typed pointer' + LE + 'destroy 3' + LE + '97 1' + LE +
     'destroy 1' + LE + 'UInt' + LE + 'destroy 2' + LE + 'Int64' + LE +
     'UInt of a string 1' + LE, 0);
+end;
+
+{ The operand a loop condition's cast or subscript parks is released on
+  every iteration: x86-64 leaked it once per iteration
+  (BUG-20261223-x86-loop-condition-parked-leak). }
+procedure TE2EMiscTests.TestRun_LoopConditionParkedOperand_Released;
+const
+  Src = '''
+    program loopcond;
+    type
+      TFoo = class
+        destructor Destroy; override;
+      end;
+
+    destructor TFoo.Destroy;
+    begin
+      WriteLn('destroy');
+      inherited Destroy();
+    end;
+
+    var
+      GF: TFoo;
+      GS: string;
+      I: Int;
+
+    function BorrowF(): TFoo;
+    begin
+      Result := GF;
+    end;
+
+    function BorrowS(): string;
+    begin
+      Result := GS;
+    end;
+
+    function RefCount(): Int32;
+    begin
+      Result := PInt32(PByte(Pointer(GS)) - 12)^;
+    end;
+
+    function Len(P: PChar): Int;
+    begin
+      Result := 0;
+      while P[Result] <> #0 do
+        Result := Result + 1;
+    end;
+
+    begin
+      GS := 'abc' + Chr(65);
+      I := 0;
+      while (BorrowS()[0] = 'a') and (I < 50) do
+        I := I + 1;
+      WriteLn('subscript ', I, ' ', RefCount());
+      I := 0;
+      while (Pointer(BorrowS()) <> nil) and (I < 50) do
+        I := I + 1;
+      WriteLn('Pointer ', I, ' ', RefCount());
+      I := 0;
+      repeat
+        I := I + 1;
+      until Len(PChar(BorrowS())) + I > 50;
+      WriteLn('PChar ', I, ' ', RefCount());
+      GF := TFoo.Create();
+      I := 0;
+      while (Pointer(BorrowF()) <> nil) and (I < 3) do
+        I := I + 1;
+      WriteLn('object ', I);
+      GF := nil;
+      WriteLn('end');
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'subscript 50 1' + LE + 'Pointer 50 1' + LE +
+    'PChar 47 1' + LE + 'object 3' + LE + 'destroy' + LE + 'end' + LE, 0);
 end;
 
 initialization

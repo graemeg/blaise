@@ -53,6 +53,7 @@ type
       (x86-64 stored a bare 0, which the callee dereferenced) }
     procedure TestCodegen_OverflowingMethodCall_NilClosureIsAPair;
     procedure TestCodegen_PointerCastOfCallResult_ReleasedX86;
+    procedure TestCodegen_LoopConditionParkedOperand_FlushedX86;
     { ------------------------------------------------------------------ }
     { Parser                                                               }
     { ------------------------------------------------------------------ }
@@ -677,6 +678,57 @@ end;
 { BUG-20261222-pointer-cast-transient-leak on x86-64 (the e2e test runs the
   native backend of the host only): the reference Get() and MakeObj()
   return is parked for the statement end's release, not dropped. }
+{ A loop condition holding a cast or subscript of a call result flushes the
+  parked operand before it branches: the fused branch skipped the flush, so
+  x86-64 leaked the string once per iteration
+  (BUG-20261223-x86-loop-condition-parked-leak). }
+procedure TProcFuncTests.TestCodegen_LoopConditionParkedOperand_FlushedX86;
+const
+  Src = '''
+    program P;
+    var
+      GS: string;
+      I: Int;
+    function BorrowS(): string;
+    begin
+      Result := GS;
+    end;
+    begin
+      I := 0;
+      while (Pointer(BorrowS()) <> nil) and (I < 50) do
+        I := I + 1;
+      while (BorrowS()[0] = 'a') and (I < 100) do
+        I := I + 1;
+    end.
+    ''';
+
+  { The text of ACode from the first AFrom after AStart to the AUntil after
+    that. }
+  function Between(const ACode, AFrom, AUntil: string; AStart: Int): string;
+  var
+    A, B: Int;
+  begin
+    A := Pos(AFrom, Copy(ACode, AStart, Length(ACode)));
+    AssertTrue(AFrom + ' found', A >= 0);
+    A := A + AStart;
+    B := Pos(AUntil, Copy(ACode, A, Length(ACode)));
+    AssertTrue(AUntil + ' found', B >= 0);
+    Result := Copy(ACode, A, B);
+  end;
+
+var
+  Code, Loop: string;
+begin
+  Code := GenAsm(Src, TargetX86_64);
+  Loop := Between(Code, 'callq BorrowS', 'jne .Lwbody', 0);
+  AssertTrue('the Pointer cast is released before the branch: ' + Loop,
+    Pos('callq _StringRelease', Loop) >= 0);
+  Loop := Between(Code, 'callq BorrowS',  'jne .Lwbody',
+    Pos('jne .Lwbody', Code) + 1);
+  AssertTrue('the subscripted string is released before the branch: ' + Loop,
+    Pos('callq _StringRelease', Loop) >= 0);
+end;
+
 procedure TProcFuncTests.TestCodegen_PointerCastOfCallResult_ReleasedX86;
 const
   Src = '''
