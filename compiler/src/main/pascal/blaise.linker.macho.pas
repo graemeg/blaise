@@ -462,13 +462,14 @@ end;
   silently bound to libSystem as __UpperCase). }
 function IsKnownLibSystemImport(const AName: string): Boolean;
 const
-  KNOWN: array[0..62] of string = (
+  KNOWN: array[0..65] of string = (
     'abort', 'chdir', 'chmod', 'clock_gettime', 'close', 'dup2', 'execve',
     'execvp', 'exit', '_exit', 'fdatasync', 'flock', 'fork', 'fstat',
     'fsync', 'ftruncate', 'getcwd', 'getentropy', 'getenv', 'fcntl',
     'getpid', 'gmtime_r', 'kevent', 'kill', 'kqueue', 'localtime_r', 'lseek',
     'lstat', 'memcmp', 'memcpy', 'memmove', 'memset', 'mkdir', 'mkstemp',
     'mmap', 'munmap', 'nanosleep', 'open', 'pipe', 'poll', 'pread',
+    'pthread_attr_destroy', 'pthread_attr_init', 'pthread_attr_setstacksize',
     'pthread_create', 'pthread_join', 'pthread_key_create',
     'pthread_mutex_destroy', 'pthread_mutex_init', 'pthread_mutex_lock',
     'pthread_mutex_trylock', 'pthread_mutex_unlock', 'pthread_setspecific',

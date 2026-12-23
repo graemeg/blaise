@@ -1062,7 +1062,11 @@ the C convention.
 
 | `pthread_create`
 | `CreateThread` with a C-convention trampoline that calls the Blaise start
-  routine
+  routine; a failure returns the `GetLastError` code, not an errno
+
+| `pthread_attr_init` / `setstacksize` / `destroy`
+| The stack size, which `CreateThread` then reserves
+  (`STACK_SIZE_PARAM_IS_A_RESERVATION`)
 
 | `pthread_join`
 | `WaitForSingleObject` + `CloseHandle`

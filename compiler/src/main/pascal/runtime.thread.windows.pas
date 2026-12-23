@@ -22,9 +22,16 @@ unit runtime.thread.windows;
 
 interface
 
+{ Returns 0, or the GetLastError code that says why there is no thread. }
 function pthread_create(Thread: Pointer; Attr: Pointer;
   StartRoutine: Pointer; Arg: Pointer): Int32; cdecl;
 function pthread_join(Thread: Int64; RetVal: Pointer): Int32; cdecl;
+{ Thread attributes, in the caller's 64-byte buffer: its first word is the
+  stack size, 0 for the default.  pthread_create reserves that much and
+  commits it as the thread uses it. }
+function pthread_attr_init(Attr: Pointer): Int32; cdecl;
+function pthread_attr_setstacksize(Attr: Pointer; StackSize: Int64): Int32; cdecl;
+function pthread_attr_destroy(Attr: Pointer): Int32; cdecl;
 { Let the thread run on unjoined: its handle is closed now, and the system
   frees the thread when it ends. }
 function pthread_detach(Thread: Int64): Int32; cdecl;
@@ -54,6 +61,7 @@ function CreateThread(AAttributes: Pointer; AStackSize: UInt64;
 function WaitForSingleObject(AHandle: Pointer; AMilliseconds: UInt32): UInt32;
   external 'kernel32' name 'WaitForSingleObject';
 function GetCurrentThreadId: UInt32; external 'kernel32' name 'GetCurrentThreadId';
+function GetLastError: UInt32; external 'kernel32' name 'GetLastError';
 function CloseHandle(AHandle: Pointer): Int32;
   external 'kernel32' name 'CloseHandle';
 procedure InitializeSRWLock(ALock: Pointer);
@@ -72,6 +80,7 @@ procedure _BlaiseFreeMem(Ptr: Pointer); external name '_BlaiseFreeMem';
 const
   INFINITE = $FFFFFFFF;
   MAX_THREAD_EXIT = 16;
+  STACK_SIZE_PARAM_IS_A_RESERVATION = $00010000;
 
 type
   { What CreateThread hands the new thread: the start routine and its
@@ -133,22 +142,55 @@ begin
   Result := 0;
 end;
 
+function pthread_attr_init(Attr: Pointer): Int32; cdecl;
+begin
+  PInt64(Attr)^ := 0;
+  Result := 0;
+end;
+
+function pthread_attr_setstacksize(Attr: Pointer; StackSize: Int64): Int32; cdecl;
+begin
+  if StackSize < 0 then
+    Exit(87);                       { ERROR_INVALID_PARAMETER }
+  PInt64(Attr)^ := StackSize;
+  Result := 0;
+end;
+
+function pthread_attr_destroy(Attr: Pointer): Int32; cdecl;
+begin
+  Result := 0;
+end;
+
 function pthread_create(Thread: Pointer; Attr: Pointer;
   StartRoutine: Pointer; Arg: Pointer): Int32; cdecl;
 var
   P: PThreadStart;
   H: Pointer;
+  StackSize: UInt64;
+  Flags: UInt32;
 begin
   P := PThreadStart(_BlaiseGetMem(SizeOf(TThreadStart)));
   if P = nil then
-    Exit(12);                       { ENOMEM }
+    Exit(8);                        { ERROR_NOT_ENOUGH_MEMORY }
   P^.Start := StartRoutine;
   P^.Arg := Arg;
-  H := CreateThread(nil, 0, Pointer(@ThreadEntry), P, 0, nil);
+  StackSize := 0;
+  Flags := 0;
+  if (Attr <> nil) and (PInt64(Attr)^ > 0) then
+  begin
+    { without the flag the size is what is committed at once, not reserved }
+    StackSize := UInt64(PInt64(Attr)^);
+    Flags := STACK_SIZE_PARAM_IS_A_RESERVATION;
+  end;
+  H := CreateThread(nil, StackSize, Pointer(@ThreadEntry), P, Flags, nil);
   if H = nil then
   begin
+    { read before the free, which may change it }
+    Result := Int32(GetLastError());
     _BlaiseFreeMem(P);
-    Exit(11);                       { EAGAIN }
+    if Result = 0 then
+      Result := 8;
+    Exit;
   end;
   PInt64(Thread)^ := Int64(H);
   Result := 0;

@@ -12,7 +12,7 @@
   end-to-end runs, including the destroy-on-the-worker path, are in the
   compiler's cp.test.e2e.threading.  Self-registers via the initialization
   section.  TEvent: auto and manual reset, timeouts, and a wait woken from
-  another thread.  TCriticalSection: TryEnter on a free lock and on one
+  another thread.  StackSize  TCriticalSection: TryEnter on a free lock and on one
   another thread holds. }
 
 unit Thread.Tests;
@@ -31,6 +31,21 @@ type
     procedure TestFreeOnTerminate_SetInSubclassConstructor_Accepted;
     procedure TestWaitFor_FromTheThreadItself_Raises;
     procedure TestRelease_AfterExecuteBegan_TerminatesAndJoins;
+  end;
+
+  TThreadStackTests = class(TTestCase)
+  private
+    { Runs a thread with AStackSize that recurses through ABytes of stack;
+      True when it came back with the right answer. }
+    function Recurses(AStackSize, ABytes: Int64): Boolean;
+  published
+    procedure TestStackSize_DefaultsToZero;
+    procedure TestStackSize_ReadsBackAsSet;
+    procedure TestStackSize_SetAfterStart_Raises;
+    procedure TestStackSize_Negative_Raises;
+    procedure TestStackSize_LargerThanTheDefault_HoldsADeepRecursion;
+    procedure TestStackSize_SetInSubclassConstructor_Applies;
+    procedure TestStackSize_Tiny_RaisedToTheMinimum;
   end;
 
   TEventTests = class(TTestCase)
@@ -96,6 +111,25 @@ type
     Outcome: TWaitResult;
   end;
 
+  { Asks for AStackSize in its constructor, after inherited Create(False),
+    and counts its runs. }
+  TSizedThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(ASuspended: Boolean; AStackSize: Int64;
+      AFreeOnTerminate: Boolean);
+  end;
+
+  { Recurses through Bytes of stack. }
+  TDeepThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Bytes: Int64;
+    Correct: Boolean;
+  end;
+
   { Enters GLock, sets GHeld, then waits for GRelease before it leaves. }
   THolderThread = class(TThread)
   protected
@@ -111,6 +145,47 @@ var
   SelfFreeingDone: Boolean;
   LoopStarted: Boolean;
   LoopSawTerminated: Boolean;
+  SizedRan: Int;
+
+const
+  { what one level of Descend takes at the least }
+  FrameBytes = 1024;
+
+{ ADepth levels, each with a frame of at least FrameBytes that is written
+  and read back; the sum of the levels' numbers. }
+function Descend(ADepth: Int): Int;
+var
+  Frame: array[0..FrameBytes - 1] of Byte;
+begin
+  Frame[0] := Byte(ADepth and 127);
+  Frame[FrameBytes - 1] := Frame[0];
+  if ADepth = 0 then
+    Exit(0);
+  Result := Descend(ADepth - 1) + ADepth;
+  if Frame[0] <> Frame[FrameBytes - 1] then
+    Result := -1
+end;
+
+constructor TSizedThread.Create(ASuspended: Boolean; AStackSize: Int64;
+  AFreeOnTerminate: Boolean);
+begin
+  inherited Create(ASuspended);
+  Self.StackSize := AStackSize;
+  Self.FreeOnTerminate := AFreeOnTerminate
+end;
+
+procedure TSizedThread.Execute;
+begin
+  SizedRan := SizedRan + 1
+end;
+
+procedure TDeepThread.Execute;
+var
+  N: Int;
+begin
+  N := Self.Bytes div FrameBytes;
+  Self.Correct := Descend(N) = (N * (N + 1)) div 2
+end;
 
 procedure TIdleThread.Execute;
 begin
@@ -255,6 +330,96 @@ begin
   AssertTrue('terminated and joined', LoopSawTerminated)
 end;
 
+function TThreadStackTests.Recurses(AStackSize, ABytes: Int64): Boolean;
+var
+  T: TDeepThread;
+begin
+  T := TDeepThread.Create(True);
+  T.StackSize := AStackSize;
+  T.Bytes := ABytes;
+  T.Start();
+  T.WaitFor();
+  Result := T.Correct
+end;
+
+procedure TThreadStackTests.TestStackSize_DefaultsToZero;
+var
+  T: TIdleThread;
+begin
+  T := TIdleThread.Create(True);
+  AssertTrue('0, the platform''s default', T.StackSize = 0)
+end;
+
+procedure TThreadStackTests.TestStackSize_ReadsBackAsSet;
+var
+  T: TIdleThread;
+begin
+  T := TIdleThread.Create(True);
+  T.StackSize := 100001;
+  AssertTrue('as set, not as rounded', T.StackSize = 100001);
+  T.StackSize := 0;
+  AssertTrue('back to the default', T.StackSize = 0)
+end;
+
+procedure TThreadStackTests.TestStackSize_SetAfterStart_Raises;
+var
+  T: TIdleThread;
+  Raised: Boolean;
+begin
+  T := TIdleThread.Create(False);
+  Raised := False;
+  try
+    T.StackSize := 1024 * 1024
+  except
+    on E: EThread do
+      Raised := True
+  end;
+  AssertTrue('raised', Raised);
+  AssertTrue('unchanged', T.StackSize = 0)
+end;
+
+procedure TThreadStackTests.TestStackSize_Negative_Raises;
+var
+  T: TIdleThread;
+  Raised: Boolean;
+begin
+  T := TIdleThread.Create(True);
+  Raised := False;
+  try
+    T.StackSize := -1
+  except
+    on E: EThread do
+      Raised := True
+  end;
+  AssertTrue('raised', Raised);
+  AssertTrue('unchanged', T.StackSize = 0)
+end;
+
+{ The largest default is glibc's, 8 MiB. }
+procedure TThreadStackTests.TestStackSize_LargerThanTheDefault_HoldsADeepRecursion;
+begin
+  AssertTrue('24 MiB of frames on a 64 MiB stack',
+    Self.Recurses(64 * 1024 * 1024, 24 * 1024 * 1024))
+end;
+
+procedure TThreadStackTests.TestStackSize_SetInSubclassConstructor_Applies;
+var
+  T: TSizedThread;
+begin
+  SizedRan := 0;
+  T := TSizedThread.Create(False, 2 * 1024 * 1024, False);
+  T.WaitFor();
+  AssertEquals('ran', 1, SizedRan);
+  AssertTrue('kept', T.StackSize = 2 * 1024 * 1024)
+end;
+
+procedure TThreadStackTests.TestStackSize_Tiny_RaisedToTheMinimum;
+begin
+  AssertTrue('1 byte', Self.Recurses(1, 8 * 1024));
+  AssertTrue('one more than a page', Self.Recurses(4097, 8 * 1024));
+  AssertTrue('not a multiple of any page size', Self.Recurses(1000001, 256 * 1024))
+end;
+
 procedure TEventTests.TestAutoReset_InitiallySet_SignalsOnce;
 var
   E: TEvent;
@@ -360,6 +525,7 @@ end;
 
 initialization
   RegisterTest(TThreadTests);
+  RegisterTest(TThreadStackTests);
   RegisterTest(TEventTests);
   RegisterTest(TCriticalSectionTests);
 

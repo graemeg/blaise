@@ -412,10 +412,13 @@ begin
     '  external ''pthread'' name ''pthread_create'';' + LineEnding +
     'function pthread_detach(T: Int64): Int32;' + LineEnding +
     '  external ''pthread'' name ''pthread_detach'';' + LineEnding +
+    'function CreateThreadWithStack(T: Pointer; S: Int64; F, P: Pointer): Int32;' + LineEnding +
+    '  external name ''CreateThreadWithStack'';' + LineEnding +
     'var' + LineEnding + '  T: Int64;' + LineEnding +
     'begin' + LineEnding +
     '  if pthread_create(@T, nil, nil, nil) = 0 then' + LineEnding +
     '    pthread_detach(T);' + LineEnding +
+    '  CreateThreadWithStack(@T, 100000, nil, nil);' + LineEnding +
     'end.');
   Exe := FScratch + 'winpth';
   DeleteFile(Exe + '.exe');

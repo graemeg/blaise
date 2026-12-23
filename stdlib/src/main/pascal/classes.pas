@@ -36,7 +36,7 @@ unit Classes;
 interface
 
 uses
-  runtime.arc, runtime.thread, StrUtils;
+  SysUtils, runtime.arc, runtime.thread, StrUtils;
 
 const
   { TEvent.WaitFor without a time limit }
@@ -164,17 +164,23 @@ type
 
   TThreadProc = procedure(Arg: Pointer);
 
+  { Raised for a thread that cannot be created, or not as asked. }
+  EThread = class(Exception)
+  end;
+
   TThread = class
   private
     FHandle:          Int64;
     FFinished:        Boolean;
     FTerminated:      Boolean;
     FFreeOnTerminate: Boolean;
+    FStackSize:       Int64;
     { Create(False): AfterConstruction starts the thread }
     FStartWhenConstructed: Boolean;
     { The OS thread's start routine (see Start). }
     procedure Run;
     procedure SetFreeOnTerminate(AValue: Boolean);
+    procedure SetStackSize(AValue: Int64);
   protected
     { Override this method with the thread's workload. Check Terminated
       periodically in long-running loops to support cooperative shutdown. }
@@ -212,6 +218,16 @@ type
       Create(False), after construction, so a subclass constructor may set
       it after inherited Create(False); setting it once started raises. }
     property FreeOnTerminate: Boolean read FFreeOnTerminate write SetFreeOnTerminate;
+    { The size in bytes of the stack the thread is given, which bounds how
+      deep Execute can recurse; 0, the default, takes the platform's own
+      (512 KiB on macOS, 1 MiB on Windows and in a freestanding Linux or
+      FreeBSD program, 8 MiB as a rule with libc on Linux, 2 MiB on
+      FreeBSD).  The system may give a little more: the size is rounded up
+      to a multiple of 64 KiB.  Memory is taken as the stack is used, so a
+      large stack costs only address space.  Set, like FreeOnTerminate,
+      before the thread starts; setting it once started, or to a negative
+      size, raises EThread. }
+    property StackSize:       Int64 read FStackSize write SetStackSize;
   end;
 
   { ------------------------------------------------------------------ }
@@ -308,9 +324,6 @@ procedure SplitIntoList(const S: string; ASep: Int; AList: TStringList);
 procedure SplitLinesIntoList(const S: string; AList: TStringList);
 
 implementation
-
-uses
-  SysUtils;
 
 { ================================================================== }
 { TComponent                                                           }
@@ -1437,6 +1450,7 @@ begin
   Self.FFinished := False;
   Self.FTerminated := False;
   Self.FFreeOnTerminate := False;
+  Self.FStackSize := 0;
   Self.FStartWhenConstructed := not ACreateSuspended
 end;
 
@@ -1479,7 +1493,7 @@ end;
 
 { The OS thread's start routine.  A method takes Self where a start routine
   takes its argument (the first argument register, on every target), so
-  pthread_create is handed Run's code and the instance as the argument.
+  the system is handed Run's code and the instance as the argument.
   Running as a method is what keeps the worker off the instance's reference
   count: a call on Self takes no reference, where a call through a cast
   pointer is held for its duration -- and a worker holding the instance for
@@ -1521,7 +1535,8 @@ begin
   if Self.FFreeOnTerminate then
     _ClassAddRef(Pointer(Self));
   H := 0;
-  if pthread_create(@H, nil, PPointer(@Entry)^, Pointer(Self)) <> 0 then
+  if CreateThreadWithStack(@H, Self.FStackSize, PPointer(@Entry)^,
+    Pointer(Self)) <> 0 then
   begin
     if Self.FFreeOnTerminate then
       _ClassRelease(Pointer(Self));
@@ -1535,6 +1550,15 @@ begin
   if Self.FHandle <> 0 then
     raise Exception.Create('TThread.FreeOnTerminate must be set before the thread starts');
   Self.FFreeOnTerminate := AValue
+end;
+
+procedure TThread.SetStackSize(AValue: Int64);
+begin
+  if Self.FHandle <> 0 then
+    raise EThread.Create('TThread.StackSize must be set before the thread starts');
+  if AValue < 0 then
+    raise EThread.Create('TThread.StackSize must not be negative');
+  Self.FStackSize := AValue
 end;
 
 procedure TThread.Terminate;

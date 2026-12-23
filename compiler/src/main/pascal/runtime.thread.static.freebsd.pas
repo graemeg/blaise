@@ -64,6 +64,12 @@ function pthread_mutex_destroy(Mutex: Pointer): Int;
 function pthread_create(Thread, Attr, StartRoutine, Arg: Pointer): Int;
 function pthread_join(Thread: Int64; RetVal: Pointer): Int;
 
+{ Thread attributes, in the caller's 64-byte buffer (TThreadAttr below).
+  Only the stack size is kept; 0 is the default size. }
+function pthread_attr_init(Attr: Pointer): Int;
+function pthread_attr_setstacksize(Attr: Pointer; StackSize: Int64): Int;
+function pthread_attr_destroy(Attr: Pointer): Int;
+
 { C++-ABI thread-exit registration -- the name the platform layout unit's
   _BlaiseThreadAtExit imports (runtime.mem's thread-exit hook: managed
   threadvar release, then the allocator sweep).  Fn(Arg) runs when the
@@ -99,7 +105,8 @@ const
 
   PROT_RW      = 3;          { PROT_READ or PROT_WRITE }
   MAP_PRIVANON = $1002;      { FreeBSD MAP_PRIVATE ($0002) or MAP_ANON ($1000) }
-  STACK_SIZE   = 1024 * 1024;  { 1 MiB per worker thread }
+  STACK_SIZE   = 1024 * 1024;  { 1 MiB per worker thread, by default }
+  MIN_STACK_SIZE = 16384;    { as PTHREAD_STACK_MIN in glibc }
 
   { struct thr_param amd64 field offsets (FreeBSD 14 sys/sys/thr.h; verified). }
   TP_START_FUNC  = 0;    { void (*)(void*) }
@@ -132,6 +139,12 @@ type
     TidWord:      Int64;
     MapBase:      Pointer;
     MapSize:      Int64;
+  end;
+
+  { The pthread_attr_t of this profile. }
+  PThreadAttr = ^TThreadAttr;
+  TThreadAttr = record
+    StackSize: Int64;
   end;
 
 { ------------------------------------------------------------------ }
@@ -260,9 +273,37 @@ begin
   Slot^ := Value;
 end;
 
+function pthread_attr_init(Attr: Pointer): Int;
+begin
+  PThreadAttr(Attr)^.StackSize := 0;
+  Result := 0;
+end;
+
+function pthread_attr_setstacksize(Attr: Pointer; StackSize: Int64): Int;
+begin
+  if StackSize < MIN_STACK_SIZE then
+    Exit(22);   { EINVAL }
+  PThreadAttr(Attr)^.StackSize := StackSize;
+  Result := 0;
+end;
+
+function pthread_attr_destroy(Attr: Pointer): Int;
+begin
+  Result := 0;
+end;
+
+{ The size of the mapping for a thread created with Attr, which may be nil. }
+function StackSizeOf(Attr: Pointer): Int64;
+begin
+  Result := STACK_SIZE;
+  if (Attr <> nil) and (PThreadAttr(Attr)^.StackSize > 0) then
+    Result := PThreadAttr(Attr)^.StackSize;
+end;
+
 function pthread_create(Thread, Attr, StartRoutine, Arg: Pointer): Int;
 var
   Region: Pointer;
+  Size: Int64;
   CB: PThreadCB;
   StackTop: Pointer;
   Tls: Pointer;
@@ -273,7 +314,8 @@ var
 begin
   { One mapping holds the control block (at the base) and the thread stack
     (above it).  mmap zero-fills, so JoinWord starts at 0. }
-  Region := mmap(nil, STACK_SIZE, PROT_RW, MAP_PRIVANON, -1, 0);
+  Size := StackSizeOf(Attr);
+  Region := mmap(nil, Size, PROT_RW, MAP_PRIVANON, -1, 0);
   if Int64(Region) < 0 then
   begin
     Result := 11;   { EAGAIN }
@@ -285,10 +327,10 @@ begin
   CB^.JoinWord := 0;
   CB^.TidWord := 0;
   CB^.MapBase := Region;
-  CB^.MapSize := STACK_SIZE;
+  CB^.MapSize := Size;
 
   { Stack grows down from the top of the region; keep it 16-byte aligned. }
-  StackTop := Pointer(PChar(Region) + STACK_SIZE);
+  StackTop := Pointer(PChar(Region) + Size);
   StackTop := Pointer(Int64(StackTop) and (not Int64(15)));
 
   { Each thread needs its own TLS block for threadvar access. }
@@ -314,7 +356,7 @@ begin
   R := thr_new(ParamP, THR_PARAM_SIZE);
   if R < 0 then
   begin
-    munmap(Region, STACK_SIZE);
+    munmap(Region, Size);
     FreeThreadTLS(Tls);   { reclaim the per-thread TLS block too }
     Result := 11;   { EAGAIN }
     Exit;

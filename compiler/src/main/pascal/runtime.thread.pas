@@ -24,6 +24,24 @@ function pthread_create(Thread: Pointer; Attr: Pointer;
 function pthread_join(Thread: Int64; RetVal: Pointer): Int32;
   external 'pthread' name 'pthread_join';
 
+{ Thread attributes -- callers allocate a 64-byte buffer (array[0..7] of
+  Int64) and pass its address: pthread_attr_t is 56 bytes on Linux x86-64,
+  64 on macOS and a pointer on FreeBSD. }
+function pthread_attr_init(Attr: Pointer): Int32;
+  external 'pthread' name 'pthread_attr_init';
+function pthread_attr_setstacksize(Attr: Pointer; StackSize: Int64): Int32;
+  external 'pthread' name 'pthread_attr_setstacksize';
+function pthread_attr_destroy(Attr: Pointer): Int32;
+  external 'pthread' name 'pthread_attr_destroy';
+
+{ pthread_create for a thread with a stack of at least StackSize bytes; 0
+  asks for the platform's default size.  The size is rounded up to a multiple
+  of 64 KiB, which is a multiple of the page size and no less than the
+  smallest stack allowed on every target.  Returns 0, or the system's error
+  number: an errno, or on Windows the GetLastError code. }
+function CreateThreadWithStack(Thread: Pointer; StackSize: Int64;
+  StartRoutine: Pointer; Arg: Pointer): Int32;
+
 { Mutex — callers allocate a 64-byte buffer (array[0..7] of Int64)
   and pass its address.  pthread_mutex_t is 40 bytes on Linux
   (x86_64 and aarch64) but 64 on macOS, so the buffer is sized for the
@@ -48,6 +66,32 @@ function sysconf(Name: Int32): Int64; external name 'sysconf';
 function GetCPUCount: Int;
 
 implementation
+
+const
+  STACK_GRANULE = 65536;
+
+function CreateThreadWithStack(Thread: Pointer; StackSize: Int64;
+  StartRoutine: Pointer; Arg: Pointer): Int32;
+var
+  Attr: array[0..7] of Int64;
+  Size: Int64;
+begin
+  if StackSize <= 0 then
+    Exit(pthread_create(Thread, nil, StartRoutine, Arg));
+  { a size too large to round up is too large for any system: ask for the
+    largest multiple, and let the system refuse it }
+  if StackSize > High(Int64) - STACK_GRANULE then
+    Size := High(Int64) - (STACK_GRANULE - 1)
+  else
+    Size := (StackSize + (STACK_GRANULE - 1)) and (not Int64(STACK_GRANULE - 1));
+  Result := pthread_attr_init(@Attr[0]);
+  if Result <> 0 then
+    Exit;
+  Result := pthread_attr_setstacksize(@Attr[0], Size);
+  if Result = 0 then
+    Result := pthread_create(Thread, @Attr[0], StartRoutine, Arg);
+  pthread_attr_destroy(@Attr[0])
+end;
 
 function GetCPUCount: Int;
 var N: Int64;
