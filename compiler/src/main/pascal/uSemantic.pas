@@ -19741,7 +19741,19 @@ end;
 function IsAddressCastTarget(AType: TTypeDesc): Boolean;
 begin
   Result := (AType <> nil) and
-    (AType.Kind in [tyPointer, tyPChar, tyInt64, tyUInt64]);
+    ((AType.Kind in [tyPointer, tyPChar, tyInt64, tyUInt64]) or
+     { a 32-bit integer holds a whole address on a 32-bit target }
+     ((AType.Kind in [tyInteger, tyUInt32]) and (PtrSize(GTarget) = 4)));
+end;
+
+{ True for P + N or P - N on an address: PChar(GetS()) + 1 keeps what
+  the cast of the temporary keeps. }
+function IsAddressArithmetic(AExpr: TASTExpr): Boolean;
+begin
+  Result := (AExpr is TBinaryExpr) and
+    (TBinaryExpr(AExpr).Op in [boAdd, boSub]) and
+    (TBinaryExpr(AExpr).LoweredCall = nil) and
+    IsAddressCastTarget(AExpr.ResolvedType);
 end;
 
 { The innermost operand of class casts and as: TSub(X) and X as TSub are
@@ -19806,6 +19818,14 @@ begin
           TASTExpr(TArrayLiteralExpr(AValue).Elements.Items[I]));
     Exit;
   end;
+  { PChar(GetS()) + 1, Pointer(Int64(MakeObj()) + 8): an address
+    computed from the cast is as dangling as the cast }
+  if IsAddressArithmetic(AValue) then
+  begin
+    Self.RejectKeptCastOfTransient(TBinaryExpr(AValue).Left);
+    Self.RejectKeptCastOfTransient(TBinaryExpr(AValue).Right);
+    Exit;
+  end;
   { D + [PChar(GetS())]: the literal's elements are stored as well }
   if IsDynArrayConcatExpr(AValue) then
   begin
@@ -19845,6 +19865,11 @@ begin
     Arg := TASTExpr(FC.Args.Items[0]);
     if Arg.ResolvedType = nil then
       Exit;
+    if IsAddressArithmetic(Arg) then
+    begin
+      Self.RejectKeptCastOfTransient(Arg);
+      Exit;
+    end;
     if IsReleasingCastTarget(Arg.ResolvedType) then
     begin
       { a cast of a cast: look through it }
@@ -25070,7 +25095,7 @@ begin
       SemanticError(
         Format('A type cast to ''%s'' is not supported: assign the value, ' +
           'or the literal, to a variable of type ''%s'' instead',
-          [Sym.TypeDesc.Name, Sym.TypeDesc.Name]),
+          [Sym.Name, Sym.Name]),
         AExpr.Line, AExpr.Col);
     { an ordinal cast of a float is no conversion at all -- the backends
       would reinterpret its bit pattern (Integer(3.7) was -1717986918) or,

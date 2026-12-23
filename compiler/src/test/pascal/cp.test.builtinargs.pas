@@ -17,7 +17,7 @@ unit cp.test.builtinargs;
 interface
 
 uses
-  Classes, SysUtils, blaise.testing, cp.test.harness;
+  Classes, SysUtils, blaise.testing, blaise.codegen.target, cp.test.harness;
 
 type
   TBuiltinArgTypeTests = class(TTestCase)
@@ -96,6 +96,8 @@ end;
 procedure TBuiltinArgTypeTests.TestKeptCastOfCallResult_Rejected;
 const
   WANT = 'dangles once the statement ends';
+var
+  Saved: TTargetDesc;
 
   procedure Rejected(const ABody: string);
   var
@@ -138,6 +140,21 @@ begin
   Rejected('D := D + [PChar(S + S)];');
   Rejected('D := Concat(D, [PChar(GetS())]);');
   Rejected('Insert(PChar(GetS()), D, 0);');
+  { an address computed from such a cast }
+  Rejected('C := PChar(GetS()) + 1;');
+  Rejected('C := PChar(GetS()) - 0;');
+  Rejected('C := PChar(Pointer(GetS()) + 0);');
+  Rejected('P := Pointer(Int64(MakeObj()) + 8);');
+  AssertTrue('Result := PChar(GetS()) + 1 rejected', Pos(WANT, SemanticError(
+    KeptCastProgram('', 'function Leak(): PChar; begin Result := PChar(GetS()) + 1; end;'))) >= 0);
+  { a 32-bit integer holds the whole address on a 32-bit target }
+  Saved := GTarget;
+  try
+    AssertTrue('linux-i386 parses', ParseTargetName('linux-i386', GTarget));
+    Rejected('I32 := Int32(MakeObj());');
+  finally
+    GTarget := Saved;
+  end;
   AssertTrue('Exit(PChar(GetS())) rejected', Pos(WANT, SemanticError(
     KeptCastProgram('', 'function Leak(): PChar; begin Exit(PChar(GetS())); end;'))) >= 0);
   AssertTrue('Result := Pointer(MakeObj()) rejected', Pos(WANT, SemanticError(
@@ -161,7 +178,7 @@ begin
     { a narrow cast holds no address }
     ' Bo := Boolean(Int64(MakeObj())); Bo := Boolean(MakeObj());' +
     ' Col := TColor(MakeObj()); By := Byte(Int64(MakeObj()));' +
-    ' I32 := Int32(MakeObj());');
+    ' I32 := Int32(MakeObj()); C := PChar(S) + 1; H := Int64(O) + 8;');
   AssertEquals('variables, literals, constants and use within a statement',
     '', SemanticError(Src));
 end;

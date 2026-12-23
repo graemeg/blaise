@@ -45,8 +45,10 @@ interoperability.
   element of an array literal (also within a dynamic-array concatenation,
   `Concat` or `Insert`), `Result :=` or `Exit(...)`.  Only a cast that can
   hold an address is refused: `Pointer`, `PChar`, a typed pointer, `Int64`
-  or `UInt64`; `Boolean(MakeObj())` or `Byte(Int64(MakeObj()))` keeps no
-  address.  The check is
+  or `UInt64`, and on a 32-bit target `Int32` or `UInt32`;
+  `Boolean(MakeObj())` or `Byte(Int64(MakeObj()))` keeps no address.  An
+  address computed from such a cast (`PChar(F()) + 1`,
+  `Pointer(Int64(MakeObj()) + 8)`) is refused as the cast is.  The check is
   the code generator's own: a cast is refused exactly when it releases
   its operand at the end of the statement.  A cast of a variable, field,
   element, literal, constant, class cast or `as` of a variable is
@@ -55,9 +57,11 @@ interoperability.
   temporary too, and refused, although the list keeps the object: the
   compiler cannot tell a getter that returns a kept object from one that
   makes a new one.  Assign the element to a variable first.
-* Pointer arithmetic on the cast (`Pointer(PChar(F())) + 1`) and passing
-  the cast to a routine that keeps it hide it from the check; such a
-  pointer dangles in the same way.
+* Passing the cast to a routine that keeps it (`L.Add(PChar(F()))` of a
+  `TList<PChar>`) hides it from the check, and such a pointer dangles in
+  the same way.  An argument is not refused: the compiler cannot tell a
+  routine that keeps it from one that only reads it during the call
+  (`strlen(PChar(F()))`), which is the common case.
 
 == Implementation
 
