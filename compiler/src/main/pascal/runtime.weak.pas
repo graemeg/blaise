@@ -133,7 +133,9 @@ type
   end;
   PWeakStripe = ^TWeakStripe;
 
-function _BlaiseGetMem(Size: Int64): Pointer; external name '_BlaiseGetMem';
+function _BlaiseTryGetMem(Size: Int64): Pointer; external name '_BlaiseTryGetMem';
+{ runtime.exc: raises EOutOfMemory, or runtime error 203 }
+procedure _OutOfMemory; external name '_OutOfMemory';
 procedure _BlaiseFreeMem(Ptr: Pointer); external name '_BlaiseFreeMem';
 { Bound exactly as runtime.thread binds them: through the 'pthread'
   library, so with the C convention (D6).  Library-less they were Blaise
@@ -243,7 +245,7 @@ begin
   NewCap := OldCap * 2;
   if OldCap = 0 then
     NewCap := WEAK_BUCKETS;
-  Fresh := _BlaiseGetMem(NewCap * 8);
+  Fresh := _BlaiseTryGetMem(NewCap * 8);
   if Fresh = nil then
     Exit(OldCap > 0);
   for I := 0 to NewCap - 1 do
@@ -285,21 +287,29 @@ end;
 { The box naming (ATarget, AItab), with a reference added for the caller's
   slot.  Nil for a nil target; for one already being destroyed, whose boxes
   have been, or are about to be, emptied: nil is what the slot would read
-  once that happened, and a box made now would never be emptied; and when
-  memory ran out. }
+  once that happened, and a box made now would never be emptied.  Memory
+  that runs out raises EOutOfMemory once the stripe is unlocked: raised
+  under the lock, it left the lock held, and the next weak operation on
+  the stripe waited for ever (BUG-20261223-refused-allocation-under-lock). }
 function WeakBoxFor(ATarget, AItab: Pointer): PWeakBox;
 var
   Stripe: Int;
   T: PWeakStripe;
   B: PPWeakBox;
+  Refused: Boolean;
 begin
   Result := nil;
+  Refused := False;
   if ATarget = nil then
     Exit;
   Stripe := StripeOf(ATarget);
   T := @Stripes[Stripe];
   LockStripe(Stripe);
-  if not WeakTargetDying(ATarget) and WeakReady(T) then
+  if WeakTargetDying(ATarget) then
+    { nil, as above }
+  else if not WeakReady(T) then
+    Refused := True
+  else
   begin
     B := BucketOf(T, ATarget);
     Result := B^;
@@ -314,7 +324,7 @@ begin
       if Result <> nil then
         T^.Spare := Result^.Next
       else
-        Result := PWeakBox(_BlaiseGetMem(SizeOf(TWeakBox)));
+        Result := PWeakBox(_BlaiseTryGetMem(SizeOf(TWeakBox)));
       if Result <> nil then
       begin
         Result^.Target := ATarget;
@@ -324,10 +334,14 @@ begin
         Result^.Next := B^;
         B^ := Result;
         T^.Count := T^.Count + 1;
-      end;
+      end
+      else
+        Refused := True;
     end;
   end;
   UnlockStripe(Stripe);
+  if Refused then
+    _OutOfMemory();
 end;
 
 { Takes ABox, which names an instance, out of T's table. }

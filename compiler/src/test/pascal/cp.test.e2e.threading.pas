@@ -834,7 +834,7 @@ begin
   {$IFDEF WINDOWS}
   Ignore('needs a POSIX shell to build the poisoned RTL'); Exit;
   {$ENDIF}
-  AssertTrue('compile+run: ' + Output, CompileAndRunPoisoned(SrcDestroyedOnItself, Output, RCode));
+  AssertTrue('compile+run: ' + Output, CompileAndRunWithRtlSymbol(SrcDestroyedOnItself, 'BLAISE_MEMPOISON', False, Output, RCode));
   AssertEquals('exit code', 0, RCode);
   AssertEquals('stdout', 'touched 0' + LE, Output)
 end;

@@ -177,6 +177,7 @@ function  _libc_write(Fd: Int32; Buf: Pointer; Count: Int64): Int64; external na
 procedure _libc_abort; external name 'abort';
 
 function  _BlaiseGetMem(Size: Int64): Pointer; external name '_BlaiseGetMem';
+function  _BlaiseTryGetMem(Size: Int64): Pointer; external name '_BlaiseTryGetMem';
 { runtime.exc: a fatal runtime error, reported and exited with ACode }
 procedure _RuntimeError(ACode: Int32; const AMsg: string); external name '_RuntimeError';
 procedure _BlaiseFreeMem(Ptr: Pointer);          external name '_BlaiseFreeMem';
@@ -298,7 +299,8 @@ var
   I, Idx: Int;
   Src, Dst: ^Pointer;
 begin
-  NewTable := PChar(_BlaiseGetMem(ACap * LT_BUCKET_SZ));
+  { refused, the table stays: an exception here would leave the lock held }
+  NewTable := PChar(_BlaiseTryGetMem(ACap * LT_BUCKET_SZ));
   if NewTable = nil then Exit;
   _libc_memset(NewTable, 0, Int64(ACap * LT_BUCKET_SZ));
   for I := 0 to GLTCap - 1 do
@@ -582,7 +584,7 @@ begin
   Sentinel := 3;
   GLTTagDynArray := Pointer(Sentinel);
   TableSize := LT_BUCKETS * LT_BUCKET_SZ;
-  GLTTable := PChar(_BlaiseGetMem(TableSize));
+  GLTTable := PChar(_BlaiseTryGetMem(TableSize));
   if GLTTable = nil then begin GLTEnabled := False; Exit end;
   _libc_memset(GLTTable, 0, Int64(TableSize));
   GLTCap := LT_BUCKETS;
@@ -1405,7 +1407,7 @@ var
 
 procedure _StaticSlotRegister(ASlot, ARelease: Pointer);
 var
-  I: Int64;
+  I, NewCap: Int64;
   Grown: Pointer;
 begin
   for I := 0 to GStaticSlotCount - 1 do
@@ -1413,17 +1415,20 @@ begin
       Exit;
   if GStaticSlotCount = GStaticSlotCap then
   begin
+    { the capacity changes only once the memory is had: a refusal raises
+      here and leaves the table as it was }
     if GStaticSlotCap = 0 then
-      GStaticSlotCap := 16
+      NewCap := 16
     else
-      GStaticSlotCap := GStaticSlotCap * 2;
-    Grown := _BlaiseGetMem(GStaticSlotCap * 16);
+      NewCap := GStaticSlotCap * 2;
+    Grown := _BlaiseGetMem(NewCap * 16);
     if GStaticSlotCount > 0 then
     begin
       _libc_memcpy(Grown, GStaticSlots, GStaticSlotCount * 16);
       _BlaiseFreeMem(GStaticSlots);
     end;
     GStaticSlots := Grown;
+    GStaticSlotCap := NewCap;
   end;
   PPointer(GStaticSlots + GStaticSlotCount * 16)^ := ASlot;
   PPointer(GStaticSlots + GStaticSlotCount * 16 + 8)^ := ARelease;

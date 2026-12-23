@@ -73,6 +73,10 @@ uses
   with runtime error 203.  So does a refused grow of _BlaiseReallocMem,
   which leaves the old block as it was. }
 function  _BlaiseGetMem(Size: Int64): Pointer;
+{ As _BlaiseGetMem, but nil when the system refuses the request: for the
+  runtime's own callers that hold a lock, or can go on without the memory,
+  and must not raise. }
+function  _BlaiseTryGetMem(Size: Int64): Pointer;
 procedure _BlaiseFreeMem(Ptr: Pointer);
 function  _BlaiseReallocMem(Ptr: Pointer; NewSize: Int64): Pointer;
 { Move(Source, Dest, Count): the semantic pass passes the two operands'
@@ -132,6 +136,13 @@ function _MemReclaimAbandoned: Int32;
   ones included: a thread's cache of freed large blocks must be unmapped when
   the thread exits. }
 function _MemLargeMappingCount: Int64;
+
+{$IFDEF BLAISE_MEMFAULT}
+{ Diagnostic-only, for tests of refused requests: of the requests of at
+  least AMinSize bytes, let ASkip through, then refuse ACount.  Not thread
+  safe.  Compiled only under -dBLAISE_MEMFAULT; never ships. }
+procedure _MemRefuse(ASkip, ACount, AMinSize: Int64);
+{$ENDIF}
 
 implementation
 
@@ -1135,19 +1146,48 @@ procedure _OutOfMemory; external name '_OutOfMemory';
 { Public API                                                           }
 { ------------------------------------------------------------------ }
 
-function _BlaiseGetMem(Size: Int64): Pointer;
+{$IFDEF BLAISE_MEMFAULT}
+var
+  GRefuseSkip, GRefuseCount, GRefuseMin: Int64;
+
+procedure _MemRefuse(ASkip, ACount, AMinSize: Int64);
+begin
+  GRefuseSkip := ASkip;
+  GRefuseCount := ACount;
+  GRefuseMin := AMinSize;
+end;
+{$ENDIF}
+
+function _BlaiseTryGetMem(Size: Int64): Pointer;
 begin
   if Size <= 0 then
   begin
     Exit(nil);
   end;
+{$IFDEF BLAISE_MEMFAULT}
+  if (GRefuseCount > 0) and (Size >= GRefuseMin) then
+  begin
+    if GRefuseSkip > 0 then
+      GRefuseSkip := GRefuseSkip - 1
+    else
+    begin
+      GRefuseCount := GRefuseCount - 1;
+      Exit(nil);
+    end;
+  end;
+{$ENDIF}
   if Size > LARGE_THRESHOLD then
     Result := LargeGetMem(Size)
   else
     Result := SmallGetMem(Size);
+end;
+
+function _BlaiseGetMem(Size: Int64): Pointer;
+begin
+  Result := _BlaiseTryGetMem(Size);
   { A nil here was written through by the caller, or left an empty string
     or array behind (BUG-20261222-silent-out-of-memory) }
-  if Result = nil then
+  if (Result = nil) and (Size > 0) then
     _OutOfMemory();
 end;
 
@@ -1221,8 +1261,30 @@ begin
   if (NewSize > OldSize) and (NewSize > LARGE_THRESHOLD) and
      (Reserve < OldSize + OldSize div 2) then
     Reserve := OldSize + OldSize div 2;
-  Result := _BlaiseGetMem(Reserve);
-  if Result = nil then Exit;
+  Result := _BlaiseTryGetMem(Reserve);
+  if (Result = nil) and (Reserve <> NewSize) then
+  begin
+    { the headroom refused: the size asked for may still be had }
+    Reserve := NewSize;
+    Result := _BlaiseTryGetMem(Reserve);
+  end;
+  if Result = nil then
+  begin
+    { A shrink never fails: the block is kept, as large as it was, so that
+      a caller that released the elements it cut off keeps a consistent
+      block (BUG-20261223-refused-allocation-under-lock).  A large block
+      records the new size, as the shrink in place above does. }
+    if NewSize < OldSize then
+    begin
+      if IsLarge(Ptr) then
+      begin
+        LHdr := PLargeHeader(Pointer(UInt(Ptr) - LARGE_HEADER));
+        LHdr^.AllocSize := NewSize;
+      end;
+      Exit(Ptr);
+    end;
+    _OutOfMemory();
+  end;
   if Reserve <> NewSize then
   begin
     LHdr := PLargeHeader(Pointer(UInt(Result) - LARGE_HEADER));

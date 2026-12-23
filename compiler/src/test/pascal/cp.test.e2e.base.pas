@@ -105,11 +105,14 @@ type
     function  CompileAndRunNative(const ASrc: string;
                             out AStdout: string;
                             out AExitCode: Int): Boolean;
-    { As CompileAndRun, against a copy of the RTL whose allocator fills each
-      freed block with $AA and holds it back from reuse for a while
-      (BLAISE_MEMPOISON in runtime.mem.pas), so that a program can see a
-      write to memory already freed.  POSIX hosts only. }
-    function  CompileAndRunPoisoned(const ASrc: string;
+    { As CompileAndRun, against a copy of the RTL whose runtime.mem.pas has
+      the diagnostic symbol ASymbol defined: BLAISE_MEMPOISON fills each
+      freed block with $AA and holds it back from reuse for a while, so that
+      a program can see a write to memory already freed; BLAISE_MEMFAULT
+      adds _MemRefuse, which makes the allocator refuse requests.  POSIX
+      hosts only. }
+    function  CompileAndRunWithRtlSymbol(const ASrc, ASymbol: string;
+                            ADebugMode: Boolean;
                             out AStdout: string;
                             out AExitCode: Int): Boolean;
     { Compile and run ASrc on the chosen backend through the compiler's own
@@ -654,16 +657,17 @@ begin
   Result := Self.CompileAndRunOn(beNative, ASrc, AStdout, AExitCode)
 end;
 
-function TE2ETestCase.CompileAndRunPoisoned(const ASrc: string;
-                                            out AStdout: string;
-                                            out AExitCode: Int): Boolean;
+function TE2ETestCase.CompileAndRunWithRtlSymbol(const ASrc, ASymbol: string;
+                                                 ADebugMode: Boolean;
+                                                 out AStdout: string;
+                                                 out AExitCode: Int): Boolean;
 var
   Dir, Mem: string;
   At: Int;
 begin
   { Every RTL source linked into a directory of its own, but runtime.mem.pas,
     which is copied with the symbol defined. }
-  Dir := FScratch + '/poisoned-rtl';
+  Dir := FScratch + '/rtl-' + LowerCase(ASymbol);
   if not FileExists(Dir + '/runtime.mem.pas') then
   begin
     if Exec('mkdir -p "' + Dir + '" && ln -sf "' + FRTLUnitPath + '"/*.pas "' +
@@ -682,14 +686,15 @@ begin
       Exit(False)
     end;
     WriteFile(Dir + '/runtime.mem.pas', Copy(Mem, 0, At) +
-      '{$DEFINE BLAISE_MEMPOISON}' + LineEnding +
+      '{$DEFINE ' + ASymbol + '}' + LineEnding +
       Copy(Mem, At, Length(Mem) - At))
   end;
   SetLength(FCompilerArgs, 2);
   FCompilerArgs[0] := '--rtl-src';
   FCompilerArgs[1] := Dir;
   try
-    Result := Self.CompileAndRun(ASrc, AStdout, AExitCode)
+    Result := Self.CompileAndRunNativeCLI(ASrc, ADebugMode, '', AStdout,
+      AExitCode)
   finally
     FCompilerArgs := nil
   end

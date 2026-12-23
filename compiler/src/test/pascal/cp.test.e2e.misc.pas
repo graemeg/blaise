@@ -304,6 +304,9 @@ type
     procedure TestRun_ClosureArgsOfOverflowingMethodCalls;
     procedure TestRun_RefusedAllocation_RaisesEOutOfMemory;
     procedure TestRun_NoSysUtils_RefusedAllocation_ExitCode203;
+    procedure TestRun_RefusedAllocation_WeakReference_NoDeadlock;
+    procedure TestRun_RefusedAllocation_LeakTrackerTable_GoesOn;
+    procedure TestRun_RefusedAllocation_ShrinkKeepsBlock;
     procedure TestRun_PointerCastOfCallResult_ReleasedAtStatementEnd;
     { Nested proc captures an outer VAR ARRAY PARAMETER (element read + write).
       The captured var-param array slot is reached through the _cap_ pointer
@@ -6483,6 +6486,144 @@ end;
 { Without SysUtils there is no exception class to raise: a refused request
   is the fatal runtime error 203, FPC's heap error, not an access violation
   later. }
+{ An allocation refused under the lock of a weak reference's stripe left
+  the lock held: the next weak operation on the stripe waited for ever
+  (BUG-20261223-refused-allocation-under-lock).  It raises once the lock is
+  let go, and the stripe still serves. }
+procedure TE2EMiscTests.TestRun_RefusedAllocation_WeakReference_NoDeadlock;
+const
+  Src = '''
+    program OomWeak;
+    uses SysUtils;
+    type
+      TFoo = class
+      end;
+    procedure _MemRefuse(ASkip, ACount, AMinSize: Int64); external name '_MemRefuse';
+    var
+      O: TFoo;
+      [Weak] W: TFoo;
+    begin
+      O := TFoo.Create();
+      _MemRefuse(0, 1, 1);
+      try
+        W := O;
+        WriteLn('stored');
+      except
+        on E: EOutOfMemory do
+          WriteLn('refused');
+      end;
+      W := O;
+      WriteLn(W = O);
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  {$IFDEF WINDOWS}
+  Ignore('needs a POSIX shell to build the RTL with BLAISE_MEMFAULT'); Exit;
+  {$ENDIF}
+  AssertTrue('compile+run: ' + Output,
+    CompileAndRunWithRtlSymbol(Src, 'BLAISE_MEMFAULT', False, Output, RCode));
+  AssertEquals('exit code', 0, RCode);
+  AssertEquals('stdout', 'refused' + LE + 'True' + LE, Output);
+end;
+
+{ The leak tracker of a --debug program grows its table under its lock; a
+  refused table raised there and left the lock held, so the next tracked
+  allocation spun for ever.  The table now stays as it is, and the program
+  goes on with no false report. }
+procedure TE2EMiscTests.TestRun_RefusedAllocation_LeakTrackerTable_GoesOn;
+const
+  Src = '''
+    program OomTracker;
+    uses SysUtils;
+    type
+      TFoo = class
+      end;
+    procedure _MemRefuse(ASkip, ACount, AMinSize: Int64); external name '_MemRefuse';
+    var
+      A: array of TFoo;
+      I: Int;
+    begin
+      SetLength(A, 6000);
+      { every request of 64 KiB or more: the tracker's larger tables }
+      _MemRefuse(0, 1000000, 65536);
+      for I := 0 to High(A) do
+        A[I] := TFoo.Create();
+      A := nil;
+      _MemRefuse(0, 0, 0);
+      WriteLn('done');
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  {$IFDEF WINDOWS}
+  Ignore('needs a POSIX shell to build the RTL with BLAISE_MEMFAULT'); Exit;
+  {$ENDIF}
+  AssertTrue('compile+run: ' + Output,
+    CompileAndRunWithRtlSymbol(Src, 'BLAISE_MEMFAULT', True, Output, RCode));
+  AssertEquals('exit code', 0, RCode);
+  AssertEquals('stdout', 'done' + LE, Output);
+end;
+
+{ A shrink of a block that has to move never fails: refused the new block,
+  ReallocMem keeps the old one.  SetLength of an array of strings released
+  the elements it cut off before its refused shrink raised, and the array
+  then kept them.  A grow refused its headroom gets the size asked for. }
+procedure TE2EMiscTests.TestRun_RefusedAllocation_ShrinkKeepsBlock;
+const
+  Src = '''
+    program OomShrink;
+    uses SysUtils;
+    procedure _MemRefuse(ASkip, ACount, AMinSize: Int64); external name '_MemRefuse';
+    var
+      P, Q: ^Byte;
+      A: array of string;
+      I: Int;
+    begin
+      P := GetMem(1000000);
+      P^ := 7;
+      _MemRefuse(0, 1, 1);
+      Q := ReallocMem(P, 100000);
+      WriteLn(Q = P, ' ', Q^);
+      FreeMem(Q);
+
+      SetLength(A, 200000);
+      for I := 0 to High(A) do
+        A[I] := IntToStr(I);
+      _MemRefuse(0, 1, 1);
+      SetLength(A, 1000);
+      WriteLn(Length(A), ' ', A[999]);
+      A := nil;
+
+      P := GetMem(1000000);
+      P^ := 9;
+      { refuse the headroom (half again the old size), not the size }
+      _MemRefuse(0, 1, 1400000);
+      Q := ReallocMem(P, 1100000);
+      WriteLn(Q^);
+      FreeMem(Q);
+    end.
+    ''';
+var
+  Output: string;
+  RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  {$IFDEF WINDOWS}
+  Ignore('needs a POSIX shell to build the RTL with BLAISE_MEMFAULT'); Exit;
+  {$ENDIF}
+  AssertTrue('compile+run: ' + Output,
+    CompileAndRunWithRtlSymbol(Src, 'BLAISE_MEMFAULT', True, Output, RCode));
+  AssertEquals('exit code', 0, RCode);
+  AssertEquals('stdout', 'True 7' + LE + '1000 999' + LE + '9' + LE, Output);
+end;
+
 procedure TE2EMiscTests.TestRun_NoSysUtils_RefusedAllocation_ExitCode203;
 const
   Src = '''
