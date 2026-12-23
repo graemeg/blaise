@@ -201,6 +201,9 @@ type
     function  ConsumeConstBitOpName: string;
     function  CollectConstBitOpExpr(const AFirstStr: string;
                                     AFirstIsIdent: Boolean): TStringList;
+    { Refuse the member at the current token when the enumeration being parsed
+      has it already, in any case. }
+    procedure RejectDuplicateMember(AMembers: TStringList);
     function  ParseEnumDef: TEnumTypeDef;
     function  ParseEnumForm: TEnumTypeDef;
     function  ParseSetDef: TSetTypeDef;
@@ -1072,6 +1075,8 @@ begin
 end;
 
 function TParser.ParseAnonEnumName: string;
+var
+  Members: TStringList;
 begin
   { Encode an inline '(a, b, c)' enumeration as the literal text '(a,b,c)'
     (no whitespace).  The semantic pass parses the member list out of this
@@ -1082,6 +1087,8 @@ begin
   if not Check(tkIdent) then
     raise EParseError.Create(Format('Expected enum member at line %d col %d in %s',
       [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+  Members := TStringList.Create();
+  Members.Add(FCurrent.Value);
   Result := Result + FCurrent.Value;
   Advance();
   while Check(tkComma) do
@@ -1090,6 +1097,8 @@ begin
     if not Check(tkIdent) then
       raise EParseError.Create(Format('Expected enum member at line %d col %d in %s',
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+    Self.RejectDuplicateMember(Members);
+    Members.Add(FCurrent.Value);
     Result := Result + ',' + FCurrent.Value;
     Advance();
   end;
@@ -2806,6 +2815,17 @@ begin
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
 end;
 
+procedure TParser.RejectDuplicateMember(AMembers: TStringList);
+var
+  I: Int;
+begin
+  for I := 0 to AMembers.Count - 1 do
+    if SameText(AMembers.Strings[I], FCurrent.Value) then
+      raise EParseError.Create(Format(
+        'Duplicate identifier ''%s'' at line %d col %d in %s',
+        [FCurrent.Value, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+end;
+
 function TParser.ParseEnumDef: TEnumTypeDef;
 var
   MName: string;
@@ -2848,6 +2868,7 @@ begin
       if not Check(tkIdent) then
         raise EParseError.Create(Format('Expected enum member at line %d col %d in %s',
           [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+      Self.RejectDuplicateMember(Result.Members);
       MName := FCurrent.Value;
       Advance();
       if Check(tkEquals) then
@@ -2898,6 +2919,7 @@ begin
         raise EParseError.Create(Format(
           'Expected enum member at line %d col %d in %s',
           [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+      Self.RejectDuplicateMember(Result.Members);
       MName := FCurrent.Value;
       Advance();
       Result.AddMember(MName, NextVal);

@@ -24,6 +24,8 @@ type
     procedure ParseOK(const ASrc: string);
     { Analyse ASrc; return the raised semantic-error message, or '' if none. }
     function SemanticErrText(const ASrc: string): string;
+    { Parse ASrc; expect the duplicate-identifier error AMsg. }
+    procedure AssertDuplicateMember(const AWhat, ASrc, AMsg: string);
   published
     { ------------------------------------------------------------------ }
     { case — parse                                                         }
@@ -82,6 +84,16 @@ type
     procedure TestParse_Enum_PartialExplicitOrdinals;
     procedure TestParse_Enum_ExplicitNegativeOrdinal;
     procedure TestSemantic_Enum_ExplicitOrdinals_CorrectValues;
+
+    { ------------------------------------------------------------------ }
+    { enum — a member named twice                                          }
+    { ------------------------------------------------------------------ }
+    procedure TestParse_Enum_DuplicateMember_Rejected;
+    procedure TestParse_Enum_DuplicateMember_ExplicitOrdinals_Rejected;
+    procedure TestParse_Enum_DuplicateMember_EnumEndForm_Rejected;
+    procedure TestParse_Enum_DuplicateMember_AnonymousInSet_Rejected;
+    procedure TestParse_Enum_DuplicateMember_LocalType_Rejected;
+    procedure TestParse_Enum_SameOrdinalOrOtherEnum_Accepted;
 
     { ------------------------------------------------------------------ }
     { case — string selector (Step 11f prerequisite)                       }
@@ -729,6 +741,89 @@ const
         ''';
 begin
   SemanticOK(Src);
+end;
+
+procedure TCaseEnumTests.AssertDuplicateMember(const AWhat, ASrc, AMsg: string);
+var
+  Lex: TLexer;
+  Par: TParser;
+  Prog: TProgram;
+  Msg: string;
+begin
+  Msg := '';
+  Lex := TLexer.Create(ASrc);
+  Par := TParser.Create(Lex);
+  try
+    try
+      Prog := Par.Parse();
+      Prog.Free();
+    except
+      on E: EParseError do
+        Msg := E.Message;
+    end;
+  finally
+    Par.Free();
+    Lex.Free();
+  end;
+  AssertTrue(AWhat + ': expected "' + AMsg + '", got "' + Msg + '"',
+    Pos(AMsg, Msg) = 0);
+end;
+
+procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_Rejected;
+begin
+  { reported at the second one }
+  AssertDuplicateMember('same case',
+    'program P; type TE = (a, b, a); begin end.',
+    'Duplicate identifier ''a'' at line 1 col 29');
+  AssertDuplicateMember('other case',
+    'program P; type TE = (Red, Green, RED, Blue); begin end.',
+    'Duplicate identifier ''RED'' at line 1 col 35');
+  AssertDuplicateMember('next to each other',
+    'program P; type TE = (a, a); begin end.',
+    'Duplicate identifier ''a'' at line 1 col 26');
+end;
+
+procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_ExplicitOrdinals_Rejected;
+begin
+  AssertDuplicateMember('explicit ordinals',
+    'program P; type TE = (a = 1, b, a = 7); begin end.',
+    'Duplicate identifier ''a'' at line 1 col 33');
+end;
+
+procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_EnumEndForm_Rejected;
+begin
+  AssertDuplicateMember('enum ... end',
+    'program P; type TE = enum a = (''x''), b, A = (''y'') end; begin end.',
+    'Duplicate identifier ''A'' at line 1 col 41');
+end;
+
+procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_AnonymousInSet_Rejected;
+begin
+  AssertDuplicateMember('variable',
+    'program P; var S: set of (a, b, A); begin end.',
+    'Duplicate identifier ''A'' at line 1 col 33');
+  AssertDuplicateMember('record field',
+    'program P; type TR = record S: set of (a, a); end; begin end.',
+    'Duplicate identifier ''a'' at line 1 col 43');
+  AssertDuplicateMember('class field',
+    'program P; type TC = class S: set of (a, a); end; begin end.',
+    'Duplicate identifier ''a'' at line 1 col 42');
+  AssertDuplicateMember('parameter',
+    'program P; procedure Q(S: set of (a, a)); begin end; begin end.',
+    'Duplicate identifier ''a'' at line 1 col 38');
+end;
+
+procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_LocalType_Rejected;
+begin
+  AssertDuplicateMember('in a routine',
+    'program P; procedure Q; type TE = (a, a); begin end; begin end.',
+    'Duplicate identifier ''a'' at line 1 col 39');
+end;
+
+procedure TCaseEnumTests.TestParse_Enum_SameOrdinalOrOtherEnum_Accepted;
+begin
+  SemanticOK('program P; type TE = (a = 1, b, c = 1); TF = (b, c); ' +
+    'TG = enum a, b = (''a b'') end; var S: set of (x, y); begin end.');
 end;
 
 initialization

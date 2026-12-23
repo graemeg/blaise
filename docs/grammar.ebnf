@@ -1098,6 +1098,10 @@ EnumMember
  * subsequent members without EQUALS continue incrementing from that value.
  * This matches Delphi and FPC semantics.
  *
+ * A member is named once, whatever its case, in every form of enumeration;
+ * two members may have the same ordinal, and two enumerations a member of
+ * the same name.
+ *
  * Values of two different enumerations are not compatible (ADR-0152); a
  * subrange is compatible with its enumeration, and an enumeration with an
  * integer. *)
