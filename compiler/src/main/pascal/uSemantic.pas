@@ -25061,6 +25061,17 @@ begin
     if (Sym.TypeDesc <> nil) and (FActiveTypeParams.IndexOf(Sym.Name) >= 0) then
       AExpr.Name := TypeKeyName(PlainType(Sym.TypeDesc));
     ArgType := Self.AnalyseListSlot(AExpr.Args, 0);
+    { TSA(X) and TS(X), to a dynamic array or a set type, have no lowering
+      in either backend, which raised an internal error
+      (BUG-20261223-dynarray-set-cast-unlowered): refuse them here.  The
+      value converts by assignment, and a literal takes its type from the
+      target }
+    if (Sym.TypeDesc <> nil) and (Sym.TypeDesc.Kind in [tyDynArray, tySet]) then
+      SemanticError(
+        Format('A type cast to ''%s'' is not supported: assign the value, ' +
+          'or the literal, to a variable of type ''%s'' instead',
+          [Sym.TypeDesc.Name, Sym.TypeDesc.Name]),
+        AExpr.Line, AExpr.Col);
     { an ordinal cast of a float is no conversion at all -- the backends
       would reinterpret its bit pattern (Integer(3.7) was -1717986918) or,
       for a float expression, find no integer lowering.  FPC and Delphi

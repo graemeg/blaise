@@ -27,6 +27,7 @@ type
   published
     procedure TestKeptCastOfCallResult_Rejected;
     procedure TestKeptCastOfVariable_Accepted;
+    procedure TestCastToDynArrayOrSet_Rejected;
     procedure TestPos_IntegerArgument_Rejected;
     procedure TestPosEx_IntegerArgument_Rejected;
     procedure TestFileBuiltins_IntegerArgument_Rejected;
@@ -154,9 +155,52 @@ begin
     ' WriteLn(string(PChar(GetS())));' +
     { class casts and as of a variable are no temporaries }
     ' P := Pointer(TSub(O)); P := Pointer(O as TSub); H := Int64(O);' +
-    ' C := PChar(O.Name); Q := @C; Q^ := PChar(S); D := [PChar(S)];');
+    ' C := PChar(O.Name); Q := @C; Q^ := PChar(S); D := [PChar(S)];' +
+    ' D := D + [PChar(S)]; Insert(PChar(S), D, 0); Objs := GetObjs();' +
+    ' P := Pointer(Objs[0]);' +
+    { a narrow cast holds no address }
+    ' Bo := Boolean(Int64(MakeObj())); Bo := Boolean(MakeObj());' +
+    ' Col := TColor(MakeObj()); By := Byte(Int64(MakeObj()));' +
+    ' I32 := Int32(MakeObj());');
   AssertEquals('variables, literals, constants and use within a statement',
     '', SemanticError(Src));
+end;
+
+{ A cast to a dynamic array or a set type has no lowering: refused with a
+  message, where the backends raised an internal error
+  (BUG-20261223-dynarray-set-cast-unlowered); record and static array
+  casts stay. }
+procedure TBuiltinArgTypeTests.TestCastToDynArrayOrSet_Rejected;
+const
+  WANT = 'is not supported: assign the value';
+
+  function Prog(const ABody: string): string;
+  begin
+    Result :=
+      'program CastKinds;' + #10 +
+      'type TSA = array of string; TSB = array of string;' + #10 +
+      '  TC = (cA, cB); TS = set of TC;' + #10 +
+      '  TR = record A: Int; end; TR2 = record A: Int; end;' + #10 +
+      '  TA = array[0..1] of Int; TB = array[0..1] of Int;' + #10 +
+      'var D: TSA; E: TSB; St: TS; S: string; R: TR; R2: TR2; A: TA; B: TB;' + #10 +
+      'begin' + #10 + ABody + #10 + 'end.' + #10;
+  end;
+
+  procedure Rejected(const ABody: string);
+  var
+    Msg: string;
+  begin
+    Msg := SemanticError(Prog(ABody));
+    AssertTrue(ABody + ' rejected, got: ' + Msg, Pos(WANT, Msg) >= 0);
+  end;
+
+begin
+  Rejected('D := TSA([''a'', ''b'']);');
+  Rejected('S := TSA([''a''])[0];');
+  Rejected('D := TSA(E);');
+  Rejected('St := TS([cA]);');
+  AssertEquals('record and static array casts', '',
+    SemanticError(Prog('R := TR(R2); A := TA(B); D := [''a'']; St := [cA];')));
 end;
 
 procedure TBuiltinArgTypeTests.AssertRejected(const ACall, AWant: string);
