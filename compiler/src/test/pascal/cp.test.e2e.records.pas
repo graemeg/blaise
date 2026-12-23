@@ -22,6 +22,10 @@ type
   protected
     procedure SetUp; override;
   published
+    { Fields too far from the start of a class or record for the offset of
+      one arm64 instruction: 4095 for an add, 4095 times its size for a load
+      or store, 255 when misaligned (BUG-20261223-arm64-far-field-offsets) }
+    procedure TestRun_FarFields_EveryKind;
     { A.B.R := V for a managed record field R, from a variable, a call, the
       field itself and an array-element base: every value lands, and each
       object the record holds is freed exactly once, when it is replaced }
@@ -2388,6 +2392,126 @@ begin
   AssertRunsOnAll(Src,
     'x!' + LE + 'call!' + LE + 'call!' + LE + 'gone call' + LE + 'fill!' + LE +
     'gone fill' + LE + 'x!' + LE + 'gone x' + LE + 'end' + LE, 0);
+end;
+
+procedure TE2ERecordsTests.TestRun_FarFields_EveryKind;
+const
+  Src =
+    '''
+    program P;
+    uses
+      Sync.Atomics;
+    type
+      TThing = class
+        V: Int;
+      end;
+      TIn = record
+        A: Int;
+        S: string;
+        function Sum(X: Int): Int;
+      end;
+      TMid = record
+        Pad: array[0..4085] of Byte;
+        B: Byte;
+        W: Int16;
+        I: Int;
+        S: string;
+        F: Float64;
+      end;
+      TPacked = packed record
+        Pad: array[0..300] of Byte;
+        I: Int;
+        Far: array[0..32999] of Byte;
+        W: Int16;
+        U: UInt32;
+        D: Float64;
+      end;
+      TFar = class
+        Pad: array[0..8999] of Int;
+        B: Byte;
+        I: Int;
+        F: Float32;
+        S: string;
+        O: TThing;
+        R: TIn;
+        D: array of Int;
+        A: array[0..3] of TIn;
+        T: TAtomicInt64;
+        [Weak] W: TThing;
+        procedure Own(N: Int);
+      end;
+
+    function TIn.Sum(X: Int): Int;
+    begin
+      Result := A + X + Length(S)
+    end;
+
+    procedure IncIt(var X: Int);
+    begin
+      X := X + 1
+    end;
+
+    procedure TFar.Own(N: Int);
+    begin
+      B := 250;
+      Inc(B, N);
+      I := 5;
+      IncIt(I);
+      F := 1.5;
+      F := F * 2;
+      S := 'far';
+      S := S + S;
+      O := TThing.Create();
+      O.V := 9;
+      W := O;
+      R.A := 4;
+      R.S := S;
+      SetLength(D, 4);
+      D[N] := 6;
+      A[N] := R;
+      Inc(A[N].A);
+      T.Store(3);
+      T.FetchAdd(2);
+      WriteLn(B, ' ', I, ' ', F:0:1, ' ', S, ' ', O.V, ' ', R.Sum(1), ' ', D[N],
+        ' ', A[N].Sum(0), ' ', T.Load(), ' ', W.V)
+    end;
+
+    procedure Run();
+    var
+      M, M2: TMid;
+      K: TPacked;
+      X: TFar;
+    begin
+      M.B := 7;
+      M.W := -3;
+      M.I := 8;
+      M.S := 'mid';
+      M.F := 2.5;
+      M2 := M;
+      M2.S := M2.S + '!';
+      WriteLn(M2.B, ' ', M2.W, ' ', M2.I, ' ', M2.S, ' ', M2.F:0:1, ' ', M.S);
+      K.I := 1234567890123;
+      K.W := -2;
+      K.U := 4000000000;
+      K.D := 0.25;
+      WriteLn(K.I, ' ', K.W, ' ', K.U, ' ', K.D:0:2);
+      X := TFar.Create();
+      X.Own(3);
+      X.O := nil;
+      WriteLn(X.W = nil, ' ', X.A[3].S, ' ', X.T.Load())
+    end;
+
+    begin
+      Run()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    '7 -3 8 mid! 2.5 mid' + LineEnding +
+    '1234567890123 -2 4000000000 0.25' + LineEnding +
+    '253 6 3.0 farfar 9 11 6 11 5 9' + LineEnding +
+    'True farfar 5' + LineEnding, 0);
 end;
 
 initialization

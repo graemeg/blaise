@@ -27,7 +27,9 @@ unit blaise.codegen.native.arm64;
     x0-x7 / d0-d7   argument + result registers
     x8               sret pointer (indirect record result)
     x9-x15           scratch
-    x16/x17          IP0/IP1 (linker veneers) — not used by codegen
+    x16/x17          IP0/IP1 (linker veneers) — scratch within one emitted
+                     sequence, never live across two: Emit itself uses them
+                     for an offset that its instruction cannot encode
     x18              RESERVED by Apple — never touched
     x19-x28          callee-saved (x19 = ARC base anchor, x20/x21 = the
                      ARC walk scratch pair — the %rbx/%r14/%r15 analogues;
@@ -52,6 +54,9 @@ uses
   blaise.codegen.native.arm64.promo, blaise.codegen.arcshapes;
 
 const
+  { The largest immediate of add and sub: 12 bits, shifted by 12 }
+  MAX_SHIFTED_IMM = 4095 * 4096;
+
   VIRT_NONE = -1;   { EmitCall: no virtual dispatch — direct bl }
   VIRT_INDIRECT = -2;  { EmitCall: call through the code word of the fat /
                          plain procedural value whose ADDRESS is parked in
@@ -634,6 +639,10 @@ type
     { ---- expression lowering (result in x0) ---- }
     procedure EmitExprToX0(AExpr: TASTExpr);
     procedure EmitAddSubImm(const AOp, ADst, ASrc: string; AImm: Int);
+    { Emits ALine as two or three instructions, and returns True, when it is
+      an add, sub, load or store with an offset the instruction has no room
+      for. }
+    function EmitFarOffset(const ALine: string): Boolean;
     procedure EmitPushX0;
     procedure EmitPopTo(const AReg: string);
     procedure EmitArcSwapAt(const AAddrReg, ARelSym: string;
@@ -1137,6 +1146,7 @@ type
     function  ArcNestedBaseReg: string; override;
     procedure ArcPushNestedBase(AOffset: Int;
                                 const ABaseReg: string); override;
+    procedure Emit(const ALine: string); override;
     procedure ArcPopNestedBase; override;
     procedure EmitWeakReleaseAt(AOffset: Int; const ABaseReg: string;
                                 AZero: Boolean); override;
@@ -6222,6 +6232,105 @@ begin
   end;
 end;
 
+{ Every instruction passes through here, so this is where an offset that does
+  not fit is split: a field may be at any offset of a large class or record,
+  and no emitter has to know the limits of the instruction it picks. }
+procedure TArm64Backend.Emit(const ALine: string);
+begin
+  if not Self.EmitFarOffset(ALine) then
+    inherited Emit(ALine);
+end;
+
+function TArm64Backend.EmitFarOffset(const ALine: string): Boolean;
+var
+  I, First, Digits, Value, Scale, Upper, Lower: Int;
+  Memory: Boolean;
+  Op, Reg, Base: string;
+begin
+  Result := False;
+  { '<tab>op reg, [base, #n]' or '<tab>op reg, base, #n' with n of three
+    digits or more: nearly every line fails here }
+  I := Length(ALine) - 1;
+  if (I < 10) or (ALine[0] <> 9) then
+    Exit;
+  Memory := ALine[I] = Ord(']');
+  if Memory then
+    Dec(I);
+  Digits := 0;
+  while (I > 0) and (ALine[I] >= Ord('0')) and (ALine[I] <= Ord('9')) do
+  begin
+    Inc(Digits);
+    Dec(I);
+  end;
+  if (Digits < 3) or (I < 8) or (ALine[I] <> Ord('#')) or
+    (ALine[I - 1] <> Ord(' ')) or (ALine[I - 2] <> Ord(',')) then
+    Exit;
+  Value := StrToInt(Copy(ALine, I + 1, Digits));
+  First := Pos(' ', ALine);
+  Op := Copy(ALine, 1, First - 1);
+  Reg := Copy(ALine, First + 1, Pos(',', ALine) - First - 1);
+  Base := Copy(ALine, First + Length(Reg) + 3,
+    I - 2 - (First + Length(Reg) + 3));
+  Upper := Value and (not 4095);
+  Lower := Value and 4095;
+
+  if not Memory then
+  begin
+    if ((Op <> 'add') and (Op <> 'sub')) or (Value <= 4095) or
+      ((Lower = 0) and (Value <= MAX_SHIFTED_IMM)) then
+      Exit;
+    if Upper <= MAX_SHIFTED_IMM then
+    begin
+      Self.Emit(Format(#9'%s %s, %s, #%d', [Op, Reg, Base, Upper]));
+      Self.Emit(Format(#9'%s %s, %s, #%d', [Op, Reg, Reg, Lower]));
+    end
+    else
+    begin
+      EmitIntLiteral('x16', Value);
+      Self.Emit(Format(#9'%s %s, %s, x16', [Op, Reg, Base]));
+    end;
+    Exit(True);
+  end;
+
+  { What the instruction multiplies its 12-bit offset by }
+  if (Op = 'ldrb') or (Op = 'strb') then
+    Scale := 1
+  else if (Op = 'ldrh') or (Op = 'strh') then
+    Scale := 2
+  else if Op = 'ldrsw' then
+    Scale := 4
+  else if (Op = 'ldr') or (Op = 'str') then
+  begin
+    case Reg[0] of
+      Ord('q'): Scale := 16;
+      Ord('x'), Ord('d'): Scale := 8;
+    else
+      Scale := 4;
+    end;
+  end
+  else
+    Exit;
+  { An offset that is no multiple has the unscaled form, up to 255 }
+  if (Value <= 255) or
+    ((Value mod Scale = 0) and (Value div Scale <= 4095)) then
+    Exit;
+  if Lower mod Scale <> 0 then
+  begin
+    { a field of a packed record }
+    Self.Emit(Format(#9'add x16, %s, #%d', [Copy(Base, 1, Length(Base) - 1),
+      Value]));
+    Lower := 0;
+  end
+  else
+    Self.Emit(Format(#9'add x16, %s, #%d', [Copy(Base, 1, Length(Base) - 1),
+      Upper]));
+  if Lower = 0 then
+    Self.Emit(Format(#9'%s %s, [x16]', [Op, Reg]))
+  else
+    Self.Emit(Format(#9'%s %s, [x16, #%d]', [Op, Reg, Lower]));
+  Result := True;
+end;
+
 procedure TArm64Backend.EmitPushX0;
 begin
   FPushBuf := FAsm;
@@ -10055,7 +10164,7 @@ begin
   begin
     { verbatim inline-asm block — the text is already arm64 (asm routines
       in the RTL are guarded by the target OS define) }
-    Self.Emit(TAsmStmt(AStmt).Code);
+    inherited Emit(TAsmStmt(AStmt).Code);
     Exit;
   end;
   if LoweredSetterCall(AStmt) <> nil then

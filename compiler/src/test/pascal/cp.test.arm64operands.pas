@@ -66,6 +66,10 @@ type
     { The SumBytes loop body: load, two adds, pointer step, compare, branch,
       counter step, branch. }
     procedure TestPromotedSumLoop_EightInstructions;
+    { An offset the instruction has no room for is added in x16 first, or in
+      the destination of an add; the largest one it has room for is not
+      (BUG-20261223-arm64-far-field-offsets). }
+    procedure TestFarFieldOffsets_Split;
   end;
 
 implementation
@@ -481,6 +485,39 @@ begin
     Lines.Free();
   end;
   AssertEquals('instructions in the loop: ' + Loop, 8, N);
+end;
+
+procedure TArm64OperandTests.TestFarFieldOffsets_Split;
+var
+  Code: string;
+begin
+  Code := RoutineAsm('''
+    program P;
+    type
+      TFar = class
+        Pad: array[0..4091] of Int;
+        Last: Int;
+        After: Int;
+        Tail: array[0..7] of Byte;
+        R: array[0..3] of Int;
+      end;
+    procedure Fill(F: TFar);
+    begin
+      F.Last := 1;
+      F.After := 2;
+      F.Tail[1] := 3
+    end;
+    var
+      F: TFar;
+    begin
+      F := TFar.Create();
+      Fill(F)
+    end.
+    ''', '_Fill');
+  { Pad starts at 8, after the vtable pointer }
+  AssertTrue('32744 in one: ' + Code, Pos('#32744]', Code) >= 0);
+  AssertTrue('32752 in one: ' + Code, Pos('#32752]', Code) >= 0);
+  AssertTrue('no byte store beyond 4095: ' + Code, Pos('#32761', Code) < 0);
 end;
 
 initialization
