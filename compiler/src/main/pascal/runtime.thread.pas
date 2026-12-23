@@ -35,6 +35,10 @@ function pthread_mutex_lock(Mutex: Pointer): Int32;
   external 'pthread' name 'pthread_mutex_lock';
 function pthread_mutex_unlock(Mutex: Pointer): Int32;
   external 'pthread' name 'pthread_mutex_unlock';
+{ 0 when it took the mutex, EBUSY (non-zero) when another thread holds
+  it; it never waits. }
+function pthread_mutex_trylock(Mutex: Pointer): Int32;
+  external 'pthread' name 'pthread_mutex_trylock';
 function pthread_mutex_destroy(Mutex: Pointer): Int32;
   external 'pthread' name 'pthread_mutex_destroy';
 

@@ -87,6 +87,10 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure Enter;
+    { Enters when no thread holds the lock, without waiting: False when
+      another thread holds it.  Like Enter, it is not recursive: the
+      holder must not call it again. }
+    function TryEnter: Boolean;
     procedure Leave;
   end;
 
@@ -1270,6 +1274,13 @@ var P: Pointer;
 begin
   P := Pointer(Self) + 8;
   pthread_mutex_lock(P)
+end;
+
+function TCriticalSection.TryEnter: Boolean;
+var P: Pointer;
+begin
+  P := Pointer(Self) + 8;
+  Result := pthread_mutex_trylock(P) = 0
 end;
 
 procedure TCriticalSection.Leave;

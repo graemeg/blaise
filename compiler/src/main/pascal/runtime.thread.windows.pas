@@ -37,6 +37,9 @@ function pthread_self: Int64;
 function pthread_mutex_init(Mutex: Pointer; Attr: Pointer): Int32; cdecl;
 function pthread_mutex_lock(Mutex: Pointer): Int32; cdecl;
 function pthread_mutex_unlock(Mutex: Pointer): Int32; cdecl;
+{ 0 when it took the lock, EBUSY (16) when another thread holds it; it
+  never waits. }
+function pthread_mutex_trylock(Mutex: Pointer): Int32; cdecl;
 function pthread_mutex_destroy(Mutex: Pointer): Int32; cdecl;
 
 { Register Fn(Arg) to run when the calling thread ends.  Returns 0, or -1
@@ -59,6 +62,9 @@ procedure AcquireSRWLockExclusive(ALock: Pointer);
   external 'kernel32' name 'AcquireSRWLockExclusive';
 procedure ReleaseSRWLockExclusive(ALock: Pointer);
   external 'kernel32' name 'ReleaseSRWLockExclusive';
+{ A Windows BOOLEAN: non-zero when it took the lock. }
+function TryAcquireSRWLockExclusive(ALock: Pointer): UInt8;
+  external 'kernel32' name 'TryAcquireSRWLockExclusive';
 
 function _BlaiseGetMem(Size: Int64): Pointer; external name '_BlaiseGetMem';
 procedure _BlaiseFreeMem(Ptr: Pointer); external name '_BlaiseFreeMem';
@@ -186,6 +192,14 @@ function pthread_mutex_unlock(Mutex: Pointer): Int32; cdecl;
 begin
   ReleaseSRWLockExclusive(Mutex);
   Result := 0;
+end;
+
+function pthread_mutex_trylock(Mutex: Pointer): Int32; cdecl;
+begin
+  if TryAcquireSRWLockExclusive(Mutex) <> 0 then
+    Result := 0
+  else
+    Result := 16;
 end;
 
 function pthread_mutex_destroy(Mutex: Pointer): Int32; cdecl;

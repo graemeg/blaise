@@ -54,6 +54,9 @@ uses
 function pthread_mutex_init(Mutex, Attr: Pointer): Int;
 function pthread_mutex_lock(Mutex: Pointer): Int;
 function pthread_mutex_unlock(Mutex: Pointer): Int;
+{ 0 when it took the mutex, EBUSY (16) when another thread holds it; it
+  never waits. }
+function pthread_mutex_trylock(Mutex: Pointer): Int;
 function pthread_mutex_destroy(Mutex: Pointer): Int;
 
 { Thread create / join.  *Thread receives an opaque handle (a control-block
@@ -191,6 +194,16 @@ begin
   if Xchg(Mutex, MX_UNLOCKED) = MX_CONTENDED then
     _umtx_op(Mutex, UMTX_OP_WAKE_PRIVATE, 1, nil, nil);
   Result := 0;
+end;
+
+function pthread_mutex_trylock(Mutex: Pointer): Int;
+begin
+  { Only the uncontended acquire: a held mutex, contended or not, is
+    refused without marking it contended }
+  if CAS(Mutex, MX_UNLOCKED, MX_LOCKED) = MX_UNLOCKED then
+    Result := 0
+  else
+    Result := 16;
 end;
 
 function pthread_mutex_destroy(Mutex: Pointer): Int;

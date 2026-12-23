@@ -12,7 +12,8 @@
   end-to-end runs, including the destroy-on-the-worker path, are in the
   compiler's cp.test.e2e.threading.  Self-registers via the initialization
   section.  TEvent: auto and manual reset, timeouts, and a wait woken from
-  another thread. }
+  another thread.  TCriticalSection: TryEnter on a free lock and on one
+  another thread holds. }
 
 unit Thread.Tests;
 
@@ -40,6 +41,12 @@ type
     procedure TestSetEvent_FromAnotherThread_WakesAnInfiniteWait;
     procedure TestManualReset_SetEvent_WakesEveryWaiter;
     procedure TestAutoReset_SetTwiceBeforeAWait_SignalsOnce;
+  end;
+
+  TCriticalSectionTests = class(TTestCase)
+  published
+    procedure TestTryEnter_Free_Acquires;
+    procedure TestTryEnter_HeldByAnotherThread_Fails;
   end;
 
 implementation
@@ -89,8 +96,17 @@ type
     Outcome: TWaitResult;
   end;
 
+  { Enters GLock, sets GHeld, then waits for GRelease before it leaves. }
+  THolderThread = class(TThread)
+  protected
+    procedure Execute; override;
+  end;
+
 var
   GEvent: TEvent;
+  GLock: TCriticalSection;
+  GHeld: TEvent;
+  GRelease: TEvent;
   SetterRan: Boolean;
   SelfFreeingDone: Boolean;
   LoopStarted: Boolean;
@@ -140,6 +156,14 @@ begin
       break
   end;
   LoopSawTerminated := Self.Terminated
+end;
+
+procedure THolderThread.Execute;
+begin
+  GLock.Enter();
+  GHeld.SetEvent();
+  GRelease.WaitFor(INFINITE);
+  GLock.Leave()
 end;
 
 procedure TSetterThread.Execute;
@@ -303,8 +327,40 @@ begin
   AssertTrue('once', E.WaitFor(0) = wrTimeout)
 end;
 
+procedure TCriticalSectionTests.TestTryEnter_Free_Acquires;
+var
+  L: TCriticalSection;
+begin
+  L := TCriticalSection.Create();
+  AssertTrue('acquired', L.TryEnter());
+  L.Leave();
+  AssertTrue('acquired again', L.TryEnter());
+  L.Leave()
+end;
+
+procedure TCriticalSectionTests.TestTryEnter_HeldByAnotherThread_Fails;
+var
+  T: THolderThread;
+begin
+  GLock := TCriticalSection.Create();
+  GHeld := TEvent.Create(True, False);
+  GRelease := TEvent.Create(True, False);
+  T := THolderThread.Create(False);
+  AssertTrue('the holder entered', GHeld.WaitFor(5000) = wrSignaled);
+  AssertFalse('held elsewhere: refused at once', GLock.TryEnter());
+  GRelease.SetEvent();
+  T.WaitFor();
+  AssertTrue('free again', GLock.TryEnter());
+  GLock.Leave();
+  T := nil;
+  GLock := nil;
+  GHeld := nil;
+  GRelease := nil
+end;
+
 initialization
   RegisterTest(TThreadTests);
   RegisterTest(TEventTests);
+  RegisterTest(TCriticalSectionTests);
 
 end.
