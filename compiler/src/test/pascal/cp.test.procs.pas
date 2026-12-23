@@ -738,8 +738,6 @@ const
       end;
     var
       GLive: string;
-      Q: Pointer;
-      C: PChar;
     function Get(): string;
     begin
       Result := GLive;
@@ -748,10 +746,13 @@ const
     begin
       Result := TObj.Create();
     end;
+    procedure Use(P: Pointer);
     begin
-      Q := Pointer(Get());
-      C := PChar(Get());
-      Q := Pointer(MakeObj());
+    end;
+    begin
+      Use(Pointer(Get()));
+      Use(PChar(Get()));
+      Use(Pointer(MakeObj()));
     end.
     ''';
 var

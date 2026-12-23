@@ -10,6 +10,9 @@ Accepted, 2026-04-27.
 
 Moved from `docs/language-rationale.adoc`, section "PChar" (under "Type System"), on 2026-12-09.
 
+Refined on 2026-12-23: the lifetime of a `PChar`, `Pointer`, typed
+pointer or integer cast of a call result (see "Lifetime").
+
 == Decision
 
 `PChar` is a built-in opaque pointer type that maps to a 64-bit pointer
@@ -21,6 +24,33 @@ interoperability.
   Blaise RTL guarantees null termination, the result is a valid C string.
 * `string(pchar)` — built-in conversion; constructs an ARC string from a
   null-terminated byte sequence by measuring `strlen` and copying.
+
+=== Lifetime
+
+* `PChar(S)`, `Pointer(S)` and a typed pointer cast of a string point into
+  the string, and `Pointer(O)` of an object at the object: the pointer is
+  valid while the string or object lives.  An integer cast of an object
+  (`Int64(O)`) holds its address in the same way.
+* The string or object a call returns (or a concatenation makes) is
+  released at the end of its statement, so a pointer or integer cast of
+  it is valid only within that statement: `strlen(PChar(IntToStr(N)))`
+  and `WriteLn(string(PChar(F())))` are fine.  So is a field of an object
+  a call returns: `PChar(MakeObj().Name)` dies with the object.
+* Storing such a cast is refused at compile time ("PChar() of a temporary
+  string dangles once the statement ends ..."): by an assignment to a
+  variable, field or element, a store through a pointer (`Q^ := ...`), an
+  element of an array literal, `Result :=` or `Exit(...)`.  The check is
+  the code generator's own: a cast is refused exactly when it releases
+  its operand at the end of the statement.  A cast of a variable, field,
+  element, literal, constant, class cast or `as` of a variable is
+  accepted, as is a cast of a cast of one.
+* The result of a getter (`Pointer(L[0])` of a `TList<TFoo>`) is a
+  temporary too, and refused, although the list keeps the object: the
+  compiler cannot tell a getter that returns a kept object from one that
+  makes a new one.  Assign the element to a variable first.
+* Pointer arithmetic on the cast (`Pointer(PChar(F())) + 1`) and passing
+  the cast to a routine that keeps it hide it from the check; such a
+  pointer dangles in the same way.
 
 == Implementation
 
@@ -49,6 +79,15 @@ onwards without an explicit type annotation.
   processes (QBE, cc) and reads/writes files, all of which ultimately
   require null-terminated byte pointers at the C boundary. Eliminating
   `PChar` would require an alternative C-interop mechanism.
+
+* *Delphi's lifetime for the temporary* (a hidden managed local per call
+  site, released when the routine ends or the site runs again) — rejected.
+  It makes stored casts work as in Delphi and FPC, but adds a hidden local
+  and its clean-up to every routine with such a cast, and keeps a
+  temporary alive in a loop until the next iteration.  Refusing the store
+  costs a ported program one variable, and the compiler names the line.
+  Until 7c75fb26 the temporary was never released at all, which made the
+  stored pointer valid by leaking the string.
 
 * *`PChar` as an alias for `^Byte`* — rejected for now. Functionally
   equivalent but requires the typed-pointer dereferencing machinery,

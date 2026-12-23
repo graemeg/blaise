@@ -809,6 +809,10 @@ type
     function  RejectComparison(ABin: TBinaryExpr; const AMsg: string): TTypeDesc;
     procedure AnalyseAssignment(AAssign: TAssignment);
     procedure AnalyseFieldAssignment(AAssign: TFieldAssignment);
+    { Refuses AValue, the value an assignment stores, when it is a pointer
+      cast of a string or class transient: the transient is released at the
+      end of the statement, so the stored pointer would dangle. }
+    procedure RejectKeptCastOfTransient(AValue: TASTExpr);
     procedure AnalyseFieldStoreValue(AAssign: TFieldAssignment; ATarget: TTypeDesc);
     { The index and value of a byte write S[I] := B into a string: a numeric
       index, and a byte -- a numeric ordinal, Chr(n) or a one-character
@@ -18648,6 +18652,7 @@ begin
     XRecv := TFieldAssignment(AStmt).RecordName;
     XMember := TFieldAssignment(AStmt).FieldName;
     AnalyseFieldAssignment(TFieldAssignment(AStmt));
+    Self.RejectKeptCastOfTransient(TFieldAssignment(AStmt).Expr);
     if (FXref <> nil) and (TFieldAssignment(AStmt).MemberLine > 0) then
     begin
       NoteMemberXref(TFieldAssignment(AStmt).MemberLine, TFieldAssignment(AStmt).MemberCol, XMember,
@@ -18657,7 +18662,10 @@ begin
     end;
   end
   else if AStmt is TAssignment then
-    AnalyseAssignment(TAssignment(AStmt))
+  begin
+    AnalyseAssignment(TAssignment(AStmt));
+    Self.RejectKeptCastOfTransient(TAssignment(AStmt).Expr)
+  end
   else if AStmt is TMethodCallStmt then
   begin
     XRecv := TMethodCallStmt(AStmt).ObjectName;
@@ -18693,12 +18701,16 @@ begin
   else if AStmt is TInheritedCallStmt then
     AnalyseInheritedCall(TInheritedCallStmt(AStmt))
   else if AStmt is TPointerWriteStmt then
-    AnalysePointerWriteStmt(TPointerWriteStmt(AStmt))
+  begin
+    AnalysePointerWriteStmt(TPointerWriteStmt(AStmt));
+    Self.RejectKeptCastOfTransient(TPointerWriteStmt(AStmt).ValExpr)
+  end
   else if AStmt is TExprCallStmt then
     Self.AnalyseExprSlot(TExprCallStmt(AStmt).Call)
   else if AStmt is TStaticSubscriptAssign then
   begin
     AnalyseStaticSubscriptAssign(TStaticSubscriptAssign(AStmt));
+    Self.RejectKeptCastOfTransient(TStaticSubscriptAssign(AStmt).ValueExpr);
     WarnIfForInElementWrite(TStaticSubscriptAssign(AStmt))
   end
   else if AStmt is TProcCall then
@@ -19703,6 +19715,80 @@ begin
   AExpr.LoweredCall := Call;
   Result := Self.AnalyseExpr(AExpr.LoweredCall);
   AExpr.ResolvedType := Result;
+end;
+
+{ True for the targets whose cast releases a string or object operand at
+  the end of the statement (DeferCastOperandRelease): pointers and the
+  integer family. }
+function IsReleasingCastTarget(AType: TTypeDesc): Boolean;
+begin
+  Result := (AType <> nil) and
+    (AType.Kind in [tyPointer, tyPChar, tyInteger, tyInt64, tyUInt64,
+                    tyUInt32, tyByte, tyInt8, tySmallInt, tyWord, tyBoolean,
+                    tyEnum]);
+end;
+
+procedure TSemanticAnalyser.RejectKeptCastOfTransient(AValue: TASTExpr);
+var
+  E, Arg, Root: TASTExpr;
+  FC: TFuncCallExpr;
+  I: Int;
+begin
+  { PChar(GetS()), Pointer(MakeObj()), Int64(MakeObj()): the operand is
+    released at the end of the statement (BUG-20261222-pointer-cast-
+    transient-leak, BUG-20261223-typed-cast-transient-leak), so a pointer
+    or integer stored from it dangles at once
+    (BUG-20261223-kept-cast-of-transient).  The test is the code
+    generator's own: an operand is refused exactly when the cast parks a
+    release of it.  A cast used within its statement is safe. }
+  if AValue is TArrayLiteralExpr then
+  begin
+    if TArrayLiteralExpr(AValue).Elements <> nil then
+      for I := 0 to TArrayLiteralExpr(AValue).Elements.Count - 1 do
+        Self.RejectKeptCastOfTransient(
+          TASTExpr(TArrayLiteralExpr(AValue).Elements.Items[I]));
+    Exit;
+  end;
+  E := AValue;
+  while (E is TFuncCallExpr) and IsReleasingCastTarget(E.ResolvedType) do
+  begin
+    FC := TFuncCallExpr(E);
+    if (FC.ResolvedDecl <> nil) or FC.IsIndirectCall or FC.IsProcFieldCall or
+       (FC.Args = nil) or (FC.Args.Count <> 1) then
+      Exit;
+    if not (FC.IsTypeCast or SameText(FC.Name, 'PChar') or
+            SameText(FC.Name, 'Pointer')) then
+      Exit;
+    Arg := TASTExpr(FC.Args.Items[0]);
+    if Arg.ResolvedType = nil then
+      Exit;
+    if IsReleasingCastTarget(Arg.ResolvedType) then
+    begin
+      { a cast of a cast: look through it }
+      E := Arg;
+      Continue;
+    end;
+    if ((Arg.ResolvedType.Kind = tyString) and
+        (ArcExprOwnsRef(Arg) or ArcExprIsUnownedStrTransient(Arg))) or
+       ((Arg.ResolvedType.Kind = tyClass) and ArcExprOwnsRef(Arg)) then
+      SemanticError(Format('%s() of a temporary %s dangles once the ' +
+        'statement ends, when the %s is released: assign the %s to a ' +
+        'variable first', [FC.Name, Arg.ResolvedType.Name,
+        Arg.ResolvedType.Name, Arg.ResolvedType.Name]), FC.Line, FC.Col);
+    { PChar(MakeObj().Name): the field lives in an object released at the
+      end of the statement }
+    Root := Arg;
+    while (Root is TFieldAccessExpr) and
+          (TFieldAccessExpr(Root).Base <> nil) do
+      Root := TFieldAccessExpr(Root).Base;
+    if (Root <> Arg) and (Root.ResolvedType <> nil) and
+       (Root.ResolvedType.Kind = tyClass) and ArcExprOwnsRef(Root) then
+      SemanticError(Format('%s() of a field of a temporary %s dangles once ' +
+        'the statement ends, when the %s is released: assign the %s to a ' +
+        'variable first', [FC.Name, Root.ResolvedType.Name,
+        Root.ResolvedType.Name, Root.ResolvedType.Name]), FC.Line, FC.Col);
+    Exit;
+  end;
 end;
 
 procedure TSemanticAnalyser.AnalyseAssignment(AAssign: TAssignment);

@@ -158,3 +158,10 @@ see xref:syntax-text-blocks[].
 library a pointer to a string's bytes, which always end in a zero byte, and
 `string(P)` copies a C string into a Blaise string (ADR-0009).  It is not a
 string type, and there is no pointer arithmetic over characters.
+
+The pointer is valid as long as the string it points into.  The string a
+call returns lives only to the end of its statement, so
+`strlen(PChar(IntToStr(N)))` is fine, while `P := PChar(IntToStr(N))` is
+refused by the compiler: assign the string to a variable first and take
+`PChar` of that.  Delphi and FPC keep such a temporary until the routine
+ends, so code ported from them may need the extra variable.

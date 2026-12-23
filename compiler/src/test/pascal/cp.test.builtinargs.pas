@@ -25,6 +25,8 @@ type
     procedure AssertRejected(const ACall, AWant: string);
     procedure AssertAccepted(const ACall: string);
   published
+    procedure TestKeptCastOfCallResult_Rejected;
+    procedure TestKeptCastOfVariable_Accepted;
     procedure TestPos_IntegerArgument_Rejected;
     procedure TestPosEx_IntegerArgument_Rejected;
     procedure TestFileBuiltins_IntegerArgument_Rejected;
@@ -52,6 +54,93 @@ begin
     '  S := ''x''; C := PChar(S); N := 0; D := 0.0; E := eA;' + #10 +
     '  WriteLn(' + AExpr + ')' + #10 +
     'end.' + #10;
+end;
+
+{ A program whose main block is ABody, with a string, an object and the
+  functions that make them. }
+function KeptCastProgram(const ABody: string; const ARoutine: string = ''): string;
+begin
+  Result :=
+    'program KeptCast;' + #10 +
+    'type' + #10 +
+    '  TObj = class F: PChar; Name: string; end;' + #10 +
+    '  TSub = class(TObj) end;' + #10 +
+    '  PPChar = ^PChar;' + #10 +
+    '  TRec = record F: Pointer; end;' + #10 +
+    'const K = ''konst'';' + #10 +
+    'var S: string; O: TObj; R: TRec; P: Pointer; C: PChar; B: PByte;' + #10 +
+    '    A: array[0..1] of PChar; D: array of PChar; H: Int64; U: UInt;' + #10 +
+    '    Q: PPChar;' + #10 +
+    'function GetS(): string; begin Result := S; end;' + #10 +
+    'function MakeObj(): TObj; begin Result := TObj.Create(); end;' + #10 +
+    'function Keep(): PChar; begin Result := PChar(S); end;' + #10 +
+    ARoutine + #10 +
+    'begin' + #10 +
+    '  S := ''x''; O := TObj.Create();' + #10 +
+    ABody + #10 +
+    'end.' + #10;
+end;
+
+{ A pointer cast of a string or class call result is released at the end
+  of its statement, so storing it is refused
+  (BUG-20261223-kept-cast-of-transient); used within the statement it is
+  fine, and so is a cast of anything that outlives the statement. }
+procedure TBuiltinArgTypeTests.TestKeptCastOfCallResult_Rejected;
+const
+  WANT = 'dangles once the statement ends';
+
+  procedure Rejected(const ABody: string);
+  var
+    Msg: string;
+  begin
+    Msg := SemanticError(KeptCastProgram(ABody));
+    AssertTrue(ABody + ' rejected, got: ' + Msg, Pos(WANT, Msg) >= 0);
+  end;
+
+  procedure Accepted(const ABody: string);
+  begin
+    AssertEquals(ABody + ' accepted', '', SemanticError(KeptCastProgram(ABody)));
+  end;
+
+begin
+  Rejected('C := PChar(GetS());');
+  Rejected('C := PChar(S + ''y'');');
+  Rejected('P := Pointer(GetS());');
+  Rejected('P := Pointer(MakeObj());');
+  Rejected('B := PByte(GetS());');
+  Rejected('B := PByte(PChar(GetS()));');
+  Rejected('O.F := PChar(GetS());');
+  Rejected('R.F := Pointer(GetS());');
+  Rejected('A[0] := PChar(GetS());');
+  { 14cfbf87 releases the operand of an integer cast too }
+  Rejected('H := Int64(MakeObj());');
+  Rejected('U := UInt(GetS());');
+  Rejected('P := Pointer(Int64(MakeObj()));');
+  { a store through a pointer, an array literal's element }
+  Rejected('Q := @C; Q^ := PChar(GetS());');
+  Rejected('D := [PChar(GetS())];');
+  { a field of an object released at the end of the statement }
+  Rejected('C := PChar(MakeObj().Name);');
+  AssertTrue('Exit(PChar(GetS())) rejected', Pos(WANT, SemanticError(
+    KeptCastProgram('', 'function Leak(): PChar; begin Exit(PChar(GetS())); end;'))) >= 0);
+  AssertTrue('Result := Pointer(MakeObj()) rejected', Pos(WANT, SemanticError(
+    KeptCastProgram('', 'function Leak(): Pointer; begin Result := Pointer(MakeObj()); end;'))) >= 0);
+end;
+
+procedure TBuiltinArgTypeTests.TestKeptCastOfVariable_Accepted;
+var
+  Src: string;
+begin
+  Src := KeptCastProgram('');
+  AssertEquals('Keep', '', SemanticError(Src));
+  Src := KeptCastProgram('  C := PChar(S); C := PChar(''lit''); C := PChar(K);' +
+    ' P := Pointer(O); P := Pointer(S); B := PByte(PChar(S));' +
+    ' WriteLn(string(PChar(GetS())));' +
+    { class casts and as of a variable are no temporaries }
+    ' P := Pointer(TSub(O)); P := Pointer(O as TSub); H := Int64(O);' +
+    ' C := PChar(O.Name); Q := @C; Q^ := PChar(S); D := [PChar(S)];');
+  AssertEquals('variables, literals, constants and use within a statement',
+    '', SemanticError(Src));
 end;
 
 procedure TBuiltinArgTypeTests.AssertRejected(const ACall, AWant: string);

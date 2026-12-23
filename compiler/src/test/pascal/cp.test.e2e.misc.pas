@@ -6664,7 +6664,6 @@ const
     var
       GLive: string;
       I, Sum: Int;
-      P: Pointer;
 
     destructor TObj.Destroy;
     begin
@@ -6687,6 +6686,10 @@ const
       Result := PInt32(PByte(AData) - 12)^;
     end;
 
+    procedure Use(P: Pointer);
+    begin
+    end;
+
     begin
       GLive := 'abc';
       GLive := GLive + 'def';
@@ -6698,7 +6701,7 @@ const
         Sum := Sum + Int(PByte(Pointer(Get()))^);
       WriteLn(Sum, ' ', RefCount(Pointer(GLive)));
       WriteLn('before');
-      P := Pointer(MakeObj());
+      Use(Pointer(MakeObj()));
       WriteLn('after');
     end.
     ''';
@@ -6732,7 +6735,6 @@ const
     var
       GF: TFoo;
       GS: string;
-      U: UInt;
       X: Int64;
 
     function BorrowF(): TFoo;
@@ -6760,6 +6762,10 @@ const
     begin
     end;
 
+    procedure TakeInt(V: Int64);
+    begin
+    end;
+
     function First(P: PByte): Int;
     begin
       Result := P^;
@@ -6773,11 +6779,11 @@ const
       GF := nil;
       X := First(PByte(BorrowS()));
       WriteLn(X, ' ', RefCount());
-      U := UInt(MakeFoo(1));
+      TakeInt(Int64(UInt(MakeFoo(1))));
       WriteLn('UInt');
-      X := Int64(MakeFoo(2));
+      TakeInt(Int64(MakeFoo(2)));
       WriteLn('Int64');
-      U := UInt(BorrowS());
+      TakeInt(Int64(UInt(BorrowS())));
       WriteLn('UInt of a string ', RefCount());
     end.
     ''';
