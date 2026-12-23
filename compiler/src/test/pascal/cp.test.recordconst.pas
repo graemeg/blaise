@@ -56,6 +56,9 @@ type
       a record constant's field wrote it, and of an array constant's element
       crashed }
     procedure TestSemantic_ConstToModifyingBuiltin_Rejected;
+    { Move and FillByte write to no constant, and a constant without storage
+      is no source either }
+    procedure TestSemantic_ConstAsRawMemory_Rejected;
     procedure TestSemantic_CopyOfConstToModifyingBuiltin_Accepted;
     { arrays of records: ((F: v), (F: v)) }
     procedure TestSemantic_ArrayOfRecords_EveryIndexForm_Accepted;
@@ -268,6 +271,29 @@ begin
   AssertRejected('Delete', C + 'Delete(C.S, 0, 1); end.', '''C'' is a constant');
   AssertRejected('SetLength', C + 'SetLength(C.S, 1); end.',
     'must be an assignable variable');
+end;
+
+procedure TRecordConstTests.TestSemantic_ConstAsRawMemory_Rejected;
+const
+  C = 'type TQ = record N: Int32; end; ' +
+    'const C: TQ = (N: 1); A: array[0..1] of TQ = ((N: 1), (N: 2)); ' +
+    'K: array[0..1] of Int32 = (1, 2); Z: Int32 = 5; M = 6; ' +
+    'var V: Int32; begin ';
+begin
+  AssertRejected('Move to a record', C + 'Move(V, C, 4); end.',
+    'must be a variable');
+  AssertRejected('Move to an element', C + 'Move(V, A[1].N, 4); end.',
+    'must be a variable');
+  AssertRejected('Move to an array', C + 'Move(V, K, 4); end.',
+    'must be a variable');
+  AssertRejected('FillByte', C + 'FillByte(K, 4, 0); end.',
+    'must be a variable');
+  AssertRejected('Move to a typed scalar', C + 'Move(V, Z, 4); end.',
+    'must be a variable');
+  AssertRejected('Move from a typed scalar', C + 'Move(Z, V, 4); end.',
+    'must be a variable');
+  AssertRejected('Move from a constant', C + 'Move(M, V, 4); end.',
+    'must be a variable');
 end;
 
 procedure TRecordConstTests.TestSemantic_CopyOfConstToModifyingBuiltin_Accepted;

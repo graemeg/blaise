@@ -52,6 +52,8 @@ type
     procedure TestRun_ArrayOfRecords_CopiedIntoDynArray;
     { a table of 500 elements with strings }
     procedure TestRun_ArrayOfRecords_LargeTable;
+    { Move reads from the storage of a constant }
+    procedure TestRun_MoveFromConstants;
   end;
 
 implementation
@@ -652,6 +654,46 @@ begin
     'for I := 0 to High(T) do Sum := Sum + T[I].Id; ' +
     'WriteLn(T[0].Name, '' '', T[499].Name, '' '', T[250].Note, '' '', Sum); end.',
     'row 0 row 499 note 374250' + LineEnding, 0);
+end;
+
+procedure TE2ERecordConstTests.TestRun_MoveFromConstants;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll('''
+    program P;
+    type
+      TR = record A, B: Int32; end;
+    const
+      K: array[0..1] of Int32 = (7, 8);
+      R: TR = (A: 1; B: 2);
+      Q: array[0..1] of TR = ((A: 3; B: 4), (A: 5; B: 6));
+    var
+      V: array[0..1] of Int32;
+    procedure Local;
+    const
+      L: array[0..1] of Int32 = (9, 10);
+      M: TR = (A: 11; B: 12);
+    begin
+      Move(L, V, 8);
+      Write(V[0], ' ', V[1], ' ');
+      Move(M.B, V, 4);
+      Write(V[0], ' ')
+    end;
+    begin
+      Move(K, V, 8);
+      Write(V[0], ' ', V[1], ' ');
+      Move(K[1], V, 4);
+      Write(V[0], ' ');
+      Move(R, V, 8);
+      Write(V[0], ' ', V[1], ' ');
+      Move(Q[1], V, 8);
+      Write(V[0], ' ', V[1], ' ');
+      Move(Q[0].B, V[1], 4);
+      Write(V[1], ' ');
+      Local();
+      WriteLn(K[0], ' ', R.A)
+    end.
+    ''', '7 8 8 1 2 5 6 4 9 10 12 7 1' + LineEnding, 0);
 end;
 
 initialization

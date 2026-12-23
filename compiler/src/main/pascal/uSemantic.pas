@@ -538,11 +538,9 @@ type
       AType has no such bound. }
     function  TypeBoundValue(AType: TTypeDesc; AHigh: Boolean;
                              out AValue: Int64): Boolean;
-    { The type a SizeOf / High / Low argument names in a constant expression:
-      a type name, or a typed constant's type.  nil when the argument is not
-      a plain name or names nothing typed (yet). }
     { The type a constant expression's SizeOf / High / Low takes from AArg:
-      a type, or a constant with storage. }
+      a type, or a constant with storage.  nil when the argument is not a
+      plain name or names nothing typed (yet). }
     function  ConstArgType(AArg: TASTExpr): TTypeDesc;
     { The type of the record constant AName, or of the array of them, that the
       block being analysed declares before the constant at hand; nil when
@@ -23693,7 +23691,8 @@ end;
   see a plain pointer argument.  APosition names it in a message ('First'),
   AVerb says what the routine does to it ('copy', 'fill') and ARemedy is the
   safe alternative the message offers.  AWritten marks the operand the
-  routine writes, for the for-in loop variable warning. }
+  routine writes: the other may be a constant with storage, a record or an
+  array one, and only the written one warns for a for-in loop variable. }
 procedure TSemanticAnalyser.AnalyseRawMemOperand(ACall: TProcCall;
   AIndex: Int; const ARoutine, APosition, AVerb, ARemedy: string;
   AWritten: Boolean);
@@ -23701,6 +23700,7 @@ var
   Arg: TASTExpr;
   AoE: TAddrOfExpr;
   InnerType: TTypeDesc;
+  Stored: Boolean;
 begin
   Arg := TASTExpr(ACall.Args.Items[AIndex]);
   AoE := TAddrOfExpr.Create();
@@ -23714,8 +23714,12 @@ begin
   finally
     FRawMemAddrOf := False;
   end;
-  if (AoE.ResolvedType is TProceduralTypeDesc) or
-     not IsVarArgLValue(AoE.Expr) then
+  if IsConstStorage(AoE.Expr) then
+    Stored := not AWritten
+  else
+    Stored := IsVarArgLValue(AoE.Expr) and
+      not ((AoE.Expr is TIdentExpr) and TIdentExpr(AoE.Expr).IsConstant);
+  if (AoE.ResolvedType is TProceduralTypeDesc) or not Stored then
     SemanticError(
       Format('%s argument of ''%s'' must be a variable', [APosition, ARoutine]),
       ACall.Line, ACall.Col);
