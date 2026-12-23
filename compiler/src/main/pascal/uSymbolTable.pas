@@ -1079,6 +1079,10 @@ type
       and without the names an inner scope hides: names to ANames, their
       descriptors to ATypes. }
     procedure CollectLocalTypes(ANames: TStringList; ATypes: TObjectList);
+    { The names visible in the scopes inside the global one that stand for
+      a hidden slot (StorageName), innermost first and without the names an
+      inner scope hides: names to ANames, their StorageName to ASlots. }
+    procedure CollectStoredNames(ANames, ASlots: TStringList);
     { True when a scope inside the global one declares AType under its name. }
     function IsLocalTypeInScope(AType: TTypeDesc): Boolean;
     { ASymbol names a type declared inside a routine of unit AUnit: give its
@@ -2610,6 +2614,37 @@ begin
         ATypes.Add(Sym.TypeDesc);
       end;
     end;
+  end;
+end;
+
+procedure TSymbolTable.CollectStoredNames(ANames, ASlots: TStringList);
+var
+  I, J: Int;
+  Scope: TScope;
+  Sym: TSymbol;
+  Seen: TStringList;
+begin
+  Seen := TStringList.Create();
+  try
+    Seen.CaseSensitive := False;
+    for I := FScopeStack.Count - 1 downto 1 do
+    begin
+      Scope := TScope(FScopeStack.Items[I]);
+      for J := 0 to Scope.SymbolCount() - 1 do
+      begin
+        Sym := Scope.SymbolAt(J);
+        if Seen.IndexOf(Sym.Name) >= 0 then
+          Continue;
+        Seen.Add(Sym.Name);
+        if Sym.StorageName <> '' then
+        begin
+          ANames.Add(Sym.Name);
+          ASlots.Add(Sym.StorageName);
+        end;
+      end;
+    end;
+  finally
+    Seen.Free();
   end;
 end;
 

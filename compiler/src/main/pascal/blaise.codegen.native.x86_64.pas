@@ -725,6 +725,11 @@ type
     { True when AName is a captured outer-scope variable in the current
       nested function (accessed via an implicit pointer param). }
     function IsCaptured(const AName: string): Boolean;
+    { The operand of an exception handler's variable.  When a closure in
+      the handler captured it, it lives in the closure environment: this
+      EMITS the load of its '_cap_' pointer into %r11 and returns '(%r11)',
+      so call it again after any call. }
+    function HandlerVarOperand(const AName: string): string;
     function IsByValAggParam(const AName: string): Boolean;
     { A call through the procedural variable AName (a plain pointer, a
       method pointer or a closure).  A captured or var-param variable has no
@@ -6863,6 +6868,20 @@ begin
   Result := ((FCapturedVars <> nil) and (FCapturedVars.IndexOf(AName) >= 0)) or
             ((FEnvVarNames <> nil) and (FEnvVarNames.IndexOf(AName) >= 0)) or
             ((FBlockEnvVarNames <> nil) and (FBlockEnvVarNames.IndexOf(AName) >= 0));
+end;
+
+{ Binding the exception into the idle frame slot of a captured handler
+  variable left the closure reading an unset environment field
+  (BUG-20261223-closure-misses-on-var). }
+function TX86_64Backend.HandlerVarOperand(const AName: string): string;
+begin
+  if Self.IsCaptured(AName) then
+  begin
+    Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap_' + AName)]));
+    Result := '(%r11)';
+  end
+  else
+    Result := Self.VarOperand(AName);
 end;
 
 procedure TX86_64Backend.EmitMetaclassRecvToRdi(const AName: string;
@@ -18341,9 +18360,9 @@ begin
           release disposes of the exception.  Release any PRIOR binding first
           — the slot is shared by every same-named handler in the function.
           The handler var slot is a pre-declared local: assign %r15 into it. }
-        Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand(H.VarName)]));
+        Self.Emit(Format(#9'movq %s, %%rdi', [Self.HandlerVarOperand(H.VarName)]));
         Self.Emit(#9'callq _ClassRelease');
-        Self.Emit(Format(#9'movq %%r15, %s', [Self.VarOperand(H.VarName)]));
+        Self.Emit(Format(#9'movq %%r15, %s', [Self.HandlerVarOperand(H.VarName)]));
       end;
       FHandlerVars.Add(H.VarName);
       Self.EmitStmtList(H.Body.Stmts);
@@ -18469,13 +18488,13 @@ begin
     begin
       SkipL := Self.NewLabel('rrvar');
       Self.Emit(Format(#9'movq %s, %%rax',
-        [Self.VarOperand(FHandlerVars[FHandlerVars.Count - 1])]));
+        [Self.HandlerVarOperand(FHandlerVars[FHandlerVars.Count - 1])]));
       Self.Emit(#9'testq %rax, %rax');
       Self.Emit(#9'jnz ' + SkipL);
       Self.Emit(#9'callq _CurrentException');
       Self.Emit(SkipL + ':');
       Self.Emit(Format(#9'movq $0, %s',
-        [Self.VarOperand(FHandlerVars[FHandlerVars.Count - 1])]));
+        [Self.HandlerVarOperand(FHandlerVars[FHandlerVars.Count - 1])]));
     end
     else
       Self.Emit(#9'callq _CurrentException');

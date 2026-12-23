@@ -485,6 +485,10 @@ type
     { Load/store x-register <-> local slot / global (int-family only). }
     procedure EmitLoadSlot(const AReg, AName: string);
     procedure EmitStoreSlot(const AReg, AName: string);
+    { An exception handler's variable into x0, and AReg (not x9) into it:
+      through its '_cap_' pointer when a closure captured it }
+    procedure EmitLoadHandlerVar(const AName: string);
+    procedure EmitStoreHandlerVar(const AReg, AName: string);
     { Store AValReg through the ADDRESS in AAddrReg using the exact width of
       AType — for storage that is only as wide as its declared type (a var/out
       param's target, a field, an array element), where a full 64-bit store
@@ -1481,6 +1485,32 @@ begin
     read zeros and lost every write the closure made. }
   Result := IsCaptured(AName) and
             not (SameText(AName, 'Self') and IsLocal(AName));
+end;
+
+{ A handler variable a closure in the handler captured lives in the
+  closure environment, not in its frame slot: binding the exception into
+  the idle slot left the closure reading an unset environment field
+  (BUG-20261223-closure-misses-on-var). }
+procedure TArm64Backend.EmitLoadHandlerVar(const AName: string);
+begin
+  if UsesCapSlot(AName) then
+  begin
+    EmitLoadSlot('x9', '_cap_' + AName);
+    Self.Emit(#9'ldr x0, [x9]');
+  end
+  else
+    EmitLoadSlot('x0', AName);
+end;
+
+procedure TArm64Backend.EmitStoreHandlerVar(const AReg, AName: string);
+begin
+  if UsesCapSlot(AName) then
+  begin
+    EmitLoadSlot('x9', '_cap_' + AName);
+    Self.Emit(Format(#9'str %s, [x9]', [AReg]));
+  end
+  else
+    EmitStoreSlot(AReg, AName);
 end;
 
 procedure TArm64Backend.EmitProcVarAddr(const AReg, AName: string);
@@ -12500,10 +12530,10 @@ begin
         { bind: the in-flight reference MOVES into the handler var (whose
           scope-exit release disposes of the exception); release any prior
           binding, store }
-        EmitLoadSlot('x0', H.VarName);
+        EmitLoadHandlerVar(H.VarName);
         EmitCallSym('_ClassRelease');
         Self.Emit(#9'ldr x0, [sp]');
-        EmitStoreSlot('x0', H.VarName);
+        EmitStoreHandlerVar('x0', H.VarName);
       end;
       FHandlerVars.Add(H.VarName);
       PushHeld(HELD_DROP);
@@ -13344,12 +13374,12 @@ begin
        (FHandlerVars[FHandlerVars.Count - 1] <> HANDLER_ROUTINE_MARK) then
     begin
       SkipL := NewLabel('rrvar');
-      EmitLoadSlot('x0', FHandlerVars[FHandlerVars.Count - 1]);
+      EmitLoadHandlerVar(FHandlerVars[FHandlerVars.Count - 1]);
       Self.Emit(Format(#9'cbnz x0, %s', [SkipL]));
       EmitCallSym('_CurrentException');
       Self.Emit(SkipL + ':');
       EmitPushX0();
-      EmitStoreSlot('xzr', FHandlerVars[FHandlerVars.Count - 1]);
+      EmitStoreHandlerVar('xzr', FHandlerVars[FHandlerVars.Count - 1]);
       EmitPopTo('x0');
     end
     else

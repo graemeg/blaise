@@ -111,6 +111,16 @@ type
       (a crash), and an inner handler cleared the outer one's exception
       (BUG-20261223-on-var-shares-local-slot) }
     procedure TestRun_HandlerVarShadowingLocal_HasItsOwnSlot;
+    { An 'on E:' variable named as a global has a slot of its own too: in
+      a routine the handler's slot shadowed the global for the rest of the
+      routine, and at program level the handler bound the global's storage
+      (BUG-20261223-on-var-shadows-global) }
+    procedure TestRun_HandlerVarShadowingGlobal_HasItsOwnSlot;
+    { An anonymous method in a handler sees the handler's exception: the
+      handler bound it into the frame slot while the closure read its
+      environment (a crash), and with a local of the same name the closure
+      read the local (BUG-20261223-closure-misses-on-var) }
+    procedure TestRun_ClosureInHandler_SeesHandlerVar;
   end;
 
 implementation
@@ -1388,6 +1398,123 @@ begin
     'caught inner' + #10 + 'still outer' + #10 +
     'outer got again 7' + #10, 0);
   AssertLeakFreeOnAll(Src, 'outer got again 7');
+end;
+
+procedure TE2EExceptionTests.TestRun_HandlerVarShadowingGlobal_HasItsOwnSlot;
+const
+  Src = '''
+    program OnVarGlobal;
+    uses SysUtils;
+    type
+      TExt = record
+        Start: Int64;
+        Count: Int64;
+      end;
+    var
+      E: TExt;
+    procedure InRoutine();
+    begin
+      try
+        raise Exception.Create('routine');
+      except
+        on E: Exception do
+          WriteLn('caught ', E.Message);
+      end;
+      E.Count := E.Count + 1;
+      WriteLn('global ', E.Start, ' ', E.Count);
+    end;
+    begin
+      E.Start := 246;
+      E.Count := 3;
+      InRoutine();
+      try
+        raise Exception.Create('main');
+      except
+        on E: Exception do
+          WriteLn('caught ', E.Message);
+      end;
+      WriteLn('global ', E.Start, ' ', E.Count);
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    'caught routine' + #10 + 'global 246 4' + #10 +
+    'caught main' + #10 + 'global 246 4' + #10, 0);
+  AssertLeakFreeOnAll(Src, 'global 246 4');
+end;
+
+procedure TE2EExceptionTests.TestRun_ClosureInHandler_SeesHandlerVar;
+const
+  Src = '''
+    program OnVarClosure;
+    uses SysUtils;
+    type
+      TProc0 = reference to procedure;
+    procedure NoShadow();
+    var
+      P: TProc0;
+    begin
+      try
+        raise Exception.Create('plain');
+      except
+        on E: Exception do
+        begin
+          P := procedure
+            begin
+              WriteLn('closure ', E.Message);
+            end;
+          P();
+        end;
+      end;
+    end;
+    procedure Shadow();
+    var
+      E: Exception;
+      P: TProc0;
+    begin
+      E := Exception.Create('local');
+      try
+        raise Exception.Create('handler');
+      except
+        on E: Exception do
+        begin
+          P := procedure
+            begin
+              WriteLn('closure ', E.Message);
+            end;
+          P();
+        end;
+      end;
+      WriteLn('local ', E.Message);
+    end;
+    procedure OwnParam();
+    var
+      Q: reference to procedure(E: Int);
+    begin
+      try
+        raise Exception.Create('own');
+      except
+        on E: Exception do
+        begin
+          Q := procedure(E: Int)
+            begin
+              WriteLn('param ', E);
+            end;
+          Q(5);
+        end;
+      end;
+    end;
+    begin
+      NoShadow();
+      Shadow();
+      OwnParam();
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    'closure plain' + #10 +
+    'closure handler' + #10 + 'local local' + #10 + 'param 5' + #10, 0);
+  AssertLeakFreeOnAll(Src, 'param 5');
 end;
 
 initialization

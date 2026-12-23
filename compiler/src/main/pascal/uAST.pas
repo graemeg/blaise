@@ -1312,6 +1312,13 @@ type
     { On a lifted THUNK: the counters of the counted for loops enclosing
       the literal, which its body may not write either.  Owned; nil = none. }
     ForCounterNames: TStringList;
+    { On a lifted THUNK: the names visible at the literal that stand for
+      a hidden slot (TSymbol.StorageName: an 'on E:' variable that shadows
+      another), without those the literal declares itself, and in
+      AnonRenameSlots the slot each stands for; its capture walk and body
+      read the slot.  Both owned; nil = none. }
+    AnonRenames: TStringList;
+    AnonRenameSlots: TStringList;
     { On a lifted THUNK: the enclosing routines' const parameters visible
       at the literal, which stay read-only in its body when captured
       (ADR-0150).  Owned; nil = none. }
@@ -2389,6 +2396,8 @@ begin
   CapturedVars.Free();
   EnvCaptured.Free();
   ForCounterNames.Free();
+  AnonRenames.Free();
+  AnonRenameSlots.Free();
   ConstParamNames.Free();
   BlockEnvCaptured.Free();
   BlockEnvTypes.Free();

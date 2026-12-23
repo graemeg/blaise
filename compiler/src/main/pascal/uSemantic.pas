@@ -1344,6 +1344,7 @@ type
     procedure WarnThreadClosure(AThunk, AEncl: TMethodDecl; AEnv: TRecordTypeDesc);
     procedure RecordAnonNestedRoutines(AThunk: TMethodDecl);
     procedure BindHandlersToHiddenVars(ATry: TTryExceptStmt);
+    procedure NoteAnonRenames(AThunk: TMethodDecl);
     { FTable.Lookup(AName), and when the name stands for a local stored
       under another name (an 'on E:' variable, see TSymbol.StorageName),
       AName becomes that name and its symbol is returned. }
@@ -15961,6 +15962,20 @@ begin
            (ADecl.ConstParamNames.IndexOf(Sym.Name) >= 0) then
           Sym.IsCapturedConstParam := True;
       end;
+    { ... and the names that stand for a captured hidden slot, as they did
+      where the literal was written (BUG-20261223-closure-misses-on-var) }
+    if ADecl.IsAnonThunk and (ADecl.AnonRenames <> nil) and
+       (ADecl.EnvCaptured <> nil) then
+      for I := 0 to ADecl.AnonRenames.Count - 1 do
+        if ADecl.EnvCaptured.IndexOf(ADecl.AnonRenameSlots.Strings[I]) >= 0 then
+        begin
+          Sym := TSymbol.Create(ADecl.AnonRenames.Strings[I], skVariable,
+            TRecordTypeDesc(ADecl.EnvType).FindField(
+              ADecl.AnonRenameSlots.Strings[I]).TypeDesc);
+          Sym.StorageName := ADecl.AnonRenameSlots.Strings[I];
+          if not FTable.Define(Sym) then
+            Sym.Free();
+        end;
 
     if ADecl.IsVarArgs and not ADecl.IsExternal then
       SemanticError(
@@ -16059,14 +16074,26 @@ end;
 
 procedure TSemanticAnalyser.MaybeCaptureName(ADecl: TMethodDecl;
   AOuterVars: TStringList; const AName: string);
+var
+  Name: string;
+  K: Int;
 begin
   if AName = '' then Exit;
-  if AOuterVars.IndexOf(AName) < 0 then Exit;
-  if (ADecl.CapturedVars <> nil) and (ADecl.CapturedVars.IndexOf(AName) >= 0) then
+  { a name standing for a handler's hidden slot captures the slot
+    (BUG-20261223-closure-misses-on-var) }
+  Name := AName;
+  if ADecl.AnonRenames <> nil then
+  begin
+    K := ADecl.AnonRenames.IndexOf(Name);
+    if K >= 0 then
+      Name := ADecl.AnonRenameSlots.Strings[K];
+  end;
+  if AOuterVars.IndexOf(Name) < 0 then Exit;
+  if (ADecl.CapturedVars <> nil) and (ADecl.CapturedVars.IndexOf(Name) >= 0) then
     Exit;
   if ADecl.CapturedVars = nil then
     ADecl.CapturedVars := TStringList.Create();
-  ADecl.CapturedVars.Add(AName);
+  ADecl.CapturedVars.Add(Name);
 end;
 
 { The nested routine a call in ADecl's body names, when that routine
@@ -29808,6 +29835,7 @@ begin
     MD.AnonTypeNames.CaseSensitive := False;
     MD.AnonTypes := TObjectList.Create(False);
     FTable.CollectLocalTypes(MD.AnonTypeNames, MD.AnonTypes);
+    Self.NoteAnonRenames(MD);
     FPendingAnonDecls.Add(MD);
     Self.RecordAnonNestedRoutines(MD);
     { Phase 2/3: capture promotion.  Runs NOW, while the enclosing frame's
@@ -29882,6 +29910,52 @@ begin
   end;
   if AStmt.InitAssign <> nil then
     AnalyseStmt(AStmt.InitAssign);
+end;
+
+{ The names visible at a literal that stand for a handler's hidden slot,
+  less those the literal declares as its own parameters or locals: its body
+  is analysed later in module scope, where the handler's scope is gone, so
+  it read the local the handler's variable shadows, or the slot unset
+  (BUG-20261223-closure-misses-on-var). }
+procedure TSemanticAnalyser.NoteAnonRenames(AThunk: TMethodDecl);
+var
+  Names, Slots: TStringList;
+  I, J: Int;
+  Own: Boolean;
+  Name: string;
+begin
+  Names := TStringList.Create();
+  Names.CaseSensitive := False;
+  Slots := TStringList.Create();
+  FTable.CollectStoredNames(Names, Slots);
+  for I := Names.Count - 1 downto 0 do
+  begin
+    Name := Names.Strings[I];
+    Own := False;
+    for J := 0 to AThunk.Params.Count - 1 do
+      if SameText(TMethodParam(AThunk.Params.Items[J]).ParamName, Name) then
+        Own := True;
+    if AThunk.Body <> nil then
+      for J := 0 to AThunk.Body.Decls.Count - 1 do
+        if (TObject(AThunk.Body.Decls.Items[J]) is TVarDecl) and
+           (TVarDecl(AThunk.Body.Decls.Items[J]).Names.IndexOf(Name) >= 0) then
+          Own := True;
+    if Own then
+    begin
+      Names.Delete(I);
+      Slots.Delete(I);
+    end;
+  end;
+  if Names.Count = 0 then
+  begin
+    Names.Free();
+    Slots.Free();
+  end
+  else
+  begin
+    AThunk.AnonRenames := Names;
+    AThunk.AnonRenameSlots := Slots;
+  end;
 end;
 
 procedure TSemanticAnalyser.PromoteAnonCaptures(AThunk: TMethodDecl);
@@ -30622,14 +30696,17 @@ begin
     end
     else if H.SourceName = '' then
     begin
-      { 'on E:' where E names a visible local, parameter or enclosing
-        handler variable: the handler's E shadows it, as in Delphi and FPC,
-        so it needs a slot of its own.  Sharing the local's slot stored the
-        exception over a record's bytes and released them as an object,
-        and an inner handler cleared the outer one's exception
-        (BUG-20261223-on-var-shares-local-slot) }
+      { 'on E:' where E names a visible variable -- a global, a local, a
+        parameter or an enclosing handler variable: the handler's E shadows
+        it, as in Delphi and FPC, so it needs a slot of its own.  Sharing
+        the local's slot stored the exception over a record's bytes and
+        released them as an object, and an inner handler cleared the outer
+        one's exception (BUG-20261223-on-var-shares-local-slot); a global
+        E was shadowed by the handler's slot for the rest of its routine,
+        and at program level the handler bound the global's storage
+        (BUG-20261223-on-var-shadows-global) }
       Existing := FTable.Lookup(H.VarName);
-      if (Existing <> nil) and not Existing.IsGlobal and
+      if (Existing <> nil) and
          (Existing.Kind in [skVariable, skParameter, skVarParameter]) then
       begin
         FHiddenExcVarCount := FHiddenExcVarCount + 1;
