@@ -96,6 +96,11 @@ type
     { Empty bracket literal [] as an open-array argument }
     procedure TestRun_EmptyLiteral_ToOpenArray;
     procedure TestRun_EmptyLiteral_OverloadDisambiguation;
+    { An empty literal [] passed to a method's open-array parameter, of
+      records or of integers, in expression and statement position: a call
+      through an object refused it as having no value type
+      (BUG-20261223-method-empty-open-array) }
+    procedure TestRun_EmptyLiteral_ToMethodOpenArray;
 
     { var open-array parameter (issue #130 bug5): element READ used to segfault
       on QBE (extra deref of the data pointer) and element WRITE was a semantic
@@ -1838,6 +1843,56 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertLeakFreeOnAll(Src, '0 11 22 33 ' + LineEnding + '15 30' + LineEnding);
+end;
+
+procedure TE2EOpenArrayTests.TestRun_EmptyLiteral_ToMethodOpenArray;
+const
+  Src = '''
+    program MethodEmptyOA;
+    type
+      TR = packed record
+        A: UInt8;
+        B: Int64;
+      end;
+      TC = class
+        N: Int;
+        function H(const AR: array of TR): Int;
+        function HI(X: Int; const AR: array of Int): Int;
+        procedure P(const AR: array of TR);
+        function G(): Int;
+      end;
+    function TC.H(const AR: array of TR): Int;
+    begin
+      Result := Length(AR);
+    end;
+    function TC.HI(X: Int; const AR: array of Int): Int;
+    begin
+      Result := X + Length(AR);
+    end;
+    procedure TC.P(const AR: array of TR);
+    begin
+      N := Length(AR);
+    end;
+    function TC.G(): Int;
+    begin
+      Result := Self.H([]) + Self.HI(10, []);
+    end;
+    var
+      C: TC;
+      R: TR;
+    begin
+      C := TC.Create();
+      WriteLn('expr ', C.H([]), ' ', C.HI(5, []), ' ', C.G());
+      R.A := 1;
+      WriteLn('one ', C.H([R, R]));
+      C.N := 7;
+      C.P([]);
+      WriteLn('stmt ', C.N);
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src, 'expr 0 5 10' + #10 + 'one 2' + #10 + 'stmt 0' + #10, 0);
+  AssertLeakFreeOnAll(Src, 'stmt 0');
 end;
 
 initialization

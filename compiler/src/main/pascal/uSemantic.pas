@@ -26670,6 +26670,11 @@ begin
         element block, and the callee read the address as the record }
       Self.RetypeBracketLiteralArg(TASTExpr(AExpr.Args.Items[I]),
         Par.ResolvedType);
+      { check the retyped literal: an untyped [] takes its type from the
+        formal only there, and was refused as having no value type
+        (BUG-20261223-method-empty-open-array) }
+      if TObject(AExpr.Args.Items[I]) is TArrayLiteralExpr then
+        ArgType := TASTExpr(AExpr.Args.Items[I]).ResolvedType;
       if not Par.IsVarParam then
         Self.AdaptArrayConstArg(AExpr.Args, I, Par.ResolvedType);
       if IsArrayConstCopy(TASTExpr(AExpr.Args.Items[I])) then
