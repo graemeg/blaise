@@ -34,12 +34,19 @@ interoperability.
 * The string or object a call returns (or a concatenation makes) is
   released at the end of its statement, so a pointer or integer cast of
   it is valid only within that statement: `strlen(PChar(IntToStr(N)))`
-  and `WriteLn(string(PChar(F())))` are fine.  So is a field of an object
-  a call returns: `PChar(MakeObj().Name)` dies with the object.
+  and `WriteLn(string(PChar(F())))` are fine.  The same holds for a part
+  of a temporary: a field of an object or of a record with managed fields
+  that a call returns, or an element of a dynamic array a call returns
+  (`PChar(MakeObj().Name)`, `PChar(GetRec().Name)`, `PChar(GetArr()[0])`)
+  dies with the temporary.
 * Storing such a cast is refused at compile time ("PChar() of a temporary
   string dangles once the statement ends ..."): by an assignment to a
   variable, field or element, a store through a pointer (`Q^ := ...`), an
-  element of an array literal, `Result :=` or `Exit(...)`.  The check is
+  element of an array literal (also within a dynamic-array concatenation,
+  `Concat` or `Insert`), `Result :=` or `Exit(...)`.  Only a cast that can
+  hold an address is refused: `Pointer`, `PChar`, a typed pointer, `Int64`
+  or `UInt64`; `Boolean(MakeObj())` or `Byte(Int64(MakeObj()))` keeps no
+  address.  The check is
   the code generator's own: a cast is refused exactly when it releases
   its operand at the end of the statement.  A cast of a variable, field,
   element, literal, constant, class cast or `as` of a variable is

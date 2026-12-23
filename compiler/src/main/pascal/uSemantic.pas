@@ -18714,7 +18714,14 @@ begin
     WarnIfForInElementWrite(TStaticSubscriptAssign(AStmt))
   end
   else if AStmt is TProcCall then
-    AnalyseProcCall(TProcCall(AStmt))
+  begin
+    AnalyseProcCall(TProcCall(AStmt));
+    { Insert(V, D, I) stores V in D }
+    if SameText(TProcCall(AStmt).Name, 'Insert') and
+       (TProcCall(AStmt).ResolvedDecl = nil) and
+       (TProcCall(AStmt).Args <> nil) and (TProcCall(AStmt).Args.Count >= 2) then
+      Self.RejectKeptCastOfTransient(TASTExpr(TProcCall(AStmt).Args.Items[0]))
+  end
   else if AStmt is TCaseStmt then
     AnalyseCaseStmt(TCaseStmt(AStmt));
 end;
@@ -19728,11 +19735,57 @@ begin
                     tyEnum]);
 end;
 
+{ True for a cast target that can hold an address: what a stored cast of
+  a temporary leaves dangling.  A narrower one (Boolean, an enum, Byte,
+  Int32) holds no usable address. }
+function IsAddressCastTarget(AType: TTypeDesc): Boolean;
+begin
+  Result := (AType <> nil) and
+    (AType.Kind in [tyPointer, tyPChar, tyInt64, tyUInt64]);
+end;
+
+{ The innermost operand of class casts and as: TSub(X) and X as TSub are
+  X itself, for ownership. }
+function ThroughClassCasts(AExpr: TASTExpr): TASTExpr;
+begin
+  Result := AExpr;
+  while True do
+  begin
+    if (Result is TAsExpr) and (TAsExpr(Result).Obj <> nil) then
+      Result := TAsExpr(Result).Obj
+    else if (Result is TFuncCallExpr) and TFuncCallExpr(Result).IsTypeCast and
+       (Result.ResolvedType <> nil) and (Result.ResolvedType.Kind = tyClass) and
+       (TFuncCallExpr(Result).Args <> nil) and
+       (TFuncCallExpr(Result).Args.Count = 1) then
+      Result := TASTExpr(TFuncCallExpr(Result).Args.Items[0])
+    else
+      Exit;
+  end;
+end;
+
+{ True when AExpr, a record, is a fresh value a call returned: its managed
+  fields are finalised at the end of the statement. }
+function IsCallRecordResult(AExpr: TASTExpr): Boolean;
+begin
+  Result := False;
+  if (AExpr.ResolvedType = nil) or (AExpr.ResolvedType.Kind <> tyRecord) or
+     not AExpr.ResolvedType.HasManagedContent() then
+    Exit;
+  if AExpr is TFuncCallExpr then
+    Result := not TFuncCallExpr(AExpr).IsTypeCast
+  else if AExpr is TMethodCallExpr then
+    Result := True
+  else if AExpr is TFieldAccessExpr then
+    Result := TFieldAccessExpr(AExpr).IsMethodCall or
+      (TFieldAccessExpr(AExpr).PropRead <> nil);
+end;
+
 procedure TSemanticAnalyser.RejectKeptCastOfTransient(AValue: TASTExpr);
 var
-  E, Arg, Root: TASTExpr;
-  FC: TFuncCallExpr;
+  E, Arg, Root, Next: TASTExpr;
+  FC, Outer: TFuncCallExpr;
   I: Int;
+  Dangles: Boolean;
 begin
   { PChar(GetS()), Pointer(MakeObj()), Int64(MakeObj()): the operand is
     released at the end of the statement (BUG-20261222-pointer-cast-
@@ -19740,7 +19793,11 @@ begin
     or integer stored from it dangles at once
     (BUG-20261223-kept-cast-of-transient).  The test is the code
     generator's own: an operand is refused exactly when the cast parks a
-    release of it.  A cast used within its statement is safe. }
+    release of it, or when it is part of a temporary (a field of an
+    object or record, an element of a dynamic array, that a call
+    returned).  A cast used within its statement is safe. }
+  if AValue = nil then
+    Exit;
   if AValue is TArrayLiteralExpr then
   begin
     if TArrayLiteralExpr(AValue).Elements <> nil then
@@ -19749,7 +19806,26 @@ begin
           TASTExpr(TArrayLiteralExpr(AValue).Elements.Items[I]));
     Exit;
   end;
+  { D + [PChar(GetS())]: the literal's elements are stored as well }
+  if IsDynArrayConcatExpr(AValue) then
+  begin
+    Self.RejectKeptCastOfTransient(TBinaryExpr(AValue).Left);
+    Self.RejectKeptCastOfTransient(TBinaryExpr(AValue).Right);
+    Exit;
+  end;
+  if (AValue is TFuncCallExpr) and SameText(TFuncCallExpr(AValue).Name,
+     'Concat') and (TFuncCallExpr(AValue).ResolvedDecl = nil) and
+     (AValue.ResolvedType <> nil) and
+     (AValue.ResolvedType.Kind = tyDynArray) and
+     (TFuncCallExpr(AValue).Args <> nil) then
+  begin
+    for I := 0 to TFuncCallExpr(AValue).Args.Count - 1 do
+      Self.RejectKeptCastOfTransient(
+        TASTExpr(TFuncCallExpr(AValue).Args.Items[I]));
+    Exit;
+  end;
   E := AValue;
+  Outer := nil;
   while (E is TFuncCallExpr) and IsReleasingCastTarget(E.ResolvedType) do
   begin
     FC := TFuncCallExpr(E);
@@ -19759,6 +19835,13 @@ begin
     if not (FC.IsTypeCast or SameText(FC.Name, 'PChar') or
             SameText(FC.Name, 'Pointer')) then
       Exit;
+    if Outer = nil then
+    begin
+      Outer := FC;
+      { Boolean(Int64(MakeObj())) keeps no address }
+      if not IsAddressCastTarget(FC.ResolvedType) then
+        Exit;
+    end;
     Arg := TASTExpr(FC.Args.Items[0]);
     if Arg.ResolvedType = nil then
       Exit;
@@ -19775,18 +19858,38 @@ begin
         'statement ends, when the %s is released: assign the %s to a ' +
         'variable first', [FC.Name, Arg.ResolvedType.Name,
         Arg.ResolvedType.Name, Arg.ResolvedType.Name]), FC.Line, FC.Col);
-    { PChar(MakeObj().Name): the field lives in an object released at the
-      end of the statement }
-    Root := Arg;
-    while (Root is TFieldAccessExpr) and
-          (TFieldAccessExpr(Root).Base <> nil) do
-      Root := TFieldAccessExpr(Root).Base;
-    if (Root <> Arg) and (Root.ResolvedType <> nil) and
-       (Root.ResolvedType.Kind = tyClass) and ArcExprOwnsRef(Root) then
-      SemanticError(Format('%s() of a field of a temporary %s dangles once ' +
-        'the statement ends, when the %s is released: assign the %s to a ' +
-        'variable first', [FC.Name, Root.ResolvedType.Name,
-        Root.ResolvedType.Name, Root.ResolvedType.Name]), FC.Line, FC.Col);
+    { PChar(MakeObj().Name), PChar(GetRec().Name), PChar(GetArr()[0]):
+      the value lives in a temporary released at the end of the statement.
+      Walk to the root through plain fields, subscripts and class casts }
+    Root := ThroughClassCasts(Arg);
+    while True do
+    begin
+      Next := nil;
+      if (Root is TFieldAccessExpr) and (TFieldAccessExpr(Root).Base <> nil) and
+         not TFieldAccessExpr(Root).IsMethodCall and
+         not TFieldAccessExpr(Root).IsConstructorCall and
+         (TFieldAccessExpr(Root).PropRead = nil) then
+        Next := TFieldAccessExpr(Root).Base
+      else if (Root is TStringSubscriptExpr) and
+         (TStringSubscriptExpr(Root).StrExpr <> nil) and
+         (TStringSubscriptExpr(Root).StrExpr.ResolvedType <> nil) and
+         (TStringSubscriptExpr(Root).StrExpr.ResolvedType.Kind in
+          [tyDynArray, tyStaticArray]) then
+        Next := TStringSubscriptExpr(Root).StrExpr;
+      if Next = nil then
+        Break;
+      Root := ThroughClassCasts(Next);
+    end;
+    if (Root <> Arg) and (Root.ResolvedType <> nil) then
+    begin
+      Dangles := ((Root.ResolvedType.Kind in [tyClass, tyDynArray]) and
+        ArcExprOwnsRef(Root)) or IsCallRecordResult(Root);
+      if Dangles then
+        SemanticError(Format('%s() of a part of a temporary %s dangles ' +
+          'once the statement ends, when the %s is released: assign the ' +
+          '%s to a variable first', [FC.Name, Root.ResolvedType.Name,
+          Root.ResolvedType.Name, Root.ResolvedType.Name]), FC.Line, FC.Col);
+    end;
     Exit;
   end;
 end;

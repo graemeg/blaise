@@ -67,13 +67,20 @@ begin
     '  TSub = class(TObj) end;' + #10 +
     '  PPChar = ^PChar;' + #10 +
     '  TRec = record F: Pointer; end;' + #10 +
+    '  TNameRec = record Name: string; end;' + #10 +
+    '  TColor = (clRed, clBlue);' + #10 +
     'const K = ''konst'';' + #10 +
     'var S: string; O: TObj; R: TRec; P: Pointer; C: PChar; B: PByte;' + #10 +
     '    A: array[0..1] of PChar; D: array of PChar; H: Int64; U: UInt;' + #10 +
-    '    Q: PPChar;' + #10 +
+    '    Q: PPChar; Bo: Boolean; Col: TColor; By: Byte; I32: Int32;' + #10 +
+    '    Objs: array of TObj;' + #10 +
     'function GetS(): string; begin Result := S; end;' + #10 +
     'function MakeObj(): TObj; begin Result := TObj.Create(); end;' + #10 +
     'function Keep(): PChar; begin Result := PChar(S); end;' + #10 +
+    'function GetRec(): TNameRec; begin Result.Name := S + S; end;' + #10 +
+    'type TStrs = array of string; TObjs = array of TObj;' + #10 +
+    'function GetArr(): TStrs; begin SetLength(Result, 1); Result[0] := S + S; end;' + #10 +
+    'function GetObjs(): TObjs; begin SetLength(Result, 1); Result[0] := TObj.Create(); end;' + #10 +
     ARoutine + #10 +
     'begin' + #10 +
     '  S := ''x''; O := TObj.Create();' + #10 +
@@ -121,6 +128,15 @@ begin
   Rejected('D := [PChar(GetS())];');
   { a field of an object released at the end of the statement }
   Rejected('C := PChar(MakeObj().Name);');
+  { a field of a record, an element of a dynamic array, a call returns }
+  Rejected('C := PChar(GetRec().Name);');
+  Rejected('C := PChar(GetArr()[0]);');
+  Rejected('P := Pointer(GetObjs()[0]);');
+  Rejected('C := PChar(TSub(MakeObj()).Name);');
+  { array literals in a concatenation, Concat and Insert }
+  Rejected('D := D + [PChar(S + S)];');
+  Rejected('D := Concat(D, [PChar(GetS())]);');
+  Rejected('Insert(PChar(GetS()), D, 0);');
   AssertTrue('Exit(PChar(GetS())) rejected', Pos(WANT, SemanticError(
     KeptCastProgram('', 'function Leak(): PChar; begin Exit(PChar(GetS())); end;'))) >= 0);
   AssertTrue('Result := Pointer(MakeObj()) rejected', Pos(WANT, SemanticError(
