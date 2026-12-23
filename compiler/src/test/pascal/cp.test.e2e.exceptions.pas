@@ -105,6 +105,12 @@ type
       Continue in the handler overflowed the arm64 stack)
       (BUG-20261203-nonlocal-exit-leaves-saved-exception) }
     procedure TestRun_NonLocalExitFromExceptionPath_DropsSavedState;
+    { An 'on E:' variable named as a local of another type, a parameter
+      or an enclosing handler's variable has a slot of its own: it shared
+      the local's slot, so the record's bytes were released as an object
+      (a crash), and an inner handler cleared the outer one's exception
+      (BUG-20261223-on-var-shares-local-slot) }
+    procedure TestRun_HandlerVarShadowingLocal_HasItsOwnSlot;
   end;
 
 implementation
@@ -1294,6 +1300,94 @@ begin
     'finexit 2 freed 1' + #10 + 'loopinside 3 freed 1' + #10 +
     'many 2000000 freed 2000000' + #10, 0);
   AssertLeakFreeOnAll(Src, 'many 2000000');
+end;
+
+procedure TE2EExceptionTests.TestRun_HandlerVarShadowingLocal_HasItsOwnSlot;
+const
+  Src = '''
+    program OnVarShadow;
+    uses SysUtils;
+    type
+      TExt = record
+        Start: Int64;
+        Count: Int64;
+      end;
+    procedure WithRecord(ARaise: Boolean);
+    var
+      E: TExt;
+    begin
+      E.Start := 246;
+      E.Count := 3;
+      try
+        if ARaise then
+          raise Exception.Create('rec');
+      except
+        on E: EConvertError do
+          WriteLn('convert');
+        on E: Exception do
+          WriteLn('caught ', E.Message);
+      end;
+      WriteLn('record ', E.Start, ' ', E.Count);
+    end;
+    procedure WithParam(E: Int);
+    begin
+      try
+        raise Exception.Create('param');
+      except
+        on E: Exception do
+          WriteLn('caught ', E.Message);
+      end;
+      WriteLn('param ', E);
+    end;
+    procedure Nested();
+    begin
+      try
+        raise Exception.Create('outer');
+      except
+        on E: Exception do
+        begin
+          try
+            raise Exception.Create('inner');
+          except
+            on E: Exception do
+              WriteLn('caught ', E.Message);
+          end;
+          WriteLn('still ', E.Message);
+        end;
+      end;
+    end;
+    procedure Reraised();
+    var
+      E: Int;
+    begin
+      E := 7;
+      try
+        try
+          raise Exception.Create('again');
+        except
+          on E: Exception do
+            raise;
+        end;
+      except
+        on X: Exception do
+          WriteLn('outer got ', X.Message, ' ', E);
+      end;
+    end;
+    begin
+      WithRecord(False);
+      WithRecord(True);
+      WithParam(42);
+      Nested();
+      Reraised();
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    'record 246 3' + #10 + 'caught rec' + #10 + 'record 246 3' + #10 +
+    'caught param' + #10 + 'param 42' + #10 +
+    'caught inner' + #10 + 'still outer' + #10 +
+    'outer got again 7' + #10, 0);
+  AssertLeakFreeOnAll(Src, 'outer got again 7');
 end;
 
 initialization

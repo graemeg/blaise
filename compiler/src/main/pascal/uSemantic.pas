@@ -1344,6 +1344,10 @@ type
     procedure WarnThreadClosure(AThunk, AEncl: TMethodDecl; AEnv: TRecordTypeDesc);
     procedure RecordAnonNestedRoutines(AThunk: TMethodDecl);
     procedure BindHandlersToHiddenVars(ATry: TTryExceptStmt);
+    { FTable.Lookup(AName), and when the name stands for a local stored
+      under another name (an 'on E:' variable, see TSymbol.StorageName),
+      AName becomes that name and its symbol is returned. }
+    function LookupStored(var AName: string): TSymbol;
     function  HandlerBodyReleasesVar(H: TExceptHandlerClause): Boolean;
     function  CapturingNestedCallee(ADecl: TMethodDecl; AResolved: TObject;
                                     const AName: string): TMethodDecl;
@@ -18620,6 +18624,14 @@ begin
             VarSym := TSymbol.Create(H.VarName, skVariable, CondType);
             if not FTable.Define(VarSym) then
               VarSym.Free();
+            { The source's name, standing for the hidden slot }
+            if H.SourceName <> '' then
+            begin
+              VarSym := TSymbol.Create(H.SourceName, skVariable, CondType);
+              VarSym.StorageName := H.VarName;
+              if not FTable.Define(VarSym) then
+                VarSym.Free();
+            end;
             AnalyseCompoundBody(H.Body);
           finally
             FTable.PopScope();
@@ -18962,7 +18974,7 @@ begin
   if QualSym <> nil then
     ObjSym := QualSym
   else
-    ObjSym := FTable.Lookup(ACall.ObjectName);
+    ObjSym := Self.LookupStored(ACall.ObjectName);
   { TGen<Args>.StaticMethod(): instantiate the generic type on demand,
     resolving type parameters bound in scope, as AnalyseMethodCallExpr does
     for the expression form.  ObjectName is left as written: a generic
@@ -19947,6 +19959,12 @@ begin
     VarSym := FTable.Lookup(AAssign.Name);
     if not AAssign.IsSynthetic then
       NoteNameXref(AAssign.Line, AAssign.Col, AAssign.Name, VarSym, False);
+    { An 'on E:' variable stored under a hidden name }
+    if (VarSym <> nil) and (VarSym.StorageName <> '') then
+    begin
+      AAssign.Name := VarSym.StorageName;
+      VarSym := FTable.Lookup(AAssign.Name);
+    end;
   end;
   Self.NoteLoopAssigned(VarSym);
   { Exit(V) assigns Result as the routine leaves: the loop never steps
@@ -21353,7 +21371,7 @@ begin
   end;
   if not Qualified then
   begin
-    RecSym := FTable.Lookup(AAssign.RecordName);
+    RecSym := Self.LookupStored(AAssign.RecordName);
     { inside a method a record / class field shadows a same-named global, as
       for a bare identifier: R.N := 5 wrote the global R }
     if FieldShadowsGlobal(AAssign.RecordName, RecSym) then
@@ -25917,7 +25935,7 @@ begin
      (SameText(AExpr.Name, 'NameOf') or SameText(AExpr.Name, 'FromName') or
       SameText(AExpr.Name, 'TryFromName')) then
   begin
-    ObjSym := FTable.Lookup(AExpr.ObjectName);
+    ObjSym := Self.LookupStored(AExpr.ObjectName);
     if (ObjSym <> nil) and (ObjSym.Kind = skType) and
        (ObjSym.TypeDesc is TEnumTypeDesc) then
       Exit(Self.LowerEnumNameCall(AExpr, TEnumTypeDesc(ObjSym.TypeDesc)));
@@ -26075,7 +26093,7 @@ begin
   if AExpr.QualifierUnit <> '' then
     ObjSym := ResolveQualified(AExpr.QualifierUnit, AExpr.ObjectName);
   if ObjSym = nil then
-    ObjSym := FTable.Lookup(AExpr.ObjectName);
+    ObjSym := Self.LookupStored(AExpr.ObjectName);
   { If the name contains '<' and wasn't found, resolve scope-bound type params
     (e.g. 'TListEnumerator<T>' → 'TListEnumerator<Integer>' when T=Integer is
     in scope) and trigger on-demand instantiation.  Mirrors the field-access
@@ -26779,6 +26797,11 @@ begin
       Also try class fields when Sym is a global variable — a class field
       with the same name must shadow a program-level global. }
     Sym := FTable.Lookup(TIdentExpr(AExpr).Name);
+    if (Sym <> nil) and (Sym.StorageName <> '') then
+    begin
+      TIdentExpr(AExpr).Name := Sym.StorageName;
+      Sym := FTable.Lookup(Sym.StorageName);
+    end;
     if (FCurrentClass <> nil) and
        ((Sym = nil) or
         (Sym.IsGlobal) or
@@ -27660,7 +27683,7 @@ begin
     RecSym := ResolveQualified(AAccess.QualifierUnit, AAccess.RecordName);
   if RecSym = nil then
   begin
-    RecSym := FTable.Lookup(AAccess.RecordName);
+    RecSym := Self.LookupStored(AAccess.RecordName);
     { inside a method a record / class field shadows a same-named global, as
       for a bare identifier: R.N read the global R }
     if FieldShadowsGlobal(AAccess.RecordName, RecSym) then
@@ -30554,8 +30577,19 @@ end;
     re-raises, so the finally then has nothing to release.
 
   Idempotent: a re-analysed body keeps its names and its wrapper. }
+function TSemanticAnalyser.LookupStored(var AName: string): TSymbol;
+begin
+  Result := FTable.Lookup(AName);
+  if (Result <> nil) and (Result.StorageName <> '') then
+  begin
+    AName := Result.StorageName;
+    Result := FTable.Lookup(AName);
+  end;
+end;
+
 procedure TSemanticAnalyser.BindHandlersToHiddenVars(ATry: TTryExceptStmt);
 var
+  Existing: TSymbol;
   H:    TExceptHandlerClause;
   I:    Int;
   TFS:  TTryFinallyStmt;
@@ -30585,6 +30619,23 @@ begin
     begin
       FHiddenExcVarCount := FHiddenExcVarCount + 1;
       H.VarName := '__excv_' + IntToStr(FHiddenExcVarCount);
+    end
+    else if H.SourceName = '' then
+    begin
+      { 'on E:' where E names a visible local, parameter or enclosing
+        handler variable: the handler's E shadows it, as in Delphi and FPC,
+        so it needs a slot of its own.  Sharing the local's slot stored the
+        exception over a record's bytes and released them as an object,
+        and an inner handler cleared the outer one's exception
+        (BUG-20261223-on-var-shares-local-slot) }
+      Existing := FTable.Lookup(H.VarName);
+      if (Existing <> nil) and not Existing.IsGlobal and
+         (Existing.Kind in [skVariable, skParameter, skVarParameter]) then
+      begin
+        FHiddenExcVarCount := FHiddenExcVarCount + 1;
+        H.SourceName := H.VarName;
+        H.VarName := '__excv_' + IntToStr(FHiddenExcVarCount);
+      end;
     end;
     if (H.Body = nil) or Self.HandlerBodyReleasesVar(H) then
       Continue;

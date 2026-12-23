@@ -571,6 +571,11 @@ type
                                 stores take no reference and drop none }
     IsGlobal:   Boolean;      { true for program-level variables; codegen uses
                                 data-section storage instead of stack alloc }
+    StorageName: string;      { when non-empty, the local this name stands for:
+                                an 'on E:' variable that would share the slot
+                                of a visible local of the same name is stored
+                                under a hidden name, and uSemantic rewrites
+                                each use to it }
     IsClassVar: Boolean;      { true for a STATIC (class-level) variable.  Stored
                                 as a single shared global (IsGlobal is also True),
                                 under the mangled GlobalEmitName, not as a

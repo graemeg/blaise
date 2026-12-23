@@ -472,6 +472,10 @@ type
   TExceptHandlerClause = class
   public
     VarName:  string;         { bound variable name, or '' }
+    { The name the source binds, when uSemantic gave the handler a hidden
+      VarName because the source's would share the slot of a visible
+      local, parameter or enclosing handler variable; '' otherwise }
+    SourceName: string;
     TypeName: string;         { exception class name }
     [Unretained] ResolvedType: TTypeDesc; { not owned; set by uSemantic -- the class
                                 TypeName names, for the handler's typeinfo }
@@ -3004,6 +3008,7 @@ function CloneExceptHandler(ASrc: TExceptHandlerClause): TExceptHandlerClause;
 begin
   Result := TExceptHandlerClause.Create();
   Result.VarName  := ASrc.VarName;
+  Result.SourceName := ASrc.SourceName;
   Result.TypeName := ASrc.TypeName;
   Result.Body     := CloneCompound(ASrc.Body);
 end;
