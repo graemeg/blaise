@@ -20,7 +20,9 @@
     * cancellation/timers still fire under the pool;
     * the arena registry PLATEAUS across many pool batches (the headline proof
       that the pool removed the per-call thread-exit arena churn);
-    * the per-call RunSchedulerMC path is unchanged (backward compatibility).
+    * the per-call RunSchedulerMC path is unchanged (backward compatibility);
+    * a peer thread the system refuses makes the start raise, and leaves the
+      scheduler ready for another one.
 
   Correctness is asserted on ATOMIC counters, not stdout ordering, because
   worker interleaving is non-deterministic by design.
@@ -45,12 +47,14 @@ type
     procedure TestPool_CancellationUnderPool;
     procedure TestPool_ArenaGrowthIsThreadChurnFree;
     procedure TestPool_RunSchedulerMcBackCompat;
+    procedure TestPool_PeerRefused_RaisesAndLeavesNoPool;
+    procedure TestPool_PeerRefused_SpawnedFibersStillRun;
   end;
 
 implementation
 
 uses
-  runtime.atomic, Sync.Atomics;
+  runtime.atomic, Sync.Atomics, Thread.Tests;
 
 { RTL / libc probes. }
 function _MemArenaCount: Int32; external name '_MemArenaCount';
@@ -544,6 +548,67 @@ begin
   AssertEquals('per-call path preserved identity', ExpectedSum, GPoolSum);
   AssertTrue('per-call path left no pool active',
     not FiberPoolIsActive());
+end;
+
+{ --- a peer thread the system refuses --------------------------------------- }
+
+procedure TPoolTests.TestPool_PeerRefused_RaisesAndLeavesNoPool;
+var
+  Msg: string;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  FiberPoolPeerStackSize := ImpossibleStack;
+  Msg := '';
+  try
+    FiberPoolStart(4);
+  except
+    on E: Exception do
+      Msg := E.Message;
+  end;
+  FiberPoolPeerStackSize := 0;
+  if FiberPoolIsActive() then
+    Fail('a pool without its peers is active');
+  AssertTrue('raised: ' + Msg, Pos('Thread creation error: ', Msg) >= 0);
+  AssertFalse('not multicore', SchedulerIsMulticore());
+
+  { and a pool can be started again }
+  GPoolCounter.Store(0);
+  FiberPoolStart(4);
+  SpawnFiber(@PoolTally, Pointer(1));
+  FiberPoolRun();
+  FiberPoolShutdown();
+  AssertEquals('the next pool runs', 1, GPoolCounter.Load());
+end;
+
+procedure TPoolTests.TestPool_PeerRefused_SpawnedFibersStillRun;
+var
+  Raised: Boolean;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  GPoolCounter.Store(0);
+  SpawnFiber(@PoolTally, Pointer(1));
+  SpawnFiber(@PoolTally, Pointer(2));
+  FiberPoolPeerStackSize := ImpossibleStack;
+  Raised := False;
+  try
+    RunSchedulerMC(4);
+  except
+    on E: Exception do
+      Raised := True;
+  end;
+  FiberPoolPeerStackSize := 0;
+  AssertTrue('raised', Raised);
+  AssertEquals('no fiber ran', 0, GPoolCounter.Load());
+  RunScheduler();
+  AssertEquals('both ran on the calling thread', 2, GPoolCounter.Load());
 end;
 
 initialization

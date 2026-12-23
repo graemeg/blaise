@@ -311,8 +311,17 @@ function SchedulerIsMulticore: Boolean;
 { Create the pool once.  ANumWorkers <= 0 defaults to GetCPUCount.  Worker 0
   drives on the calling thread during each FiberPoolRun; workers 1..N-1 live on
   their own pthreads, parked until the first batch.  Raises if a pool or a
-  per-call RunSchedulerMC is already active. }
+  per-call RunSchedulerMC is already active, or if the system refuses one of
+  the threads: those already created are then stopped, no pool is active, and
+  the fibers spawned so far still wait for a scheduler. }
 procedure FiberPoolStart(ANumWorkers: Int = 0);
+
+var
+  { The stack size of the peer threads the next pool creates, in bytes; 0,
+    the default, takes the platform's own.  A peer's stack carries only the
+    scheduler: each fiber runs on a stack of its own.  The tests set it to a
+    size no system grants, to have a peer's creation refused. }
+  FiberPoolPeerStackSize: Int64;
 
 { Drive the currently-spawned fibers to completion on the pool.  Returns when
   every fiber of THIS batch has finished; the peer threads then park, ready for
@@ -1840,10 +1849,44 @@ begin
   Result := GPoolActive;
 end;
 
+{ Stop the peer threads and tear the pool down.  APeers is how many of them
+  exist: all, or those created before one was refused. }
+procedure StopPool(APeers: Int);
+var
+  I: Int;
+begin
+  { Tell the peers to LEAVE their loop, then wake them out of their park. }
+  GPoolShutdown.Store(1);
+  GStop.Store(1);                          { ensure they do not re-drive a batch }
+  WakeAllWorkers();
+
+  for I := 1 to APeers do
+    pthread_join(GPoolThreads[I], nil);
+
+  pthread_mutex_destroy(@GTaskMtx[0]);
+  pthread_mutex_destroy(@GInjectorMtx[0]);
+
+  GMulticore := False;
+  GPoolActive := False;
+  _LeakTrackerResume(GPoolPrevLeak);
+
+  for I := 0 to GNumWorkers - 1 do
+  begin
+    GWorkers[I].Deque.Free();
+    GWorkers[I].Deque := nil;
+  end;
+  SetLength(GWorkers, 0);
+  SetLength(GPoolThreads, 0);
+  GNumWorkers := 0;
+  GAllTasks := nil;
+  GRetired := nil;
+end;
+
 procedure FiberPoolStart(ANumWorkers: Int);
 var
   N, I: Int;
   W: TWorker;
+  Rc: Int32;
 begin
   if GMulticore then
     raise Exception.Create('FiberPoolStart: a multicore run is already active');
@@ -1894,8 +1937,14 @@ begin
   for I := 1 to N - 1 do
   begin
     GPoolThreads[I] := 0;
-    pthread_create(@GPoolThreads[I], nil, Pointer(@McThreadEntry),
-      Pointer(GWorkers[I]));
+    Rc := CreateThreadWithStack(@GPoolThreads[I], FiberPoolPeerStackSize,
+      Pointer(@McThreadEntry), Pointer(GWorkers[I]));
+    if Rc <> 0 then
+    begin
+      StopPool(I - 1);
+      raise Exception.Create('FiberPoolStart: Thread creation error: '
+        + SysErrorMessage(Rc));
+    end;
   end;
 end;
 
@@ -1935,37 +1984,10 @@ begin
 end;
 
 procedure FiberPoolShutdown;
-var
-  I: Int;
 begin
   if not GPoolActive then
     raise Exception.Create('FiberPoolShutdown: no pool started');
-
-  { Tell the peers to LEAVE their loop, then wake them out of their park. }
-  GPoolShutdown.Store(1);
-  GStop.Store(1);                          { ensure they do not re-drive a batch }
-  WakeAllWorkers();
-
-  for I := 1 to GNumWorkers - 1 do
-    pthread_join(GPoolThreads[I], nil);
-
-  pthread_mutex_destroy(@GTaskMtx[0]);
-  pthread_mutex_destroy(@GInjectorMtx[0]);
-
-  GMulticore := False;
-  GPoolActive := False;
-  _LeakTrackerResume(GPoolPrevLeak);
-
-  for I := 0 to GNumWorkers - 1 do
-  begin
-    GWorkers[I].Deque.Free();
-    GWorkers[I].Deque := nil;
-  end;
-  SetLength(GWorkers, 0);
-  SetLength(GPoolThreads, 0);
-  GNumWorkers := 0;
-  GAllTasks := nil;
-  GRetired := nil;
+  StopPool(GNumWorkers - 1);
 end;
 
 { The per-call multicore run: create the pool, drive one batch, tear it down.
