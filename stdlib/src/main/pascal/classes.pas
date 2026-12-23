@@ -39,6 +39,12 @@ uses
   SysUtils, runtime.arc, runtime.thread, StrUtils;
 
 const
+  { The stack of a TThread that sets no StackSize: 8 MiB, as a main thread
+    has on most systems.  The systems' own defaults for a thread run from
+    512 KiB (macOS) to 8 MiB (Linux with libc), so a recursion that fits on
+    one would overflow on another. }
+  DefaultThreadStackSize = 8 * 1024 * 1024;
+
   { TEvent.WaitFor without a time limit }
   INFINITE = UInt32($FFFFFFFF);
 
@@ -223,11 +229,9 @@ type
       it after inherited Create(False); setting it once started raises. }
     property FreeOnTerminate: Boolean read FFreeOnTerminate write SetFreeOnTerminate;
     { The size in bytes of the stack the thread is given, which bounds how
-      deep Execute can recurse; 0, the default, takes the platform's own
-      (512 KiB on macOS, 1 MiB on Windows and in a freestanding Linux or
-      FreeBSD program, 8 MiB as a rule with libc on Linux, 2 MiB on
-      FreeBSD).  The system may give a little more: the size is rounded up
-      to a multiple of 64 KiB.  Memory is taken as the stack is used, so a
+      deep Execute can recurse; 0, the default, takes DefaultThreadStackSize,
+      the same on every platform.  The system may give a little more: the
+      size is rounded up to a multiple of 64 KiB.  Memory is taken as the stack is used, so a
       large stack costs only address space.  Set, like FreeOnTerminate,
       before the thread starts; setting it once started, or to a negative
       size, raises EThread. }
@@ -1530,6 +1534,7 @@ procedure TThread.Start;
 var
   Entry: TThreadRunMethod;
   H: Int64;
+  Size: Int64;
   Rc: Int32;
 begin
   if Self.FHandle <> 0 then Exit;
@@ -1540,8 +1545,10 @@ begin
   if Self.FFreeOnTerminate then
     _ClassAddRef(Pointer(Self));
   H := 0;
-  Rc := CreateThreadWithStack(@H, Self.FStackSize, PPointer(@Entry)^,
-    Pointer(Self));
+  Size := Self.FStackSize;
+  if Size = 0 then
+    Size := DefaultThreadStackSize;
+  Rc := CreateThreadWithStack(@H, Size, PPointer(@Entry)^, Pointer(Self));
   if Rc <> 0 then
   begin
     { no thread will release its reference.  It is never the last one: the

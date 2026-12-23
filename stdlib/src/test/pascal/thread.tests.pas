@@ -58,6 +58,7 @@ type
     procedure TestStackSize_SetAfterStart_Raises;
     procedure TestStackSize_Negative_Raises;
     procedure TestStackSize_LargerThanTheDefault_HoldsADeepRecursion;
+    procedure TestStackSize_Default_IsEightMegabytesEverywhere;
     procedure TestStackSize_SetInSubclassConstructor_Applies;
     procedure TestStackSize_Tiny_RaisedToTheMinimum;
     procedure TestRemaining_NearlyTheWholeStackAtTheStart;
@@ -632,7 +633,7 @@ var
   T: TIdleThread;
 begin
   T := TIdleThread.Create(True);
-  AssertTrue('0, the platform''s default', T.StackSize = 0)
+  AssertTrue('0, the default', T.StackSize = 0)
 end;
 
 procedure TThreadStackTests.TestStackSize_ReadsBackAsSet;
@@ -680,11 +681,26 @@ begin
   AssertTrue('unchanged', T.StackSize = 0)
 end;
 
-{ The largest default is glibc's, 8 MiB. }
+{ The default is 8 MiB. }
 procedure TThreadStackTests.TestStackSize_LargerThanTheDefault_HoldsADeepRecursion;
 begin
   AssertTrue('24 MiB of frames on a 64 MiB stack',
     Self.Recurses(64 * 1024 * 1024, 24 * 1024 * 1024))
+end;
+
+procedure TThreadStackTests.TestStackSize_Default_IsEightMegabytesEverywhere;
+var
+  T: TMeasureThread;
+begin
+  T := TMeasureThread.Create(False);
+  T.WaitFor();
+  { a system may round the size up by some pages }
+  AssertTrue('at most 8 MiB: ' + IntToStr(T.AtStart),
+    T.AtStart <= 8 * 1024 * 1024 + 64 * 1024);
+  AssertTrue('all but a little: ' + IntToStr(T.AtStart),
+    T.AtStart >= 8 * 1024 * 1024 - 128 * 1024);
+  { a frame takes a little over FrameBytes }
+  AssertTrue('5 MiB of frames', Self.Recurses(0, 5 * 1024 * 1024))
 end;
 
 procedure TThreadStackTests.TestStackSize_SetInSubclassConstructor_Applies;

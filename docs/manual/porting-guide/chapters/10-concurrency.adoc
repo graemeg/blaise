@@ -38,9 +38,9 @@ constructor would.  An object whose `Start` failed can be started again.
 A thread that recurses deeply can ask for a larger stack: set `StackSize`,
 in bytes, before it starts.  Delphi and Free Pascal take the size as a
 second parameter of `Create`; in Blaise it is a property, so a thread's own
-constructor can set it.  The default, 0, is the platform's size, which
-differs a good deal: 512 KiB on macOS, 1 MiB on Windows, and on Linux as a
-rule 8 MiB with the C library and 1 MiB without.
+constructor can set it.  The default, 0, gives 8 MiB on every platform, where
+the systems' own defaults differ a good deal (512 KiB on macOS, 1 MiB on
+Windows).  Memory is taken only as the stack is used.
 
 `ThreadStackRemaining`, in the unit `runtime.thread`, tells how many bytes
 of the calling thread's stack are left, so that a recursive routine can
