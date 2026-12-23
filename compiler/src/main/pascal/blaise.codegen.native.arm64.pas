@@ -13505,17 +13505,19 @@ end;
 
 procedure TArm64Backend.EmitRepeat(AStmt: TRepeatStmt);
 var
-  TopL, EndL: string;
+  TopL, CondL, EndL: string;
 begin
   { repeat..until: body always runs once; break/continue target the
     loop's exit / condition re-test }
   TopL := NewLabel('rep');
+  CondL := NewLabel('rcond');
   EndL := NewLabel('rend');
   FBreakLbls.Add(EndL);
   FLoopExcDepth.Add(IntToStr(FExcDepth));
-  FContLbls.Add(TopL);
+  FContLbls.Add(CondL);
   Self.Emit(TopL + ':');
   EmitStmtList(AStmt.Body.Stmts);
+  Self.Emit(CondL + ':');
   Self.EmitCondToX0Flushed(AStmt.Condition);   { flush per iteration (BUG-049) }
   Self.Emit(Format(#9'cbz x0, %s', [TopL]));
   Self.Emit(EndL + ':');

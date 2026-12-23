@@ -22,6 +22,10 @@ type
   protected
     procedure SetUp; override;
   published
+    { BUG-20261223-arm64-continue-in-repeat: Continue goes on to the until
+      condition, also out of a try block and in nested loops; arm64 jumped
+      to the top of the body and never tested it }
+    procedure TestRun_ContinueInRepeat_TestsCondition;
     { for-in over a collection reached through a call -- a record call's field
       (F(3).A, F(3).D), a getter's (O.R.A), a static-array call, an element
       with a call in its index (Pool[G()].A) -- runs the call ONCE.  x86-64
@@ -1352,6 +1356,52 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '4200000' + LineEnding, 0);
+end;
+
+procedure TE2EControlFlowTests.TestRun_ContinueInRepeat_TestsCondition;
+const
+  Src = '''
+    program P;
+    var
+      N, M, Checks, Odd: Int;
+    function Again(): Boolean;
+    begin
+      Inc(Checks);
+      Result := N < 3;
+    end;
+    begin
+      repeat
+        Inc(N);
+        if N > 10 then
+          Break;
+        Continue;
+      until not Again();
+      WriteLn(N, ' ', Checks);
+      N := 0;
+      repeat
+        Inc(N);
+        M := 0;
+        repeat
+          Inc(M);
+          try
+            if M mod 2 = 0 then
+              Continue;
+            Inc(Odd);
+          finally
+            Inc(Checks);
+          end;
+        until M >= 4;
+        if N = 2 then
+          Continue;
+      until N >= 2;
+      WriteLn(N, ' ', M, ' ', Odd, ' ', Checks);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '3 3' + LE +
+    '2 4 4 11' + LE, 0);
 end;
 
 initialization
