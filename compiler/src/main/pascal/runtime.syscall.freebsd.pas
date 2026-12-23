@@ -677,7 +677,7 @@ asm
     movq $477, %rax          { SYS_mmap (ino64) }
     syscall
     jae  .Lok_mmap
-    negq %rax
+    movq $-1, %rax           { MAP_FAILED, as libc's mmap }
 .Lok_mmap:
     ret
 end;

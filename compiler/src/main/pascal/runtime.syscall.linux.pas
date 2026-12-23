@@ -524,7 +524,11 @@ asm
 end;
 
 { mmap has 6 args; arg4 (Flags) arrives in %rcx (C ABI) but the kernel wants it
-  in %r10.  Move it before the syscall. }
+  in %r10.  Move it before the syscall.
+
+  This symbol stands in for libc's mmap, so a refused request returns
+  MAP_FAILED (-1) as libc's does.  The kernel returns -errno, a value in
+  -4095..-1, which a caller testing for MAP_FAILED took for a mapping. }
 function mmap(Addr: Pointer; Length: Int64; Prot, Flags, Fd: Int32;
              Offset: Int64): Pointer;
   assembler; nostackframe;
@@ -532,6 +536,10 @@ asm
     movq %rcx, %r10
     movq $9, %rax        { SYS_mmap }
     syscall
+    cmpq $-4095, %rax
+    jb   .Lok_mmap
+    movq $-1, %rax       { MAP_FAILED }
+.Lok_mmap:
     ret
 end;
 
