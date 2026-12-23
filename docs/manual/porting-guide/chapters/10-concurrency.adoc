@@ -31,6 +31,10 @@ can revive it while it is being destroyed.  The compiler warns about such
 a closure unless the thread's constructor sets `FreeOnTerminate := True`,
 which makes the thread hold itself until `Execute` returns (ADR-0091).
 
+When the system cannot create the thread, `Start` raises `EThread` with the
+system's reason, as in Delphi, and `Create(False)` raises it as a failed
+constructor would.  An object whose `Start` failed can be started again.
+
 A thread that recurses deeply can ask for a larger stack: set `StackSize`,
 in bytes, before it starts.  Delphi and Free Pascal take the size as a
 second parameter of `Create`; in Blaise it is a property, so a thread's own

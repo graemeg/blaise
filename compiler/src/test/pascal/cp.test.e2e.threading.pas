@@ -41,6 +41,9 @@ type
     procedure TestRun_Thread_DestroyedOnItself_NotTouchedAfter;
     procedure TestRun_Thread_FreeOnTerminate_OwnerOutlives;
     procedure TestRun_Thread_FreeOnTerminate_AfterStart_Rejected;
+    { a thread the system refuses: Start and Create(False) raise EThread,
+      and neither the instance nor the thread's own reference leaks }
+    procedure TestRun_Thread_CreationRefused_RaisesAndLeaksNothing;
     procedure TestRun_Thread_SubclassFieldsSetBeforeExecute;
     { a closure holding the thread past Execute: warned unless FreeOnTerminate }
     procedure TestRun_ThreadClosure_WarnedUnlessFreeOnTerminate;
@@ -856,6 +859,72 @@ begin
   AssertTrue('compile+run', CompileAndRunWithRTL(SrcFreeOnTerminateAfterStart, Output, RCode));
   AssertEquals('exit code', 0, RCode);
   AssertEquals('stdout', 'rejected' + LE + 'False' + LE, Output)
+end;
+
+{ BUG-20261223-tthread-start-failure-silent: Start returned as if nothing
+  had happened, and the thread never ran. }
+procedure TE2EThreadingTests.TestRun_Thread_CreationRefused_RaisesAndLeaksNothing;
+const
+  Src = '''
+    program refused;
+    uses SysUtils, Classes;
+    type
+      TW = class(TThread)
+        Name: string;
+        constructor Create(ASuspended: Boolean);
+        destructor Destroy; override;
+        procedure Execute; override;
+      end;
+    constructor TW.Create(ASuspended: Boolean);
+    begin
+      inherited Create(ASuspended);
+      Name := 'thread ' + IntToStr(1);
+      FreeOnTerminate := True;
+      StackSize := Int64(1) shl 62;
+    end;
+    destructor TW.Destroy;
+    begin
+      WriteLn('destroyed ', Name);
+      inherited Destroy();
+    end;
+    procedure TW.Execute;
+    begin
+      WriteLn('ran');
+    end;
+    var T: TW;
+    begin
+      T := TW.Create(True);
+      try
+        T.Start();
+      except
+        on E: EThread do WriteLn('Start raised');
+      end;
+      T := nil;
+      try
+        T := TW.Create(False);
+      except
+        on E: EThread do WriteLn('Create raised');
+      end;
+      WriteLn(T = nil);
+    end.
+    ''';
+var
+  Lines: TStringList;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  if FileExists('/proc/cpuinfo') then
+  begin
+    Lines := TStringList.Create();
+    Lines.LoadFromFile('/proc/cpuinfo');
+    if Pos('VirtualApple', Lines.Text) >= 0 then
+    begin
+      Ignore('Rosetta aborts on an impossible mapping');
+      Exit
+    end
+  end;
+  AssertRTLRunsOnAll(Src, 'Start raised' + LE + 'destroyed thread 1' + LE +
+    'destroyed thread 1' + LE + 'Create raised' + LE + 'True' + LE, 0);
+  AssertLeakFreeOnAll(Src, 'Create raised');
 end;
 
 { Create(False) starts the thread in AfterConstruction, once the subclass

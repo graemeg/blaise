@@ -318,7 +318,7 @@ begin
   Region := mmap(nil, Size, PROT_RW, MAP_PRIVANON, -1, 0);
   if Int64(Region) < 0 then
   begin
-    Result := 11;   { EAGAIN }
+    Result := 35;   { EAGAIN }
     Exit;
   end;
   CB := PThreadCB(Region);
@@ -335,6 +335,13 @@ begin
 
   { Each thread needs its own TLS block for threadvar access. }
   Tls := BuildThreadTLS();
+  if (Tls = nil) and (GTlsMemSz <> 0) then
+  begin
+    { the memory was refused: the thread would read its threadvars at
+      address 0 }
+    munmap(Region, Size);
+    Exit(35);   { EAGAIN }
+  end;
 
   { Fill struct thr_param on the stack (zero-init first so flags/rtp/spare = 0). }
   ParamP := @Param[0];
@@ -358,7 +365,7 @@ begin
   begin
     munmap(Region, Size);
     FreeThreadTLS(Tls);   { reclaim the per-thread TLS block too }
-    Result := 11;   { EAGAIN }
+    Result := 35;   { EAGAIN }
     Exit;
   end;
 

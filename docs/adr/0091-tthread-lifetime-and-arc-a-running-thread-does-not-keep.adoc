@@ -8,7 +8,8 @@
 
 Accepted, 2026-11-13.  Amended 2026-12-21: the compiler warns about a
 closure that holds the thread (see *A closure that holds the thread is
-warned*).
+warned*).  Amended 2026-12-23: `Start` raises `EThread` when the thread
+cannot be created.
 
 Moved from `docs/language-rationale.adoc`, section "`TThread` Lifetime and ARC — A Running Thread Does Not Keep Itself Alive", on 2026-12-09.
 
@@ -56,6 +57,13 @@ Setting `FreeOnTerminate` after the thread has started raises, rather than
 being silently ignored.
 
 `WaitFor` called from the thread itself raises: it would wait for ever.
+
+When the system refuses the thread, `Start` releases the reference it took
+for it and raises `EThread` ("Thread creation error: " and the system's
+reason, as in Delphi).  The instance is as it was before the call: its
+owner's reference is the last one again, and it can be started once more.
+Raised through `Create(False)`, the exception leaves `AfterConstruction`, so
+the instance is destroyed as when a constructor raises (ADR-0047).
 
 === A closure that holds the thread is warned
 

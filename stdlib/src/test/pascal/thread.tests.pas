@@ -12,7 +12,7 @@
   end-to-end runs, including the destroy-on-the-worker path, are in the
   compiler's cp.test.e2e.threading.  Self-registers via the initialization
   section.  TEvent: auto and manual reset, timeouts, and a wait woken from
-  another thread.  StackSize  TCriticalSection: TryEnter on a free lock and on one
+  another thread.  Start's failure to create the thread, StackSize  TCriticalSection: TryEnter on a free lock and on one
   another thread holds. }
 
 unit Thread.Tests;
@@ -31,6 +31,19 @@ type
     procedure TestFreeOnTerminate_SetInSubclassConstructor_Accepted;
     procedure TestWaitFor_FromTheThreadItself_Raises;
     procedure TestRelease_AfterExecuteBegan_TerminatesAndJoins;
+  end;
+
+  { Start when the system refuses the thread: a stack larger than the
+    address space (ImpossibleStack) makes it refuse every time. }
+  TThreadStartFailureTests = class(TTestCase)
+  published
+    procedure TestStart_Refused_RaisesWithTheSystemError;
+    procedure TestStart_Refused_LeavesTheThreadUnstarted;
+    procedure TestStart_Refused_CanStartAgain;
+    procedure TestStart_Refused_DestroyedOnce;
+    procedure TestStart_Refused_FreeOnTerminate_KeepsNoReference;
+    procedure TestCreateRunning_Refused_RaisesAndDestroysOnce;
+    procedure TestCreateRunning_Refused_FreeOnTerminate_DestroysOnce;
   end;
 
   TThreadStackTests = class(TTestCase)
@@ -63,6 +76,15 @@ type
     procedure TestTryEnter_Free_Acquires;
     procedure TestTryEnter_HeldByAnotherThread_Fails;
   end;
+
+const
+  { A stack size no system grants: more than any address space holds. }
+  ImpossibleStack = Int64(1) shl 62;
+
+{ False where asking for ImpossibleStack ends the process: Rosetta, which
+  runs x86-64 programs in a Linux VM on a Mac, aborts on a mapping of that
+  size instead of passing the kernel's refusal on. }
+function CanAskForImpossibleStack: Boolean;
 
 implementation
 
@@ -112,13 +134,14 @@ type
   end;
 
   { Asks for AStackSize in its constructor, after inherited Create(False),
-    and counts its runs. }
+    and counts its destructions and runs. }
   TSizedThread = class(TThread)
   protected
     procedure Execute; override;
   public
     constructor Create(ASuspended: Boolean; AStackSize: Int64;
       AFreeOnTerminate: Boolean);
+    destructor Destroy; override;
   end;
 
   { Recurses through Bytes of stack. }
@@ -145,11 +168,27 @@ var
   SelfFreeingDone: Boolean;
   LoopStarted: Boolean;
   LoopSawTerminated: Boolean;
+  SizedDestroyed: Int;
   SizedRan: Int;
 
 const
   { what one level of Descend takes at the least }
   FrameBytes = 1024;
+
+function CanAskForImpossibleStack: Boolean;
+const
+  CpuInfo = '/proc/cpuinfo';
+var
+  Lines: TStringList;
+begin
+  Result := True;
+  if FileExists(CpuInfo) then
+  begin
+    Lines := TStringList.Create();
+    Lines.LoadFromFile(CpuInfo);
+    Result := Pos('VirtualApple', Lines.Text) < 0
+  end
+end;
 
 { ADepth levels, each with a frame of at least FrameBytes that is written
   and read back; the sum of the levels' numbers. }
@@ -172,6 +211,12 @@ begin
   inherited Create(ASuspended);
   Self.StackSize := AStackSize;
   Self.FreeOnTerminate := AFreeOnTerminate
+end;
+
+destructor TSizedThread.Destroy;
+begin
+  SizedDestroyed := SizedDestroyed + 1;
+  inherited Destroy()
 end;
 
 procedure TSizedThread.Execute;
@@ -328,6 +373,185 @@ begin
     so its result is visible once the assignment returns }
   T := nil;
   AssertTrue('terminated and joined', LoopSawTerminated)
+end;
+
+procedure TThreadStartFailureTests.TestStart_Refused_RaisesWithTheSystemError;
+var
+  T: TSizedThread;
+  Msg: string;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  T := TSizedThread.Create(True, ImpossibleStack, False);
+  Msg := '';
+  try
+    T.Start()
+  except
+    on E: EThread do
+      Msg := E.Message
+  end;
+  AssertTrue('Delphi''s message: ' + Msg,
+    Pos('Thread creation error: ', Msg) = 0);
+  AssertTrue('the system''s reason: ' + Msg,
+    Length(Msg) > Length('Thread creation error: '));
+  AssertTrue('a known reason: ' + Msg, Pos('Unknown error', Msg) < 0)
+end;
+
+procedure TThreadStartFailureTests.TestStart_Refused_LeavesTheThreadUnstarted;
+var
+  T: TSizedThread;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  SizedRan := 0;
+  T := TSizedThread.Create(True, ImpossibleStack, False);
+  try
+    T.Start()
+  except
+    on E: EThread do ;
+  end;
+  AssertFalse('not finished', T.Finished);
+  AssertFalse('not terminated', T.Terminated);
+  { nothing to wait for }
+  T.WaitFor();
+  AssertEquals('never ran', 0, SizedRan);
+  { not started, so both may still be set }
+  T.FreeOnTerminate := True;
+  T.FreeOnTerminate := False;
+  T.StackSize := 0
+end;
+
+procedure TThreadStartFailureTests.TestStart_Refused_CanStartAgain;
+var
+  T: TSizedThread;
+  Refused: Boolean;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  SizedRan := 0;
+  T := TSizedThread.Create(True, ImpossibleStack, False);
+  Refused := False;
+  try
+    T.Start()
+  except
+    on E: EThread do
+      Refused := True
+  end;
+  AssertTrue('refused', Refused);
+  T.StackSize := 0;
+  T.Start();
+  T.WaitFor();
+  AssertEquals('ran once', 1, SizedRan);
+  AssertTrue('finished', T.Finished)
+end;
+
+procedure TThreadStartFailureTests.TestStart_Refused_DestroyedOnce;
+var
+  T: TSizedThread;
+  Refused: Boolean;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  SizedDestroyed := 0;
+  T := TSizedThread.Create(True, ImpossibleStack, False);
+  Refused := False;
+  try
+    T.Start()
+  except
+    on E: EThread do
+      Refused := True
+  end;
+  AssertTrue('refused', Refused);
+  AssertEquals('alive', 0, SizedDestroyed);
+  T := nil;
+  AssertEquals('destroyed', 1, SizedDestroyed)
+end;
+
+procedure TThreadStartFailureTests.TestStart_Refused_FreeOnTerminate_KeepsNoReference;
+var
+  T: TSizedThread;
+  Refused: Boolean;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  SizedDestroyed := 0;
+  T := TSizedThread.Create(True, ImpossibleStack, True);
+  Refused := False;
+  try
+    T.Start()
+  except
+    on E: EThread do
+      Refused := True
+  end;
+  AssertTrue('refused', Refused);
+  AssertEquals('the owner keeps it alive', 0, SizedDestroyed);
+  T := nil;
+  AssertEquals('the owner''s was the last reference', 1, SizedDestroyed)
+end;
+
+procedure TThreadStartFailureTests.TestCreateRunning_Refused_RaisesAndDestroysOnce;
+var
+  T: TSizedThread;
+  Refused: Boolean;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  SizedDestroyed := 0;
+  SizedRan := 0;
+  T := nil;
+  Refused := False;
+  try
+    T := TSizedThread.Create(False, ImpossibleStack, False)
+  except
+    on E: EThread do
+      Refused := True
+  end;
+  AssertTrue('the constructor call raised', Refused);
+  AssertTrue('nothing assigned', T = nil);
+  AssertEquals('destroyed once', 1, SizedDestroyed);
+  AssertEquals('never ran', 0, SizedRan)
+end;
+
+procedure TThreadStartFailureTests.TestCreateRunning_Refused_FreeOnTerminate_DestroysOnce;
+var
+  T: TSizedThread;
+  Refused: Boolean;
+begin
+  if not CanAskForImpossibleStack() then
+  begin
+    Ignore('Rosetta aborts on an impossible mapping');
+    Exit
+  end;
+  SizedDestroyed := 0;
+  T := nil;
+  Refused := False;
+  try
+    T := TSizedThread.Create(False, ImpossibleStack, True)
+  except
+    on E: EThread do
+      Refused := True
+  end;
+  AssertTrue('the constructor call raised', Refused);
+  AssertTrue('nothing assigned', T = nil);
+  AssertEquals('destroyed once', 1, SizedDestroyed)
 end;
 
 function TThreadStackTests.Recurses(AStackSize, ABytes: Int64): Boolean;
@@ -525,6 +749,7 @@ end;
 
 initialization
   RegisterTest(TThreadTests);
+  RegisterTest(TThreadStartFailureTests);
   RegisterTest(TThreadStackTests);
   RegisterTest(TEventTests);
   RegisterTest(TCriticalSectionTests);

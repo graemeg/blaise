@@ -201,7 +201,11 @@ type
       reference is released. }
     destructor Destroy; override;
     { Spawns the OS thread. Called automatically after Create(False).
-      Has no effect if the thread is already running. }
+      Has no effect if the thread is already running.  Raises EThread, with
+      the system's reason, when the thread cannot be created: Execute has
+      not run and will not, and the instance is as before the call, so it
+      may be started again or released.  Raised from Create(False) like any
+      exception of a constructor: the instance is destroyed. }
     procedure Start;
     { Sets the Terminated flag. Does not forcibly stop the thread —
       Execute must poll Terminated and exit cooperatively. }
@@ -1526,6 +1530,7 @@ procedure TThread.Start;
 var
   Entry: TThreadRunMethod;
   H: Int64;
+  Rc: Int32;
 begin
   if Self.FHandle <> 0 then Exit;
   JoinParkedThreads();
@@ -1535,12 +1540,15 @@ begin
   if Self.FFreeOnTerminate then
     _ClassAddRef(Pointer(Self));
   H := 0;
-  if CreateThreadWithStack(@H, Self.FStackSize, PPointer(@Entry)^,
-    Pointer(Self)) <> 0 then
+  Rc := CreateThreadWithStack(@H, Self.FStackSize, PPointer(@Entry)^,
+    Pointer(Self));
+  if Rc <> 0 then
   begin
+    { no thread will release its reference.  It is never the last one: the
+      caller holds the instance, in AfterConstruction too }
     if Self.FFreeOnTerminate then
       _ClassRelease(Pointer(Self));
-    Exit
+    raise EThread.Create('Thread creation error: ' + SysErrorMessage(Rc))
   end;
   Self.FHandle := H
 end;

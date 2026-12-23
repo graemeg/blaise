@@ -317,6 +317,13 @@ begin
 
   { Each thread needs its own TLS block for threadvar access. }
   Tls := BuildThreadTLS();
+  if (Tls = nil) and (GTlsMemSz <> 0) then
+  begin
+    { the memory was refused: the thread would read its threadvars at
+      address 0 }
+    munmap(Region, Size);
+    Exit(11);   { EAGAIN }
+  end;
 
   Tid := _clone_thread(THREAD_CLONE_FLAGS, StackTop,
                        @CB^.TidWord,   { CLONE_PARENT_SETTID -> our TidWord }
