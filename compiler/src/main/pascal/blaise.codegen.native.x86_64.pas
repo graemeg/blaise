@@ -1662,6 +1662,9 @@ type
       owned string transient (Pos, SameText, RenameFile, string '='/compare
       operators, ...).  AStr0/AStr1 pass nil for a non-string operand slot
       (its value still travels through the same stack slot untouched). }
+    { The code of the first character of string AStr in %rax, 0 when it is
+      empty; a string transient is disposed once the byte is read. }
+    procedure EmitFirstCharToRax(AStr: TASTExpr);
     procedure EmitBuiltinStrCall2(AArg0, AArg1: TASTExpr; const ARtl: string);
     { Dispose a string transient parked in stack slot ASlot (an operand like
       '(%rsp)' or '8(%rsp)').  rc=1 owned temps (user-call results) take one
@@ -10909,16 +10912,14 @@ begin
     if IsBuiltinCall(FC, 'Ord') and (FC.Args.Count = 1) then
     begin
       { Ord is Int (D5): the ordinal is extended from the argument's width }
+      if (TASTExpr(FC.Args.Items[0]).ResolvedType <> nil) and
+         TASTExpr(FC.Args.Items[0]).ResolvedType.IsString() then
+      begin
+        Self.EmitFirstCharToRax(TASTExpr(FC.Args.Items[0]));
+        Exit;
+      end;
       Self.EmitExprToEax(TASTExpr(FC.Args.Items[0]));
       if (TASTExpr(FC.Args.Items[0]).ResolvedType <> nil) and
-         (TASTExpr(FC.Args.Items[0]).ResolvedType.Kind = tyString) then
-      begin
-        Self.Emit(#9'movq %rax, %rdi');
-        Self.Emit(#9'xorl %esi, %esi');
-        Self.Emit(#9'callq _OrdAt');
-        Self.Emit(#9'movslq %eax, %rax');
-      end
-      else if (TASTExpr(FC.Args.Items[0]).ResolvedType <> nil) and
               (TASTExpr(FC.Args.Items[0]).ResolvedType.Kind = tyEnum) then
         { an enum's ordinal may be negative (TE = (A = -3, B)) }
         Self.Emit(#9'movslq %eax, %rax')
@@ -11146,14 +11147,11 @@ begin
     end;
     if IsBuiltinCall(FC, 'UpCase') and (FC.Args.Count = 1) then
     begin
-      Self.EmitExprToEax(TASTExpr(FC.Args.Items[0]));
       if (TASTExpr(FC.Args.Items[0]).ResolvedType <> nil) and
          TASTExpr(FC.Args.Items[0]).ResolvedType.IsString() then
-      begin
-        Self.Emit(#9'movq %rax, %rdi');
-        Self.Emit(#9'xorl %esi, %esi');
-        Self.Emit(#9'callq _OrdAt');
-      end;
+        Self.EmitFirstCharToRax(TASTExpr(FC.Args.Items[0]))
+      else
+        Self.EmitExprToEax(TASTExpr(FC.Args.Items[0]));
       Self.Emit(#9'movl %eax, %edi');
       Self.Emit(#9'callq _UpCase');
       Exit;
@@ -23441,6 +23439,30 @@ begin
   else
     Self.Emit(#9'movq 8(%rsp), %rax');
   Self.Emit(#9'addq $16, %rsp');
+end;
+
+procedure TX86_64Backend.EmitFirstCharToRax(AStr: TASTExpr);
+var
+  Owned: Boolean;
+begin
+  Owned := ArcBuiltinStrArgOwnsRef(AStr);
+  Self.EmitExprToEax(AStr);
+  if Owned then
+  begin
+    Self.Emit(#9'subq $16, %rsp');
+    Self.Emit(#9'movq %rax, (%rsp)');
+  end;
+  Self.Emit(#9'movq %rax, %rdi');
+  Self.Emit(#9'xorl %esi, %esi');
+  Self.Emit(#9'callq _OrdAt');
+  Self.Emit(#9'movslq %eax, %rax');
+  if Owned then
+  begin
+    Self.Emit(#9'movq %rax, 8(%rsp)');
+    Self.EmitStrDisposeFromSlot(AStr, '(%rsp)');
+    Self.Emit(#9'movq 8(%rsp), %rax');
+    Self.Emit(#9'addq $16, %rsp');
+  end;
 end;
 
 procedure TX86_64Backend.EmitBuiltinStrCall2(AArg0, AArg1: TASTExpr;

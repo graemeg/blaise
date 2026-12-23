@@ -772,6 +772,9 @@ type
       ART: TRecordTypeDesc; ANode: TASTNode);
     procedure EmitRecCallDispatch(AExpr: TASTExpr; const ADest: string;
       ASretSpOff: Int = SRET_NO_BUF);
+    { The code of the first character of string AStr in x0, 0 when it is
+      empty; a string transient is disposed once the byte is read. }
+    procedure EmitFirstCharToX0(AStr: TASTExpr);
     procedure EmitBuiltinStrCall2(AArg0, AArg1: TASTExpr;
       const ASym: string);
     procedure EmitExit(AStmt: TExitStmt);
@@ -7480,7 +7483,6 @@ begin
     end;
     if IsBuiltinCall(TFuncCallExpr(AExpr), 'UpCase') then
     begin
-      Self.EmitExprToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
       { _UpCase takes an INTEGER char code.  A STRING argument (UpCase(Chr(C)),
         UpCase(S[i]), etc.) must first be reduced to its first char's code via
         _OrdAt(S, 0) — passing the string POINTER straight through makes _UpCase
@@ -7491,10 +7493,9 @@ begin
       if (TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType <> nil) and
          TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType.IsString()
       then
-      begin
-        Self.Emit(#9'mov x1, #0');
-        EmitCallSym('_OrdAt');
-      end;
+        Self.EmitFirstCharToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]))
+      else
+        Self.EmitExprToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
       EmitCallSym('_UpCase');
       Exit;
     end;
@@ -7936,8 +7937,8 @@ begin
      (TFuncCallExpr(AExpr).Args.Count = 1) and
      IsBuiltinCall(TFuncCallExpr(AExpr), 'Ord') then
   begin
-    { Ord(x): a char literal folds to its byte; any other ordinal is already
-      its own value (Char IS its byte in this backend). }
+    { Ord(x): a string gives its first character, a literal folds to it; any
+      other ordinal is its own value }
     if TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]) is TStringLiteral then
     begin
       if Length(TStringLiteral(
@@ -7948,10 +7949,15 @@ begin
           TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])).Value, 0));
       Exit;
     end;
+    if (TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType <> nil) and
+       TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType.IsString() then
+    begin
+      Self.EmitFirstCharToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
+      Exit;
+    end;
     Self.EmitExprToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
     { Ord is Int (D5): extend the ordinal from the argument's width }
-    if (TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType <> nil) and
-       not TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType.IsString() then
+    if TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType <> nil then
       EmitNarrowX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType);
     Exit;
   end;
@@ -13649,7 +13655,8 @@ begin
       Exit;
     end;
     if (TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]) is TIdentExpr) and
-       TIdentExpr(TFuncCallExpr(AExpr).Args.Items[0]).IsConstant then
+       TIdentExpr(TFuncCallExpr(AExpr).Args.Items[0]).IsConstant and
+       not TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType.IsString() then
     begin
       EmitIntLiteral('x1', TIdentExpr(
         TFuncCallExpr(AExpr).Args.Items[0]).ConstValue);
@@ -14908,6 +14915,26 @@ begin
   Self.Emit(#9'add sp, sp, #16');            { drop the fmt slot }
   finally
     Elems.Free();
+  end;
+end;
+
+procedure TArm64Backend.EmitFirstCharToX0(AStr: TASTExpr);
+var
+  Owned: Boolean;
+begin
+  Owned := ArcBuiltinStrArgOwnsRef(AStr);
+  Self.EmitExprToX0(AStr);
+  if Owned then
+    EmitPushX0();                   { parked for the release }
+  Self.Emit(#9'mov x1, #0');
+  EmitCallSym('_OrdAt');
+  if Owned then
+  begin
+    Self.Emit(#9'ldr x1, [sp]');
+    Self.Emit(#9'str x0, [sp]');    { the byte }
+    Self.Emit(#9'mov x0, x1');
+    EmitStrDisposeX0(AStr);
+    EmitPopTo('x0');
   end;
 end;
 

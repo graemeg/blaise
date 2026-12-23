@@ -762,6 +762,21 @@ begin
       Result := Result + FCurrent.Value;
       Advance();
     end
+    else if Check(tkIdent) and SameText(FCurrent.Value, 'Ord') and
+      (PeekKind() = tkLParen) and (PeekKind2() = tkStringLit) and
+      (PeekKindAt(3) = tkRParen) then
+    begin
+      { Ord('a') goes into the text as the character's code: the text is
+        split at brackets and dots later, which the literal may hold }
+      Advance();
+      Advance();
+      if FCurrent.Value = '' then
+        Result := Result + '0'
+      else
+        Result := Result + IntToStr(OrdAt(FCurrent.Value, 0));
+      Advance();
+      Advance();
+    end
     else if Check(tkIdent) then
       Result := Result + Self.ReadQualifiedName()
     else if Check(tkMinus) then

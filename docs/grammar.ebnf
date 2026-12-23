@@ -927,6 +927,9 @@ ConstArithFactor
     | IDENT LPAREN ConstArithExpr RPAREN
                                    (* Ord(X), an ordinal typecast T(X), or
                                       SizeOf(T) / High(T) / Low(T) *)
+    | IDENT LPAREN StrLit { PLUS ( StrLit | QualifiedConst ) } RPAREN
+                                   (* Ord('a'): the code of the string's first
+                                      character, 0 when it is empty *)
     | MINUS ConstArithFactor       (* unary minus *)
     | LPAREN ConstArithExpr RPAREN
     ;

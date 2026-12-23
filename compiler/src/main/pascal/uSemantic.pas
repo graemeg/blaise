@@ -9811,6 +9811,7 @@ var
   FC:      TFuncCallExpr;
   CastSym: TSymbol;
   ArgType: TTypeDesc;
+  Str:     string;
   L, R:    Int64;
 begin
   Result := 0;
@@ -9890,7 +9891,18 @@ begin
     FC := TFuncCallExpr(AExpr);
     { Ord(X) of an ordinal constant (Ord(eC), Ord(True)): its ordinal }
     if IsBuiltinCall(FC, 'Ord') and (FC.Args <> nil) and (FC.Args.Count = 1) then
+    begin
+      { of a string constant, Ord('a'): the code of its first character, 0
+        when empty, as at run time }
+      if Self.IsStringConstExpr(TASTExpr(FC.Args.Items[0])) then
+      begin
+        Str := Self.EvalConstStrExpr(TASTExpr(FC.Args.Items[0]), ALine, ACol);
+        if Str = '' then
+          Exit(0);
+        Exit(OrdAt(Str, 0));
+      end;
       Exit(EvalConstIntExpr(TASTExpr(FC.Args.Items[0]), ALine, ACol));
+    end;
     { SizeOf(T) of a type or typed constant: its byte size,
       as the backends emit it (BUG-20261124-sizeof-type-in-const). }
     if IsBuiltinCall(FC, 'SizeOf') and (FC.Args <> nil) and (FC.Args.Count = 1) then

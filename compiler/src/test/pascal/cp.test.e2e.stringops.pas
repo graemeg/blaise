@@ -52,6 +52,14 @@ type
     procedure TestRun_StringBuiltinResults_HaveOneOwner;
     { CurrentExceptionMessage had a symbol and a lowering but no type: every
       use was "Cannot find declaration for function" }
+    { BUG-20261223-arm64-ord-of-string: Ord of a string is the code of its
+      first character, 0 when empty, whatever the string expression; arm64
+      gave the string's address unless it was a literal.  A string made for
+      the call is released, as UpCase's is: both leaked it. }
+    procedure TestRun_OrdOfString_FirstCharacter;
+    { BUG-20261223-ord-char-constant: Ord('a') is a constant: in const
+      declarations, set ranges, array bounds and case labels }
+    procedure TestRun_OrdOfCharacter_IsConstant;
     procedure TestRun_CurrentExceptionMessage;
     procedure TestRun_StringBuiltins_Combined;
     procedure TestRun_StringOps_Length;
@@ -1547,6 +1555,107 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'first 1' + LE + 'first 1' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_OrdOfString_FirstCharacter;
+const
+  Src = '''
+    program P;
+    const
+      C = 'xyz';
+      T: string = 'typed';
+      A: array[0..1] of string = ('p', 'q');
+    type
+      TK = class
+        const M = 'mem';
+        var FS: string;
+        property P: string read FS;
+      end;
+    var
+      S, E: string;
+      K: TK;
+      B: Byte;
+      N: Int;
+    function F(): string;
+    begin
+      Result := 'func' + S;
+    end;
+    procedure Par(const X: string; Y: string; var Z: string);
+    begin
+      WriteLn(Ord(X), ' ', Ord(Y), ' ', Ord(Z));
+    end;
+    begin
+      S := 'var';
+      K := TK.Create();
+      K.FS := 'cls';
+      WriteLn(Ord(C), ' ', Ord(T), ' ', Ord(A[1]), ' ', Ord(S), ' ', Ord(E));
+      WriteLn(Ord(K.FS), ' ', Ord(K.P), ' ', Ord(TK.M));
+      WriteLn(Ord(F()), ' ', Ord(S + 'x'), ' ', Ord(C + S), ' ', Ord(Chr(65)),
+        ' ', Ord(Copy(S, 1, 1)), ' ', Ord(S[1]));
+      Par('a', 'b', S);
+      B := Ord(C);
+      WriteLn(B, ' ', UpCase(F()), UpCase(S + 'y'), UpCase(C));
+      N := 120;
+      case N of
+        Ord(C): WriteLn('case');
+      end;
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '120 116 113 118 0' + LE +
+    '99 99 109' + LE +
+    '102 118 120 65 97 97' + LE +
+    '97 98 118' + LE +
+    '120 FVX' + LE +
+    'case' + LE, 0);
+  AssertLeakFreeOnAll(Src, 'case');
+end;
+
+procedure TE2EStringOpsTests.TestRun_OrdOfCharacter_IsConstant;
+const
+  Src = '''
+    program P;
+    const
+      A = Ord('a');
+      X = 'x';
+      D = Ord('z') - A + 1;
+      O = Ord(X);
+      M = Ord('m' + 'n');
+    type
+      TR = record
+        const K = Ord('k');
+      end;
+    var
+      V: array[A..Ord('c')] of Int;
+      W: array[Ord('[') .. Ord(']') + 1, 0..1] of Byte;
+      B: Int;
+    procedure Loc();
+    const
+      L = Ord('l');
+    begin
+      WriteLn(L);
+    end;
+    begin
+      WriteLn(A, ' ', D, ' ', O, ' ', M, ' ', TR.K);
+      Loc();
+      WriteLn(Low(V), ' ', High(V), ' ', Low(W), ' ', High(W));
+      B := 98;
+      WriteLn(B in [Ord('a')..Ord('z')], ' ', B in [Ord('A')..Ord('Z'), Ord('_')]);
+      case B of
+        Ord('a')..Ord('z'): WriteLn('range');
+      end;
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '97 26 120 109 107' + LE +
+    '108' + LE +
+    '97 99 91 94' + LE +
+    'True False' + LE +
+    'range' + LE, 0);
 end;
 
 initialization
