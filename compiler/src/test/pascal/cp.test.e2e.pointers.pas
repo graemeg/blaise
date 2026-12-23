@@ -22,6 +22,11 @@ type
   protected
     procedure SetUp; override;
   published
+    { Inc and Dec of what a pointer leads to: a field, an element of an array
+      field, with one index or two, and a pointer: arm64 left the index out,
+      so Inc(P^.B[N]) changed B[0], and Inc(P^.D[N]) the address of the
+      array (BUG-20261223-arm64-inc-deref-field-element) }
+    procedure TestRun_IncDecThroughPointer_EveryTarget;
     { P^ := V through pointers to plain, string and object rows, from a
       variable, a call and the target itself; each object is freed once, when
       its row is replaced }
@@ -1734,6 +1739,104 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRTLRunsOnAll(Src, 'p1 7' + LineEnding + 'p1 7' + LineEnding +
     'p1 7' + LineEnding + 'a2 9 7' + LineEnding, 0);
+end;
+
+procedure TE2EPointersTests.TestRun_IncDecThroughPointer_EveryTarget;
+const
+  Src =
+    '''
+    program P;
+    type
+      TIn = record X: Int; A: array[0..9] of Int; end;
+      PR = ^TR;
+      PInt = ^Int;
+      TR = record
+        A: array[0..9] of Int;
+        D: array of Int;
+        B: array[0..3] of Byte;
+        R: TIn;
+        Q: PR;
+        M: array[0..4] of array[0..3] of Int16;
+        P: PInt;
+        PA: array[0..2] of PInt;
+        U: UInt32;
+      end;
+      TC = class
+        Q: PR;
+        PA: array[0..2] of PInt;
+        P: PInt;
+        procedure Run();
+      end;
+    var
+      X: TR;
+      Q: PR;
+      C: TC;
+      N: Int;
+
+    procedure TC.Run();
+    begin
+      Inc(P);
+      Inc(PA[N], 2);
+      Inc(Q^.A[N])
+    end;
+
+    function G(): PR;
+    begin
+      Result := @X
+    end;
+
+    begin
+      N := 3;
+      Q := @X;
+      X.Q := Q;
+      SetLength(X.D, 5);
+      C := TC.Create();
+      C.Q := Q;
+      Inc(Q^.A[N]);
+      Inc(Q^.A[2], 5);
+      Dec(Q^.A[N + 1], N);
+      Inc(C.Q^.A[N]);
+      Inc(G()^.A[N]);
+      Inc(Q^.Q^.A[N]);
+      Inc(Q^.D[N]);
+      Dec(Q^.D[4], 2);
+      X.B[2] := 255;
+      Inc(Q^.B[2]);
+      Inc(Q^.B[N], 7);
+      Inc(Q^.R.A[N]);
+      Inc(Q^.R.X);
+      Inc(Q^.M[N, 1]);
+      Dec(Q^.M[N][2]);
+      Dec(Q^.U);
+      X.P := @X.A[0];
+      Inc(Q^.P);
+      Inc(Q^.P, 2);
+      Q^.P^ := Q^.P^ + 100;
+      X.PA[1] := @X.A[9];
+      Dec(Q^.PA[1], N);
+      Q^.PA[1]^ := 60;
+      C.P := @X.A[0];
+      C.PA[N - 3] := @X.A[5];
+      C.PA[2] := @X.A[5];
+      N := 2;
+      C.Run();
+      C.P^ := 11;
+      C.PA[2]^ := 77;
+      for N := 0 to 9 do
+        Write(X.A[N], ' ');
+      WriteLn();
+      WriteLn(X.D[0], ' ', X.D[3], ' ', X.D[4], ' ', Length(X.D));
+      WriteLn(X.B[0], ' ', X.B[1], ' ', X.B[2], ' ', X.B[3]);
+      WriteLn(X.R.X, ' ', X.R.A[3], ' ', X.M[3][1], ' ', X.M[3][2], ' ', X.U)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    '0 11 6 104 -3 0 60 77 0 0 ' + LineEnding +
+    '0 1 -2 5' + LineEnding +
+    '0 0 0 7' + LineEnding +
+    '1 1 1 -1 4294967295' + LineEnding, 0);
 end;
 
 initialization

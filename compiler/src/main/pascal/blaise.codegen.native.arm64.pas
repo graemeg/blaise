@@ -11951,48 +11951,6 @@ begin
   if (IsBuiltinCall(ACall, 'Inc') or IsBuiltinCall(ACall, 'Dec')) and
      (ACall.ResolvedDecl = nil) and
      ((ACall.Args.Count = 1) or (ACall.Args.Count = 2)) and
-     (TASTExpr(ACall.Args.Items[0]) is TFieldAccessExpr) and
-     (TFieldAccessExpr(TASTExpr(ACall.Args.Items[0])).Base is TDerefExpr) and
-     (TFieldAccessExpr(TASTExpr(ACall.Args.Items[0])).FieldInfo <> nil) then
-  begin
-    { Inc/Dec(P^.Field[, N]): field address, then width-keyed
-      load-adjust-store }
-    if ACall.Args.Count = 2 then
-    begin
-      Self.EmitExprToX0(TASTExpr(ACall.Args.Items[1]));
-      EmitPushX0();
-    end;
-    Self.EmitExprToX0(
-      TFieldAccessExpr(TASTExpr(ACall.Args.Items[0])).Base);
-    if TFieldAccessExpr(TASTExpr(ACall.Args.Items[0])).FieldInfo.Offset
-       <> 0 then
-      Self.Emit(Format(#9'add x0, x0, #%d',
-        [TFieldAccessExpr(TASTExpr(ACall.Args.Items[0]))
-           .FieldInfo.Offset]));
-    Self.Emit(#9'mov x9, x0');
-    if ACall.Args.Count = 2 then
-      EmitPopTo('x2')
-    else
-      Self.Emit(#9'movz x2, #1');
-    EmitElemLoad(
-      TFieldAccessExpr(TASTExpr(ACall.Args.Items[0])).FieldInfo.TypeDesc);
-    if IsBuiltinCall(ACall, 'Inc') then
-      Self.Emit(#9'add x0, x0, x2')
-    else
-      Self.Emit(#9'sub x0, x0, x2');
-    case TFieldAccessExpr(TASTExpr(ACall.Args.Items[0]))
-           .FieldInfo.TypeDesc.RawSize() of
-      1: Self.Emit(#9'strb w0, [x9]');
-      2: Self.Emit(#9'strh w0, [x9]');
-      4: Self.Emit(#9'str w0, [x9]');
-    else
-      Self.Emit(#9'str x0, [x9]');
-    end;
-    Exit;
-  end;
-  if (IsBuiltinCall(ACall, 'Inc') or IsBuiltinCall(ACall, 'Dec')) and
-     (ACall.ResolvedDecl = nil) and
-     ((ACall.Args.Count = 1) or (ACall.Args.Count = 2)) and
      (TASTExpr(ACall.Args.Items[0]) is TIdentExpr) and
      TIdentExpr(TASTExpr(ACall.Args.Items[0])).IsImplicitSelf and
      (TIdentExpr(TASTExpr(ACall.Args.Items[0])).ImplicitFieldInfo <> nil) then
@@ -12185,13 +12143,14 @@ begin
      ((ACall.Args.Count = 1) or (ACall.Args.Count = 2)) and
      (TASTExpr(ACall.Args.Items[0]).ResolvedType <> nil) and
      (IsIntFam(TASTExpr(ACall.Args.Items[0]).ResolvedType) or
-      (TASTExpr(ACall.Args.Items[0]).ResolvedType.Kind = tyPChar)) then
+      (TASTExpr(ACall.Args.Items[0]).ResolvedType.Kind
+        in [tyPChar, tyPointer])) then
   begin
     { Inc/Dec on any other lvalue -- a record field, an array element, a
       pointer dereference: address it through a transient @-wrapper (as
       Include does) and load / adjust / store at the target's DECLARED
-      width, so it wraps like the type and leaves its neighbours alone.  A
-      typed pointer (which steps by its element size) is not taken here. }
+      width, so it wraps like the type and leaves its neighbours alone.  The
+      semantic pass has multiplied a typed pointer's step already. }
     if ACall.Args.Count = 2 then
       Self.EmitExprToX0(TASTExpr(ACall.Args.Items[1]))
     else
