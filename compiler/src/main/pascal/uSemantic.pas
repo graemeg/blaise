@@ -183,6 +183,10 @@ type
     FEnumNameRoutines:     TStringList;
     FDeferredConsts:       TObjectList;  { not owned: scalar TConstDecls that wait for
                                            the block's types (FoldScalarConst) }
+    FConstBlock:           TBlock;       { not owned: the block whose second constant
+                                           pass is running (AnalyseArrayConstDecls),
+                                           nil otherwise }
+    FConstDecl:            TConstDecl;   { not owned: the constant that pass is at }
     { frames of bare static-var names BindTypeStaticVars bound, innermost
       last (owned TBoundStaticFrame); hidden while a nested instantiation's
       bodies are analysed }
@@ -534,7 +538,14 @@ type
     { The type a SizeOf / High / Low argument names in a constant expression:
       a type name, or a typed constant's type.  nil when the argument is not
       a plain name or names nothing typed (yet). }
+    { The type a constant expression's SizeOf / High / Low takes from AArg:
+      a type, or a constant with storage. }
     function  ConstArgType(AArg: TASTExpr): TTypeDesc;
+    { The type of the record constant AName, or of the array of them, that the
+      block being analysed declares before the constant at hand; nil when
+      none.  It is lowered to a variable, which gets its symbol after the
+      constants. }
+    function  PendingRecordConstType(const AName: string): TTypeDesc;
     { Report a SizeOf / High / Low argument name that resolves to nothing
       typed; returns when the argument is not a plain name. }
     procedure RejectConstArgName(AFC: TFuncCallExpr; ALine, ACol: Int);
@@ -952,6 +963,9 @@ type
       index that starts at 0 as a dynamic array's does. }
     function  ArrayConstConverts(ATarget: TTypeDesc;
       AExpr: TASTExpr): Boolean;
+    { True when AIdent, analysed, names a record constant or an array of them,
+      which is stored as a read-only variable (TSymbol.IsTypedConst). }
+    function  NamesTypedConst(AIdent: TIdentExpr): Boolean;
     { Replace AExpr by its conversion to ATarget when ArrayConstConverts. }
     procedure AdaptArrayConst(var AExpr: TASTExpr; ATarget: TTypeDesc);
     { The same for argument AIdx of a call. }
@@ -9718,9 +9732,32 @@ begin
   Result := nil;
   if not (AArg is TIdentExpr) then
     Exit;
+  Result := Self.PendingRecordConstType(TIdentExpr(AArg).Name);
+  if Result <> nil then
+    Exit;
   Sym := Self.LookupIntrinsicArgName(TIdentExpr(AArg).Name);
-  if (Sym <> nil) and (Sym.Kind in [skType, skConstant]) then
+  if (Sym <> nil) and
+     ((Sym.Kind in [skType, skConstant]) or Sym.IsTypedConst) then
     Result := Sym.TypeDesc;
+end;
+
+function TSemanticAnalyser.PendingRecordConstType(
+  const AName: string): TTypeDesc;
+var
+  I: Int;
+  VD: TVarDecl;
+begin
+  Result := nil;
+  if FConstBlock = nil then
+    Exit;
+  for I := 0 to FConstBlock.Decls.Count - 1 do
+  begin
+    VD := TVarDecl(FConstBlock.Decls.Items[I]);
+    if VD.IsTypedConst and SameText(VD.Names.Strings[0], AName) and
+       ((VD.Line < FConstDecl.Line) or
+        ((VD.Line = FConstDecl.Line) and (VD.Col < FConstDecl.Col))) then
+      Exit(Self.FindTypeOrInstantiate(VD.TypeName));
+  end;
 end;
 
 procedure TSemanticAnalyser.RejectConstArgName(AFC: TFuncCallExpr; ALine, ACol: Int);
@@ -10627,11 +10664,12 @@ procedure TSemanticAnalyser.RejectArrayIndexType(const AName: string;
                                                  AIdxType: TTypeDesc);
 begin
   if AIdxType = nil then
-    SemanticError(Format('Unknown index type ''%s''', [AName]), 0, 0);
-  SemanticError(Format(
+    SemanticErrorInView(Format('Unknown index type ''%s''', [AName]),
+      FUseLine, FUseCol, FUseViewDepth);
+  SemanticErrorInView(Format(
     '''%s'' is not a valid array index type (expected an enumeration, '
     + 'Boolean, an 8- or 16-bit integer type, or an integer subrange)',
-    [AName]), 0, 0);
+    [AName]), FUseLine, FUseCol, FUseViewDepth);
 end;
 
 { Called once AIntf.Parent is set.  Every parent assignment runs this check,
@@ -10973,10 +11011,19 @@ var
   EnumRef: TEnumMemberRef;
   IdxName: string;
   IdxType: TTypeDesc;
+  Line, Col: Int;
 begin
   AEnum := nil;
   if IsPlainInt(ABoundText) then
     Exit(Int(StrToInt(ABoundText)));
+  { outside a type or constant declaration: the variable being declared }
+  Line := FBoundLine;
+  Col := FBoundCol;
+  if Line = 0 then
+  begin
+    Line := FUseLine;
+    Col := FUseCol;
+  end;
   { Enum-type dimension markers (see ReadConstArrayDim): '@L:TEnum' / '@H:TEnum'
     are the low / high bounds of an enum-typed array dimension.  BOTH a full
     enum and an ENUM-SUBRANGE span their MIN..MAX declared ordinal, so the low
@@ -11044,11 +11091,11 @@ begin
       if CD.IntValueExpr <> nil then
       begin
         Expr := CD.IntValueExpr;
-        Result := Int(EvalConstIntExpr(Expr, FBoundLine, FBoundCol));
+        Result := Int(EvalConstIntExpr(Expr, Line, Col));
         AEnum := IndexEnumOf(Self.ConstExprOrdinalType(Expr));
       end
       else if CD.IntExprTokens <> nil then
-        Result := Int(FoldConstBitOpExpr(CD.IntExprTokens, FBoundLine, FBoundCol))
+        Result := Int(FoldConstBitOpExpr(CD.IntExprTokens, Line, Col))
       else
         raise ESemanticError.Create(
           Format('Cannot resolve array bound ''%s''', [ABoundText]));
@@ -11145,6 +11192,18 @@ procedure TSemanticAnalyser.FoldConstArrayElements(ACD: TConstDecl;
 var
   J: Int;
 begin
+  { scalars where each element is a record or an array: their size is not
+    the element's }
+  if (AElemType <> nil) and (ACD.ArrayElements.Count > 0) then
+  begin
+    if AElemType.Kind = tyRecord then
+      SemanticError(Format(
+        'A value of record type ''%s'' is written (Field: value; ...)',
+        [AElemType.Name]), ACD.Line, ACD.Col);
+    if AElemType.Kind = tyStaticArray then
+      SemanticError(Format('An array of type ''%s'' is written (v, v, ...)',
+        [AElemType.Name]), ACD.Line, ACD.Col);
+  end;
   { deferred bit-op expressions }
   if ACD.ArrayElementParts <> nil then
     for J := 0 to ACD.ArrayElementParts.Count - 1 do
@@ -11902,6 +11961,8 @@ begin
     Alias.IsGlobal := True;
     Alias.IsWeak := ASym.IsWeak;
     Alias.IsUnretained := ASym.IsUnretained;
+    { a record constant stays read-only under its qualified name }
+    Alias.IsTypedConst := ASym.IsTypedConst;
     if FTable.DefineGlobal(Alias) then
     begin
       { DefineGlobal stamps the unit being analysed; the alias must carry no
@@ -12077,10 +12138,16 @@ var
   ArrTD:    TStaticArrayTypeDesc;
   EnumDesc: TEnumTypeDesc;
   Expected: Int;
+  OuterBlock: TBlock;
+  OuterDecl: TConstDecl;
 begin
+  OuterBlock := FConstBlock;
+  OuterDecl := FConstDecl;
+  FConstBlock := ABlock;
   for I := 0 to ABlock.ConstDecls.Count - 1 do
   begin
     CD := TConstDecl(ABlock.ConstDecls.Items[I]);
+    FConstDecl := CD;
     { A scalar constant deferred by AnalyseConstDecls (it names an enum
       member or a type of this block): the types are registered now. }
     if FDeferredConsts.IndexOf(CD) >= 0 then
@@ -12194,6 +12261,8 @@ begin
           CD.Line, CD.Col);
     end;
   end;
+  FConstBlock := OuterBlock;
+  FConstDecl := OuterDecl;
 end;
 
 { Return AName in the casing of the matching method declaration, or AName
@@ -15347,6 +15416,21 @@ begin
   Result := ATarget;
 end;
 
+function TSemanticAnalyser.NamesTypedConst(AIdent: TIdentExpr): Boolean;
+var
+  Sym: TSymbol;
+begin
+  if AIdent.IsImplicitSelf then
+    Exit(False);
+  Sym := nil;
+  if AIdent.QualifierUnit <> '' then
+    Sym := Self.ResolveQualified(AIdent.QualifierUnit, AIdent.Name);
+  { unqualified, or renamed to its owner's symbol (ContestedVarEmitName) }
+  if Sym = nil then
+    Sym := FTable.Lookup(AIdent.Name);
+  Result := (Sym <> nil) and Sym.IsTypedConst;
+end;
+
 function TSemanticAnalyser.ArrayConstConverts(ATarget: TTypeDesc;
   AExpr: TASTExpr): Boolean;
 var
@@ -15359,7 +15443,9 @@ begin
     Exit;
   if AExpr is TIdentExpr then
   begin
-    if TIdentExpr(AExpr).ConstArraySymbol = '' then
+    { an array of records is a read-only variable, which has no such symbol }
+    if (TIdentExpr(AExpr).ConstArraySymbol = '') and
+       not Self.NamesTypedConst(TIdentExpr(AExpr)) then
       Exit;
   end
   else if AExpr is TFieldAccessExpr then
@@ -16961,8 +17047,8 @@ end;
   is carried as a TConstDecl (Decl.InitConst) reusing the const value pipeline.
   Scalar/string values are folded and type-checked against the declared type;
   array values derive their element type and bounds from the declared static
-  array type, fold their elements, and mint a data label.  A record aggregate
-  is folded field by field into CD.RecordImage. }
+  array type, fold their elements, and mint a data label.  A record aggregate,
+  or an array of them, is folded field by field into CD.RecordImage. }
 procedure TSemanticAnalyser.AnalyseVarInitializer(ADecl: TVarDecl;
   AIsInterface: Boolean);
 var
@@ -17022,6 +17108,19 @@ begin
     CD.RecordImage := TStringList.Create();
     Self.FoldRecordImage(CD, TRecordTypeDesc(Typ), 0, CD.RecordImage,
       AIsInterface);
+    Exit;
+  end;
+
+  { An array of records, ((Field: value; ...), ...): one image for the whole
+    array, row-major }
+  if CD.IsValueList then
+  begin
+    if Typ.Kind <> tyStaticArray then
+      SemanticError(Format(
+        'Parenthesised initialiser requires a static array type, not ''%s''',
+        [ADecl.TypeName]), CD.Line, CD.Col);
+    CD.RecordImage := TStringList.Create();
+    Self.FoldAggregateItem(CD, Typ, 0, CD.RecordImage, AIsInterface);
     Exit;
   end;
   if not Self.FoldScalarInit(CD, Typ, ADecl.TypeName, AIsInterface) then
@@ -17254,7 +17353,11 @@ begin
         AOffset + J * Stride, AImage, AIsInterface);
     Exit;
   end;
-  if CD.IsRecordConst or CD.IsValueList then
+  if CD.IsRecordConst then
+    SemanticError(Format(
+      'A (Field: value) value needs a record type; ''%s'' is not a record',
+      [ATyp.Name]), CD.Line, CD.Col);
+  if CD.IsValueList then
     SemanticError(Format('A value of type ''%s'' cannot be a list',
       [ATyp.Name]), CD.Line, CD.Col);
   { a managed reference other than a string has no constant value: only the
@@ -20672,8 +20775,16 @@ end;
 
 procedure TSemanticAnalyser.RejectConstStorageWrite(const AName: string;
   ALine, ACol: Int);
+var
+  Name: string;
+  Sym: TSymbol;
 begin
-  SemanticError(Format('Cannot assign to ''%s'': it is a constant', [AName]),
+  { a qualified name was rewritten to its owner's symbol: Unit_Name }
+  Name := AName;
+  Sym := FTable.Lookup(AName);
+  if (Sym <> nil) and (Sym.AliasOwner <> '') then
+    Name := StrCopyTail(AName, Length(MangleUnitPrefix(Sym.AliasOwner)));
+  SemanticError(Format('Cannot assign to ''%s'': it is a constant', [Name]),
     ALine, ACol);
 end;
 

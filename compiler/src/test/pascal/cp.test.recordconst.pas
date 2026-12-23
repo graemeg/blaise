@@ -22,7 +22,7 @@ unit cp.test.recordconst;
 interface
 
 uses
-  blaise.testing, SysUtils, uAST, cp.test.harness;
+  blaise.testing, SysUtils, uAST, uParser, cp.test.harness;
 
 type
   TRecordConstTests = class(TTestCase)
@@ -52,8 +52,26 @@ type
       reached the backends, which reported an internal error }
     procedure TestSemantic_AssignArrayConstElement_Rejected;
     procedure TestSemantic_ArrayConstElementAsVarArg_Rejected;
+    { arrays of records: ((F: v), (F: v)) }
+    procedure TestSemantic_ArrayOfRecords_EveryIndexForm_Accepted;
+    procedure TestSemantic_ArrayOfRecords_NamedTypes_Accepted;
+    procedure TestSemantic_ArrayOfRecords_VarInit_Accepted;
+    procedure TestSemantic_ArrayOfRecords_OneElement_Accepted;
+    procedure TestSemantic_ArrayOfRecords_WrongCount_Rejected;
+    procedure TestSemantic_ArrayOfRecords_UnknownField_Rejected;
+    procedure TestSemantic_ArrayOfRecords_ScalarElement_Rejected;
+    procedure TestSemantic_ArrayOfRecords_ForNonRecord_Rejected;
+    procedure TestSemantic_ArrayOfRecords_Writes_Rejected;
+    procedure TestSemantic_ArrayOfRecords_InClassOrRecord_Rejected;
+    { High, Low and SizeOf of one in a later constant or an array bound }
+    procedure TestSemantic_ArrayOfRecords_InConstExpr_Accepted;
+    procedure TestSemantic_ArrayOfRecords_UsedBeforeDeclared_Rejected;
+    { only a constant indexed from 0 converts to a dynamic array }
+    procedure TestSemantic_ArrayOfRecords_ToDynArray;
+    procedure TestSemantic_ArrayOfRecords_UnknownIndexType_Position;
     { data layout: each field at its offset, padding zeroed, both ISAs }
     procedure TestAsm_FieldsAtTheirOffsets;
+    procedure TestAsm_ArrayOfRecords_Layout;
   end;
 
 implementation
@@ -75,9 +93,15 @@ const
       end;
     ''';
 
+{ The message of the parser or the semantic pass, or '' when both accept }
 function ErrorOf(const ABody: string): string;
 begin
-  Result := SemanticError('program X;' + LineEnding + Decls + ABody);
+  try
+    Result := SemanticError('program X;' + LineEnding + Decls + ABody);
+  except
+    on E: EParseError do
+      Result := E.Message;
+  end;
 end;
 
 procedure TRecordConstTests.AssertAccepted(const AWhat, ABody: string);
@@ -215,6 +239,214 @@ begin
     'const K: array[0..2] of Int32 = (1, 2, 3); ' +
     'procedure Bump(var N: Int32); begin end; begin Bump(K[2]); end.',
     'must be a variable');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_EveryIndexForm_Accepted;
+begin
+  AssertAccepted('range',
+    'const C: array[1..2] of TPt = ((X: 1; Y: 2), (X: 3)); ' +
+    'begin WriteLn(C[2].X); end.');
+  AssertAccepted('expression bounds',
+    'const LAST = 1; C: array[LAST - 1..Ord(eB)] of TPt = ((X: 1), (X: 3)); ' +
+    'begin WriteLn(C[LAST].X); end.');
+  AssertAccepted('enum',
+    'const C: array[TEn] of TPt = ((X: 1), (X: 2), (X: 3)); ' +
+    'begin WriteLn(C[eB].X); end.');
+  AssertAccepted('Boolean',
+    'const C: array[Boolean] of TPt = ((X: 1), (X: 2)); ' +
+    'begin WriteLn(C[True].X); end.');
+  AssertAccepted('no bounds',
+    'const C: array of TPt = ((X: 1), (X: 2), (X: 3)); ' +
+    'begin WriteLn(Length(C), C[2].X); end.');
+  AssertAccepted('comma form',
+    'const C: array[0..1, 1..2] of TPt = (((X: 1), (X: 2)), ((X: 3), (X: 4))); ' +
+    'begin WriteLn(C[1, 2].X); end.');
+  AssertAccepted('nested form',
+    'const C: array[TEn, 0..0] of TPt = (((X: 1)), ((X: 2)), ((X: 3))); ' +
+    'D: array[0..1] of array[0..1] of TPt = (((X: 1), (X: 2)), ((X: 3), (X: 4))); ' +
+    'begin WriteLn(C[eC, 0].X, D[1][0].X); end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_NamedTypes_Accepted;
+begin
+  AssertAccepted('named array',
+    'type TA = array[1..2] of TPt; TG = array[0..1] of TA; ' +
+    'const C: TA = ((X: 1), (X: 2)); ' +
+    'G: TG = (((X: 1), (X: 2)), ((X: 3), (X: 4))); ' +
+    'R: array[0..1] of TA = (((X: 1), (X: 2)), ((X: 3), (X: 4))); ' +
+    'begin WriteLn(C[2].X, G[1, 1].X, R[1, 2].X); end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_VarInit_Accepted;
+begin
+  AssertAccepted('var init',
+    'type TA = array[TEn] of TPt; ' +
+    'var V: array[0..1] of TPt = ((X: 1; Y: 2), (X: 3)); ' +
+    'W: TA = ((X: 1), (X: 2), (X: 3)); ' +
+    'begin V[1].Y := 3; W[eA] := V[0]; end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_OneElement_Accepted;
+begin
+  AssertAccepted('one element',
+    'type TS = record P: array[0..0] of TPt; end; TA = array[1..1] of TPt; ' +
+    'const C: array[0..0] of TPt = ((X: 1)); ' +
+    'D: TA = ((X: 1)); E: array of TPt = ((X: 1)); F: TS = (P: ((X: 1))); ' +
+    'begin WriteLn(C[0].X, D[1].X, E[0].X, F.P[0].X); end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_WrongCount_Rejected;
+begin
+  AssertRejected('too few',
+    'const C: array[0..2] of TPt = ((X: 1), (X: 2)); begin end.',
+    'has 2 element(s) but the array needs 3');
+  AssertRejected('too many',
+    'type TA = array[0..0] of TPt; ' +
+    'const C: TA = ((X: 1), (X: 2)); begin end.',
+    'has 2 element(s) but the array needs 1');
+  AssertRejected('short row',
+    'const C: array[0..1, 0..1] of TPt = (((X: 1), (X: 2)), ((X: 3))); ' +
+    'begin end.', 'has 1 element(s) but the array needs 2');
+  AssertRejected('var',
+    'var V: array[TEn] of TPt = ((X: 1), (X: 2)); begin end.',
+    'has 2 element(s) but the array needs 3');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_UnknownField_Rejected;
+begin
+  AssertRejected('unknown field',
+    'const C: array[0..1] of TPt = ((X: 1), (Z: 2)); begin end.',
+    'Record ''TPt'' has no field ''Z''');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_ScalarElement_Rejected;
+const
+  Msg = 'A value of record type ''TPt'' is written (Field: value; ...)';
+begin
+  AssertRejected('after a record',
+    'const C: array[0..1] of TPt = ((X: 1), 5); begin end.', Msg);
+  { a list of scalars takes the path of a scalar array, which stored them
+    as 32-bit integers without a message }
+  AssertRejected('all scalars, const',
+    'const C: array[0..1] of TPt = (1, 2); begin end.', Msg);
+  AssertRejected('all scalars, named type',
+    'type TA = array[0..1] of TPt; const C: TA = (1, 2); begin end.', Msg);
+  AssertRejected('all scalars, var',
+    'var V: array[0..1] of TPt = (1, 2); begin end.', Msg);
+  AssertRejected('before a record',
+    'const C: array[0..1] of TPt = (5, (X: 1)); begin end.',
+    'follows an element that is not a record');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_ForNonRecord_Rejected;
+begin
+  AssertRejected('scalar elements',
+    'const C: array[0..1] of Int32 = ((X: 1), (X: 2)); begin end.',
+    '''Int32'' is not a record');
+  AssertRejected('not an array',
+    'const C: TPt = ((X: 1), (X: 2)); begin end.', 'static array type');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_Writes_Rejected;
+const
+  C = 'const C: array[0..1] of TPt = ((X: 1), (X: 2)); ';
+begin
+  AssertRejected('element field', C + 'begin C[0].X := 2; end.', 'constant');
+  AssertRejected('element', C + 'var V: TPt; begin C[1] := V; end.', 'constant');
+  AssertRejected('whole',
+    'type TA = array[0..1] of TPt; const C: TA = ((X: 1), (X: 2)); ' +
+    'var V: TA; begin C := V; end.', 'constant');
+  AssertRejected('field as var argument',
+    C + 'procedure Bump(var N: Int32); begin end; begin Bump(C[1].X); end.',
+    'must be a variable');
+  AssertRejected('element as var argument',
+    C + 'procedure Bump(var N: TPt); begin end; begin Bump(C[1]); end.',
+    'must be a variable');
+  AssertRejected('in a routine',
+    'procedure Q; ' + C + 'begin C[0].X := 2; end; begin Q(); end.',
+    'constant');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_InClassOrRecord_Rejected;
+const
+  Msg = 'A record constant cannot be declared in a class or record body';
+begin
+  AssertRejected('class',
+    'type TC = class const C: array[0..0] of TPt = ((X: 1)); end; begin end.',
+    Msg);
+  AssertRejected('record',
+    'type TQ = record A: Int32; const C: array of TPt = ((X: 1), (X: 2)); end; ' +
+    'begin end.', Msg);
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_InConstExpr_Accepted;
+begin
+  AssertAccepted('constants and bounds',
+    'const C: array[0..1] of TPt = ((X: 1), (X: 2)); R: TPt = (X: 1); ' +
+    'N = High(C) + SizeOf(R); K: array[Low(C)..High(C)] of Int32 = (1, 2); ' +
+    'var V: array[0..High(C)] of Int32; ' +
+    'procedure Q; const M = High(C); L: array of TPt = ((X: 1)); T = High(L); ' +
+    'begin WriteLn(M, T); end; ' +
+    'begin WriteLn(N, K[1], V[1]); end.');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_UsedBeforeDeclared_Rejected;
+begin
+  AssertRejected('later constant',
+    'const N = High(C); C: array[0..1] of TPt = ((X: 1), (X: 2)); begin end.',
+    'Unknown type ''C''');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_ToDynArray;
+begin
+  AssertAccepted('constant from 0',
+    'const C: array[0..1] of TPt = ((X: 1), (X: 2)); ' +
+    'var V: array of TPt; begin V := C; end.');
+  AssertRejected('constant from 1',
+    'const C: array[1..2] of TPt = ((X: 1), (X: 2)); ' +
+    'var V: array of TPt; begin V := C; end.', 'index starts at 0');
+  AssertRejected('variable',
+    'var W: array[0..1] of TPt = ((X: 1), (X: 2)); ' +
+    'V: array of TPt; begin V := W; end.', 'index starts at 0');
+end;
+
+procedure TRecordConstTests.TestSemantic_ArrayOfRecords_UnknownIndexType_Position;
+begin
+  { the declarations end with line 13, and the body follows on line 14 }
+  AssertRejected('const',
+    'const C: array[TNope] of TPt = ((X: 1), (X: 2)); begin end.',
+    'Unknown index type ''TNope'' at line 14 col 7');
+  AssertRejected('bound of a var',
+    'var V: array[0..NOPE] of TPt; begin end.', 'at line 14 col 5');
+end;
+
+procedure TRecordConstTests.TestAsm_ArrayOfRecords_Layout;
+const
+  Src =
+    '''
+    program X;
+    type
+      TL = record A: Byte; B: Int32; C: Int16; end;
+    const
+      C: array[1..3] of TL = ((A: 7; B: -3), (C: 9), (A: 1));
+    begin
+      WriteLn(C[1].A);
+    end.
+    ''';
+  X86Layout = #9'.byte 7' + #10 + #9'.skip 3' + #10 + #9'.long -3' + #10 +
+    #9'.skip 12' + #10 + #9'.word 9' + #10 + #9'.skip 2' + #10 +
+    #9'.byte 1' + #10 + #9'.skip 11';
+  Arm64Layout = #9'.byte 7' + #10 + #9'.zero 3' + #10 + #9'.word -3' + #10 +
+    #9'.zero 12' + #10 + #9'.hword 9' + #10 + #9'.zero 2' + #10 +
+    #9'.byte 1' + #10 + #9'.zero 11';
+var
+  Code: string;
+begin
+  { 12 bytes an element: A at 0, B at 4, C at 8, two bytes of padding }
+  Code := GenAsm(Src, TargetX86_64);
+  AssertTrue('x86-64 layout in ' + Code, Pos(X86Layout, Code) >= 0);
+  Code := GenAsm(Src, TargetArm64);
+  AssertTrue('arm64 layout in ' + Code, Pos(Arm64Layout, Code) >= 0);
 end;
 
 procedure TRecordConstTests.TestAsm_FieldsAtTheirOffsets;

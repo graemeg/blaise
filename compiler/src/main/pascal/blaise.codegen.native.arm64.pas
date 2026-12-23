@@ -4603,7 +4603,11 @@ var
   Src: TASTExpr;
 begin
   Src := TASTExpr(ACall.Args.Items[0]);
-  Self.EmitExprToX0(Src);                             { the data's address }
+  { an array of records is a read-only variable, and may be captured }
+  if (Src is TIdentExpr) and (TIdentExpr(Src).ConstArraySymbol = '') then
+    EmitVarArgAddrToX0(Src)
+  else
+    Self.EmitExprToX0(Src);                           { the data's address }
   EmitIntLiteral('x1', TStaticArrayTypeDesc(Src.ResolvedType).HighBound + 1);
   EmitDynArrayRtlCall('_DynArrayFromElems',
     TDynArrayTypeDesc(ACall.ResolvedType).ElementType, 'x2', 'x3');
@@ -15454,7 +15458,7 @@ begin
   if AVD.InitConst.ConstParts <> nil then
     InternalError('initialised global with named-constant string parts (the ' +
       'front end rejects them on variables)', AVD);
-  { a record initialiser: the folded image, each entry at its offset and the
+  { a record's or an array of records' initialiser: the folded image, each entry at its offset and the
     bytes between them zero; a string field points at its own immortal blob,
     as an element of a string array does }
   if AVD.InitConst.RecordImage <> nil then

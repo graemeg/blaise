@@ -166,8 +166,10 @@ type
       where a record constant is rejected. }
     procedure ParseConstBlock(AList: TObjectList; AVars: TObjectList);
     function  AtRecordAggregate(): Boolean;
+    function  AtRecordList(): Boolean;
     procedure ParseRecordAggregate(CD: TConstDecl);
     procedure ParseAggregateValue(CD: TConstDecl);
+    function  ConstArrayTypeName(CD: TConstDecl): string;
     { Stamp AVis onto every TConstDecl appended to AList from AFromIdx onward.
       ParseConstBlock appends without knowing the enclosing visibility section,
       so a class/record body records the section's visibility afterwards — the
@@ -2144,10 +2146,12 @@ begin
           [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     end;
     Expect(tkEquals);
-    { A record constant, const C: TRec = (F: v; ...), is lowered to a
+    { A record constant, const C: TRec = (F: v; ...), and an array of them,
+      const A: array[0..1] of TRec = ((F: v), (F: v)), are lowered to a
       read-only variable with an initialiser: it needs storage, as a
       variable has, and the write rules of a constant (IsTypedConst). }
-    if (CD.TypeName <> '') and Self.AtRecordAggregate() then
+    if ((CD.TypeName <> '') and Self.AtRecordAggregate()) or
+       ((CD.IsArrayConst or (CD.TypeName <> '')) and Self.AtRecordList()) then
     begin
       if AVars = nil then
         raise EParseError.Create(Format(
@@ -2157,10 +2161,16 @@ begin
       VD.Line := CD.Line;
       VD.Col := CD.Col;
       VD.Names.Add(CD.Name);
-      VD.TypeName := CD.TypeName;
       VD.IsTypedConst := True;
       VD.InitConst := CD;
-      Self.ParseRecordAggregate(CD);
+      Self.ParseAggregateValue(CD);
+      { after the value, whose element count bounds an 'array of T' }
+      if CD.IsArrayConst then
+      begin
+        CD.TypeName := Self.ConstArrayTypeName(CD);
+        CD.IsArrayConst := False;
+      end;
+      VD.TypeName := CD.TypeName;
       Expect(tkSemicolon);
       AVars.Add(VD);
       Continue;
@@ -2178,6 +2188,43 @@ function TParser.AtRecordAggregate(): Boolean;
 begin
   Result := Check(tkLParen) and (PeekKind() = tkIdent) and
     (PeekKind2() = tkColon);
+end;
+
+{ True at a parenthesised list whose first leaf is a record aggregate:
+  '((' Ident ':', with one more parenthesis per further dimension.  Only the
+  value of an array of records starts so. }
+function TParser.AtRecordList(): Boolean;
+var
+  N: Int;
+begin
+  N := 0;
+  while PeekKindAt(N) = tkLParen do
+    Inc(N);
+  Result := (N >= 2) and (PeekKindAt(N) = tkIdent) and
+    (PeekKindAt(N + 1) = tkColon);
+end;
+
+{ The inline array type ParseConstArrayType read into CD, as the type name
+  ParseTypeName gives the same type in a variable declaration.  An 'array of
+  T' takes its bounds from the value, already parsed into CD.Items. }
+function TParser.ConstArrayTypeName(CD: TConstDecl): string;
+var
+  I: Int;
+begin
+  if CD.ArrayIndexType <> '' then
+    Exit(Format('array[@%s] of %s', [CD.ArrayIndexType, CD.ArrayElemType]));
+  if CD.ArrayBoundsFromValue then
+  begin
+    if CD.ArrayDimLows.Count > 0 then
+      raise EParseError.Create(Format(
+        'An inner dimension of an array constant needs its bounds ' +
+        'at line %d col %d in %s', [CD.Line, CD.Col, FLexer.Filename]));
+    Exit(Format('array[0..%d] of %s', [CD.Items.Count - 1, CD.ArrayElemType]));
+  end;
+  Result := CD.ArrayElemType;
+  for I := CD.ArrayDimLows.Count - 1 downto 0 do
+    Result := Format('array[%s..%s] of %s',
+      [CD.ArrayDimLows.Strings[I], CD.ArrayDimHighs.Strings[I], Result]);
 end;
 
 { Parse a record aggregate, (Field: value; Field: value), into CD.Items, one
@@ -2209,9 +2256,9 @@ begin
   Expect(tkRParen);
 end;
 
-{ Parse one value inside a record aggregate: a nested record aggregate, a
-  parenthesised value list for an array field (its elements parsed the same
-  way, so an array of records works), or a scalar constant value. }
+{ Parse the value of a record or of an array of records, or one value inside
+  it: a record aggregate, a parenthesised value list for an array (its
+  elements parsed the same way), or a scalar constant value. }
 procedure TParser.ParseAggregateValue(CD: TConstDecl);
 var
   Item: TConstDecl;
@@ -2220,7 +2267,9 @@ begin
     Self.ParseRecordAggregate(CD)
   else if Check(tkNil) then
     CD.IntValueExpr := Self.ParseExpr()
-  else if Check(tkLParen) and Self.ParenOpensValueList() then
+  { a one-element list has no comma: ((F: v)) is told by its record }
+  else if Check(tkLParen) and
+    (Self.AtRecordList() or Self.ParenOpensValueList()) then
   begin
     CD.IsValueList := True;
     CD.Items := TObjectList.Create(True);
@@ -2465,6 +2514,11 @@ begin
   end;
   while True do
   begin
+    if Self.AtRecordAggregate() then
+      raise EParseError.Create(Format(
+        'A (Field: value) element follows an element that is not a record ' +
+        'at line %d col %d in %s',
+        [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     if Check(tkLParen) then
       Self.ParseConstArrayGroup(CD)
     else
@@ -4469,15 +4523,16 @@ begin
       Decl.InitConst.Col  := Decl.Col;
       Decl.InitConst.Name := Decl.Names.Strings[0];
       Decl.InitConst.TypeName := Decl.TypeName;
-      if Copy(Decl.TypeName, 0, 6) = 'array[' then
+      if (Copy(Decl.TypeName, 0, 6) = 'array[') and
+         not Self.AtRecordList() then
         Decl.InitConst.IsArrayConst := True;
       { `= nil` is not a constant the const scanner knows; carry it as the
         value expression so the semantic pass can check the declared type
         is pointer-like (and then drop it -- the variable is zeroed). }
       if Check(tkNil) then
         Decl.InitConst.IntValueExpr := Self.ParseExpr()
-      else if Self.AtRecordAggregate() then
-        Self.ParseRecordAggregate(Decl.InitConst)
+      else if Self.AtRecordAggregate() or Self.AtRecordList() then
+        Self.ParseAggregateValue(Decl.InitConst)
       else
         Self.ParseConstValue(Decl.InitConst);
     end;

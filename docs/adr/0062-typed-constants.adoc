@@ -36,6 +36,9 @@ _Array-of-enum typed constants_ below.
 Record typed constants: `const C: TRec = (Field: value; ...)` — see
 _Record typed constants_ below.
 
+Arrays of records: `const C: array[0..1] of TRec = ((Field: value; ...), ...)` —
+see _Arrays of records_ below.
+
 Class and pointer typed constants are not supported: a class instance has no
 compile-time value, and a pointer constant needs address-of in a constant
 expression.  Both may still be initialised to `nil` as variables.
@@ -91,6 +94,38 @@ rules:
   code generators, which reported an internal error.
 * A record constant may be declared at program or unit level, in either unit
   section, and in a routine.  It is not accepted in a class or record body.
+* `SizeOf`, and `High` and `Low` of an array of records, may name the constant
+  in a later constant expression or array bound.
+
+=== Arrays of records
+
+An array of records is written as a list of record values, one per element:
+
+[source,pascal]
+----
+type
+  TKeyword = record Text: string; Id: Int32; end;
+const
+  Keywords: array[1..2] of TKeyword = ((Text: 'if'; Id: 10), (Text: 'do'; Id: 20));
+  Grid: array[0..1, 0..1] of TPoint = (((X: 1), (X: 2)), ((X: 3), (X: 4)));
+  Points: array of TPoint = ((X: 1; Y: 2), (X: 3));
+var
+  Table: array[TKind] of TKeyword = ((Text: 'a'), (Text: 'b'), (Text: 'c'));
+----
+
+* The array may be indexed by a range, an enumeration or Boolean, have several
+  dimensions (one parenthesised list per dimension), take its bounds from the
+  value (`array of T`), or be a named static array type.
+* Each list has exactly one value per element of its dimension.  A scalar where
+  a record is needed is an error, as is a record where a scalar is needed.
+* The rules of a record constant apply to each element, and to the array as a
+  whole: a field left out is zero, the storage is read-only, and it may be
+  declared in the same places.  The same value initialises a variable.
+* Indexed from 0, the constant converts to a dynamic array as any other array
+  constant does
+  (xref:0151-an-array-constant-converts-to-a-dynamic-array.adoc#adr-0151[ADR-0151]).
+* In a routine the read-only copy covers the whole array, so a large table is
+  better declared outside the routine.
 
 === Rationale
 

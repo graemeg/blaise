@@ -805,6 +805,7 @@ ConstRhs
     | ConstArrayValue                                     (* array value list *)
     | LBRACKET [ SetConstMember { COMMA SetConstMember } ] RBRACKET  (* set value: [a, b..c] or [] *)
     | RecordValue                                         (* record constant *)
+    | RecordArrayValue                                    (* array of records *)
     ;
 
 SetConstMember
@@ -837,8 +838,21 @@ RecordValue
              { SEMICOLON IDENT COLON AggregateValue } [ SEMICOLON ] RPAREN
     ;
 
+(* The value of an array of records: one RecordValue per element, or one
+ * parenthesised list per element of the outer dimension.  The leading
+ * parentheses followed by IDENT COLON tell it from a ConstArrayValue, so a
+ * one-element list needs no comma.  The index forms are those of any array
+ * constant, and the rules of RecordValue apply to the whole array.
+ *   const Keys: array[1..2] of TKey = ((Text: 'if'; Id: 1), (Text: 'do'; Id: 2));
+ *         Grid: array[0..1, 0..1] of TPoint = (((X: 1), (X: 2)), ((X: 3), (X: 4))); *)
+RecordArrayValue
+    = LPAREN ( RecordArrayValue | RecordValue )
+             { COMMA ( RecordArrayValue | RecordValue ) } RPAREN
+    ;
+
 AggregateValue
     = RecordValue
+    | RecordArrayValue
     | LPAREN AggregateValue COMMA AggregateValue { COMMA AggregateValue } RPAREN
     | NIL
     | ConstRhs
@@ -924,6 +938,7 @@ ConstArithFactor
  *                 const Days: array[0..6] of string = ('Sun', 'Mon', ...);
  *   Multi-dim:    const M: array[0..1, 0..2] of Integer = ((1,2,3), (4,5,6));
  *                 const N: array[0..1] of array[0..1] of Integer = ((1,2), (3,4));
+ *   Of records:   const P: array[0..1] of TPoint = ((X: 1; Y: 2), (X: 3));
  *   Set-typed:    const Primary = [cRed, cBlue];          (* type inferred *)
  *                 const Both: TDirSet = [dNorth, dEast];  (* type annotated *)
  *                 const None: TDirSet = [];               (* empty set *)
@@ -965,13 +980,15 @@ ThreadVarSection
 
 (* A variable declaration may carry an initialiser ( = ConstValue ).  The
  * initialiser uses the same value grammar as a typed constant (scalar,
- * string, set, parenthesised aggregate list, or RecordValue) and is folded at compile
+ * string, set, parenthesised aggregate list, RecordValue or
+ * RecordArrayValue) and is folded at compile
  * time, then emitted into the data section.  An initialised declaration may
  * declare only a single name (IdentList must be one IDENT).  NIL initialises
  * a pointer, PChar, class, interface, metaclass, procedural or dynamic-array
  * variable; it is checked and emits nothing, as every variable starts zeroed. *)
 VarDecl
-    = IdentList COLON TypeName [ EQUALS ( ConstValue | RecordValue | NIL ) ]
+    = IdentList COLON TypeName
+      [ EQUALS ( ConstValue | RecordValue | RecordArrayValue | NIL ) ]
       SEMICOLON
     ;
 

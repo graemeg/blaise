@@ -2920,7 +2920,11 @@ var
   Src: TASTExpr;
 begin
   Src := TASTExpr(ACall.Args.Items[0]);
-  Self.EmitExprToEax(Src);                            { the data's address }
+  { an array of records is a read-only variable, and may be captured }
+  if (Src is TIdentExpr) and (TIdentExpr(Src).ConstArraySymbol = '') then
+    Self.EmitVarArgAddrToRax(Src)
+  else
+    Self.EmitExprToEax(Src);                          { the data's address }
   Self.Emit(#9'movq %rax, %rdi');
   Self.EmitImmToReg(TStaticArrayTypeDesc(Src.ResolvedType).HighBound + 1,
     '%rsi', '%esi');
@@ -3382,9 +3386,9 @@ var
   Idx:      Int;
   SAT:      TStaticArrayTypeDesc;
 begin
-  { Record initialiser: the folded image, each entry at its offset and the
-    bytes between them zero. }
-  if (AType.Kind = tyRecord) and (CD.RecordImage <> nil) then
+  { Initialiser of a record or an array of records: the folded image, each
+    entry at its offset and the bytes between them zero. }
+  if CD.RecordImage <> nil then
   begin
     Self.Emit('.balign 8');
     if Copy(AName, 0, 2) <> '.L' then

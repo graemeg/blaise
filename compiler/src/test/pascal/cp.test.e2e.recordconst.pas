@@ -15,7 +15,7 @@ unit cp.test.e2e.recordconst;
 interface
 
 uses
-  classes, blaise.testing, cp.test.e2e.base;
+  classes, SysUtils, blaise.testing, cp.test.e2e.base;
 
 type
   [Threaded]
@@ -37,6 +37,21 @@ type
     procedure TestRun_UnitConsts;
     { a record variable initialiser, in a program and a unit, is writable }
     procedure TestRun_RecordVarInit_ProgramAndUnit;
+    { arrays of records: every index form, with string, enum, set (small and
+      over 64 members), float, nested record and nested array fields }
+    procedure TestRun_ArrayOfRecords_EveryIndexForm;
+    { a constant in a routine and a method, indexed by a variable, iterated,
+      passed as an open array and copied }
+    procedure TestRun_ArrayOfRecords_LocalAndPassed;
+    { in a unit's interface and implementation, the unit compiled on the
+      first run and read back from its cached interface on the second }
+    procedure TestRun_ArrayOfRecords_UnitCachedInterface;
+    procedure TestRun_ArrayOfRecords_VarInit;
+    { assigned to a dynamic array it gives a copy, as any array constant does
+      (ADR-0151): from a program, a routine, a captured and a unit's one }
+    procedure TestRun_ArrayOfRecords_CopiedIntoDynArray;
+    { a table of 500 elements with strings }
+    procedure TestRun_ArrayOfRecords_LargeTable;
   end;
 
 implementation
@@ -286,6 +301,357 @@ begin
   AssertEquals('exit code', 0, Rc);
   AssertEquals('stdout', '5 -6 8080 localhost 0' + LineEnding +
     '50 3 localhost:x' + LineEnding, Outp);
+end;
+
+procedure TE2ERecordConstTests.TestRun_ArrayOfRecords_EveryIndexForm;
+const
+  Src =
+    '''
+    program P;
+    type
+      TEn = (eA, eB, eC);
+      TSet = set of TEn;
+      TBig = set of 0..99;
+      TPt = record X, Y: Int32; end;
+      TR = record
+        B: Byte;
+        S: string;
+        E: TEn;
+        Q: TSet;
+        J: TBig;
+        F: Float64;
+        G: Float32;
+        P: TPt;
+        A: array[0..1] of TPt;
+        N: array[0..2] of Int16;
+        Z: Boolean;
+      end;
+      TRow = array[1..2] of TPt;
+      TGrid = array[0..1] of TRow;
+    const
+      LAST = eC;
+      Ranged: array[1..Ord(LAST)] of TR = (
+        (B: 1; S: 'one'; E: eB; Q: [eA, eC]; J: [3, 70]; F: 1.5; G: -0.25;
+         P: (X: 1; Y: 2); A: ((X: 3; Y: 4), (X: 5; Y: 6)); N: (7, -8, 9);
+         Z: True),
+        (S: 'two'; F: 2; Z: True));
+      ByEnum: array[TEn] of TPt = ((X: 10), (X: 20), (Y: 30));
+      ByBool: array[Boolean] of TPt = ((X: 1), (X: 2));
+      Free: array of TPt = ((X: 1), (X: 2), (X: 3), (Y: 4));
+      Multi: array[0..1, 5..6] of TPt = (((X: 1), (X: 2)), ((X: 3), (X: 4)));
+      Nested: array[0..1] of array[0..0] of TPt = (((X: 8)), ((X: 9)));
+      Named: TRow = ((X: 11), (X: 12));
+      Grid: TGrid = (((X: 1), (X: 2)), ((X: 3), (Y: 4)));
+      Rows: array[TEn] of TRow = (((X: 1), (X: 2)), ((X: 3), (X: 4)),
+        ((X: 5), (X: 6)));
+    var
+      I: Int32;
+      E: TEn;
+    begin
+      for I := Low(Ranged) to High(Ranged) do
+        WriteLn(Ranged[I].B, ' ', Ranged[I].S, ' ', Ord(Ranged[I].E), ' ',
+          eC in Ranged[I].Q, ' ', 70 in Ranged[I].J, ' ', 71 in Ranged[I].J,
+          ' ', Ranged[I].F:0:2, ' ', Ranged[I].G:0:2, ' ', Ranged[I].P.Y, ' ',
+          Ranged[I].A[1].X, ' ', Ranged[I].N[1], ' ', Ranged[I].Z);
+      for E := eA to eC do
+        Write(ByEnum[E].X, ',', ByEnum[E].Y, ' ');
+      WriteLn(ByBool[False].X, ' ', ByBool[True].X);
+      WriteLn(Length(Free), ' ', High(Free), ' ', Free[2].X, ' ', Free[3].Y);
+      WriteLn(Multi[0, 6].X, ' ', Multi[1, 5].X, ' ', Nested[1][0].X, ' ',
+        Named[2].X, ' ', Grid[1, 1].X, ' ', Grid[1, 2].Y, ' ', Rows[eC, 2].X);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    '1 one 1 True True False 1.50 -0.25 2 5 -8 True' + LineEnding +
+    '0 two 0 False False False 2.00 0.00 0 0 0 True' + LineEnding +
+    '10,0 20,0 0,30 1 2' + LineEnding +
+    '4 3 3 4' + LineEnding +
+    '2 3 9 12 3 4 6' + LineEnding, 0);
+end;
+
+procedure TE2ERecordConstTests.TestRun_ArrayOfRecords_LocalAndPassed;
+const
+  Src =
+    '''
+    program P;
+    type
+      TR = record A: string; B: Int32; end;
+      TC = class
+        function Name(AIdx: Int32): string;
+      end;
+    const
+      G: array[0..1] of TR = ((A: 'g0'; B: 100), (A: 'g1'; B: 200));
+
+    function Sum(const A: array of TR): Int32;
+    var
+      I: Int32;
+    begin
+      Result := 0;
+      for I := 0 to High(A) do
+        Result := Result + A[I].B;
+    end;
+
+    function TC.Name(AIdx: Int32): string;
+    const
+      Names: array[1..3] of TR = ((A: 'a'), (A: 'b'; B: 1), (A: 'c'));
+    begin
+      Result := Names[AIdx].A;
+    end;
+
+    procedure Run(ADepth: Int32);
+    const
+      L: array[0..2] of TR = ((A: 'x'; B: 1), (A: 'y'; B: 2), (A: 'z'; B: 4));
+    var
+      R: TR;
+    begin
+      for R in L do
+        Write(R.A);
+      R := L[1];
+      R.A := R.A + '!';
+      R.B := 50;
+      WriteLn(' ', R.A, ' ', L[1].A, ' ', L[ADepth].B, ' ', Sum(L), ' ', Sum(G));
+      if ADepth > 0 then
+        Run(ADepth - 1);
+    end;
+
+    var
+      C: TC;
+    begin
+      Run(2);
+      C := TC.Create();
+      WriteLn(C.Name(1), C.Name(3), C.Name(2));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    'xyz y! y 4 7 300' + LineEnding +
+    'xyz y! y 2 7 300' + LineEnding +
+    'xyz y! y 1 7 300' + LineEnding +
+    'acb' + LineEnding, 0);
+end;
+
+procedure TE2ERecordConstTests.TestRun_ArrayOfRecords_UnitCachedInterface;
+const
+  UnitSrc =
+    '''
+    unit RecArrU;
+    interface
+    const
+      LAST = 2;
+    type
+      TKind = (kNone, kSome, kAll);
+      TR = record A: string; B: Int32; end;
+      TRow = array[1..2] of TR;
+    const
+      Ranged: array[1..LAST] of TR = ((A: 'x'; B: 2), (A: 'y'; B: 3));
+      ByKind: array[TKind] of TR = ((A: 'none'), (A: 'some'), (A: 'all'));
+      Free: array of TR = ((B: 1), (B: 2), (B: 3));
+      Multi: array[TKind, 0..1] of TR = (((B: 1), (B: 2)), ((B: 3), (B: 4)),
+        ((B: 5), (B: 6)));
+      Named: TRow = ((A: 'n1'), (A: 'n2'));
+    function Hidden(AIdx: Int32): string;
+    implementation
+    const
+      Inner: array[0..1] of TR = ((A: 'i0'), (A: 'i1'));
+    function Hidden(AIdx: Int32): string;
+    begin
+      Result := Inner[AIdx].A + Ranged[AIdx + 1].A;
+    end;
+    end.
+    ''';
+  Src =
+    '''
+    program P;
+    uses RecArrU;
+    var
+      I: Int32;
+    begin
+      I := 2;
+      WriteLn(Ranged[I].A, Ranged[1].B, ' ', ByKind[kAll].A, ' ', Length(Free),
+        Free[I].B, ' ', Multi[kAll, 0].B, ' ', Named[I].A, ' ', Hidden(1));
+    end.
+    ''';
+  WriteHead = 'program P; uses RecArrU; ' +
+    'procedure Bump(var N: Int32); begin end; begin ';
+var
+  Outp: string;
+  Rc, Pass: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  WriteScratchUnit(UnitSrc);
+  for Pass := 1 to 2 do
+  begin
+    AssertTrue('pass ' + IntToStr(Pass) + ' compiles and runs: ' + Outp,
+      CompileAndRunInScratch(Src, Outp, Rc));
+    AssertEquals('exit code', 0, Rc);
+    AssertEquals('stdout', 'y2 all 33 5 n2 i1y' + LineEnding, Outp);
+  end;
+  AssertFalse('a store from another unit is refused',
+    CompileAndRunInScratch(WriteHead + 'Ranged[1].B := 5; end.', Outp, Rc));
+  AssertFalse('a store by the qualified name is refused',
+    CompileAndRunInScratch(WriteHead + 'RecArrU.Ranged[1].B := 5; end.',
+      Outp, Rc));
+  { the qualified name reached an alias symbol that was not a constant }
+  AssertFalse('a var argument by the qualified name is refused',
+    CompileAndRunInScratch(WriteHead + 'Bump(RecArrU.Ranged[1].B); end.',
+      Outp, Rc));
+  AssertTrue('the same program with a value argument compiles: ' + Outp,
+    CompileAndRunInScratch(WriteHead + 'WriteLn(RecArrU.Ranged[1].B); end.',
+      Outp, Rc));
+  AssertEquals('stdout', '2' + LineEnding, Outp);
+end;
+
+procedure TE2ERecordConstTests.TestRun_ArrayOfRecords_CopiedIntoDynArray;
+const
+  UnitSrc =
+    '''
+    unit RecArrDynU;
+    interface
+    type
+      TR = record A: string; B: Int32; end;
+      TD = array of TR;
+    const
+      U: array of TR = ((A: 'u0'; B: 1), (A: 'u1'; B: 2));
+    implementation
+    end.
+    ''';
+  Src =
+    '''
+    program P;
+    uses RecArrDynU;
+    const
+      X: array[0..1] of TR = ((A: 'x0'; B: 1), (A: 'x1'; B: 2));
+
+    function Show(const A: TD): string;
+    var
+      R: TR;
+    begin
+      Result := '';
+      for R in A do
+        Result := Result + R.A + ' ';
+    end;
+
+    function Local(): TD;
+    const
+      L: array[0..0] of TR = ((A: 'loc'; B: 9));
+    begin
+      Result := L;
+    end;
+
+    procedure Outer;
+    const
+      L: array[0..1] of TR = ((A: 'c0'), (A: 'c1'));
+    var
+      D: TD;
+
+      procedure Inner;
+      begin
+        D := L;
+      end;
+
+    begin
+      Inner();
+      D := D + L;
+      WriteLn(Show(D));
+    end;
+
+    procedure Run;
+    var
+      D: TD;
+    begin
+      D := X;
+      D[0].A := D[0].A + '!';
+      WriteLn(Show(D), X[0].A);
+      D := RecArrDynU.U;
+      WriteLn(Show(D), Show(U), Show(X), Show(Local()));
+    end;
+
+    begin
+      Run();
+      Outer();
+    end.
+    ''';
+var
+  Outp: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  WriteScratchUnit(UnitSrc);
+  { --debug: the leak tracker reports on stdout or fails the run }
+  AssertTrue('compiles and runs: ' + Outp,
+    CompileAndRunInScratchDebug(Src, Outp, Rc));
+  AssertEquals('exit code', 0, Rc);
+  AssertEquals('stdout', 'x0! x1 x0' + LineEnding +
+    'u0 u1 u0 u1 x0 x1 loc ' + LineEnding + 'c0 c1 c0 c1 ' + LineEnding, Outp);
+end;
+
+procedure TE2ERecordConstTests.TestRun_ArrayOfRecords_VarInit;
+const
+  UnitSrc =
+    '''
+    unit RecArrVarU;
+    interface
+    type
+      TR = record A: string; B: Int32; end;
+    var
+      Table: array[1..2] of TR = ((A: 'x'; B: 2), (A: 'y'; B: 3));
+    implementation
+    end.
+    ''';
+  Src =
+    '''
+    program P;
+    uses RecArrVarU;
+    type
+      TA = array[Boolean] of TR;
+    var
+      V: TA = ((A: 'no'), (A: 'yes'; B: 1));
+      M: array[0..1, 0..1] of TR = (((B: 1), (B: 2)), ((B: 3), (B: 4)));
+    begin
+      Table[2].A := Table[2].A + Table[1].A;
+      Table[1] := V[True];
+      Inc(M[1, 0].B, 10);
+      V[False].A := V[False].A + 'pe';
+      WriteLn(Table[1].A, ' ', Table[2].A, Table[2].B, ' ', V[False].A, ' ',
+        M[0, 1].B, ' ', M[1, 0].B);
+    end.
+    ''';
+var
+  Outp: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compiles and runs',
+    CompileAndRunWithUnit('RecArrVarU', UnitSrc, Src, Outp, Rc));
+  AssertEquals('exit code', 0, Rc);
+  AssertEquals('stdout', 'yes yx3 nope 2 13' + LineEnding, Outp);
+end;
+
+procedure TE2ERecordConstTests.TestRun_ArrayOfRecords_LargeTable;
+const
+  Count = 500;
+var
+  Rows: string;
+  I: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  Rows := '';
+  for I := 0 to Count - 1 do
+  begin
+    if I > 0 then
+      Rows := Rows + ',' + LineEnding;
+    Rows := Rows + Format('(Name: ''row %d''; Note: ''note''; Id: %d)', [I, I * 3]);
+  end;
+  AssertRunsOnAll(
+    'program P; type TR = record Name, Note: string; Id: Int32; end; ' +
+    LineEnding + 'const T: array[0..' + IntToStr(Count - 1) + '] of TR = (' +
+    Rows + '); var I, Sum: Int32; begin Sum := 0; ' +
+    'for I := 0 to High(T) do Sum := Sum + T[I].Id; ' +
+    'WriteLn(T[0].Name, '' '', T[499].Name, '' '', T[250].Note, '' '', Sum); end.',
+    'row 0 row 499 note 374250' + LineEnding, 0);
 end;
 
 initialization
