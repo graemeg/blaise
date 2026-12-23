@@ -454,6 +454,11 @@ function Lz4DecompressBlock(const ABlock: string; ARawLength: Int): string;
 begin
   if ARawLength < 0 then
     Fail('a negative length');
+  { No block of N bytes makes 255 * N bytes: refused before the memory is
+    taken, a damaged length in a caller's record raises, rather than
+    asking for terabytes. }
+  if ARawLength > Int64(Length(ABlock)) * 255 then
+    Fail('the data is longer than the block can make');
   Result := '';
   SetLength(Result, ARawLength);
   if Lz4DecompressBuf(Pointer(ABlock), Length(ABlock), Pointer(Result),
@@ -673,10 +678,15 @@ begin
       if Check <> XxHash32Buf(Self.FSource + BlockStart, Count) then
         Fail('a block does not match its checksum');
     end;
+    { refused as soon as the content outgrows the length the frame gives,
+      not once it has all been made }
+    if (ContentSize > 0) and (UInt64(Self.FUsed - Start) > ContentSize) then
+      Fail('the content does not have the length the frame gives');
   end;
 
-  if ((Flags and FLAG_CONTENT_SIZE) <> 0) and
-    (ContentSize <> UInt64(Self.FUsed - Start)) then
+  { A content size of 0 means "unknown", as the reference library reads
+    it. }
+  if (ContentSize > 0) and (ContentSize <> UInt64(Self.FUsed - Start)) then
     Fail('the content does not have the length the frame gives');
   if (Flags and FLAG_CONTENT_CHECKSUM) <> 0 then
   begin

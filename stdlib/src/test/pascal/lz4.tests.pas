@@ -41,6 +41,7 @@ type
     procedure TestDecompress_EveryTruncationRaises;
     procedure TestDecompress_DamageNeverWritesPastTheBuffer;
     procedure TestDecompress_WrongLengthRaises;
+    procedure TestDecompress_ImpossibleLengthRefusedAtOnce;
     procedure TestRoundTrip_ShortLengths;
     procedure TestRoundTrip_LengthBytes;
     procedure TestRoundTrip_Kinds;
@@ -61,6 +62,9 @@ type
     procedure TestDecompress_DamageRaises;
     procedure TestDecompress_EveryTruncationRaises;
     procedure TestDecompress_FalseContentSizeRaises;
+    procedure TestDecompress_ContentSizeZeroIsUnknown;
+    procedure TestDecompress_MatchesStayInTheirBlocks;
+    procedure TestDecompress_BlockOverTheFrameMaximumRaises;
     procedure TestCompress_RoundTrip;
     procedure TestCompress_IncompressibleIsStored;
     procedure TestIsLz4;
@@ -367,6 +371,17 @@ begin
     procedure
     begin
       Lz4DecompressBlock(LOREM_BLOCK, Length(LOREM) + 1);
+    end);
+end;
+
+procedure TLz4BlockTests.TestDecompress_ImpossibleLengthRefusedAtOnce;
+begin
+  { A damaged length must not be allocated first: no block of N bytes makes
+    255 * N or more. }
+  AssertRaises('ECompressionError',
+    procedure
+    begin
+      Lz4DecompressBlock(Bytes([0]), Int(1) shl 40);
     end);
 end;
 
@@ -696,6 +711,83 @@ begin
     DeleteFile(Base + '.lz4');
     DeleteFile(Base + '.txt');
   end;
+end;
+
+{ The bytes written as hexadecimal digits in AHex. }
+function FromHex(const AHex: string): string;
+const
+  DIGITS = '0123456789abcdef';
+var
+  SB: TStringBuilder;
+  I: Int;
+begin
+  SB := TStringBuilder.Create();
+  I := 0;
+  while I < Length(AHex) do
+  begin
+    SB.AppendByte(Pos(Chr(AHex[I]), DIGITS) * 16 + Pos(Chr(AHex[I + 1]), DIGITS));
+    I := I + 2;
+  end;
+  Result := SB.ToString();
+end;
+
+procedure TLz4FrameTests.TestDecompress_MatchesStayInTheirBlocks;
+begin
+  { "abcdefghijklmnop" stored, then a block whose match reaches 16 bytes
+    back.  Linked blocks may; an independent block may not, and a frame
+    may never reach into the frame before it. }
+  AssertEquals('linked', 'abcdefghijklmnopabcdZZZZZZZZ', Lz4Decompress(FromHex(
+    '04224d184040c0100000806162636465666768696a6b6c6d6e6f700c000000001000805a5a5a5a5a5a5a5a00000000')));
+  AssertRaises('independent', 'ECompressionError',
+    procedure
+    begin
+      Lz4Decompress(FromHex(
+        '04224d18604082100000806162636465666768696a6b6c6d6e6f700c000000001000805a5a5a5a5a5a5a5a00000000'));
+    end);
+  AssertRaises('previous frame', 'ECompressionError',
+    procedure
+    begin
+      Lz4Decompress(FromHex(
+        '04224d18604082100000806162636465666768696a6b6c6d6e6f700000000004224d184040c00c000000001000805a5a5a5a5a5a5a5a00000000'));
+    end);
+end;
+
+{ One block making 70,006 bytes, 'a', a match of 70,000 and 'bbbbb', in a
+  frame of independent blocks of at most 64 KiB (size code 4) or 4 MiB
+  (code 7). }
+function OversizedBlockFrame(ACode: Int): string;
+var
+  Block: string;
+  Rest: Int;
+begin
+  Block := Bytes([$1F, 97, 1, 0]);
+  Rest := 70000 - 19;
+  while Rest >= 255 do
+  begin
+    Block := Block + Bytes([255]);
+    Rest := Rest - 255;
+  end;
+  Block := Block + Bytes([Rest, $50]) + 'bbbbb';
+  Result := Header(Bytes([$60, ACode shl 4])) +
+    Bytes([Length(Block) and $FF, Length(Block) shr 8, 0, 0]) + Block +
+    Bytes([0, 0, 0, 0]);
+end;
+
+procedure TLz4FrameTests.TestDecompress_BlockOverTheFrameMaximumRaises;
+begin
+  AssertEquals('4 MiB blocks', 70006, Length(Lz4Decompress(OversizedBlockFrame(7))));
+  AssertRaises('64 KiB blocks', 'ECompressionError',
+    procedure
+    begin
+      Lz4Decompress(OversizedBlockFrame(4));
+    end);
+end;
+
+procedure TLz4FrameTests.TestDecompress_ContentSizeZeroIsUnknown;
+begin
+  { The reference library reads a content size of 0 as unknown. }
+  AssertEquals('abc', Lz4Decompress(Header(Bytes([$68, $40, 0, 0, 0, 0, 0, 0, 0, 0])) +
+    Bytes([3, 0, 0, $80]) + 'abc' + Bytes([0, 0, 0, 0])));
 end;
 
 initialization
