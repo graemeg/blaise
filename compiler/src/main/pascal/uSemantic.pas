@@ -1266,6 +1266,7 @@ type
       instance method's class, or a static method's owning type (a static
       method leaves FCurrentClass unset -- it has no Self) }
     function  BareMemberOwner: TRecordTypeDesc;
+    function  IsNestedRoutine(ASym: TSymbol): Boolean;
     function  NestedRoutineSym(const AName, AQualifierUnit: string): TSymbol;
     { AExpr, a call in an expression, chose MDecl from an overload set that
       may mix procedures and functions: it must be a function }
@@ -23981,7 +23982,8 @@ begin
     Sym := FTable.Lookup(ACall.Name);
     NoteNameXref(ACall.Line, ACall.Col, ACall.Name, Sym, True);
   end;
-  { Only a LOCAL variable/parameter shadows the implicit-Self method — a
+  { Only a LOCAL variable, parameter or nested routine shadows the
+    implicit-Self method (BUG-20261223-method-hides-nested-routine) — a
     PROGRAM-LEVEL global of the same (case-insensitive) name must not: the
     class scope sits between locals and the unit scope (BUG-037; same rule
     the ident-expression path applies to class fields vs globals). }
@@ -23994,7 +23996,8 @@ begin
   if (BareOwner <> nil) and (ACall.QualifierUnit = '') and
      ((Sym = nil) or
       (Sym.IsGlobal) or
-      not (Sym.Kind in [skVariable, skParameter, skVarParameter])) then
+      not ((Sym.Kind in [skVariable, skParameter, skVarParameter]) or
+        Self.IsNestedRoutine(Sym))) then
   begin
     MDecl := FindMethodDecl(BareOwner, ACall.Name);
     if MDecl <> nil then
@@ -24747,23 +24750,24 @@ begin
   Result := MDecl.ResolvedReturnType;
 end;
 
-{ The nested routine a bare call named AName reaches, or nil.  An
-  implicit-Self method of the same name still wins, as it does on the
-  ordinary resolution path. }
+{ True when ASym is a routine declared in another routine.  Its scope lies
+  within that of a class whose method declares it, so it hides the members of
+  the class. }
+function TSemanticAnalyser.IsNestedRoutine(ASym: TSymbol): Boolean;
+begin
+  Result := (ASym <> nil) and (ASym.Kind in [skProcedure, skFunction]) and
+    (ASym.Decl is TMethodDecl) and
+    (TMethodDecl(ASym.Decl).EnclosingDecl <> nil);
+end;
+
+{ The nested routine a bare call named AName reaches, or nil. }
 function TSemanticAnalyser.NestedRoutineSym(const AName,
   AQualifierUnit: string): TSymbol;
-var
-  BareOwner: TRecordTypeDesc;
 begin
   Result := nil;
   if AQualifierUnit <> '' then Exit;
   Result := FTable.Lookup(AName);
-  if (Result = nil) or not (Result.Kind in [skProcedure, skFunction]) or
-     not (Result.Decl is TMethodDecl) or
-     (TMethodDecl(Result.Decl).EnclosingDecl = nil) then
-    Exit(nil);
-  BareOwner := BareMemberOwner();
-  if (BareOwner <> nil) and (FindMethodDecl(BareOwner, AName) <> nil) then
+  if not Self.IsNestedRoutine(Result) then
     Result := nil;
 end;
 
@@ -25203,7 +25207,8 @@ begin
   if (BareOwner <> nil) and (AExpr.QualifierUnit = '') and
      ((Sym = nil) or
       (Sym.IsGlobal) or
-      not (Sym.Kind in [skVariable, skParameter, skVarParameter])) then
+      not ((Sym.Kind in [skVariable, skParameter, skVarParameter]) or
+        Self.IsNestedRoutine(Sym))) then
   begin
     MDecl := FindMethodDecl(BareOwner, AExpr.Name);
     if MDecl <> nil then

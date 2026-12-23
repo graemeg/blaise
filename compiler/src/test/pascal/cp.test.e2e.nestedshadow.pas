@@ -33,6 +33,10 @@ type
     { the calls the compiler generates (New, Dispose, WriteLn(X:W),
       CreateFmt, an open-array index check) still reach the built-ins }
     procedure TestRun_GeneratedCalls_IgnoreProgramRoutines;
+    { a nested routine hides a method, its parameters the same or not, a
+      static or inherited one, and a procedural field of the class; Self.Name
+      still names the member (BUG-20261223-method-hides-nested-routine) }
+    procedure TestRun_NestedRoutinesNamedLikeMembers_Run;
   end;
 
 implementation
@@ -253,6 +257,140 @@ begin
   AssertEquals('every generated call reaches the built-in',
     '7' + LineEnding + '  True|  42|' + LineEnding + '3 items' + LineEnding +
     'range error' + LineEnding, Output);
+end;
+
+procedure TE2ENestedShadowTests.TestRun_NestedRoutinesNamedLikeMembers_Run;
+const
+  Src =
+    '''
+    program P;
+    type
+      TProc = procedure(const S: string);
+      TBase = class
+        procedure Inherited1(X: Int);
+      end;
+      TA = class(TBase)
+        N: Int;
+        Handler: TProc;
+        procedure Check(const S: string);
+        procedure Other();
+        function Get(X: Int): Int;
+        static procedure Stat();
+        procedure Free1();
+        procedure Run();
+      end;
+
+    procedure TBase.Inherited1(X: Int);
+    begin
+      WriteLn('method Inherited1')
+    end;
+
+    procedure TA.Check(const S: string);
+    begin
+      WriteLn('method Check ', S)
+    end;
+
+    procedure TA.Other();
+    begin
+      WriteLn('method Other')
+    end;
+
+    function TA.Get(X: Int): Int;
+    begin
+      Result := -X
+    end;
+
+    static procedure TA.Stat();
+    begin
+      WriteLn('method Stat')
+    end;
+
+    procedure TA.Free1();
+    begin
+      WriteLn('method Free1')
+    end;
+
+    procedure TA.Run();
+    var
+      Count: Int;
+      Q: reference to procedure();
+
+      procedure Check(const S: string);
+      begin
+        WriteLn('nested Check ', S)
+      end;
+
+      procedure Other(X: Int);
+      begin
+        WriteLn('nested Other ', X)
+      end;
+
+      function Get(X: Int): Int;
+      begin
+        Count := Count + 1;
+        if X = 0 then
+          Result := 100
+        else
+          Result := Get(X - 1) + 1
+      end;
+
+      procedure Stat();
+      begin
+        Check('from Stat')
+      end;
+
+      procedure Handler(const S: string);
+      begin
+        WriteLn('nested Handler ', S)
+      end;
+
+      procedure Inherited1(X: Int);
+      begin
+        WriteLn('nested Inherited1 ', X)
+      end;
+
+    begin
+      Count := 0;
+      Check('a');
+      Other(1);
+      WriteLn(Get(3), ' ', Count);
+      Stat();
+      Handler('h');
+      Inherited1(2);
+      Q := procedure()
+        begin
+          Check('q');
+          WriteLn(Get(1))
+        end;
+      Q();
+      Self.Check('b');
+      Self.Other();
+      WriteLn(Self.Get(3));
+      Free1()
+    end;
+
+    var
+      A: TA;
+    begin
+      A := TA.Create();
+      A.Run()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src,
+    'nested Check a' + LineEnding +
+    'nested Other 1' + LineEnding +
+    '103 4' + LineEnding +
+    'nested Check from Stat' + LineEnding +
+    'nested Handler h' + LineEnding +
+    'nested Inherited1 2' + LineEnding +
+    'nested Check q' + LineEnding +
+    '101' + LineEnding +
+    'method Check b' + LineEnding +
+    'method Other' + LineEnding +
+    '-3' + LineEnding +
+    'method Free1' + LineEnding, 0);
 end;
 
 initialization
