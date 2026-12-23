@@ -208,6 +208,9 @@ type
     procedure TestSemantic_AddrOfNestedRoutineIntoReference_Accepted;
     procedure TestSemantic_AnonMethod_CallsNestedRoutine;
     procedure TestSemantic_AnonMethod_CrossLevelCapture_Rejected;
+    { The refusal to capture a handler variable of an enclosing literal
+      names the variable as written, not its hidden slot }
+    procedure TestSemantic_NestedCaptureOfHandlerVar_NamesTheSource;
     { a literal inside a RECORD method may capture the method's locals and
       params but not Self: it captured the caller's record by address (and
       typed the env slot as the record, corrupting it) }
@@ -2054,6 +2057,50 @@ begin
     ''');
   AssertTrue('through a nested routine, rejected too: ' + Msg,
     Pos('An anonymous method cannot capture ''G'' here', Msg) >= 0);
+end;
+
+procedure TAnonMethodTests.TestSemantic_NestedCaptureOfHandlerVar_NamesTheSource;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program Prg;
+    type
+      TP = reference to procedure;
+      EX = class
+        Message: string;
+      end;
+    procedure Run();
+    var P: TP;
+    begin
+      try
+        raise EX.Create();
+      except
+        on E: EX do
+        begin
+          P := procedure
+            var Q: TP;
+            begin
+              try
+                raise EX.Create();
+              except
+                on E: EX do
+                begin
+                  Q := procedure begin WriteLn(E.Message) end;
+                  Q();
+                end;
+              end;
+            end;
+          P();
+        end;
+      end;
+    end;
+    begin
+      Run();
+    end.
+    ''');
+  AssertTrue('names E: ' + Msg, Pos('Capturing ''E''', Msg) >= 0);
+  AssertTrue('no hidden name: ' + Msg, Pos('__excv', Msg) < 0);
 end;
 
 procedure TAnonMethodTests.TestSemantic_RecordMethodClosure_SelfUseRejected;

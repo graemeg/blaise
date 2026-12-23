@@ -121,6 +121,12 @@ type
       environment (a crash), and with a local of the same name the closure
       read the local (BUG-20261223-closure-misses-on-var) }
     procedure TestRun_ClosureInHandler_SeesHandlerVar;
+    { An anonymous method in a handler of the program's main block sees
+      the handler's exception: it read the global of the same name, or
+      failed to compile without one, since the main block's slot is
+      global storage that the literal does not capture
+      (BUG-20261223-main-closure-misses-on-var) }
+    procedure TestRun_MainBlockClosureInHandler_SeesHandlerVar;
   end;
 
 implementation
@@ -1515,6 +1521,66 @@ begin
     'closure plain' + #10 +
     'closure handler' + #10 + 'local local' + #10 + 'param 5' + #10, 0);
   AssertLeakFreeOnAll(Src, 'param 5');
+end;
+
+procedure TE2EExceptionTests.TestRun_MainBlockClosureInHandler_SeesHandlerVar;
+const
+  Plain = '''
+    program MainClosure;
+    uses SysUtils;
+    type
+      TProc0 = reference to procedure;
+    var
+      P: TProc0;
+    begin
+      try
+        raise Exception.Create('main plain');
+      except
+        on E: Exception do
+        begin
+          P := procedure
+            begin
+              WriteLn('closure ', E.Message);
+            end;
+          P();
+        end;
+      end;
+      P := nil;
+    end.
+    ''';
+  Shadow = '''
+    program MainClosureShadow;
+    uses SysUtils;
+    type
+      TProc0 = reference to procedure;
+    var
+      E: Exception;
+      P: TProc0;
+    begin
+      E := Exception.Create('global');
+      try
+        raise Exception.Create('main handler');
+      except
+        on E: Exception do
+        begin
+          P := procedure
+            begin
+              WriteLn('closure ', E.Message);
+            end;
+          P();
+        end;
+      end;
+      P := nil;
+      WriteLn('after ', E.Message);
+      E := nil;
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Plain, 'closure main plain' + #10, 0);
+  AssertLeakFreeOnAll(Plain, 'closure main plain');
+  AssertRunsOnAll(Shadow, 'closure main handler' + #10 + 'after global' + #10,
+    0);
+  AssertLeakFreeOnAll(Shadow, 'after global');
 end;
 
 initialization

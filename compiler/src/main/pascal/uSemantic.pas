@@ -1345,6 +1345,9 @@ type
     procedure RecordAnonNestedRoutines(AThunk: TMethodDecl);
     procedure BindHandlersToHiddenVars(ATry: TTryExceptStmt);
     procedure NoteAnonRenames(AThunk: TMethodDecl);
+    { The name a literal's source wrote for the captured name AName: the
+      handler variable a hidden slot stands for, or AName. }
+    function SourceNameOfSlot(AThunk: TMethodDecl; const AName: string): string;
     { FTable.Lookup(AName), and when the name stands for a local stored
       under another name (an 'on E:' variable, see TSymbol.StorageName),
       AName becomes that name and its symbol is returned. }
@@ -15964,14 +15967,30 @@ begin
       end;
     { ... and the names that stand for a captured hidden slot, as they did
       where the literal was written (BUG-20261223-closure-misses-on-var) }
-    if ADecl.IsAnonThunk and (ADecl.AnonRenames <> nil) and
-       (ADecl.EnvCaptured <> nil) then
+    if ADecl.IsAnonThunk and (ADecl.AnonRenames <> nil) then
       for I := 0 to ADecl.AnonRenames.Count - 1 do
-        if ADecl.EnvCaptured.IndexOf(ADecl.AnonRenameSlots.Strings[I]) >= 0 then
+        if (ADecl.EnvCaptured <> nil) and
+           (ADecl.EnvCaptured.IndexOf(ADecl.AnonRenameSlots.Strings[I]) >= 0) then
         begin
           Sym := TSymbol.Create(ADecl.AnonRenames.Strings[I], skVariable,
             TRecordTypeDesc(ADecl.EnvType).FindField(
               ADecl.AnonRenameSlots.Strings[I]).TypeDesc);
+          Sym.StorageName := ADecl.AnonRenameSlots.Strings[I];
+          if not FTable.Define(Sym) then
+            Sym.Free();
+        end
+        else if ADecl.AnonRenameSlots.Objects[I] <> nil then
+        begin
+          { A slot the literal reads but does not capture: a handler's
+            slot in the program's main block, which is global storage
+            (BUG-20261223-main-closure-misses-on-var) }
+          Sym := TSymbol.Create(ADecl.AnonRenameSlots.Strings[I], skVariable,
+            TTypeDesc(ADecl.AnonRenameSlots.Objects[I]));
+          Sym.IsGlobal := True;
+          if not FTable.Define(Sym) then
+            Sym.Free();
+          Sym := TSymbol.Create(ADecl.AnonRenames.Strings[I], skVariable,
+            TTypeDesc(ADecl.AnonRenameSlots.Objects[I]));
           Sym.StorageName := ADecl.AnonRenameSlots.Strings[I];
           if not FTable.Define(Sym) then
             Sym.Free();
@@ -18649,6 +18668,13 @@ begin
           FTable.PushScope();
           try
             VarSym := TSymbol.Create(H.VarName, skVariable, CondType);
+            { In the program's main block the slot is global storage,
+              which a literal in the handler does not capture: the name
+              stands for itself, so that NoteAnonRenames hands it to the
+              literal's body, analysed where the handler's scope is gone
+              (BUG-20261223-main-closure-misses-on-var) }
+            if (FScopeDepth = 1) and (H.SourceName = '') then
+              VarSym.StorageName := H.VarName;
             if not FTable.Define(VarSym) then
               VarSym.Free();
             { The source's name, standing for the hidden slot }
@@ -29917,12 +29943,27 @@ end;
   is analysed later in module scope, where the handler's scope is gone, so
   it read the local the handler's variable shadows, or the slot unset
   (BUG-20261223-closure-misses-on-var). }
+function TSemanticAnalyser.SourceNameOfSlot(AThunk: TMethodDecl;
+  const AName: string): string;
+var
+  K: Int;
+begin
+  Result := AName;
+  if AThunk.AnonRenameSlots <> nil then
+  begin
+    K := AThunk.AnonRenameSlots.IndexOf(AName);
+    if K >= 0 then
+      Result := AThunk.AnonRenames.Strings[K];
+  end;
+end;
+
 procedure TSemanticAnalyser.NoteAnonRenames(AThunk: TMethodDecl);
 var
   Names, Slots: TStringList;
   I, J: Int;
   Own: Boolean;
   Name: string;
+  SlotSym: TSymbol;
 begin
   Names := TStringList.Create();
   Names.CaseSensitive := False;
@@ -29945,6 +29986,13 @@ begin
       Names.Delete(I);
       Slots.Delete(I);
     end;
+  end;
+  { Each slot's type, for a slot the literal will not capture (a global) }
+  for I := 0 to Slots.Count - 1 do
+  begin
+    SlotSym := FTable.Lookup(Slots.Strings[I]);
+    if SlotSym <> nil then
+      Slots.Objects[I] := SlotSym.TypeDesc;
   end;
   if Names.Count = 0 then
   begin
@@ -30088,7 +30136,8 @@ begin
         SemanticError(Format('An anonymous method cannot capture ''%s'' ' +
           'here: it belongs to a routine enclosing ''%s'', and capturing ' +
           'across two routine levels is not supported yet -- declare the ' +
-          'literal in that routine, or pass the value in', [Name, Encl.Name]),
+          'literal in that routine, or pass the value in',
+          [Self.SourceNameOfSlot(AThunk, Name), Encl.Name]),
           AThunk.Line, AThunk.Col);
     end;
   { A literal nested in another literal.  Names the enclosing literal itself
@@ -30109,7 +30158,8 @@ begin
           SemanticError(Format('Capturing ''%s'', a parameter or local of ' +
             'the enclosing anonymous method, is not yet supported (nested ' +
             'closure environments are a later phase); variables of the ' +
-            'routine around both literals can be captured', [Name]),
+            'routine around both literals can be captured',
+            [Self.SourceNameOfSlot(AThunk, Name)]),
             AThunk.Line, AThunk.Col);
       end;
     { Self, as in a method body, is shared conservatively: implicit member
