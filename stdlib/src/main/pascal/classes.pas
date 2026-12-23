@@ -1451,9 +1451,11 @@ begin
   if CurrentThreadObj = Pointer(Self) then
   begin
     { destroyed on its own thread (FreeOnTerminate, or a reference Execute
-      held when the owner let go): it cannot join itself }
+      held when the owner let go): it cannot join itself.  Clearing the
+      thread's marker tells Run that the instance is gone. }
     ParkThread(Self.FHandle);
-    Self.FHandle := 0
+    Self.FHandle := 0;
+    CurrentThreadObj := nil
   end
   else
     { joined even when Finished, so the OS thread's resources are freed }
@@ -1472,17 +1474,26 @@ end;
   pointer is held for its duration -- and a worker holding the instance for
   the whole of Execute kept a released thread running
   (BUG-20261113-thread-trampoline-pins-receiver).  Only FreeOnTerminate
-  gives the worker a reference, taken by Start and released here. }
+  gives the worker a reference, taken by Start and released here.
+
+  Without one, Execute's own release of a reference it held when the owner
+  let go can destroy the instance on this thread, before Execute returns;
+  Destroy then clears CurrentThreadObj, and Run leaves the freed instance
+  alone. }
 procedure TThread.Run;
 begin
   CurrentThreadObj := Pointer(Self);
   try
     Self.Execute()
   finally
-    Self.FFinished := True;
-    { the last touch of the instance: this release may destroy it }
-    if Self.FFreeOnTerminate then
-      _ClassRelease(Pointer(Self))
+    if CurrentThreadObj = Pointer(Self) then
+    begin
+      Self.FFinished := True;
+      { the last touch of the instance: this release may destroy it }
+      if Self.FFreeOnTerminate then
+        _ClassRelease(Pointer(Self))
+    end;
+    CurrentThreadObj := nil
   end
 end;
 

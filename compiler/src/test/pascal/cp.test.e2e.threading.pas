@@ -36,6 +36,9 @@ type
     procedure TestRun_Thread_ReleaseTerminatesRunningThread;
     procedure TestRun_Thread_ReleaseAfterExecuteBegan_Terminates;
     procedure TestRun_Thread_FreeOnTerminate_DestroyedOnWorker;
+    { a thread destroyed on itself, by a reference Execute held when its
+      owner let go, is not touched once destroyed }
+    procedure TestRun_Thread_DestroyedOnItself_NotTouchedAfter;
     procedure TestRun_Thread_FreeOnTerminate_OwnerOutlives;
     procedure TestRun_Thread_FreeOnTerminate_AfterStart_Rejected;
     procedure TestRun_Thread_SubclassFieldsSetBeforeExecute;
@@ -763,6 +766,77 @@ begin
   AssertEquals('exit code', 0, RCode);
   AssertEquals('stdout', 'released' + LE + 'executed' + LE + 'destroyed' + LE +
     'done' + LE, Output)
+end;
+
+const
+  { Execute holds a reference to its thread while the owner lets go, so the
+    release at Execute's end destroys the instance on the thread itself.
+    The bytes of the freed instance must keep the allocator's poison: Run
+    wrote Finished into them after Execute returned. }
+  SrcDestroyedOnItself =
+    '''
+    program P;
+    uses SysUtils, Classes, Sync.Atomics;
+    type
+      THolder = class(TThread)
+      protected
+        procedure Execute; override;
+      end;
+      TNothing = class(TThread)
+      protected
+        procedure Execute; override;
+      end;
+    var
+      Go, Held: TAtomicInt32;
+      Addr: ^Byte;
+      T: THolder;
+      N: TNothing;
+      I, Touched: Int;
+
+    procedure THolder.Execute;
+    var
+      Keep: THolder;
+    begin
+      Keep := Self;
+      Held.Store(1, moRelease);
+      while Go.Load(moAcquire) = 0 do
+        Sleep(1);
+    end;
+
+    procedure TNothing.Execute;
+    begin
+    end;
+
+    begin
+      T := THolder.Create(False);
+      Addr := Pointer(T);
+      while Held.Load(moAcquire) = 0 do
+        Sleep(1);
+      T := nil;
+      Go.Store(1, moRelease);
+      Sleep(100);
+      { Start joins the thread that was destroyed on itself }
+      N := TNothing.Create(False);
+      N.WaitFor();
+      Touched := 0;
+      { past the class pointer and the reference count: the fields }
+      for I := 16 to 19 do
+        if (Addr + I)^ <> $AA then
+          Touched := Touched + 1;
+      WriteLn('touched ', Touched);
+    end.
+    ''';
+
+procedure TE2EThreadingTests.TestRun_Thread_DestroyedOnItself_NotTouchedAfter;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  {$IFDEF WINDOWS}
+  Ignore('needs a POSIX shell to build the poisoned RTL'); Exit;
+  {$ENDIF}
+  AssertTrue('compile+run: ' + Output, CompileAndRunPoisoned(SrcDestroyedOnItself, Output, RCode));
+  AssertEquals('exit code', 0, RCode);
+  AssertEquals('stdout', 'touched 0' + LE, Output)
 end;
 
 procedure TE2EThreadingTests.TestRun_Thread_FreeOnTerminate_OwnerOutlives;
