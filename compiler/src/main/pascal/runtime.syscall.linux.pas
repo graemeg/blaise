@@ -134,6 +134,7 @@ function mremap(OldAddr: Pointer; OldSize, NewSize: Int64; Flags: Int32;
 
 { Time. }
 function nanosleep(Req, Rem: Pointer): Int32;
+function sched_yield: Int32;
 function clock_gettime(ClockId: Int32; Ts: Pointer): Int32;
 
 { Process control + raw primitives the higher-level wrappers (runtime.libc.linux)
@@ -214,6 +215,7 @@ const
   SYS_pipe          = 22;
   SYS_dup2          = 33;
   SYS_nanosleep     = 35;
+  SYS_sched_yield   = 24;
   SYS_getpid        = 39;
   SYS_rename        = 82;
   SYS_mkdir         = 83;
@@ -563,6 +565,14 @@ function nanosleep(Req, Rem: Pointer): Int32;
   assembler; nostackframe;
 asm
     movq $35, %rax       { SYS_nanosleep }
+    syscall
+    ret
+end;
+
+function sched_yield: Int32;
+  assembler; nostackframe;
+asm
+    movq $24, %rax       { SYS_sched_yield }
     syscall
     ret
 end;

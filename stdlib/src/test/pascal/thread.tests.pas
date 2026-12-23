@@ -21,7 +21,8 @@ unit Thread.Tests;
 interface
 
 uses
-  blaise.testing, Classes, SysUtils, runtime.thread, async.fibers;
+  blaise.testing, Classes, SysUtils, runtime.thread, async.fibers,
+  Sync.Atomics;
 
 type
   TThreadTests = class(TTestCase)
@@ -85,7 +86,28 @@ type
     procedure TestTryEnter_HeldByAnotherThread_Fails;
   end;
 
+  TSleepTests = class(TTestCase)
+  published
+    { Sleep(0) lets another ready thread run (BUG-20261223-sleep0-no-yield):
+      with more threads than processors, each waiting for its turn in a loop
+      of Sleep(0), the turn goes round.  On macOS it returned at once, and
+      the thread whose turn it was waited for a time slice. }
+    procedure TestSleepZero_LetsOtherThreadsRun;
+  end;
+
+  { Passes a turn on, round after round, to the thread with the next number. }
+  TTurnThread = class(TThread)
+  public
+    Number: Int;
+  protected
+    procedure Execute(); override;
+  end;
+
 const
+  TURN_THREADS = 64;
+  TURN_ROUNDS = 10;
+  TURN_LIMIT_NS = Int64(10000000000);
+
   { A stack size no system grants: more than any address space holds. }
   ImpossibleStack = Int64(1) shl 62;
 
@@ -906,11 +928,53 @@ begin
   GRelease := nil
 end;
 
+var
+  GTurn: TAtomicInt64;
+  GTurnEnd: Int64;
+
+procedure TTurnThread.Execute();
+var
+  Round, Mine: Int;
+begin
+  for Round := 0 to TURN_ROUNDS - 1 do
+  begin
+    Mine := Round * TURN_THREADS + Self.Number;
+    while GTurn.Load() <> Mine do
+    begin
+      if MonotonicNowNs() > GTurnEnd then
+        Exit;
+      Sleep(0);
+    end;
+    GTurn.Store(Mine + 1);
+  end;
+end;
+
+procedure TSleepTests.TestSleepZero_LetsOtherThreadsRun;
+var
+  Threads: array[0..TURN_THREADS - 1] of TTurnThread;
+  I: Int;
+begin
+  GTurn.Store(0);
+  GTurnEnd := MonotonicNowNs() + TURN_LIMIT_NS;
+  for I := 0 to TURN_THREADS - 1 do
+  begin
+    Threads[I] := TTurnThread.Create(True);
+    Threads[I].Number := I;
+  end;
+  for I := 0 to TURN_THREADS - 1 do
+    Threads[I].Start();
+  for I := 0 to TURN_THREADS - 1 do
+    Threads[I].WaitFor();
+  AssertEquals('turns taken within ten seconds',
+    TURN_THREADS * TURN_ROUNDS, Int(GTurn.Load()));
+end;
+
 initialization
   RegisterTest(TThreadTests);
   RegisterTest(TThreadStartFailureTests);
   RegisterTest(TThreadStackTests);
   RegisterTest(TEventTests);
   RegisterTest(TCriticalSectionTests);
+  RegisterTest(TSleepTests);
 
 end.

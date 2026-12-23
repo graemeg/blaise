@@ -270,6 +270,7 @@ function  libc_chdir(Path: PChar): Int32;                                  exter
 function  libc_getenv(Name: PChar): PChar;                                   external name 'getenv';
 function  libc_mkstemp(Template: PChar): Int32;                            external name 'mkstemp';
 function  libc_nanosleep(Req: Pointer; Rem: Pointer): Int32;               external name 'nanosleep';
+function  libc_sched_yield: Int32;                                          external name 'sched_yield';
 function  libc_getpid: Int32;                                               external name 'getpid';
 function  libc_system(Cmd: PChar): Int32;                                  external name 'system';
 procedure libc_exit(Code: Int32);                                          external name 'exit';
@@ -982,6 +983,14 @@ procedure TRtlPlatformPosix.Sleep(AMilliseconds: Int32);
 var
   Ts: TTimeSpec;
 begin
+  { Sleep(0) lets another thread that is ready run, as on Windows.  A
+    nanosleep of no time returns at once on macOS: threads waiting for a
+    lock in a loop of Sleep(0) kept its holder off the processors. }
+  if AMilliseconds = 0 then
+  begin
+    libc_sched_yield();
+    Exit;
+  end;
   Ts.Sec  := AMilliseconds div 1000;
   Ts.NSec := Int64(AMilliseconds mod 1000) * 1000000;
   libc_nanosleep(@Ts, nil);

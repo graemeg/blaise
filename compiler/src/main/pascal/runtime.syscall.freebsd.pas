@@ -185,6 +185,7 @@ function mremap(OldAddr: Pointer; OldSize, NewSize: Int64; Flags: Int;
 
 { Time. }
 function nanosleep(Req, Rem: Pointer): Int32;
+function sched_yield: Int32;
 function clock_gettime(ClockId: Int32; Ts: Pointer): Int32;
 
 { Process control + raw primitives the higher-level wrappers build on. }
@@ -283,6 +284,7 @@ const
   SYS_getrandom     = 563;
   SYS_clock_gettime = 232;
   SYS_nanosleep     = 240;
+  SYS_sched_yield   = 331;
   SYS_mmap          = 477;   { ino64 (legacy freebsd6 mmap = 197) }
   SYS_lseek         = 478;   { ino64 (legacy lseek = 199) }
   SYS_pread         = 475;
@@ -1015,6 +1017,17 @@ asm
     jae  .Lok_nanosleep
     negq %rax
 .Lok_nanosleep:
+    ret
+end;
+
+function sched_yield: Int32;
+  assembler; nostackframe;
+asm
+    movq $331, %rax          { SYS_sched_yield }
+    syscall
+    jae  .Lok_sched_yield
+    negq %rax
+.Lok_sched_yield:
     ret
 end;
 
