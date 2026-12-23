@@ -8,9 +8,10 @@
 
 { Compression.Checksums - the CRC-32 and Adler-32 checksums that zip, gzip,
   PNG (CRC-32) and zlib (Adler-32) streams carry, and CRC-32C, which iSCSI
-  (RFC 3720), SCTP, ext4, Btrfs and database page formats use.
+  (RFC 3720), SCTP, ext4, Btrfs and database page formats use, and the
+  XXH32 hash that LZ4 frames carry.
 
-  All three are error-detection codes, not cryptographic digests: use
+  All are error-detection codes, not cryptographic digests: use
   Security.Crypto to authenticate data.
 
   CRC-32C uses the CPU's CRC-32C instructions where there are any: the
@@ -63,6 +64,12 @@ function Adler32(const AData: string): UInt32;
 
 { Continues the Adler-32 AAdler (1 to start) over AData. }
 function Adler32Update(AAdler: UInt32; const AData: string): UInt32;
+
+{ XXH32 (the 32-bit xxHash) of AData with the seed ASeed. }
+function XxHash32(const AData: string; ASeed: UInt32 = 0): UInt32;
+
+{ XXH32 of the ACount bytes at ABuf with the seed ASeed. }
+function XxHash32Buf(ABuf: Pointer; ACount: Int; ASeed: UInt32 = 0): UInt32;
 
 implementation
 
@@ -399,6 +406,85 @@ end;
 function Adler32(const AData: string): UInt32;
 begin
   Result := Adler32Update(1, AData);
+end;
+
+{ ------------------------------------------------------------------ }
+{ XXH32                                                               }
+{ ------------------------------------------------------------------ }
+
+const
+  XXH_PRIME1 = UInt32($9E3779B1);
+  XXH_PRIME2 = UInt32($85EBCA77);
+  XXH_PRIME3 = UInt32($C2B2AE3D);
+  XXH_PRIME4 = UInt32($27D4EB2F);
+  XXH_PRIME5 = UInt32($165667B1);
+
+type
+  PXxhWord = ^UInt32;
+
+function XxHash32(const AData: string; ASeed: UInt32): UInt32;
+begin
+  Result := XxHash32Buf(Pointer(AData), Length(AData), ASeed);
+end;
+
+{ Reads four bytes as one word, the first its low byte: every target Blaise
+  has is little-endian and allows unaligned reads. }
+function XxHash32Buf(ABuf: Pointer; ACount: Int; ASeed: UInt32): UInt32;
+var
+  P: ^Byte;
+  W: PXxhWord;
+  A, B, C, D, H: UInt32;
+  N: Int;
+begin
+  P := ABuf;
+  N := ACount;
+  if N >= 16 then
+  begin
+    A := ASeed + XXH_PRIME1 + XXH_PRIME2;
+    B := ASeed + XXH_PRIME2;
+    C := ASeed;
+    D := ASeed - XXH_PRIME1;
+    while N >= 16 do
+    begin
+      W := Pointer(P);
+      A := A + W^ * XXH_PRIME2;
+      A := ((A shl 13) or (A shr 19)) * XXH_PRIME1;
+      W := Pointer(P + 4);
+      B := B + W^ * XXH_PRIME2;
+      B := ((B shl 13) or (B shr 19)) * XXH_PRIME1;
+      W := Pointer(P + 8);
+      C := C + W^ * XXH_PRIME2;
+      C := ((C shl 13) or (C shr 19)) * XXH_PRIME1;
+      W := Pointer(P + 12);
+      D := D + W^ * XXH_PRIME2;
+      D := ((D shl 13) or (D shr 19)) * XXH_PRIME1;
+      P := P + 16;
+      N := N - 16;
+    end;
+    H := ((A shl 1) or (A shr 31)) + ((B shl 7) or (B shr 25)) +
+      ((C shl 12) or (C shr 20)) + ((D shl 18) or (D shr 14));
+  end
+  else
+    H := ASeed + XXH_PRIME5;
+  H := H + UInt32(ACount);
+  while N >= 4 do
+  begin
+    W := Pointer(P);
+    H := H + W^ * XXH_PRIME3;
+    H := ((H shl 17) or (H shr 15)) * XXH_PRIME4;
+    P := P + 4;
+    N := N - 4;
+  end;
+  while N > 0 do
+  begin
+    H := H + P^ * XXH_PRIME5;
+    H := ((H shl 11) or (H shr 21)) * XXH_PRIME1;
+    P := P + 1;
+    N := N - 1;
+  end;
+  H := (H xor (H shr 15)) * XXH_PRIME2;
+  H := (H xor (H shr 13)) * XXH_PRIME3;
+  Result := H xor (H shr 16);
 end;
 
 initialization

@@ -75,7 +75,8 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
 
 | `zipper`, `paszlib`, `System.Zip`, `System.ZLib`
 | `Compression.Zip`, `Compression.GZip`, `Compression.Deflate`;
-  `Compression.Checksums` for CRC-32, CRC-32C and Adler-32
+  `Compression.Lz4` for the LZ4 block and frame formats;
+  `Compression.Checksums` for CRC-32, CRC-32C, Adler-32 and XXH32
 
 | `md5`, `sha1`, `System.Hash`
 | `Security.Crypto`: `Md5`, `Sha1`, `Sha256`, `Sha512`, `HmacSha256`,

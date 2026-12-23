@@ -47,6 +47,7 @@ uses
   Sync.Atomics.Tests,
   Compression.Tests,
   Gzip.Tests,
+  Lz4.Tests,
   Zip.Tests,
   Sockets.Tests,
   Thread.Tests,
