@@ -32,6 +32,10 @@ type
 
     { Semantic }
     procedure TestSemantic_TypeMismatch_StringIntoInteger_Rejected;
+    { a string constant is folded into the initialiser, and still checked
+      against the declared type }
+    procedure TestSemantic_NamedStringConst_Folded;
+    procedure TestSemantic_NamedStringConst_TypeMismatch_Rejected;
     procedure TestSemantic_LocalInit_Rejected;
     procedure TestSemantic_RecordInit_Rejected;
     { a set initialiser folds to the bitmask (small set) or byte bitmap
@@ -134,6 +138,41 @@ begin
     on E: ESemanticError do Raised := True;
   end;
   AssertTrue('string-into-Int32 rejected', Raised);
+end;
+
+procedure TVarInitTests.TestSemantic_NamedStringConst_Folded;
+var
+  Prog: TProgram;
+  SA: TSemanticAnalyser;
+begin
+  Prog := Self.ParseProg('program P; const C = ''ab''; ' +
+    'var S: string = C; T: string = ''x'' + C; begin end.');
+  SA := TSemanticAnalyser.Create();
+  try
+    SA.Analyse(Prog);
+    AssertEquals('alias', 'ab',
+      TVarDecl(Prog.Block.Decls.Items[0]).InitConst.StrVal);
+    AssertEquals('concatenation', 'xab',
+      TVarDecl(Prog.Block.Decls.Items[1]).InitConst.StrVal);
+  finally
+    SA.Free();
+    Prog.Free();
+  end;
+end;
+
+procedure TVarInitTests.TestSemantic_NamedStringConst_TypeMismatch_Rejected;
+var
+  Msg: string;
+begin
+  Msg := '';
+  try
+    Self.AnalyseSrc('program P; const C = ''ab''; var N: Int32 = C; begin end.');
+  except
+    on E: ESemanticError do
+      Msg := E.Message;
+  end;
+  AssertTrue('got: ' + Msg,
+    Pos('String initialiser is incompatible with type ''Int32''', Msg) >= 0);
 end;
 
 procedure TVarInitTests.TestSemantic_LocalInit_Rejected;

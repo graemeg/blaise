@@ -490,6 +490,9 @@ type
       const AInstName: string): TMethodDecl;
 
     procedure AnalyseBlock(ABlock: TBlock; AIsProgramTop: Boolean = False);
+    { Fold a string value of literals and named constants joined by '+'
+      (CD.ConstParts) into CD.StrVal; nothing for any other value. }
+    procedure FoldStringParts(CD: TConstDecl);
     function FoldScalarConst(CD: TConstDecl): TTypeDesc;
     procedure AnalyseConstDecls(ABlock: TBlock);
     { Resolve a set-valued const decl (IsSet): fold the member bitmask into
@@ -11652,11 +11655,31 @@ begin
     Sym.Free();   { duplicate — cross-unit shadowing tolerated, like scalar consts }
 end;
 
+procedure TSemanticAnalyser.FoldStringParts(CD: TConstDecl);
+var
+  J: Int;
+  RefSym: TSymbol;
+  Resolved: string;
+begin
+  if not CD.IsString or (CD.ConstParts = nil) then
+    Exit;
+  Resolved := '';
+  for J := 0 to CD.ConstParts.Count - 1 do
+    if CD.ConstParts.Objects[J] = nil then
+      Resolved := Resolved + CD.ConstParts[J]
+    else
+    begin
+      RefSym := Self.LookupConstSym(CD.ConstParts[J]);
+      if (RefSym = nil) or (RefSym.Kind <> skConstant) then
+        SemanticError(Format('Undeclared constant ''%s''', [CD.ConstParts[J]]),
+          CD.Line, CD.Col);
+      Resolved := Resolved + RefSym.ConstString;
+    end;
+  CD.StrVal := Resolved;
+end;
+
 function TSemanticAnalyser.FoldScalarConst(CD: TConstDecl): TTypeDesc;
 var
-  J:        Int;
-  RefSym:   TSymbol;
-  Resolved: string;
   OrdType:  TTypeDesc;
 begin
   { Fold a scalar constant's value into CD (string parts, bit-op and
@@ -11666,25 +11689,7 @@ begin
     a member const is typed and valued exactly like a unit-level one.  A
     set constant is resolved later (AnalyseArrayConstDecls): nil. }
   Result := nil;
-  if CD.IsString and (CD.ConstParts <> nil) then
-  begin
-    Resolved := '';
-    for J := 0 to CD.ConstParts.Count - 1 do
-    begin
-      if CD.ConstParts.Objects[J] <> nil then
-      begin
-        RefSym := Self.LookupConstSym(CD.ConstParts[J]);
-        if (RefSym <> nil) and (RefSym.Kind = skConstant) then
-          Resolved := Resolved + RefSym.ConstString
-        else
-          SemanticError(Format('Undeclared constant ''%s''', [CD.ConstParts[J]]),
-                        CD.Line, CD.Col);
-      end
-      else
-        Resolved := Resolved + CD.ConstParts[J];
-    end;
-    CD.StrVal := Resolved;
-  end;
+  Self.FoldStringParts(CD);
   { Deferred bit-op expression: fold now using the already-defined
     named-constant values in scope. }
   if CD.IntExprTokens <> nil then
@@ -17171,14 +17176,17 @@ begin
   end;
 
   { Scalar / string initialiser. }
-  if CD.IsString and (CD.ConstParts <> nil) then
-    SemanticError(
-      'Named-constant string initialisers are not yet supported on variables',
-      CD.Line, CD.Col);
+  Self.FoldStringParts(CD);
   if CD.IntExprTokens <> nil then
     CD.IntVal := FoldConstBitOpExpr(CD.IntExprTokens, CD.Line, CD.Col);
   Self.HintConstMember(CD.IntValueExpr, Typ);
-  if (CD.IntValueExpr <> nil) and IsFloatConstExpr(CD.IntValueExpr) then
+  if (CD.IntValueExpr <> nil) and Self.IsStringConstExpr(CD.IntValueExpr) then
+  begin
+    CD.StrVal := Self.EvalConstStrExpr(CD.IntValueExpr, CD.Line, CD.Col);
+    CD.IsString := True;
+    CD.IsFloat := False;
+  end
+  else if (CD.IntValueExpr <> nil) and IsFloatConstExpr(CD.IntValueExpr) then
   begin
     CD.StrVal  := EvalConstFloatExpr(CD.IntValueExpr, CD.Line, CD.Col);
     CD.IsFloat := True;

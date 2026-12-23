@@ -25,6 +25,9 @@ type
   published
     procedure TestRun_IntegerInit;
     procedure TestRun_StringInit;
+    { a named string constant, a member constant and a concatenation, for a
+      variable and for a field of a record or an array of records }
+    procedure TestRun_StringInit_NamedConstants;
     procedure TestRun_BooleanInit;
     procedure TestRun_RealInit;
     procedure TestRun_Int64Init;
@@ -76,6 +79,45 @@ const Src =
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRunsOnAll(Src, 'hello world' + LineEnding, 0);
+end;
+
+procedure TE2EVarInitTests.TestRun_StringInit_NamedConstants;
+const Src =
+  '''
+  program P;
+  const
+    Base = 'lib';
+    Full = Base + '.so';
+  type
+    TC = class const Tag = 'tag'; end;
+    TR = record Name: string; Id: Int32; end;
+  const
+    R: TR = (Name: Full; Id: 1);
+    A: array[0..2] of TR = ((Name: Base), (Name: 'x' + Base), (Name: TC.Tag));
+  var
+    S: string = Base;
+    T: string = 'pre-' + Full + '!';
+    U: string = Base + 'x';
+  procedure Q;
+  const
+    Loc = 'loc';
+    L: array of TR = ((Name: Loc + Base));
+  begin
+    WriteLn(L[0].Name);
+  end;
+  begin
+    WriteLn(R.Name, ' ', A[0].Name, ' ', A[1].Name, ' ', A[2].Name);
+    S := S + '1';
+    WriteLn(S, ' ', T, ' ', U, ' ', Base);
+    Q();
+  end.
+  ''';
+var LE: string;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  LE := LineEnding;
+  AssertRunsOnAll(Src, 'lib.so lib xlib tag' + LE + 'lib1 pre-lib.so! libx lib' +
+    LE + 'loclib' + LE, 0);
 end;
 
 procedure TE2EVarInitTests.TestRun_BooleanInit;

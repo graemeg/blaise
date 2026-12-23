@@ -15455,12 +15455,9 @@ var
 begin
   { Integer, float, string and static-array initialisers become .data
     entries; const-expression initialisers stay honest holes. }
-  if AVD.InitConst.ConstParts <> nil then
-    InternalError('initialised global with named-constant string parts (the ' +
-      'front end rejects them on variables)', AVD);
-  { a record's or an array of records' initialiser: the folded image, each entry at its offset and the
-    bytes between them zero; a string field points at its own immortal blob,
-    as an element of a string array does }
+  { the initialiser of a record or an array of records: the folded image,
+    each entry at its offset and the bytes between them zero; a string field
+    points at its own immortal blob, as an element of a string array does }
   if AVD.InitConst.RecordImage <> nil then
   begin
     Lines := '';
