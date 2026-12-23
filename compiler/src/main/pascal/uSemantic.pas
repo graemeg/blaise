@@ -1143,6 +1143,9 @@ type
     function  IsConstStorageName(const AName: string): Boolean;
     { True when AExpr is part of the storage of a record or array constant }
     function  IsConstStorage(AExpr: TASTExpr): Boolean;
+    { The array constant with a data blob, one of a class included, that
+      AExpr, analysed, names or is an element of; '' when none }
+    function  ConstBlobName(AExpr: TASTExpr): string;
     procedure RejectConstStorageWrite(const AName: string; ALine, ACol: Int);
     { AName as it was written: a variable named with its unit goes by its
       owner's symbol, Unit_Name (ContestedVarEmitName). }
@@ -20782,7 +20785,27 @@ end;
 
 function TSemanticAnalyser.IsConstStorage(AExpr: TASTExpr): Boolean;
 begin
-  Result := Self.IsConstStorageName(Self.ValueStorageRoot(AExpr));
+  Result := (Self.ConstBlobName(AExpr) <> '') or
+    Self.IsConstStorageName(Self.ValueStorageRoot(AExpr));
+end;
+
+function TSemanticAnalyser.ConstBlobName(AExpr: TASTExpr): string;
+var
+  E: TASTExpr;
+begin
+  Result := '';
+  E := AExpr;
+  while (E is TStringSubscriptExpr) and
+        (TStringSubscriptExpr(E).StrExpr <> nil) and
+        (TStringSubscriptExpr(E).StrExpr.ResolvedType <> nil) and
+        (TStringSubscriptExpr(E).StrExpr.ResolvedType.Kind in
+          [tyStaticArray, tyString]) do
+    E := TStringSubscriptExpr(E).StrExpr;
+  if (E is TIdentExpr) and (TIdentExpr(E).ConstArraySymbol <> '') then
+    Result := TIdentExpr(E).Name
+  else if (E is TFieldAccessExpr) and
+          (TFieldAccessExpr(E).ConstArraySymbol <> '') then
+    Result := TFieldAccessExpr(E).FieldName;
 end;
 
 function TSemanticAnalyser.WrittenName(const AName: string): string;
@@ -20817,6 +20840,8 @@ begin
   end
   else if (AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant then
     Name := TFieldAccessExpr(AExpr).FieldName;
+  if Name = '' then
+    Name := Self.ConstBlobName(AExpr);
   if (Name = '') and Self.IsConstStorage(AExpr) then
     Name := Self.WrittenName(Self.ValueStorageRoot(AExpr));
   if Name <> '' then

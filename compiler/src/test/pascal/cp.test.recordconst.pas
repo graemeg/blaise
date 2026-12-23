@@ -59,6 +59,8 @@ type
     { Move and FillByte write to no constant, and a constant without storage
       is no source either }
     procedure TestSemantic_ConstAsRawMemory_Rejected;
+    { An element of a class's array constant is a constant, too }
+    procedure TestSemantic_MemberArrayConstElement_NotWritten;
     procedure TestSemantic_CopyOfConstToModifyingBuiltin_Accepted;
     { arrays of records: ((F: v), (F: v)) }
     procedure TestSemantic_ArrayOfRecords_EveryIndexForm_Accepted;
@@ -294,6 +296,25 @@ begin
     'must be a variable');
   AssertRejected('Move from a constant', C + 'Move(M, V, 4); end.',
     'must be a variable');
+end;
+
+procedure TRecordConstTests.TestSemantic_MemberArrayConstElement_NotWritten;
+const
+  C = 'type TC = class const L: array[0..1] of Int32 = (1, 2); ' +
+    'M: array[0..1, 0..1] of Int32 = ((1, 2), (3, 4)); procedure P; end; ' +
+    'var V: Int32; procedure Bump(var N: Int32); begin end; ' +
+    'procedure TC.P; begin ';
+begin
+  AssertRejected('var argument', C + 'end; begin Bump(TC.M[1][0]); end.',
+    'must be a variable');
+  AssertRejected('Move', C + 'end; begin Move(V, TC.M[1][0], 4); end.',
+    'must be a variable');
+  AssertRejected('Inc', C + 'end; begin Inc(TC.M[1][0]); end.',
+    '''M'' is a constant');
+  AssertRejected('var argument in a method', C + 'Bump(L[1]) end; begin end.',
+    'must be a variable');
+  AssertRejected('Inc in a method', C + 'Inc(M[1][0]) end; begin end.',
+    '''M'' is a constant');
 end;
 
 procedure TRecordConstTests.TestSemantic_CopyOfConstToModifyingBuiltin_Accepted;

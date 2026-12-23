@@ -54,6 +54,9 @@ type
     procedure TestRun_ArrayOfRecords_LargeTable;
     { Move reads from the storage of a constant }
     procedure TestRun_MoveFromConstants;
+    { @ of an array constant: of a program, a routine and a class, whole and
+      in part }
+    procedure TestRun_AddressOfArrayConstants;
   end;
 
 implementation
@@ -694,6 +697,61 @@ begin
       WriteLn(K[0], ' ', R.A)
     end.
     ''', '7 8 8 1 2 5 6 4 9 10 12 7 1' + LineEnding, 0);
+end;
+
+procedure TE2ERecordConstTests.TestRun_AddressOfArrayConstants;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll('''
+    program P;
+    type
+      TA = array[0..1] of Int32;
+      PA = ^TA;
+      TC = class
+        const L: array[1..2] of Int32 = (21, 22);
+        const M: array[0..1, 0..1] of Int32 = ((1, 2), (3, 4));
+        procedure Show;
+      end;
+    const
+      G: TA = (5, 6);
+    var
+      V: TA;
+    procedure Put(P: Pointer);
+    begin
+      Write(PA(P)^[0], ' ')
+    end;
+    procedure TC.Show;
+    begin
+      Put(@L);
+      Put(@M[1]);
+      Move(L[2], V, 4);
+      Put(@V)
+    end;
+    procedure Local;
+    const
+      K: TA = (9, 10);
+      procedure Inner;
+      begin
+        Put(@K)
+      end;
+    begin
+      Put(@K);
+      Put(@K[1]);
+      Inner()
+    end;
+    begin
+      Put(@G);
+      Local();
+      Put(@TC.L);
+      Put(@TC.L[2]);
+      Put(@TC.M[1]);
+      Put(@TC.M[1][1]);
+      Move(TC.M[1], V, 8);
+      Put(@V[1]);
+      TC.Create().Show();
+      WriteLn()
+    end.
+    ''', '5 9 10 9 21 22 3 4 4 21 3 22 ' + LineEnding, 0);
 end;
 
 initialization

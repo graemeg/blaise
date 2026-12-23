@@ -12966,6 +12966,22 @@ begin
       Exit;
     end;
 
+    { @Const, @Const[I] of an array constant, one of a class included: the
+      address of its data blob }
+    if (AOE.Expr is TIdentExpr) and
+       (TIdentExpr(AOE.Expr).ConstArraySymbol <> '') then
+    begin
+      Self.Emit(Format(#9'leaq %s(%%rip), %%rax',
+        [NativeMangle(TIdentExpr(AOE.Expr).ConstArraySymbol)]));
+      Exit;
+    end;
+    if (AOE.Expr is TFieldAccessExpr) and
+       (TFieldAccessExpr(AOE.Expr).ConstArraySymbol <> '') then
+    begin
+      Self.EmitMemberConstArrayAddrToRax(TFieldAccessExpr(AOE.Expr));
+      Exit;
+    end;
+
     { @S[I] / @Rec.S[I] -- the address of one BYTE of a string variable or
       field.  A pointer handed out may be written through, so the string is
       made unique in its own slot first (copy-on-write, as S[I] := B does).

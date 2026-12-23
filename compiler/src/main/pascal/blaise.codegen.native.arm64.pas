@@ -8938,6 +8938,20 @@ begin
           '')]));
       Exit;
     end;
+    { @Const, @Const[I] of an array constant, one of a class included: the
+      address of its data blob }
+    if (TAddrOfExpr(AExpr).Expr is TIdentExpr) and
+       (TIdentExpr(TAddrOfExpr(AExpr).Expr).ConstArraySymbol <> '') then
+    begin
+      EmitRecIdentAddr('x0', TIdentExpr(TAddrOfExpr(AExpr).Expr));
+      Exit;
+    end;
+    if (TAddrOfExpr(AExpr).Expr is TFieldAccessExpr) and
+       (TFieldAccessExpr(TAddrOfExpr(AExpr).Expr).ConstArraySymbol <> '') then
+    begin
+      EmitMemberConstArrayAddrToX0(TFieldAccessExpr(TAddrOfExpr(AExpr).Expr));
+      Exit;
+    end;
     if (TAddrOfExpr(AExpr).Expr is TIdentExpr) and
        (TIdentExpr(TAddrOfExpr(AExpr).Expr).ParamMode <> pmVar) then
     begin
