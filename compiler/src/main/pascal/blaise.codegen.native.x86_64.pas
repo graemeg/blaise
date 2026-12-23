@@ -4170,6 +4170,11 @@ begin
     if not Self.ClaimGenericFuncEmit(GFI.MethodDecl) then Continue;
     FLeakSiteUnit := GFI.DefUnitName;
     Self.EmitFunctionDef(GFI.MethodDecl, True);
+    { its closures' environment cleanups, which the block walk never
+      reaches: an instance lives in no block, so a capturing closure in a
+      generic routine referred to an undefined _FieldCleanup at load
+      (BUG-20261223-x86-generic-closure-cleanup) }
+    Self.EmitEnvCleanupDefsForMethod(GFI.MethodDecl);
   end;
   FLeakSiteUnit := '';
 end;
@@ -6807,7 +6812,10 @@ begin
   begin
     GMI := TGenericMethodInstance(AGenericMethodInstances.Items[I]);
     if GMI.MethodDecl.Body <> nil then
+    begin
       Self.EmitFunctionDef(GMI.MethodDecl, True);
+      Self.EmitEnvCleanupDefsForMethod(GMI.MethodDecl);
+    end;
   end;
 end;
 

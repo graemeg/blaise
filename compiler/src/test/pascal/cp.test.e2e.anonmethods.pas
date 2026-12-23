@@ -383,6 +383,10 @@ type
       is tested and changed through the shared env copy (x86-64 crashed;
       BUG-20261217-x86-captured-record-param). }
     procedure TestRun_CapturedJumboSetParam_OwnerAccess;
+    { A capturing closure in a generic routine or a generic method: on
+      x86-64 the instance's environment cleanup was never emitted, an
+      undefined symbol at load (BUG-20261223-x86-generic-closure-cleanup) }
+    procedure TestRun_ClosureInGenericInstance_CleansUp;
   end;
 
 implementation
@@ -5306,6 +5310,61 @@ begin
     'c True' + LineEnding +
     'True' + LineEnding +
     'False' + LineEnding, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_ClosureInGenericInstance_CleansUp;
+const
+  Src = '''
+    program GenericClosures;
+    uses SysUtils;
+    type
+      TProc0 = reference to procedure;
+      TBox = class
+        N: Int;
+        procedure Show<T>(const A: T; const S: string);
+      end;
+    procedure G<T>(const A: T);
+    var
+      P: TProc0;
+      S: string;
+      V: T;
+    begin
+      S := 'gen';
+      V := A;
+      P := procedure
+        begin
+          WriteLn('closure ', S, ' ', V);
+        end;
+      P();
+    end;
+    procedure TBox.Show<T>(const A: T; const S: string);
+    var
+      P: TProc0;
+      V: T;
+    begin
+      V := A;
+      P := procedure
+        begin
+          WriteLn('method ', S, ' ', V, ' ', N);
+        end;
+      P();
+    end;
+    var
+      B: TBox;
+    begin
+      G<Int>(5);
+      G<string>('five' + IntToStr(5));
+      B := TBox.Create();
+      B.N := 9;
+      B.Show<Int>(1, 'a' + 'b');
+      B.Show<string>('x' + IntToStr(2), 'c');
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src,
+    'closure gen 5' + #10 + 'closure gen five5' + #10 +
+    'method ab 1 9' + #10 + 'method c x2 9' + #10, 0);
+  AssertLeakFreeOnAll(Src, 'method c x2 9');
 end;
 
 initialization
