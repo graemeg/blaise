@@ -1075,6 +1075,10 @@ the C convention.
 | Slim reader/writer lock in exclusive mode; it fits in the storage the
   callers already reserve for a mutex and needs no destruction
 
+| `_ThreadStackBounds`
+| `GetCurrentThreadStackLimits`, checked with `VirtualQuery`: a fiber switch
+  changes only one of the two limits
+
 | `_BlaiseThreadAtExit`
 | Per-thread handler list, run by the TLS callback (<<tls>>)
 |===

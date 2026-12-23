@@ -65,7 +65,51 @@ function sysconf(Name: Int32): Int64; external name 'sysconf';
 
 function GetCPUCount: Int;
 
+{ How many bytes of the calling thread's stack are left below the caller,
+  so that a recursion can turn back in time.  Leave a margin of some tens of
+  KiB: whatever is called from there needs its own frames, and the last pages
+  may be the system's guard.
+
+  -1 when it is not known: on a stack that is not the thread's own, which a
+  fiber's is, and on the main thread of a freestanding Linux or FreeBSD
+  program whose stack has no limit (ulimit -s unlimited).  The main thread's
+  limit is the one in force at the first call.  Cheap after that first call:
+  the thread's bounds are kept. }
+function ThreadStackRemaining: Int64;
+
 implementation
+
+{ The calling thread's own stack, from the lowest usable address to the end:
+  True when the platform tells (rtl.platform.layout.<os>, or on Windows
+  runtime.thread.windows). }
+function _ThreadStackBounds(out ALow, AHigh: Pointer): Boolean;
+  external name '_ThreadStackBounds';
+
+threadvar
+  { This thread's stack once asked for; 0 and 0 before. }
+  StackLow: Int64;
+  StackHigh: Int64;
+
+function ThreadStackRemaining: Int64;
+var
+  Here: Int64;
+  SP: Int64;
+  Low, High: Pointer;
+begin
+  Here := 0;
+  SP := Int64(@Here);
+  if (SP < StackLow) or (SP >= StackHigh) then
+  begin
+    { the first call on this thread, or a call on a fiber's stack }
+    if not _ThreadStackBounds(Low, High) then
+      Exit(-1);
+    if (SP < Int64(Low)) or (SP >= Int64(High)) then
+      Exit(-1);
+    StackLow := Int64(Low);
+    StackHigh := Int64(High)
+  end;
+  Result := SP - StackLow
+end;
 
 const
   STACK_GRANULE = 65536;

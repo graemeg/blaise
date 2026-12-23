@@ -60,6 +60,15 @@ function pthread_attr_init(Attr: Pointer): Int;
 function pthread_attr_setstacksize(Attr: Pointer; StackSize: Int64): Int;
 function pthread_attr_destroy(Attr: Pointer): Int;
 
+{ An id for the calling thread, different between threads running at once,
+  which is all a caller may compare. }
+function pthread_self: Int64;
+{ glibc's query for a running thread's stack, for the calling thread only:
+  ESRCH for any other, and ENOENT for a main thread whose stack has no
+  limit.  pthread_attr_getstack then reads the lowest address and the size. }
+function pthread_getattr_np(Thread: Int64; Attr: Pointer): Int;
+function pthread_attr_getstack(Attr, StackAddr, StackSize: Pointer): Int;
+
 { C++-ABI thread-exit registration -- the name the platform layout unit's
   _BlaiseThreadAtExit imports (runtime.mem's thread-exit hook: managed
   threadvar release, then the allocator sweep).  Fn(Arg) runs when the
@@ -111,6 +120,10 @@ const
     CLONE_THREAD or CLONE_SYSVSEM or CLONE_SETTLS or
     CLONE_PARENT_SETTID or CLONE_CHILD_CLEARTID;
 
+  AT_NULL      = 0;
+  AT_EXECFN    = 31;         { the program's file name, as execve was given it }
+  RLIMIT_STACK = 3;
+
   PROT_RW      = 3;          { PROT_READ or PROT_WRITE }
   MAP_PRIVANON = $22;        { MAP_PRIVATE or MAP_ANONYMOUS }
   STACK_SIZE   = 1024 * 1024;  { 1 MiB per worker thread, by default }
@@ -119,12 +132,14 @@ const
 { The per-thread control block lives at the base of the mmap'd region.  TidWord
   is the CLONE_CHILD_CLEARTID / CLONE_PARENT_SETTID futex word (the kernel writes
   the new TID here on create and clears it on exit); MapBase/MapSize record the
-  region for munmap after join. }
+  region for munmap after join.  StartRoutine/Arg are what the thread runs. }
 type
   PThreadCB = ^TThreadCB;
   TThreadCB = record
     TidWord:  Int32;
     Pad:      Int32;
+    StartRoutine: Pointer;
+    Arg:      Pointer;
     MapBase:  Pointer;
     MapSize:  Int64;
   end;
@@ -133,6 +148,7 @@ type
   PThreadAttr = ^TThreadAttr;
   TThreadAttr = record
     StackSize: Int64;
+    StackAddr: Int64;     { lowest address; only pthread_getattr_np sets it }
   end;
 
 { ------------------------------------------------------------------ }
@@ -280,6 +296,97 @@ begin
   Result := 0;
 end;
 
+threadvar
+  { This thread's control block; nil on the main thread. }
+  SelfCB: PThreadCB;
+
+function pthread_self: Int64;
+begin
+  if SelfCB <> nil then
+    Result := Int64(SelfCB)
+  else
+    Result := Int64(@SelfCB);
+end;
+
+{ The main thread's stack.  The kernel lets it grow down until its mapping
+  is as large as RLIMIT_STACK, so its lowest address is the mapping's end
+  less that limit.  The end is found from the program's file name, the last
+  string the kernel puts there: only a zero word is above it.  False when
+  the stack has no limit, or the kernel does not name the file. }
+function MainStackBounds(out ALow, AHigh: Int64): Boolean;
+var
+  P: PInt64;
+  S: ^Byte;
+  Tag: Int64;
+  Lim: array[0..1] of Int64;    { struct rlimit: current, maximum }
+begin
+  Result := False;
+  P := PInt64(GInitialAuxv);
+  if P = nil then
+    Exit;
+  S := nil;
+  repeat
+    Tag := P^;
+    P := PInt64(Pointer(PChar(P) + 8));
+    if Tag = AT_EXECFN then
+      S := Pointer(P^);
+    P := PInt64(Pointer(PChar(P) + 8));
+  until Tag = AT_NULL;
+  if S = nil then
+    Exit;
+  while S^ <> 0 do
+    S := Pointer(Int64(S) + 1);
+  AHigh := (Int64(S) + 1 + 8 + 4095) and (not Int64(4095));
+  if getrlimit(RLIMIT_STACK, @Lim[0]) <> 0 then
+    Exit;
+  { RLIM_INFINITY is all ones: negative here }
+  if (Lim[0] <= 0) or (Lim[0] >= AHigh) then
+    Exit;
+  ALow := (AHigh - Lim[0] + 4095) and (not Int64(4095));
+  Result := True;
+end;
+
+function pthread_getattr_np(Thread: Int64; Attr: Pointer): Int;
+var
+  A: PThreadAttr;
+  Low, High: Int64;
+begin
+  if Thread <> pthread_self() then
+    Exit(3);    { ESRCH }
+  if SelfCB <> nil then
+  begin
+    { the control block sits below the stack, in the same mapping }
+    Low := Int64(SelfCB) + SizeOf(TThreadCB);
+    High := Int64(SelfCB^.MapBase) + SelfCB^.MapSize;
+  end
+  else if not MainStackBounds(Low, High) then
+    Exit(2);    { ENOENT }
+  A := PThreadAttr(Attr);
+  A^.StackAddr := Low;
+  A^.StackSize := High - Low;
+  Result := 0;
+end;
+
+function pthread_attr_getstack(Attr, StackAddr, StackSize: Pointer): Int;
+begin
+  PInt64(StackAddr)^ := PThreadAttr(Attr)^.StackAddr;
+  PInt64(StackSize)^ := PThreadAttr(Attr)^.StackSize;
+  Result := 0;
+end;
+
+type
+  TStartRoutine = procedure(Arg: Pointer);
+
+{ What the clone trampoline calls on the new thread. }
+procedure _StaticThreadMain(CBPtr: Pointer);
+var
+  Start: TStartRoutine;
+begin
+  SelfCB := PThreadCB(CBPtr);
+  Start := TStartRoutine(SelfCB^.StartRoutine);
+  Start(SelfCB^.Arg);
+end;
+
 { The size of the mapping for a thread created with Attr, which may be nil. }
 function StackSizeOf(Attr: Pointer): Int64;
 begin
@@ -308,6 +415,8 @@ begin
     Exit;
   end;
   CB := PThreadCB(Region);
+  CB^.StartRoutine := StartRoutine;
+  CB^.Arg := Arg;
   CB^.MapBase := Region;
   CB^.MapSize := Size;
 
@@ -328,7 +437,7 @@ begin
   Tid := _clone_thread(THREAD_CLONE_FLAGS, StackTop,
                        @CB^.TidWord,   { CLONE_PARENT_SETTID -> our TidWord }
                        @CB^.TidWord,   { CLONE_CHILD_CLEARTID -> same word }
-                       Tls, StartRoutine, Arg);
+                       Tls, Pointer(@_StaticThreadMain), Pointer(CB));
   if Tid < 0 then
   begin
     munmap(Region, Size);

@@ -42,6 +42,11 @@ constructor can set it.  The default, 0, is the platform's size, which
 differs a good deal: 512 KiB on macOS, 1 MiB on Windows, and on Linux as a
 rule 8 MiB with the C library and 1 MiB without.
 
+`ThreadStackRemaining`, in the unit `runtime.thread`, tells how many bytes
+of the calling thread's stack are left, so that a recursive routine can
+report input nested too deeply instead of crashing.  It is -1 where that is
+not known, as on a fiber's stack.
+
 === Fibers
 
 For work that spends its time waiting, on sockets, timers or other

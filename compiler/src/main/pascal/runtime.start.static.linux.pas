@@ -44,6 +44,10 @@ var
   GTlsMemSz:    Int64;     { total TLS size (.tdata + .tbss) }
   GTlsAlign:    Int64;     { PT_TLS alignment }
 
+  { The kernel's auxiliary vector, for the main thread's stack bounds
+    (runtime.thread.static.linux). }
+  GInitialAuxv: Pointer;
+
 { Build a fresh TLS block for a new thread and return its thread pointer (the
   value to load into %fs).  Layout matches _start's SetupTLS: aligned TLS data
   followed by the TCB self-pointer.  Returns nil when the program has no TLS. }
@@ -236,6 +240,7 @@ begin
     I := I + 1;
   Auxv := Pointer(PChar(Auxv) + (I + 1) * 8);
 
+  GInitialAuxv := Auxv;
   SetupTLS(Auxv);
 
   Ret := MainTrampoline(Int32(Argc), Argv);

@@ -12,7 +12,8 @@
   end-to-end runs, including the destroy-on-the-worker path, are in the
   compiler's cp.test.e2e.threading.  Self-registers via the initialization
   section.  TEvent: auto and manual reset, timeouts, and a wait woken from
-  another thread.  Start's failure to create the thread, StackSize  TCriticalSection: TryEnter on a free lock and on one
+  another thread.  Start's failure to create the thread, StackSize, and
+  runtime.thread's ThreadStackRemaining.  TCriticalSection: TryEnter on a free lock and on one
   another thread holds. }
 
 unit Thread.Tests;
@@ -20,7 +21,7 @@ unit Thread.Tests;
 interface
 
 uses
-  blaise.testing, Classes, SysUtils;
+  blaise.testing, Classes, SysUtils, runtime.thread, async.fibers;
 
 type
   TThreadTests = class(TTestCase)
@@ -59,6 +60,12 @@ type
     procedure TestStackSize_LargerThanTheDefault_HoldsADeepRecursion;
     procedure TestStackSize_SetInSubclassConstructor_Applies;
     procedure TestStackSize_Tiny_RaisedToTheMinimum;
+    procedure TestRemaining_NearlyTheWholeStackAtTheStart;
+    procedure TestRemaining_FollowsTheRecursion;
+    procedure TestRemaining_StopsARecursionInTime;
+    procedure TestRemaining_DefaultStack_Known;
+    procedure TestRemaining_MainThread_StopsARecursionInTime;
+    procedure TestRemaining_OnAFiber_Unknown;
   end;
 
   TEventTests = class(TTestCase)
@@ -153,6 +160,17 @@ type
     Correct: Boolean;
   end;
 
+  { Records ThreadStackRemaining at its start, after 64 KiB of recursion,
+    and from a recursion that goes on until little is left. }
+  TMeasureThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    AtStart: Int64;
+    Deeper: Int64;
+    Depth: Int;
+  end;
+
   { Enters GLock, sets GHeld, then waits for GRelease before it leaves. }
   THolderThread = class(TThread)
   protected
@@ -170,10 +188,13 @@ var
   LoopSawTerminated: Boolean;
   SizedDestroyed: Int;
   SizedRan: Int;
+  FiberRemaining: Int64;
 
 const
   { what one level of Descend takes at the least }
   FrameBytes = 1024;
+  { where RunDown turns back; its answer needs room for one frame more }
+  StopAt = 64 * 1024;
 
 function CanAskForImpossibleStack: Boolean;
 const
@@ -205,6 +226,39 @@ begin
     Result := -1
 end;
 
+{ ThreadStackRemaining ADepth levels down. }
+function RemainingAt(ADepth: Int): Int64;
+var
+  Frame: array[0..FrameBytes - 1] of Byte;
+begin
+  Frame[0] := Byte(ADepth and 127);
+  Frame[FrameBytes - 1] := Frame[0];
+  if ADepth = 0 then
+    Exit(ThreadStackRemaining());
+  Result := RemainingAt(ADepth - 1);
+  if Frame[0] <> Frame[FrameBytes - 1] then
+    Result := -2
+end;
+
+{ Recurses until less than StopAt is left: the number of levels, or a
+  negative number when the room is not known. }
+function RunDown(ALevel: Int): Int;
+var
+  Frame: array[0..FrameBytes - 1] of Byte;
+  Left: Int64;
+begin
+  Frame[0] := Byte(ALevel and 127);
+  Frame[FrameBytes - 1] := Frame[0];
+  Left := ThreadStackRemaining();
+  if Left < 0 then
+    Exit(-1);
+  if Left < StopAt then
+    Exit(ALevel);
+  Result := RunDown(ALevel + 1);
+  if Frame[0] <> Frame[FrameBytes - 1] then
+    Result := -2
+end;
+
 constructor TSizedThread.Create(ASuspended: Boolean; AStackSize: Int64;
   AFreeOnTerminate: Boolean);
 begin
@@ -230,6 +284,13 @@ var
 begin
   N := Self.Bytes div FrameBytes;
   Self.Correct := Descend(N) = (N * (N + 1)) div 2
+end;
+
+procedure TMeasureThread.Execute;
+begin
+  Self.AtStart := ThreadStackRemaining();
+  Self.Deeper := RemainingAt(64);
+  Self.Depth := RunDown(0)
 end;
 
 procedure TIdleThread.Execute;
@@ -642,6 +703,88 @@ begin
   AssertTrue('1 byte', Self.Recurses(1, 8 * 1024));
   AssertTrue('one more than a page', Self.Recurses(4097, 8 * 1024));
   AssertTrue('not a multiple of any page size', Self.Recurses(1000001, 256 * 1024))
+end;
+
+procedure TThreadStackTests.TestRemaining_NearlyTheWholeStackAtTheStart;
+var
+  T: TMeasureThread;
+begin
+  T := TMeasureThread.Create(True);
+  T.StackSize := 4 * 1024 * 1024;
+  T.Start();
+  T.WaitFor();
+  { a system may round the size up by some pages, as macOS does }
+  AssertTrue('at most the stack: ' + IntToStr(T.AtStart),
+    T.AtStart <= 4 * 1024 * 1024 + 64 * 1024);
+  AssertTrue('all but a little: ' + IntToStr(T.AtStart),
+    T.AtStart >= 4 * 1024 * 1024 - 128 * 1024)
+end;
+
+procedure TThreadStackTests.TestRemaining_FollowsTheRecursion;
+var
+  T: TMeasureThread;
+begin
+  T := TMeasureThread.Create(True);
+  T.StackSize := 4 * 1024 * 1024;
+  T.Start();
+  T.WaitFor();
+  AssertTrue('64 frames down: ' + IntToStr(T.AtStart) + ' to '
+    + IntToStr(T.Deeper), T.AtStart - T.Deeper >= 64 * FrameBytes);
+  AssertTrue('and not much more: ' + IntToStr(T.AtStart) + ' to '
+    + IntToStr(T.Deeper), T.AtStart - T.Deeper <= 128 * FrameBytes)
+end;
+
+procedure TThreadStackTests.TestRemaining_StopsARecursionInTime;
+var
+  T: TMeasureThread;
+begin
+  T := TMeasureThread.Create(True);
+  T.StackSize := 4 * 1024 * 1024;
+  T.Start();
+  T.WaitFor();
+  AssertTrue('used most of the stack: ' + IntToStr(T.Depth), T.Depth > 1500);
+  AssertTrue('and no more than there is: ' + IntToStr(T.Depth), T.Depth < 4096)
+end;
+
+procedure TThreadStackTests.TestRemaining_DefaultStack_Known;
+var
+  T: TMeasureThread;
+begin
+  T := TMeasureThread.Create(False);
+  T.WaitFor();
+  AssertTrue('some hundred KiB at least: ' + IntToStr(T.AtStart),
+    T.AtStart >= 256 * 1024);
+  AssertTrue('recursed: ' + IntToStr(T.Depth), T.Depth > 100)
+end;
+
+{ -1 where the main thread's stack has no limit (ulimit -s unlimited). }
+procedure TThreadStackTests.TestRemaining_MainThread_StopsARecursionInTime;
+var
+  Left: Int64;
+begin
+  Left := ThreadStackRemaining();
+  if Left = -1 then
+  begin
+    Ignore('the main thread''s stack limit is not known here');
+    Exit
+  end;
+  AssertTrue('some room: ' + IntToStr(Left), Left > StopAt);
+  AssertTrue('ran down to the end and came back', RunDown(0) > 0)
+end;
+
+procedure MeasureOnFiber(AArg: Pointer);
+begin
+  FiberRemaining := ThreadStackRemaining()
+end;
+
+{ A fiber runs on a stack of its own, not its thread's. }
+procedure TThreadStackTests.TestRemaining_OnAFiber_Unknown;
+begin
+  FiberRemaining := 0;
+  SpawnFiber(@MeasureOnFiber, nil);
+  RunScheduler();
+  AssertTrue('not known: ' + IntToStr(FiberRemaining), FiberRemaining = -1);
+  AssertTrue('known again on the thread', ThreadStackRemaining() <> 0)
 end;
 
 procedure TEventTests.TestAutoReset_InitiallySet_SignalsOnce;

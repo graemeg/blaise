@@ -158,6 +158,11 @@ function _WatchOpenFlags: Int32;
   a pthread key destructor is NOT equivalent -- dyld frees the thread's TLV
   block from its own key first, so a key destructor reads fresh storage. }
 function _BlaiseThreadAtExit(Fn, Arg: Pointer): Int32;
+
+{ Flat function for runtime.thread's ThreadStackRemaining: the calling
+  thread's own stack, from its lowest usable address (above the guard page)
+  to its end.  False when the system does not tell. }
+function _ThreadStackBounds(out ALow, AHigh: Pointer): Boolean;
 {$ENDIF}
 
 implementation
@@ -455,6 +460,27 @@ function _BlaiseThreadAtExit(Fn, Arg: Pointer): Int32;
 begin
   darwin_tlv_atexit(Fn, Arg);
   Result := 0;
+end;
+
+function darwin_pthread_self: Int64;
+  external name 'pthread_self';
+{ The END of the stack (its highest address), and its size without the
+  guard page; for the main thread the size is RLIMIT_STACK's. }
+function darwin_get_stackaddr(Thread: Int64): Int64;
+  external name 'pthread_get_stackaddr_np';
+function darwin_get_stacksize(Thread: Int64): Int64;
+  external name 'pthread_get_stacksize_np';
+
+function _ThreadStackBounds(out ALow, AHigh: Pointer): Boolean;
+var
+  Me, Top, Size: Int64;
+begin
+  Me := darwin_pthread_self();
+  Top := darwin_get_stackaddr(Me);
+  Size := darwin_get_stacksize(Me);
+  AHigh := Pointer(Top);
+  ALow := Pointer(Top - Size);
+  Result := (Size > 0) and (Size < Top);
 end;
 {$ENDIF}
 

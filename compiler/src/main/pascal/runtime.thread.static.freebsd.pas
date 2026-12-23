@@ -70,6 +70,12 @@ function pthread_attr_init(Attr: Pointer): Int;
 function pthread_attr_setstacksize(Attr: Pointer; StackSize: Int64): Int;
 function pthread_attr_destroy(Attr: Pointer): Int;
 
+{ FreeBSD's query for a running thread's stack, for the calling thread only:
+  ESRCH for any other, and ENOENT for a main thread whose stack has no
+  limit.  pthread_attr_getstack then reads the lowest address and the size. }
+function pthread_attr_get_np(Thread: Int64; Attr: Pointer): Int;
+function pthread_attr_getstack(Attr, StackAddr, StackSize: Pointer): Int;
+
 { C++-ABI thread-exit registration -- the name the platform layout unit's
   _BlaiseThreadAtExit imports (runtime.mem's thread-exit hook: managed
   threadvar release, then the allocator sweep).  Fn(Arg) runs when the
@@ -102,6 +108,10 @@ const
   { _umtx_op operations (FreeBSD 14 sys/sys/umtx.h; verified). }
   UMTX_OP_WAIT_UINT_PRIVATE = 15;   { block while *obj = val }
   UMTX_OP_WAKE_PRIVATE      = 16;   { wake up to `val` waiters on obj }
+
+  CTL_KERN      = 1;         { sysctl kern.usrstack: the main stack's end }
+  KERN_USRSTACK = 33;
+  RLIMIT_STACK  = 3;
 
   PROT_RW      = 3;          { PROT_READ or PROT_WRITE }
   MAP_PRIVANON = $1002;      { FreeBSD MAP_PRIVATE ($0002) or MAP_ANON ($1000) }
@@ -145,6 +155,7 @@ type
   PThreadAttr = ^TThreadAttr;
   TThreadAttr = record
     StackSize: Int64;
+    StackAddr: Int64;     { lowest address; only pthread_attr_get_np sets it }
   end;
 
 { ------------------------------------------------------------------ }
@@ -228,6 +239,68 @@ end;
 { Thread create / join - thr_new(2) + _umtx_op(2)                     }
 { ------------------------------------------------------------------ }
 
+threadvar
+  { This thread's control block; nil on the main thread. }
+  SelfCB: PThreadCB;
+
+{ The main thread's stack, worked out as FreeBSD's own thread library does:
+  it ends at the kern.usrstack sysctl and may grow to RLIMIT_STACK.  The
+  lowest page is the kernel's guard (security.bsd.stack_guard_page).  False
+  when the stack has no limit. }
+function MainStackBounds(out ALow, AHigh: Int64): Boolean;
+var
+  Mib: array[0..1] of Int32;
+  Len: Int64;
+  Lim: array[0..1] of Int64;    { struct rlimit: current, maximum }
+begin
+  Result := False;
+  Mib[0] := CTL_KERN;
+  Mib[1] := KERN_USRSTACK;
+  AHigh := 0;
+  Len := 8;
+  if sysctl(@Mib[0], 2, @AHigh, @Len, nil, 0) <> 0 then
+    Exit;
+  if getrlimit(RLIMIT_STACK, @Lim[0]) <> 0 then
+    Exit;
+  { RLIM_INFINITY is the largest Int64 }
+  if (Lim[0] <= 0) or (Lim[0] >= AHigh) then
+    Exit;
+  ALow := ((AHigh - Lim[0] + 4095) and (not Int64(4095))) + 4096;
+  Result := True;
+end;
+
+function pthread_attr_get_np(Thread: Int64; Attr: Pointer): Int;
+var
+  A: PThreadAttr;
+  Me, Low, High: Int64;
+begin
+  { pthread_self is the kernel's thread id in this profile
+    (runtime.libc.freebsd) }
+  Me := 0;
+  thr_self(@Me);
+  if Thread <> Me then
+    Exit(3);    { ESRCH }
+  if SelfCB <> nil then
+  begin
+    { the control block sits below the stack, in the same mapping }
+    Low := Int64(SelfCB) + SizeOf(TThreadCB);
+    High := Int64(SelfCB^.MapBase) + SelfCB^.MapSize;
+  end
+  else if not MainStackBounds(Low, High) then
+    Exit(2);    { ENOENT }
+  A := PThreadAttr(Attr);
+  A^.StackAddr := Low;
+  A^.StackSize := High - Low;
+  Result := 0;
+end;
+
+function pthread_attr_getstack(Attr, StackAddr, StackSize: Pointer): Int;
+begin
+  PInt64(StackAddr)^ := PThreadAttr(Attr)^.StackAddr;
+  PInt64(StackSize)^ := PThreadAttr(Attr)^.StackSize;
+  Result := 0;
+end;
+
 { Call Entry(Arg) — a raw indirect call so the trampoline can invoke the
   caller-supplied StartRoutine held only as a Pointer.  Entry arrives in %rdi,
   Arg in %rsi; shuffle Arg to %rdi and call Entry. }
@@ -250,6 +323,7 @@ var
   Entry: Pointer;
 begin
   CB := PThreadCB(CBPtr);
+  SelfCB := CB;
   Entry := CB^.StartRoutine;
   CallEntry(Entry, CB^.Arg);
   _StaticThreadExitRun();

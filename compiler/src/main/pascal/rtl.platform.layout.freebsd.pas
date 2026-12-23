@@ -159,6 +159,11 @@ function _WatchOpenFlags: Int32;
   __cxa_thread_atexit_impl under a libc link; the --static build supplies
   its own (runtime.thread.static.freebsd), run by the thread trampoline. }
 function _BlaiseThreadAtExit(Fn, Arg: Pointer): Int32;
+
+{ Flat function for runtime.thread's ThreadStackRemaining: the calling
+  thread's own stack, from its lowest usable address (above the guard page)
+  to its end.  False when the system does not tell. }
+function _ThreadStackBounds(out ALow, AHigh: Pointer): Boolean;
 {$ENDIF}
 
 implementation
@@ -404,6 +409,41 @@ begin
     lookup and the registration dereferenced a nil link map (every dynamic
     program segfaulted on its first allocation). }
   Result := cxa_thread_atexit_impl(Fn, Arg, Fn);
+end;
+
+{ In libc's pthread library; the --static build supplies its own
+  (runtime.thread.static.freebsd).  Bound through 'pthread' as runtime.thread
+  binds pthread_create, so a libc link names that library. }
+function layout_pthread_self: Int64;
+  external 'pthread' name 'pthread_self';
+function layout_getattr(Thread: Int64; Attr: Pointer): Int32;
+  external 'pthread' name 'pthread_attr_get_np';
+function layout_attr_getstack(Attr, StackAddr, StackSize: Pointer): Int32;
+  external 'pthread' name 'pthread_attr_getstack';
+function layout_attr_init(Attr: Pointer): Int32;
+  external 'pthread' name 'pthread_attr_init';
+function layout_attr_destroy(Attr: Pointer): Int32;
+  external 'pthread' name 'pthread_attr_destroy';
+
+function _ThreadStackBounds(out ALow, AHigh: Pointer): Boolean;
+var
+  Attr: array[0..7] of Int64;     { room for a pthread_attr_t }
+  Addr, Size: Int64;
+begin
+  ALow := nil;
+  AHigh := nil;
+  if layout_attr_init(@Attr[0]) <> 0 then
+    Exit(False);
+  Addr := 0;
+  Size := 0;
+  Result := (layout_getattr(layout_pthread_self(), @Attr[0]) = 0)
+    and (layout_attr_getstack(@Attr[0], @Addr, @Size) = 0)
+    and (Addr > 0) and (Size > 0);
+  layout_attr_destroy(@Attr[0]);
+  if not Result then
+    Exit;
+  ALow := Pointer(Addr);
+  AHigh := Pointer(Addr + Size);
 end;
 {$ENDIF}
 

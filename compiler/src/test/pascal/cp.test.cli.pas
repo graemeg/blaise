@@ -175,6 +175,10 @@ type
       the two apart, so this one bounds the answer; the fiber pool sizes its
       worker set from it, so a wrong answer means 200112 threads. }
     procedure TestGetCPUCount_IsAPlausibleCount;
+    { TThread.StackSize and ThreadStackRemaining on both link profiles: the
+      freestanding one has thread leaves of its own, which the stdlib suite
+      (linked against libc) never runs. }
+    procedure TestThreadStack_SizeAndRemaining_BothProfiles;
     { ---- GH #188: internal linker resolves a -l<name> whose lib<name>.so is a
            GNU ld linker script (INPUT/GROUP) to the real versioned SONAME(s),
            not the bare (unmappable) linker-script filename. ---- }
@@ -414,11 +418,13 @@ begin
     '  external ''pthread'' name ''pthread_detach'';' + LineEnding +
     'function CreateThreadWithStack(T: Pointer; S: Int64; F, P: Pointer): Int32;' + LineEnding +
     '  external name ''CreateThreadWithStack'';' + LineEnding +
+    'function ThreadStackRemaining: Int64;' + LineEnding +
+    '  external name ''ThreadStackRemaining'';' + LineEnding +
     'var' + LineEnding + '  T: Int64;' + LineEnding +
     'begin' + LineEnding +
     '  if pthread_create(@T, nil, nil, nil) = 0 then' + LineEnding +
     '    pthread_detach(T);' + LineEnding +
-    '  CreateThreadWithStack(@T, 100000, nil, nil);' + LineEnding +
+    '  CreateThreadWithStack(@T, ThreadStackRemaining(), nil, nil);' + LineEnding +
     'end.');
   Exe := FScratch + 'winpth';
   DeleteFile(Exe + '.exe');
@@ -1958,6 +1964,90 @@ begin
   AssertEquals('static threaded binary runs (out: ' + RunOut + ')', 0, EC);
   AssertTrue('static-profile GetCPUCount is a CPU count (out: ' + RunOut + ')',
     Pos('TRUE', UpperCase(RunOut)) >= 0);
+end;
+
+procedure TCLIContractTests.TestThreadStack_SizeAndRemaining_BothProfiles;
+const
+  { Each thread runs down to 16 KiB before the end of its stack, so a wrong
+    bound crashes or stops too early.  The main thread's is measured only
+    where it has a limit (-1 otherwise). }
+  Src = '''
+    program stk;
+    uses SysUtils, Classes, runtime.thread;
+    type
+      TW = class(TThread)
+        AtStart, Used: Int64;
+        procedure Execute; override;
+      end;
+    { the bytes used between the caller and the turning point }
+    function Down(AFrom: Int64): Int64;
+    var
+      F: array[0..511] of Byte;
+    begin
+      F[0] := 1;
+      F[511] := F[0];
+      if ThreadStackRemaining() < 16384 then
+        Exit(AFrom - ThreadStackRemaining());
+      Result := Down(AFrom) + F[511] - F[0];
+    end;
+    procedure TW.Execute;
+    begin
+      AtStart := ThreadStackRemaining();
+      Used := Down(AtStart);
+    end;
+    procedure Check(ASize: Int64);
+    var
+      T: TW;
+    begin
+      T := TW.Create(True);
+      T.StackSize := ASize;
+      T.Start();
+      T.WaitFor();
+      if (T.AtStart < ASize - 131072) or (T.AtStart > ASize + 65536)
+        or (T.Used < T.AtStart - 16384) then
+        WriteLn('BAD ', ASize, ' ', T.AtStart, ' ', T.Used);
+    end;
+    var
+      T: TW;
+      Left: Int64;
+    begin
+      Check(262144);
+      Check(1000001);
+      Check(67108864);
+      T := TW.Create(False);
+      T.WaitFor();
+      if (T.AtStart < 262144) or (T.Used < T.AtStart - 16384) then
+        WriteLn('BAD default ', T.AtStart, ' ', T.Used);
+      Left := ThreadStackRemaining();
+      if (Left <> -1) and (Down(Left) < Left - 16384) then
+        WriteLn('BAD main ', Left);
+      WriteLn('checked');
+    end.
+    ''';
+var
+  SrcPath, BinPath, Out_, RunOut: string;
+  EC: Int;
+begin
+  if not CompilerAvailable() then begin Ignore('<toolchain-missing>'); Exit; end;
+  SrcPath := WriteScratchSource(Src);
+  BinPath := FScratch + 'cli_stk_dyn_' + IntToStr(FCounter);
+  EC := RunCompiler(['--source', SrcPath, '--dynamic', '--rtl-src', FRTLPath,
+    '--unit-path', FRTLPath, '--unit-path', FStdlibPath,
+    '--output', BinPath], Out_);
+  AssertEquals('links (out: ' + Out_ + ')', 0, EC);
+  EC := RunBinary(BinPath, RunOut);
+  AssertEquals('dynamic: runs (out: ' + RunOut + ')', 0, EC);
+  AssertEquals('dynamic', 'checked', Trim(RunOut));
+
+  if not ElfHost() then Exit;
+  BinPath := FScratch + 'cli_stk_static_' + IntToStr(FCounter);
+  EC := RunCompiler(['--source', SrcPath, '--static', '--rtl-src', FRTLPath,
+    '--unit-path', FRTLPath, '--unit-path', FStdlibPath,
+    '--output', BinPath], Out_);
+  AssertEquals('links freestanding (out: ' + Out_ + ')', 0, EC);
+  EC := RunBinary(BinPath, RunOut);
+  AssertEquals('static: runs (out: ' + RunOut + ')', 0, EC);
+  AssertEquals('static', 'checked', Trim(RunOut));
 end;
 
 procedure TCLIContractTests.TestLinkerScriptLib_ResolvesToVersionedSoname_Native;

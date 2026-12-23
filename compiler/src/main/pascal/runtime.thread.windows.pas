@@ -53,6 +53,11 @@ function pthread_mutex_destroy(Mutex: Pointer): Int32; cdecl;
   when the thread's list is full. }
 function _BlaiseThreadAtExit(Fn, Arg: Pointer): Int32;
 
+{ Flat function for runtime.thread's ThreadStackRemaining: the calling
+  thread's own stack, from its lowest usable address to its end.  False on a
+  fiber's stack. }
+function _ThreadStackBounds(out ALow, AHigh: Pointer): Boolean;
+
 implementation
 
 function CreateThread(AAttributes: Pointer; AStackSize: UInt64;
@@ -60,6 +65,11 @@ function CreateThread(AAttributes: Pointer; AStackSize: UInt64;
   AThreadId: Pointer): Pointer; external 'kernel32' name 'CreateThread';
 function WaitForSingleObject(AHandle: Pointer; AMilliseconds: UInt32): UInt32;
   external 'kernel32' name 'WaitForSingleObject';
+{ Windows 8 and later. }
+procedure GetCurrentThreadStackLimits(ALow, AHigh: Pointer);
+  external 'kernel32' name 'GetCurrentThreadStackLimits';
+function VirtualQuery(AAddress, ABuffer: Pointer; ALength: UInt64): UInt64;
+  external 'kernel32' name 'VirtualQuery';
 function GetCurrentThreadId: UInt32; external 'kernel32' name 'GetCurrentThreadId';
 function GetLastError: UInt32; external 'kernel32' name 'GetLastError';
 function CloseHandle(AHandle: Pointer): Int32;
@@ -81,6 +91,9 @@ const
   INFINITE = $FFFFFFFF;
   MAX_THREAD_EXIT = 16;
   STACK_SIZE_PARAM_IS_A_RESERVATION = $00010000;
+  { The lowest pages of a stack the thread cannot use: the last page is never
+    committed, and the guard page above it raises the stack overflow. }
+  STACK_END_RESERVE = 3 * 4096;
 
 type
   { What CreateThread hands the new thread: the start routine and its
@@ -117,6 +130,30 @@ begin
   GExitArgs[N] := Arg;
   GExitCount := N + 1;
   Result := 0;
+end;
+
+function _ThreadStackBounds(out ALow, AHigh: Pointer): Boolean;
+var
+  { MEMORY_BASIC_INFORMATION, 48 bytes; AllocationBase is its second word }
+  Info: array[0..5] of Int64;
+  Low, High: Int64;
+begin
+  ALow := nil;
+  AHigh := nil;
+  Low := 0;
+  High := 0;
+  GetCurrentThreadStackLimits(@Low, @High);
+  { A fiber switch changes the end the system records but not the start, so
+    the pair cannot be trusted there.  The memory in use tells: on the
+    thread's own stack it was reserved at the start. }
+  Info[1] := 0;
+  if VirtualQuery(@Info[0], @Info[0], SizeOf(Info)) = 0 then
+    Exit(False);
+  if (Low = 0) or (Info[1] <> Low) then
+    Exit(False);
+  ALow := Pointer(Low + STACK_END_RESERVE);
+  AHigh := Pointer(High);
+  Result := True;
 end;
 
 { The routine CreateThread starts: Windows calls it, so it is cdecl. }
