@@ -694,9 +694,6 @@ var
 begin
   T := TMeasureThread.Create(False);
   T.WaitFor();
-  { a system may round the size up by some pages }
-  AssertTrue('at most 8 MiB: ' + IntToStr(T.AtStart),
-    T.AtStart <= 8 * 1024 * 1024 + 64 * 1024);
   AssertTrue('all but a little: ' + IntToStr(T.AtStart),
     T.AtStart >= 8 * 1024 * 1024 - 128 * 1024);
   { a frame takes a little over FrameBytes }
@@ -729,9 +726,11 @@ begin
   T.StackSize := 4 * 1024 * 1024;
   T.Start();
   T.WaitFor();
-  { a system may round the size up by some pages, as macOS does }
-  AssertTrue('at most the stack: ' + IntToStr(T.AtStart),
-    T.AtStart <= 4 * 1024 * 1024 + 64 * 1024);
+  { a system may round the size up by some pages, as macOS does, or hand on
+    the stack of a thread that has ended, which glibc does when that is at
+    most four times as large }
+  AssertTrue('at most a reused stack: ' + IntToStr(T.AtStart),
+    T.AtStart <= 4 * (4 * 1024 * 1024 + 64 * 1024));
   AssertTrue('all but a little: ' + IntToStr(T.AtStart),
     T.AtStart >= 4 * 1024 * 1024 - 128 * 1024)
 end;
@@ -759,7 +758,8 @@ begin
   T.Start();
   T.WaitFor();
   AssertTrue('used most of the stack: ' + IntToStr(T.Depth), T.Depth > 1500);
-  AssertTrue('and no more than there is: ' + IntToStr(T.Depth), T.Depth < 4096)
+  AssertTrue('and no more than there is: ' + IntToStr(T.Depth),
+    T.Depth < T.AtStart div FrameBytes)
 end;
 
 procedure TThreadStackTests.TestRemaining_DefaultStack_Known;

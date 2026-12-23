@@ -230,11 +230,12 @@ type
     property FreeOnTerminate: Boolean read FFreeOnTerminate write SetFreeOnTerminate;
     { The size in bytes of the stack the thread is given, which bounds how
       deep Execute can recurse; 0, the default, takes DefaultThreadStackSize,
-      the same on every platform.  The system may give a little more: the
-      size is rounded up to a multiple of 64 KiB.  Memory is taken as the stack is used, so a
-      large stack costs only address space.  Set, like FreeOnTerminate,
-      before the thread starts; setting it once started, or to a negative
-      size, raises EThread. }
+      the same on every platform.  The system may give more, never less: the
+      size is rounded up to a multiple of 64 KiB, and glibc hands on the
+      stack of a thread that has ended if it is large enough.  Memory is
+      taken as the stack is used, so a large stack costs only address space.
+      Set, like FreeOnTerminate, before the thread starts; setting it once
+      started, or to a negative size, raises EThread. }
     property StackSize:       Int64 read FStackSize write SetStackSize;
   end;
 
