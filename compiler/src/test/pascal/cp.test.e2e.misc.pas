@@ -308,6 +308,7 @@ type
     procedure TestRun_RefusedAllocation_LeakTrackerTable_GoesOn;
     procedure TestRun_RefusedAllocation_ShrinkKeepsBlock;
     procedure TestRun_PointerCastOfCallResult_ReleasedAtStatementEnd;
+    procedure TestRun_TypedAndIntegerCastOfCallResult_Released;
     { Nested proc captures an outer VAR ARRAY PARAMETER (element read + write).
       The captured var-param array slot is reached through the _cap_ pointer
       with one extra dereference; without it the element address resolved to a
@@ -6704,6 +6705,86 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '485 1' + LE + '970 1' + LE + 'before' + LE +
     'freed' + LE + 'after' + LE, 0);
+end;
+
+{ A typed pointer cast of a call result (PFoo(F()), PByte(S())) released its
+  operand never on arm64, where the type-cast arm, unlike the PChar and
+  Pointer builtins, parked nothing; an integer cast (UInt(MakeObj()),
+  UInt(S())) never released it on either ISA. }
+procedure TE2EMiscTests.TestRun_TypedAndIntegerCastOfCallResult_Released;
+const
+  Src = '''
+    program P;
+    type
+      TFoo = class
+        N: Int32;
+        destructor Destroy; override;
+      end;
+      PFoo = ^TFoo;
+
+    destructor TFoo.Destroy;
+    begin
+      WriteLn('destroy ', N);
+      inherited Destroy();
+    end;
+
+    var
+      GF: TFoo;
+      GS: string;
+      U: UInt;
+      X: Int64;
+
+    function BorrowF(): TFoo;
+    begin
+      Result := GF;
+    end;
+
+    function MakeFoo(N: Int32): TFoo;
+    begin
+      Result := TFoo.Create();
+      Result.N := N;
+    end;
+
+    function BorrowS(): string;
+    begin
+      Result := GS;
+    end;
+
+    function RefCount(): Int32;
+    begin
+      Result := PInt32(PByte(Pointer(GS)) - 12)^;
+    end;
+
+    procedure Take(P: Pointer);
+    begin
+    end;
+
+    function First(P: PByte): Int;
+    begin
+      Result := P^;
+    end;
+
+    begin
+      GS := 'abc' + Chr(65);
+      GF := MakeFoo(3);
+      Take(PFoo(BorrowF()));
+      WriteLn('typed pointer');
+      GF := nil;
+      X := First(PByte(BorrowS()));
+      WriteLn(X, ' ', RefCount());
+      U := UInt(MakeFoo(1));
+      WriteLn('UInt');
+      X := Int64(MakeFoo(2));
+      WriteLn('Int64');
+      U := UInt(BorrowS());
+      WriteLn('UInt of a string ', RefCount());
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'typed pointer' + LE + 'destroy 3' + LE + '97 1' + LE +
+    'destroy 1' + LE + 'UInt' + LE + 'destroy 2' + LE + 'Int64' + LE +
+    'UInt of a string 1' + LE, 0);
 end;
 
 initialization

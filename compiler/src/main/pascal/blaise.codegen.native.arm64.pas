@@ -7884,6 +7884,12 @@ begin
       (pointer-like, class and string targets pass through — string(pchar)
       is pointer-preserving, treated as borrowed like the other backends). }
     Self.EmitExprToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
+    { PFoo(F()) / UInt(MakeObj()): a cast to an unmanaged pointer or an
+      integer drops the operand's reference, as the PChar and Pointer
+      builtins do; a class or string cast hands it on }
+    if IsIntFam(AExpr.ResolvedType) or
+       (AExpr.ResolvedType.Kind in [tyPointer, tyPChar]) then
+      Self.DeferCastOperandRelease(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
     EmitNarrowX0(AExpr.ResolvedType);
     Exit;
   end;

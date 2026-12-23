@@ -11499,10 +11499,12 @@ begin
       else
       begin
         Self.EmitExprToEax(CastArg);
-        { Pointer(GetS()) / Pointer(MakeObj()): only a cast to an unmanaged
-          pointer drops the operand's reference; a class cast hands it on }
+        { Pointer(GetS()) / Pointer(MakeObj()) / UInt(MakeObj()): only a
+          cast to an unmanaged pointer or an integer drops the operand's
+          reference; a class or string cast hands it on }
         if (FC.ResolvedType <> nil) and
-           (FC.ResolvedType.Kind in [tyPointer, tyPChar]) then
+           (IsIntFamily(FC.ResolvedType) or
+            (FC.ResolvedType.Kind in [tyPointer, tyPChar])) then
           Self.DeferCastOperandRelease(CastArg);
       end;
       Self.EmitNarrowToType(FC.ResolvedType);
