@@ -968,6 +968,49 @@ eventually want.
 *Effort.*  Steps 1–2 small to medium; step 3 medium; step 4 large
 (multi-month).
 
+==== Escape analysis and stack allocation
+
+*What.*  Prove at compile time that an object never outlives the routine that
+creates it: it is not returned, raised, stored in a field, global or container,
+captured by an escaping closure, weakly referenced, handed to another thread or
+fiber, or passed to a routine that may do any of these.  Such an object is
+allocated in the stack frame instead of the heap, and the retain/release pairs
+on it are removed.  The destructor and field cleanup still run at the point
+where the last release would have run them, including during exception
+unwinding.  The same proof applies to closure environments, and to dynamic
+arrays whose length is a compile-time constant.  No source change is needed.
+Prior art: escape analysis in Go and in Java HotSpot, and stack promotion in
+Swift.  The Goose language goes much further, replacing the heap with data
+stacks whose lifetimes follow variable scopes, but relies on restrictions that
+do not fit the Blaise class model (no escaping closures, no virtual dispatch,
+one growable value per stack).
+
+*Why it matters.*  Short-lived helper objects (builders, iterators, small
+lists) would cost no allocation and no atomic reference counting.  The size of
+the gain is not known and must be measured before the work is scheduled.
+
+*Notes.*
+
+* The analysis is interprocedural.  Each routine needs a per-parameter "does
+  not escape" summary, including for `Self`, carried in the unit interface.  A
+  change to a routine body can change its summary, so dependent units must then
+  be rebuilt.
+* A virtual or interface call counts as an escape unless every possible target
+  is known.
+* A stack object still needs an object header, so that borrowing routines can
+  treat it like any other instance (for example, with the immortal `-1`
+  count).
+* An allocation inside a loop may reuse one stack slot only when the previous
+  instance is dead first.
+* Fiber stacks are small, so the size of an object eligible for the stack
+  needs an upper limit.
+* The leak tracker and `--debug-opdf` must handle instances that are not on
+  the heap.
+
+*Effort.*  Medium to large.  A first version limited to direct calls within one
+unit is possible on the AST; the general form is better built on the
+ownership-aware MIR.
+
 ==== Finding and collecting cycles
 
 *What.*
