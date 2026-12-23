@@ -1143,6 +1143,12 @@ type
     { True when AExpr is part of the storage of a record or array constant }
     function  IsConstStorage(AExpr: TASTExpr): Boolean;
     procedure RejectConstStorageWrite(const AName: string; ALine, ACol: Int);
+    { AName as it was written: a variable named with its unit goes by its
+      owner's symbol, Unit_Name (ContestedVarEmitName). }
+    function  WrittenName(const AName: string): string;
+    { Refuse AExpr, analysed, as the argument that the built-in ABuiltin
+      modifies when it is a constant or a part of one. }
+    procedure RejectConstToBuiltin(const ABuiltin: string; AExpr: TASTExpr);
     { The const parameter whose own storage AExpr is, or is part of (as
       ValueStorageRoot walks it, through record fields and the elements of a
       static array, open array or string), or nil.  The object, pointee or
@@ -20773,19 +20779,43 @@ begin
   Result := Self.IsConstStorageName(Self.ValueStorageRoot(AExpr));
 end;
 
-procedure TSemanticAnalyser.RejectConstStorageWrite(const AName: string;
-  ALine, ACol: Int);
+function TSemanticAnalyser.WrittenName(const AName: string): string;
 var
-  Name: string;
   Sym: TSymbol;
 begin
-  { a qualified name was rewritten to its owner's symbol: Unit_Name }
-  Name := AName;
+  Result := AName;
   Sym := FTable.Lookup(AName);
   if (Sym <> nil) and (Sym.AliasOwner <> '') then
-    Name := StrCopyTail(AName, Length(MangleUnitPrefix(Sym.AliasOwner)));
-  SemanticError(Format('Cannot assign to ''%s'': it is a constant', [Name]),
-    ALine, ACol);
+    Result := StrCopyTail(AName, Length(MangleUnitPrefix(Sym.AliasOwner)));
+end;
+
+procedure TSemanticAnalyser.RejectConstStorageWrite(const AName: string;
+  ALine, ACol: Int);
+begin
+  SemanticError(Format('Cannot assign to ''%s'': it is a constant',
+    [Self.WrittenName(AName)]), ALine, ACol);
+end;
+
+procedure TSemanticAnalyser.RejectConstToBuiltin(const ABuiltin: string;
+  AExpr: TASTExpr);
+var
+  Name: string;
+begin
+  Name := '';
+  if AExpr is TIdentExpr then
+  begin
+    if TIdentExpr(AExpr).IsImplicitSelf then
+      Exit;
+    if TIdentExpr(AExpr).IsConstant then
+      Name := TIdentExpr(AExpr).Name;
+  end
+  else if (AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant then
+    Name := TFieldAccessExpr(AExpr).FieldName;
+  if (Name = '') and Self.IsConstStorage(AExpr) then
+    Name := Self.WrittenName(Self.ValueStorageRoot(AExpr));
+  if Name <> '' then
+    SemanticError(Format('''%s'' is a constant: ''%s'' cannot modify it',
+      [Name, ABuiltin]), AExpr.Line, AExpr.Col);
 end;
 
 function TSemanticAnalyser.ConstParamRoot(AExpr: TASTExpr): TSymbol;
@@ -24226,6 +24256,7 @@ begin
           Format('''%s'' needs an ordinal or pointer variable, not ''%s''',
             [ACall.Name, ArgType.Name]),
           ACall.Line, ACall.Col);
+      Self.RejectConstToBuiltin(ACall.Name, TASTExpr(ACall.Args.Items[0]));
       WarnIfVarArgIsForInLoopVar(TASTExpr(ACall.Args.Items[0]));
       if ACall.Args.Count = 2 then
         Self.AnalyseIntegerArg(ACall.Args, 1, ACall.Name, 'Second',
@@ -24247,6 +24278,7 @@ begin
           Format('First argument of ''%s'' must be a set variable, got ''%s''',
             [ACall.Name, ArgType.Name]),
           ACall.Line, ACall.Col);
+      Self.RejectConstToBuiltin(ACall.Name, TASTExpr(ACall.Args.Items[0]));
       WarnIfVarArgIsForInLoopVar(TASTExpr(ACall.Args.Items[0]));
       if ACall.Args.Count >= 2 then
       begin
@@ -24313,6 +24345,7 @@ begin
           SemanticError('First argument of ''Delete'' must be an assignable string',
             ACall.Line, ACall.Col);
       end;
+      Self.RejectConstToBuiltin(ACall.Name, TASTExpr(ACall.Args.Items[0]));
       WarnIfVarArgIsForInLoopVar(TASTExpr(ACall.Args.Items[0]));
       Self.AnalyseIntegerArg(ACall.Args, 1, 'Delete', 'Index', ACall.Line,
         ACall.Col);

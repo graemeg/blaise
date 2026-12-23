@@ -52,6 +52,11 @@ type
       reached the backends, which reported an internal error }
     procedure TestSemantic_AssignArrayConstElement_Rejected;
     procedure TestSemantic_ArrayConstElementAsVarArg_Rejected;
+    { nor may a built-in that modifies its argument take a constant: Inc of
+      a record constant's field wrote it, and of an array constant's element
+      crashed }
+    procedure TestSemantic_ConstToModifyingBuiltin_Rejected;
+    procedure TestSemantic_CopyOfConstToModifyingBuiltin_Accepted;
     { arrays of records: ((F: v), (F: v)) }
     procedure TestSemantic_ArrayOfRecords_EveryIndexForm_Accepted;
     procedure TestSemantic_ArrayOfRecords_NamedTypes_Accepted;
@@ -239,6 +244,39 @@ begin
     'const K: array[0..2] of Int32 = (1, 2, 3); ' +
     'procedure Bump(var N: Int32); begin end; begin Bump(K[2]); end.',
     'must be a variable');
+end;
+
+procedure TRecordConstTests.TestSemantic_ConstToModifyingBuiltin_Rejected;
+const
+  C = 'type TEs = set of TEn; TQ = record N: Int32; S: string; E: TEs; end; ' +
+    'const C: TQ = (N: 1; S: ''abc''); A: array[0..1] of TQ = ((N: 1), (N: 2)); ' +
+    'K: array[0..1] of Int32 = (1, 2); Z: Int32 = 5; M = 6; ' +
+    'type TC = class const Max = 7; end; begin ';
+begin
+  AssertRejected('Inc field', C + 'Inc(C.N); end.',
+    '''C'' is a constant: ''Inc'' cannot modify it');
+  AssertRejected('Dec element field', C + 'Dec(A[1].N, 2); end.',
+    '''A'' is a constant');
+  AssertRejected('Inc element', C + 'Inc(K[1]); end.', '''K'' is a constant');
+  AssertRejected('Inc typed constant', C + 'Inc(Z); end.', '''Z'' is a constant');
+  AssertRejected('Inc constant', C + 'Inc(M); end.', '''M'' is a constant');
+  AssertRejected('Inc member constant', C + 'Inc(TC.Max); end.',
+    '''Max'' is a constant');
+  AssertRejected('Include', C + 'Include(C.E, eA); end.', '''C'' is a constant');
+  AssertRejected('Exclude', C + 'Exclude(A[0].E, eA); end.',
+    '''A'' is a constant');
+  AssertRejected('Delete', C + 'Delete(C.S, 0, 1); end.', '''C'' is a constant');
+  AssertRejected('SetLength', C + 'SetLength(C.S, 1); end.',
+    'must be an assignable variable');
+end;
+
+procedure TRecordConstTests.TestSemantic_CopyOfConstToModifyingBuiltin_Accepted;
+begin
+  AssertAccepted('copy, and a field of the constant''s name',
+    'type TB = class N: Int32; procedure Up; end; ' +
+    'const N: array[0..1] of TPt = ((X: 1), (X: 2)); ' +
+    'procedure TB.Up; begin Inc(N); end; ' +
+    'var V: TPt; begin V := N[1]; Inc(V.X, N[0].X); end.');
 end;
 
 procedure TRecordConstTests.TestSemantic_ArrayOfRecords_EveryIndexForm_Accepted;
