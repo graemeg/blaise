@@ -251,6 +251,11 @@ type
       out as garbage (BUG-20261106-freebsd-dynamic-compat-abi).
       runtime.start.freebsd defines the five itself over the raw syscalls. }
     procedure TestCompile_FreeBSDDynamic_ImportsNoCompatAbiSymbols;
+    { A dynamic binary names the libraries the implicit RTL units bind, though
+      the program itself uses none of those units.  runtime.thread imports
+      pthread_create, which FreeBSD's libc does not define, and the image is
+      bound at load, so without libthr no such program started. }
+    procedure TestCompile_Dynamic_NeedsTheLibrariesOfTheRTL;
     procedure TestCompile_LinuxTarget_ExeHasSymbolTable;
   end;
 
@@ -3143,6 +3148,83 @@ begin
   AssertFalse('lstat not imported', DynImports(Bytes, 'lstat'));
   AssertFalse('getdirentries not imported', DynImports(Bytes, 'getdirentries'));
   AssertFalse('kevent not imported', DynImports(Bytes, 'kevent'));
+end;
+
+{ How often a linked image's .dynamic names ASoname as a DT_NEEDED. }
+function DynNeededCount(const ABytes, ASoname: string): Int;
+var
+  ShOff, ShNum, J, E, K, StrOff, NameOff: Int;
+  DynOff, DynSize: Int64;
+begin
+  Result := 0;
+  ShOff := Int32(LeAt(ABytes, 40, 8));
+  ShNum := Int32(LeAt(ABytes, 60, 2));
+  for J := 0 to ShNum - 1 do
+  begin
+    E := ShOff + J * 64;
+    if LeAt(ABytes, E + 4, 4) <> 6 then Continue;    { SHT_DYNAMIC }
+    DynOff := LeAt(ABytes, E + 24, 8);
+    DynSize := LeAt(ABytes, E + 32, 8);
+    StrOff := Int32(LeAt(ABytes,
+      ShOff + Int32(LeAt(ABytes, E + 40, 4)) * 64 + 24, 8));
+    for K := 0 to Int32(DynSize div 16) - 1 do
+    begin
+      if LeAt(ABytes, Int32(DynOff) + K * 16, 8) <> 1 then Continue;
+      NameOff := StrOff + Int32(LeAt(ABytes, Int32(DynOff) + K * 16 + 8, 8));
+      if (Copy(ABytes, NameOff, Length(ASoname)) = ASoname) and
+         (OrdAt(ABytes, NameOff + Length(ASoname)) = 0) then
+        Result := Result + 1;
+    end;
+  end;
+end;
+
+procedure TInternalLinkerE2ETests.TestCompile_Dynamic_NeedsTheLibrariesOfTheRTL;
+const
+  Targets: array[0..1] of string = ('freebsd-x86_64', 'linux-x86_64');
+  Libc: array[0..1] of string = ('libc.so.7', 'libc.so.6');
+  Threads: array[0..1] of string = ('libthr.so.3', 'libpthread.so.0');
+  { the two ways into a dynamic link that need no C library of the program's }
+  Modes: array[0..1] of string = ('--dynamic', '--debug');
+var
+  SrcFile, OutFile, CompOut, Bytes, What: string;
+  Rc, T, M: Int;
+begin
+  if not Self.CompilerAvailable() then
+  begin
+    Ignore('<toolchain-missing>');
+    Exit;
+  end;
+  FCounter := FCounter + 1;
+  SrcFile := FScratch + 'test_rtl_libs_' + IntToStr(FCounter) + '.pas';
+  WriteFile(SrcFile,
+    'program test_rtl_libs;' + LineEnding +
+    'begin' + LineEnding +
+    '  WriteLn(''Hello'')' + LineEnding +
+    'end.');
+  for T := 0 to High(Targets) do
+    for M := 0 to High(Modes) do
+    begin
+      What := Targets[T] + ' ' + Modes[M];
+      OutFile := FScratch + 'test_rtl_libs_' + IntToStr(FCounter) + '_' +
+        IntToStr(T) + IntToStr(M);
+      Rc := Self.RunProc(FCompiler, [
+        '--source', SrcFile,
+        '--unit-path', FRTLPath,
+        '--unit-path', FStdlibPath,
+        '--output', OutFile,
+        '--target', Targets[T],
+        Modes[M]
+      ], CompOut);
+      if Rc <> 0 then
+        Fail(What + ' compile failed (rc=' + IntToStr(Rc) + '): ' + CompOut);
+      Bytes := ReadWholeFile(OutFile);
+      AssertTrue(What + ' imports pthread_create (sanity)',
+        DynImports(Bytes, 'pthread_create'));
+      AssertEquals(What + ' needs ' + Libc[T], 1,
+        DynNeededCount(Bytes, Libc[T]));
+      AssertEquals(What + ' needs ' + Threads[T], 1,
+        DynNeededCount(Bytes, Threads[T]));
+    end;
 end;
 
 procedure TInternalLinkerE2ETests.TestCompile_LinuxTarget_ExeHasSymbolTable;

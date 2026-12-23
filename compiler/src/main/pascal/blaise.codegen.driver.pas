@@ -122,7 +122,9 @@ type
     LinkLibs: TStringList;       { extra libraries to link (-l<name>), unioned by
                                    the frontend from the program's and its used
                                    units' 'external ''lib''' declarations
-                                   (TUnitInterface.LinkLibs).  nil = none.  Owned;
+                                   (TUnitInterface.LinkLibs); EnsureRTLObjects adds
+                                   those of the implicit RTL units under a libc
+                                   link.  nil = none.  Owned;
                                    ARC-released with the opts object. }
     LibPaths: TStringList;       { --lib-path DIR: extra directories to search
                                    when the internal linker resolves a -l<name>
@@ -275,6 +277,11 @@ type
       it.  Any RTL unit whose <name>.o basename matches an entry here is skipped.
       Pass nil when the caller adds no objects of its own.
 
+      Under a libc link the libraries those units bind (runtime.thread's
+      'pthread') are added to AOpts.LinkLibs, so call this before reading
+      that list.  UserLinkLibs is left alone: the RTL never forces a dynamic
+      link.
+
       Returns '' on success, else an error message. }
     function EnsureRTLObjects(AOpts: TBackendOpts; AIncludeStartup: Boolean;
                               AStaticLink: Boolean;
@@ -393,6 +400,8 @@ uses
   blaise.machoreader,
   uStrCompat,
   uToolchain,
+  uIfaceObject,       { the interface embedded in an RTL object }
+  uUnitInterface,
   uUnitInterfaceIO;   { EffectiveCompilerId / ContentHashFnv1a64 — RTL cache key }
 
 { Short key identifying the COMPILER that produced a cached RTL object.
@@ -766,6 +775,39 @@ begin
   end;
 end;
 
+{ Add the libraries an RTL object's unit binds (external 'pthread') to
+  AOpts.LinkLibs, from the interface embedded in the object.  The front end
+  collects the libraries of the units a program uses, but the implicit RTL
+  units are linked into every program, used or not.  Returns '' on success,
+  else an error message. }
+function AddRTLLinkLibs(const AObjFile: string; AOpts: TBackendOpts): string;
+var
+  Bytes: string;
+  Iface: TUnitInterface;
+  I: Int;
+begin
+  Result := '';
+  Bytes := LoadEmbeddedBifString(AObjFile, DetectObjectFormat(AObjFile));
+  if Bytes = '' then
+    Exit('RTL object carries no unit interface: ' + AObjFile);
+  try
+    Iface := ReadUnitInterface(Bytes);
+  except
+    on E: Exception do
+      Exit('unreadable unit interface in RTL object ' + AObjFile + ': ' +
+        Exception(E).Message);
+  end;
+  try
+    if AOpts.LinkLibs = nil then
+      AOpts.LinkLibs := TStringList.Create();
+    for I := 0 to Iface.LinkLibs.Count - 1 do
+      if AOpts.LinkLibs.IndexOf(Iface.LinkLibs.Strings[I]) < 0 then
+        AOpts.LinkLibs.Add(Iface.LinkLibs.Strings[I]);
+  finally
+    Iface.Free();
+  end;
+end;
+
 function TBackendDriver.EnsureRTLObjects(AOpts: TBackendOpts;
   AIncludeStartup: Boolean; AStaticLink: Boolean;
   AAlreadyProvided, AObjPaths: TStringList): string;
@@ -941,6 +983,13 @@ begin
         Continue;
     end;
     AObjPaths.Add(ObjFile);
+    { A freestanding link has no libraries: its kernel leaf defines the names. }
+    if not AStaticLink then
+    begin
+      Result := AddRTLLinkLibs(ObjFile, AOpts);
+      if Result <> '' then
+        Exit;
+    end;
   end;
 
   { Tidy the private build directory.  The published .o files live in the shared
@@ -1007,8 +1056,7 @@ begin
       Args.Add(RTLObjs.Strings[I]);
     { Link libraries are demand-driven, not hardcoded: libpthread ('pthread')
       flows from runtime.thread's `external 'pthread'` bindings via
-      AOpts.LinkLibs.  The native default, --static, and FreeBSD paths need
-      none and get a clean link line.
+      AOpts.LinkLibs, where EnsureRTLObjects adds what the RTL units bind.
       Libraries declared via 'external ''lib''' in the program or any used unit
       (plus the backend-demanded libs above) are emitted here as -l<name> — ld
       expands to lib<name>.so/.a. }
