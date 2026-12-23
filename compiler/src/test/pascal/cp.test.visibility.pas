@@ -67,6 +67,21 @@ type
     procedure TestSem_StrictPrivateField_CrossType_Rejected;
     procedure TestSem_StrictPrivateField_OwnMethod_OK;
     procedure TestSem_StrictPrivateMethod_CrossType_Rejected;
+    { BUG-20261223-expr-receiver-visibility: a receiver that is an
+      expression (a field, a chain, a call result) was not checked }
+    procedure TestSem_StrictPrivateField_FieldReceiverRead_Rejected;
+    procedure TestSem_PublicPropOverStrictPrivateField_FieldReceiver_OK;
+    procedure TestSem_StrictPrivateField_FieldReceiverWrite_Rejected;
+    procedure TestSem_StrictPrivateProp_FieldReceiverRead_Rejected;
+    procedure TestSem_StrictPrivateField_ChainReceiverWrite_Rejected;
+    procedure TestSem_StrictPrivateField_CallResultReceiverRead_Rejected;
+    procedure TestSem_StrictPrivateMethod_FieldReceiver_Rejected;
+    procedure TestSem_StrictPrivateMethod_SelfFieldReceiver_Rejected;
+    procedure TestSem_StrictPrivateMethod_ChainReceiver_Rejected;
+    procedure TestSem_StrictPrivateMethod_CallResultReceiver_Rejected;
+    procedure TestSem_StrictPrivateMethod_FieldReceiverExpr_Rejected;
+    procedure TestSem_StrictPrivateMethod_ChainReceiverExpr_Rejected;
+    procedure TestSem_StrictPrivateMethod_CallResultReceiverExpr_Rejected;
 
     { protected — descendant types (and, being unit-scoped, same-unit code) }
     procedure TestSem_ProtectedField_Descendant_OK;
@@ -546,6 +561,489 @@ const
         ''';
 begin
   AnalyseExpectOK(Src);
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateProp_FieldReceiverRead_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          private
+            FV: Int;
+          strict private
+            property Secret: Int read FV;
+          end;
+          TUser = class
+          private
+            FM: TM;
+          public
+            procedure Use;
+          end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          X := FM.Secret;
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateField_FieldReceiverWrite_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            FSecret: Int;
+          end;
+          TUser = class
+          private
+            FM: TM;
+          public
+            procedure Use;
+          end;
+        procedure TUser.Use;
+        begin
+          FM.FSecret := 1;
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_PublicPropOverStrictPrivateField_FieldReceiver_OK;
+const
+  Src =
+    '''
+        program P;
+        type
+          TInner = class
+          public
+            procedure Run;
+            function Value(): Int;
+          end;
+          TM = class
+          strict private
+            FInner: TInner;
+          public
+            property Inner: TInner read FInner;
+          end;
+          TUser = class
+          private
+            FM: TM;
+          public
+            procedure Take(A: Int); overload;
+            procedure Take(A: TInner); overload;
+            function Give(A: Int; B: TInner): Int;
+            function Pick(A: Int; var B: Int): Boolean;
+            procedure Use;
+          end;
+        procedure TUser.Take(A: Int); begin end;
+        procedure TUser.Take(A: TInner); begin end;
+        function TUser.Give(A: Int; B: TInner): Int; begin Result := A; end;
+        function TUser.Pick(A: Int; var B: Int): Boolean;
+        begin B := A; Result := True; end;
+        procedure TInner.Run; begin end;
+        function TInner.Value(): Int; begin Result := 1; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+          I: TInner;
+          Found: Boolean;
+        begin
+          FM.Inner.Run();
+          X := FM.Inner.Value();
+          I := FM.Inner;
+          { As arguments, analysed again by overload resolution }
+          Take(FM.Inner.Value());
+          Take(FM.Inner);
+          X := Give(FM.Inner.Value(), FM.Inner);
+          { A function call with a var argument, in an assignment }
+          Found := Self.Pick(FM.Inner.Value(), X);
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectOK(Src);
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateField_FieldReceiverRead_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            FSecret: Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          X := FM.FSecret;
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateField_ChainReceiverWrite_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            FSecret: Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          FH.M.FSecret := 1;
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateField_CallResultReceiverRead_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            FSecret: Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          X := GetM().FSecret;
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateMethod_FieldReceiver_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            procedure Hidden;
+            function Value(): Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        procedure TM.Hidden; begin end;
+        function TM.Value(): Int; begin Result := 1; end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          FM.Hidden();
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateMethod_SelfFieldReceiver_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            procedure Hidden;
+            function Value(): Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        procedure TM.Hidden; begin end;
+        function TM.Value(): Int; begin Result := 1; end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          Self.FM.Hidden();
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateMethod_ChainReceiver_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            procedure Hidden;
+            function Value(): Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        procedure TM.Hidden; begin end;
+        function TM.Value(): Int; begin Result := 1; end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          FH.M.Hidden();
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateMethod_CallResultReceiver_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            procedure Hidden;
+            function Value(): Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        procedure TM.Hidden; begin end;
+        function TM.Value(): Int; begin Result := 1; end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          GetM().Hidden();
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateMethod_FieldReceiverExpr_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            procedure Hidden;
+            function Value(): Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        procedure TM.Hidden; begin end;
+        function TM.Value(): Int; begin Result := 1; end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          X := FM.Value();
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateMethod_ChainReceiverExpr_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            procedure Hidden;
+            function Value(): Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        procedure TM.Hidden; begin end;
+        function TM.Value(): Int; begin Result := 1; end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          X := FH.M.Value();
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateMethod_CallResultReceiverExpr_Rejected;
+const
+  Src =
+    '''
+        program P;
+        type
+          TM = class
+          strict private
+            procedure Hidden;
+            function Value(): Int;
+          end;
+          THolder = class
+          public
+            M: TM;
+          end;
+          TUser = class
+          private
+            FM: TM;
+            FH: THolder;
+          public
+            function GetM(): TM;
+            procedure Use;
+          end;
+        procedure TM.Hidden; begin end;
+        function TM.Value(): Int; begin Result := 1; end;
+        function TUser.GetM(): TM; begin Result := FM; end;
+        procedure TUser.Use;
+        var
+          X: Int;
+        begin
+          X := GetM().Value();
+        end;
+        begin end.
+        ''';
+begin
+  AnalyseExpectReject(Src, 'not accessible');
 end;
 
 procedure TVisibilitySemTests.TestSem_StrictPrivateMethod_CrossType_Rejected;

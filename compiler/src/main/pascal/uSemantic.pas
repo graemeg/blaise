@@ -19016,6 +19016,9 @@ begin
     CheckConstArgsInRange(ACall.Args, MDecl, ACall.Line, ACall.Col);
     AppendDefaultArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
     ValidateMethodVarArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
+    { A receiver that is an expression is checked as a named one is
+      (BUG-20261223-expr-receiver-visibility) }
+    EnforceMethodVisible(MDecl, ACall.Line, ACall.Col);
     ACall.ResolvedClassType := RT;
     ACall.ResolvedMethod    := MDecl;
     { every kind, as on a named receiver: Make().GetFn(); discarded a closure
@@ -19243,6 +19246,8 @@ begin
       CheckConstArgsInRange(ACall.Args, MDecl, ACall.Line, ACall.Col);
       AppendDefaultArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
       ValidateMethodVarArgs(ACall.Args, MDecl, ACall.Name, ACall.Line, ACall.Col);
+      { An implicit Self.Field receiver: BUG-20261223-expr-receiver-visibility }
+      EnforceMethodVisible(MDecl, ACall.Line, ACall.Col);
       ACall.ResolvedClassType := RT;
       ACall.ResolvedMethod    := MDecl;
       ACall.ResolvedReturnTypeDesc := MDecl.ResolvedReturnType;
@@ -21463,11 +21468,21 @@ begin
         BaseType := BaseInfo.TypeDesc;
         RT       := TRecordTypeDesc(BaseType);
         FldInfo  := RT.FindField(AAssign.FieldName);
+        { As on the qualified arm, before a property is redirected to its
+          backing field: BUG-20261223-expr-receiver-visibility }
+        if FldInfo <> nil then
+          AssertMemberVisibleV(FldInfo.Visibility, FldInfo.DeclaringUnit,
+                               FldInfo.DeclaringType, AAssign.FieldName,
+                               AAssign.Line, AAssign.Col);
         if FldInfo = nil then
         begin
           PropInfo := RT.FindProperty(AAssign.FieldName);
           if Self.RetargetStaticPropWrite(AAssign, RT, PropInfo) then
             Exit;
+          if PropInfo <> nil then
+            AssertMemberVisibleV(PropInfo.Visibility, PropInfo.DeclaringUnit,
+                                 PropInfo.DeclaringType, AAssign.FieldName,
+                                 AAssign.Line, AAssign.Col);
           if ElemWriteThroughProp(PropInfo, AAssign) then
           begin
             { FInner.P[I] := V: the element lives in the read field }
@@ -26131,6 +26146,9 @@ begin
       path: see the variable-receiver path below }
     RetypeSetLiteralArgs(AExpr.Args, MDecl);
     ValidateMethodVarArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
+    { A receiver that is an expression is checked as a named one is
+      (BUG-20261223-expr-receiver-visibility) }
+    EnforceMethodVisible(MDecl, AExpr.Line, AExpr.Col);
     AExpr.ResolvedClassType := RT;
     AExpr.ResolvedMethod    := MDecl;
     Result := MDecl.ResolvedReturnType;
@@ -26314,6 +26332,8 @@ begin
           WarnIfVarArgIsForInLoopVar(TASTExpr(AExpr.Args.Items[I]));
         end;
       end;
+      { An implicit Self.Field receiver: BUG-20261223-expr-receiver-visibility }
+      EnforceMethodVisible(MDecl, AExpr.Line, AExpr.Col);
       AExpr.ResolvedClassType := RT;
       AExpr.ResolvedMethod    := MDecl;
       Result := MDecl.ResolvedReturnType;
@@ -27792,6 +27812,10 @@ begin
             Exit(Self.LowerStaticPropRead(AAccess, RT, PropInfo));
           if PropInfo <> nil then
           begin
+            { As on the qualified arm: BUG-20261223-expr-receiver-visibility }
+            AssertMemberVisibleV(PropInfo.Visibility, PropInfo.DeclaringUnit,
+                                 PropInfo.DeclaringType, AAccess.FieldName,
+                                 AAccess.Line, AAccess.Col);
             if PropInfo.ReadField <> '' then
             begin
               Result := TryLowerPropertyValueIndex(AAccess, PropInfo);
@@ -27799,6 +27823,9 @@ begin
                 Exit;
               AAccess.FieldName := PropInfo.ReadField;
               AAccess.FieldInfo := RT.FindField(PropInfo.ReadField);
+              { The property was checked: a second analysis of this node
+                must not check its backing field }
+              AAccess.BackingFieldRedirect := True;
               Result := PropInfo.TypeDesc;
               AAccess.ResolvedType := Result;
               Exit;
@@ -27845,6 +27872,12 @@ begin
               [AAccess.RecordName, AAccess.FieldName]),
             AAccess.Line, AAccess.Col);
         end;
+        { As on the qualified arm: BUG-20261223-expr-receiver-visibility }
+        if not AAccess.BackingFieldRedirect then
+          AssertMemberVisibleV(AAccess.FieldInfo.Visibility,
+                             AAccess.FieldInfo.DeclaringUnit,
+                             AAccess.FieldInfo.DeclaringType, AAccess.FieldName,
+                             AAccess.Line, AAccess.Col);
         Result := AAccess.FieldInfo.TypeDesc;
         if AAccess.PropIndexExpr <> nil then
           Result := Self.AnalyseFieldSubscript(AAccess, AAccess.FieldInfo.TypeDesc);

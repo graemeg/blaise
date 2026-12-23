@@ -876,12 +876,14 @@ type
     procedure SetDefineOwningUnit(const AValue: string);
     function GetBypassUsesChain: Boolean;
     procedure SetBypassUsesChain(AValue: Boolean);
-    function NewType(AKind: TTypeKind; const AName: string): TTypeDesc;
     procedure RegisterBuiltins;
     { Define each of ANames as the canonical ^ABase pointer type (the very
       descriptor a '^Base' spelling resolves to), creating it when absent. }
     procedure DefinePointerAliases(const ANames: array of string; ABase: TTypeDesc);
   public
+    { A new type descriptor of AKind named AName, owned by the table; the
+      analyser makes subrange aliases with it. }
+    function NewType(AKind: TTypeKind; const AName: string): TTypeDesc;
     { Note AName as a static var's mangled data label (see FClassVarEmits). }
     procedure NoteClassVarEmit(const AName: string);
     function  IsClassVarEmit(const AName: string): Boolean;
