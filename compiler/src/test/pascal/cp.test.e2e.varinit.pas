@@ -43,6 +43,7 @@ type
     procedure TestRun_NilInit_ProgramAndUnit;
     procedure TestRun_FloatConstFold_Parens;
     procedure TestRun_FloatConstFold_NegativeMul;
+    procedure TestRun_Float32Initialiser_StoredAsFloat32;
   end;
 
 implementation
@@ -375,6 +376,32 @@ begin
     'True True True False True 0' + LineEnding +
     'True True' + LineEnding +
     'False 3' + LineEnding, Outp);
+end;
+
+procedure TE2EVarInitTests.TestRun_Float32Initialiser_StoredAsFloat32;
+const
+  Src = '''
+    program P;
+    var
+      A: Float32 = 1.5;
+      B: Float32 = -16777216;
+      C: Float32 = 0.1;
+      D: Float64 = 2.25;
+    begin
+      WriteLn(A);
+      WriteLn(B = -16777216.0);
+      WriteLn(C + A);
+      A := A * 2 + D;
+      WriteLn(A);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1.5' + LE +
+    'True' + LE +
+    '1.6' + LE +
+    '5.25' + LE, 0);
 end;
 
 initialization

@@ -15681,7 +15681,10 @@ begin
     FGlobalInits.Add(ASym, Format(#9'.quad __gi_%s_d', [ASym]));
     Exit;
   end;
-  if AVD.InitConst.IsFloat then
+  if AVD.InitConst.IsFloat and (AVD.ResolvedType.Kind = tySingle) then
+    { a Single in the low half of the 8-byte slot, where its reads find it }
+    FGlobalInits.Add(ASym, #9'.float ' + AVD.InitConst.StrVal + #10#9'.long 0')
+  else if AVD.InitConst.IsFloat then
     FGlobalInits.Add(ASym, #9'.double ' + AVD.InitConst.StrVal)
   else
     FGlobalInits.Add(ASym, Format(#9'.quad %d', [AVD.InitConst.IntVal]));
