@@ -153,8 +153,8 @@ HELLO="$WORK/hello.pas"
 printf 'program hello;\nbegin\n  WriteLn(%s);\nend.\n' "'Hello'" > "$HELLO"
 
 # No RTL archive needed: the driver source-builds the RTL.  The RTL source is
-# resolved from compiler/src/main/pascal, passed on the unit path below.
-RT_UNIT_PATHS="--unit-path compiler/src/main/pascal --unit-path stdlib/src/main/pascal"
+# named, or a ~/.blaise.cfg could supply that of another checkout.
+RT_UNIT_PATHS="--rtl-src compiler/src/main/pascal --unit-path compiler/src/main/pascal --unit-path stdlib/src/main/pascal"
 
 check_binary() {
   local label="$1"
