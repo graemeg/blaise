@@ -6363,6 +6363,12 @@ function TSemanticAnalyser.MemberVisibleTo(AVisibility: TMemberVisibility;
 var
   C: TRecordTypeDesc;
 begin
+  { the body of a generic, analysed for an instance another unit makes, is
+    still code of the generic's own unit }
+  if (AVisibility in [mvPrivate, mvProtected]) and
+     (FTable.GenericViewUnit <> '') and
+     SameText(ADeclaringUnit, FTable.GenericViewUnit) then
+    Exit(True);
   case AVisibility of
     mvPublic, mvPublished:
       Result := True;

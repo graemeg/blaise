@@ -43,6 +43,8 @@ type
     procedure TestRun_EnumMember_ExpectedTypeWins;
     procedure TestRun_EnumMember_LocalNameWins;
     procedure TestCompile_EnumMember_IsNoAssignmentTarget;
+    { a generic's code, instantiated by another unit }
+    procedure TestRun_GenericReachesItsUnitsPrivateMembers;
   end;
 
 implementation
@@ -294,6 +296,48 @@ begin
       nVar := 3;
     end.
     ''', '''nVar'' is not a variable');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_GenericReachesItsUnitsPrivateMembers;
+begin
+  AddUnit('uw', '''
+    unit uw;
+    interface
+    type
+      TP = class
+      private
+        FP: Int;
+        static var SP: Int;
+        function M(): Int;
+      end;
+      TQ<T> = class
+        function Get(A: TP): Int;
+      end;
+    implementation
+    function TP.M(): Int; begin Result := 5 end;
+    function TQ<T>.Get(A: TP): Int; begin A.FP := 3; TP.SP := 4; Result := A.FP * 100 + TP.SP * 10 + A.M() end;
+    end.
+    ''');
+  AssertPrints('private members', '''
+    program p;
+    uses uw;
+    var
+      Q: TQ<string>;
+    begin
+      Q := TQ<string>.Create();
+      WriteLn(Q.Get(TP.Create()));
+    end.
+    ''', '345' + #10);
+  AssertRefused('from the program', '''
+    program p;
+    uses uw;
+    var
+      A: TP;
+    begin
+      A := TP.Create();
+      A.FP := 1;
+    end.
+    ''', 'is not accessible');
 end;
 
 initialization
