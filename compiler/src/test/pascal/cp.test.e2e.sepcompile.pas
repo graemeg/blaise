@@ -2950,9 +2950,9 @@ begin
 
   { arm64 names the interface without its unit }
   if HostTarget().CPU = cpuArm64 then
-    Itab := 'itab.rtl.platform.abi.TGh174Base_IGh174'
+    Itab := 'itab.rtl.platform.abi.TGh174Base.IGh174'
   else
-    Itab := 'itab.rtl.platform.abi.TGh174Base_rtl.platform.abi.IGh174';
+    Itab := 'itab.rtl.platform.abi.TGh174Base.rtl.platform.abi.IGh174';
 
   { Both leaf objects inline the base unit, so each re-defines the base class's
     symbols and the global.  None of these may be a STRONG local

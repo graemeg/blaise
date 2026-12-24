@@ -14,7 +14,7 @@ unit cp.test.units;
 interface
 
 uses
-  Classes, SysUtils, blaise.testing,
+  Classes, SysUtils, StrUtils, uStrCompat, blaise.testing,
   uLexer, uParser, uAST, uSymbolTable, uSemantic, uUnitLoader, cp.test.harness, Contnrs;
 
 type
@@ -105,6 +105,8 @@ type
     { GH #269: an implementation spelt in a different case from its interface
       declaration is still the interface routine, so it is still exported }
     procedure TestCodegen_Unit_ImplCaseDiffers_StillExported;
+    { GNU as makes an undefined symbol of a `.type` whose label is missing }
+    procedure TestCodegen_Unit_TypeDirectivesNameLabels;
 
     { ------------------------------------------------------------------ }
     { Unit loader                                                          }
@@ -584,6 +586,55 @@ begin
     Pos('.globl CaseU_Capitalized', X86) >= 0);
   AssertTrue('arm64: CaseU_Capitalized exported',
     Pos('.globl _CaseU_Capitalized', A64) >= 0);
+end;
+
+procedure TUnitTests.TestCodegen_Unit_TypeDirectivesNameLabels;
+const
+  USrc = '''
+    unit Typed.U;
+    interface
+    type
+      TNode = class
+        Name: string;
+        function Get: string; virtual;
+      end;
+    threadvar
+      T: string;
+    var
+      G: TNode;
+    implementation
+    function TNode.Get: string;
+    begin
+      Result := T;
+    end;
+    initialization
+      G := TNode.Create();
+      T := 'a';
+    finalization
+      G := nil;
+    end.
+    ''';
+var
+  Lines: TStringList;
+  AsmT, Name, Bad: string;
+  I, Count: Int;
+begin
+  AsmT := #10 + GenUnitAsm(USrc, TargetX86_64);
+  Lines := TStringList.Create();
+  Lines.Text := AsmT;
+  Bad := '';
+  Count := 0;
+  for I := 0 to Lines.Count - 1 do
+    if StartsStr('.type ', Lines.Strings[I]) then
+    begin
+      Inc(Count);
+      Name := StrCopyTail(Lines.Strings[I], 6);
+      Name := Copy(Name, 0, Pos(',', Name));
+      if Pos(#10 + Name + ':', AsmT) < 0 then
+        Bad := Bad + ' ' + Name;
+    end;
+  AssertTrue('directives read', Count > 3);
+  AssertEquals('no label of the name', '', Bad);
 end;
 
 procedure TUnitTests.TestSemantic_Unit_IntfVarVisibleInImpl;

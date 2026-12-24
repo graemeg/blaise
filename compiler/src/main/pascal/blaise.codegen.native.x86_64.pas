@@ -31308,7 +31308,7 @@ begin
     Self.Emit(#9'leave');
     Self.Emit(#9'ret');
     Self.TvArmEnd(SavedArmNodes, SavedArmPos);
-    Self.Emit('.type ' + NativeMangle(AUnit.Name) + '_init, @function');
+    Self.Emit('.type ' + UnitInitSym(AUnit.Name) + ', @function');
   end;
 
   { Per-unit teardown: emit <Unit>.fini when the shared UnitNeedsFini
