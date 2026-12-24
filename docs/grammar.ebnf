@@ -1101,7 +1101,8 @@ EnumMember
  * ordinal plus one (or zero for the first member).  When EQUALS is present,
  * the specified integer (optionally negated by MINUS) becomes the ordinal;
  * subsequent members without EQUALS continue incrementing from that value.
- * This matches Delphi and FPC semantics.
+ * This matches Delphi and FPC semantics.  An ordinal lies in the range of
+ * Int32, in which an enumeration is held.
  *
  * A member is named once, whatever its case, in every form of enumeration;
  * two members may have the same ordinal, and two enumerations a member of

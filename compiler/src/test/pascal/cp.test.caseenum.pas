@@ -24,8 +24,8 @@ type
     procedure ParseOK(const ASrc: string);
     { Analyse ASrc; return the raised semantic-error message, or '' if none. }
     function SemanticErrText(const ASrc: string): string;
-    { Parse ASrc; expect the duplicate-identifier error AMsg. }
-    procedure AssertDuplicateMember(const AWhat, ASrc, AMsg: string);
+    { Parse ASrc; expect the error AMsg. }
+    procedure AssertParseError(const AWhat, ASrc, AMsg: string);
   published
     { ------------------------------------------------------------------ }
     { case — parse                                                         }
@@ -89,6 +89,9 @@ type
     { enum — a member named twice                                          }
     { ------------------------------------------------------------------ }
     procedure TestParse_Enum_DuplicateMember_Rejected;
+    { an ordinal outside Int32, written or counted, was cut to 32 bits
+      (BUG-20261224-enum-ordinal-range) }
+    procedure TestParse_Enum_OrdinalOutsideInt32_Rejected;
     procedure TestParse_Enum_DuplicateMember_ExplicitOrdinals_Rejected;
     procedure TestParse_Enum_DuplicateMember_EnumEndForm_Rejected;
     procedure TestParse_Enum_DuplicateMember_AnonymousInSet_Rejected;
@@ -743,7 +746,7 @@ begin
   SemanticOK(Src);
 end;
 
-procedure TCaseEnumTests.AssertDuplicateMember(const AWhat, ASrc, AMsg: string);
+procedure TCaseEnumTests.AssertParseError(const AWhat, ASrc, AMsg: string);
 var
   Lex: TLexer;
   Par: TParser;
@@ -772,50 +775,50 @@ end;
 procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_Rejected;
 begin
   { reported at the second one }
-  AssertDuplicateMember('same case',
+  AssertParseError('same case',
     'program P; type TE = (a, b, a); begin end.',
     'Duplicate identifier ''a'' at line 1 col 29');
-  AssertDuplicateMember('other case',
+  AssertParseError('other case',
     'program P; type TE = (Red, Green, RED, Blue); begin end.',
     'Duplicate identifier ''RED'' at line 1 col 35');
-  AssertDuplicateMember('next to each other',
+  AssertParseError('next to each other',
     'program P; type TE = (a, a); begin end.',
     'Duplicate identifier ''a'' at line 1 col 26');
 end;
 
 procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_ExplicitOrdinals_Rejected;
 begin
-  AssertDuplicateMember('explicit ordinals',
+  AssertParseError('explicit ordinals',
     'program P; type TE = (a = 1, b, a = 7); begin end.',
     'Duplicate identifier ''a'' at line 1 col 33');
 end;
 
 procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_EnumEndForm_Rejected;
 begin
-  AssertDuplicateMember('enum ... end',
+  AssertParseError('enum ... end',
     'program P; type TE = enum a = (''x''), b, A = (''y'') end; begin end.',
     'Duplicate identifier ''A'' at line 1 col 41');
 end;
 
 procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_AnonymousInSet_Rejected;
 begin
-  AssertDuplicateMember('variable',
+  AssertParseError('variable',
     'program P; var S: set of (a, b, A); begin end.',
     'Duplicate identifier ''A'' at line 1 col 33');
-  AssertDuplicateMember('record field',
+  AssertParseError('record field',
     'program P; type TR = record S: set of (a, a); end; begin end.',
     'Duplicate identifier ''a'' at line 1 col 43');
-  AssertDuplicateMember('class field',
+  AssertParseError('class field',
     'program P; type TC = class S: set of (a, a); end; begin end.',
     'Duplicate identifier ''a'' at line 1 col 42');
-  AssertDuplicateMember('parameter',
+  AssertParseError('parameter',
     'program P; procedure Q(S: set of (a, a)); begin end; begin end.',
     'Duplicate identifier ''a'' at line 1 col 38');
 end;
 
 procedure TCaseEnumTests.TestParse_Enum_DuplicateMember_LocalType_Rejected;
 begin
-  AssertDuplicateMember('in a routine',
+  AssertParseError('in a routine',
     'program P; procedure Q; type TE = (a, a); begin end; begin end.',
     'Duplicate identifier ''a'' at line 1 col 39');
 end;
@@ -824,6 +827,22 @@ procedure TCaseEnumTests.TestParse_Enum_SameOrdinalOrOtherEnum_Accepted;
 begin
   SemanticOK('program P; type TE = (a = 1, b, c = 1); TF = (b, c); ' +
     'TG = enum a, b = (''a b'') end; var S: set of (x, y); begin end.');
+end;
+
+procedure TCaseEnumTests.TestParse_Enum_OrdinalOutsideInt32_Rejected;
+begin
+  AssertParseError('above',
+    'program P; type TE = (a, b = 4294967296); begin end.',
+    'Ordinal 4294967296 of enumeration member ''b'' is out of range: an ' +
+    'enumeration is an Int32 (-2147483648..2147483647) at line 1 col 26');
+  AssertParseError('below',
+    'program P; type TE = (a = -2147483649, b); begin end.',
+    'Ordinal -2147483649 of enumeration member ''a'' is out of range');
+  AssertParseError('counted',
+    'program P; type TE = (a = 2147483647, b); begin end.',
+    'Ordinal 2147483648 of enumeration member ''b'' is out of range');
+  SemanticOK('program P; type TE = (a = -2147483648, b, c = 2147483647); ' +
+    'begin end.');
 end;
 
 initialization

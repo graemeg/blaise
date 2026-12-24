@@ -204,6 +204,10 @@ type
     { Refuse the member at the current token when the enumeration being parsed
       has it already, in any case. }
     procedure RejectDuplicateMember(AMembers: TStringList);
+    { Read the enumeration member at the current token and return its ordinal:
+      the one written after '=', else ANext.  One outside Int32, the type an
+      enumeration is held in, is an error. }
+    function  ParseMemberOrdinal(ANext: Int): Int;
     function  ParseEnumDef: TEnumTypeDef;
     function  ParseEnumForm: TEnumTypeDef;
     function  ParseSetDef: TSetTypeDef;
@@ -2849,12 +2853,39 @@ begin
         [FCurrent.Value, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
 end;
 
+function TParser.ParseMemberOrdinal(ANext: Int): Int;
+var
+  Name: string;
+  Line, Col: Int;
+  Negative: Boolean;
+begin
+  Name := FCurrent.Value;
+  Line := FCurrent.Line;
+  Col := FCurrent.Col;
+  Advance();
+  Result := ANext;
+  if Check(tkEquals) then
+  begin
+    Advance();
+    Negative := Check(tkMinus);
+    if Negative then
+      Advance();
+    if not Check(tkIntLit) then
+      raise EParseError.Create(Format('Expected integer after ''='' in enum at line %d col %d in %s',
+        [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+    Result := Self.SignedIntLiteral(FCurrent.Value, Negative);
+    Advance();
+  end;
+  if (Result < Low(Int32)) or (Result > High(Int32)) then
+    raise EParseError.Create(Format('Ordinal %d of enumeration member ''%s'' ' +
+      'is out of range: an enumeration is an Int32 (%d..%d) at line %d col %d in %s',
+      [Result, Name, Low(Int32), High(Int32), Line, Col, FLexer.Filename]));
+end;
+
 function TParser.ParseEnumDef: TEnumTypeDef;
 var
   MName: string;
   NextVal: Int;
-  Negative: Boolean;
-  ExplicitVal: Int;
 begin
   Result := TEnumTypeDef.Create();
   try
@@ -2862,56 +2893,19 @@ begin
     Result.Col  := FCurrent.Col;
     NextVal := 0;
     Expect(tkLParen);
-    if not Check(tkIdent) then
-      raise EParseError.Create(Format('Expected enum member at line %d col %d in %s',
-        [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-    MName := FCurrent.Value;
-    Advance();
-    if Check(tkEquals) then
+    while True do
     begin
-      Advance();
-      Negative := False;
-      if Check(tkMinus) then
-      begin
-        Negative := True;
-        Advance();
-      end;
-      if not Check(tkIntLit) then
-        raise EParseError.Create(Format('Expected integer after ''='' in enum at line %d col %d in %s',
-          [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-      ExplicitVal := Self.SignedIntLiteral(FCurrent.Value, Negative);
-      Advance();
-      NextVal := ExplicitVal;
-    end;
-    Result.AddMember(MName, NextVal);
-    Inc(NextVal);
-    while Check(tkComma) do
-    begin
-      Advance();
       if not Check(tkIdent) then
         raise EParseError.Create(Format('Expected enum member at line %d col %d in %s',
           [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
       Self.RejectDuplicateMember(Result.Members);
       MName := FCurrent.Value;
-      Advance();
-      if Check(tkEquals) then
-      begin
-        Advance();
-        Negative := False;
-        if Check(tkMinus) then
-        begin
-          Negative := True;
-          Advance();
-        end;
-        if not Check(tkIntLit) then
-          raise EParseError.Create(Format('Expected integer after ''='' in enum at line %d col %d in %s',
-            [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-        ExplicitVal := Self.SignedIntLiteral(FCurrent.Value, Negative);
-        Advance();
-        NextVal := ExplicitVal;
-      end;
+      NextVal := Self.ParseMemberOrdinal(NextVal);
       Result.AddMember(MName, NextVal);
       Inc(NextVal);
+      if not Check(tkComma) then
+        Break;
+      Advance();
     end;
     Expect(tkRParen);
   except
