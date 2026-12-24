@@ -1077,14 +1077,14 @@ ArrayType
 
 ArrayIndex
     = ArrayBound DOTDOT ArrayBound
-    | IDENT                                       (* ordinal-indexed *)
+    | QualIdent                                   (* ordinal-indexed *)
     ;
 
-(* The IDENT form is taken only when the name ends the dimension -- it is
+(* The name form is taken only when the name ends the dimension -- it is
  * followed by COMMA or RBRACKET.  Otherwise the dimension is a range whose
  * low bound starts with a name: array[Low(Int8)..High(Int8)], array[N-1..M]. *)
 
-(* The IDENT form names an ORDINAL index type.  Three ordinal kinds are admitted:
+(* The name form names an ORDINAL index type.  Three ordinal kinds are admitted:
  *   - an enumeration type (array[TColor] of T folds to array[0..N-1] of T,
  *     where N is the member count),
  *   - Boolean (array[Boolean] of T folds to array[0..1] of T — a 2-element

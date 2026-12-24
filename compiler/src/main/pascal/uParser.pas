@@ -81,6 +81,9 @@ type
     { Record a 'link library X' dependency on the unit/program being parsed. }
     procedure AddLinkLib(const ALibName: string; ALine, ACol: Int);
     function  IsUsedUnit(const AName: string): Boolean;
+    { The comma or bracket that ends the dimension when it is only the name of
+      an index type (TE, U.TE), else tkEOF. }
+    function  IndexTypeEnd: TTokenKind;
     function  IsUnitPrefix(const AName: string): Boolean;
     { Scope tracking for unit-name shadowing: see FScopeNames. }
     procedure DeclareName(const AName: string);
@@ -289,6 +292,9 @@ type
       const ARootName: string; ALine, ACol: Int): TASTStmt;
   public
     constructor Create(ALexer: TLexer);
+    { AName counts as named in a uses clause: for a text taken from a source
+      that uses it. }
+    procedure AddUsedUnit(const AName: string);
     destructor Destroy; override;
     function Parse: TProgram;
     function ParseUnit: TUnit;
@@ -715,6 +721,24 @@ begin
   end;
 end;
 
+procedure TParser.AddUsedUnit(const AName: string);
+begin
+  FUsedUnits.Add(AName);
+end;
+
+function TParser.IndexTypeEnd: TTokenKind;
+var
+  N: Int;
+begin
+  if not Check(tkIdent) then Exit(tkEOF);
+  N := 1;
+  while (PeekKindAt(N) = tkDot) and (PeekKindAt(N + 1) = tkIdent) do
+    N := N + 2;
+  Result := PeekKindAt(N);
+  if (Result <> tkComma) and (Result <> tkRBracket) then
+    Result := tkEOF;
+end;
+
 function TParser.NamedSubrangeAhead: Boolean;
 var
   N: Int;
@@ -835,7 +859,7 @@ end;
   Spaces around commas are stripped for a canonical representation. }
 function TParser.ParseTypeName: string;
 var
-  LStr, HStr, ElemTypeName: string;
+  LStr, HStr, IdxName, ElemTypeName: string;
   Lows, Highs: TStringList;
   I: Int;
 begin
@@ -859,16 +883,6 @@ begin
         (array[L1..H1] of array[L2..H2] of T) so the rest of the pipeline
         sees only the already-supported nested form. }
       Advance();  { consume '[' }
-      if Check(tkIdent) and (PeekKind() = tkRBracket) then
-      begin
-        Result := '@' + FCurrent.Value;
-        Advance();  { consume ident }
-        Expect(tkRBracket);
-        Expect(tkOf);
-        ElemTypeName := Self.ParseTypeName();
-        Result := 'array[' + Result + '] of ' + ElemTypeName;
-        Exit;
-      end;
       Lows := TStringList.Create();
       Highs := TStringList.Create();
       try
@@ -883,12 +897,11 @@ begin
             Only a name that ends the dimension is one: a low bound that
             starts with a name -- Low(Int8)..High(Int8), N - 1..M -- is a
             constant expression (BUG-20261124-high-type-array-bound). }
-          if Check(tkIdent) and
-             ((PeekKind() = tkComma) or (PeekKind() = tkRBracket)) then
+          if Self.IndexTypeEnd() <> tkEOF then
           begin
-            Lows.Add('@L:' + FCurrent.Value);
-            Highs.Add('@H:' + FCurrent.Value);
-            Advance();
+            IdxName := Self.ReadQualifiedName();
+            Lows.Add('@L:' + IdxName);
+            Highs.Add('@H:' + IdxName);
           end
           else
           begin
@@ -903,6 +916,9 @@ begin
         Expect(tkRBracket);
         Expect(tkOf);
         ElemTypeName := Self.ParseTypeName();
+        { one index type alone: array[TEnum] of T }
+        if (Lows.Count = 1) and (StrHead(Lows.Strings[0], 3) = '@L:') then
+          Exit('array[@' + StrCopyTail(Lows.Strings[0], 3) + '] of ' + ElemTypeName);
         { Build nested type from the innermost dimension outwards. }
         Result := ElemTypeName;
         for I := Highs.Count - 1 downto 0 do
@@ -2222,12 +2238,11 @@ begin
     Only a name that ends the dimension is one: a low bound that starts with
     a name -- Low(TE)..High(TE) -- is a constant expression, as in the type
     grammar (BUG-20261124-high-type-array-bound). }
-  if Check(tkIdent) and
-     ((PeekKind() = tkComma) or (PeekKind() = tkRBracket)) then
+  if Self.IndexTypeEnd() <> tkEOF then
   begin
-    CD.ArrayDimLows.Add('@L:' + FCurrent.Value);
-    CD.ArrayDimHighs.Add('@H:' + FCurrent.Value);
-    Advance();
+    LoText := Self.ReadQualifiedName();
+    CD.ArrayDimLows.Add('@L:' + LoText);
+    CD.ArrayDimHighs.Add('@H:' + LoText);
     CD.ArrayIsRangeIndexed := True;
     Exit;
   end;
@@ -2268,16 +2283,15 @@ begin
       Break;
     end;
     Expect(tkLBracket);
-    if Check(tkIdent) and (PeekKind() = tkRBracket) then
+    if Self.IndexTypeEnd() = tkRBracket then
     begin
-      { Enum-indexed: 'array[TEnum]' — ident alone followed by ']'. }
+      { Enum-indexed: 'array[TEnum]' — a type name alone followed by ']'. }
       if (CD.ArrayDimLows.Count > 0) or (CD.ArrayIndexType <> '') then
         raise EParseError.Create(Format(
           'Enum-indexed dimension cannot be combined with other dimensions ' +
           'in array const at line %d col %d in %s',
           [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-      CD.ArrayIndexType := FCurrent.Value;
-      Advance();
+      CD.ArrayIndexType := Self.ReadQualifiedName();
     end
     else if Check(tkIntLit) or Check(tkIdent) or Check(tkMinus)
          or Check(tkLParen) then

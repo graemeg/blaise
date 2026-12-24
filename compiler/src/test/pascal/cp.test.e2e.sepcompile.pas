@@ -52,6 +52,9 @@ type
       definition — the GH #174 archive-collision guard. }
     procedure AssertNotStrongDef(const ANm, ASym, AWhere: string);
   published
+    { a bound and an index type may name their unit; a declared name hides a
+      unit's }
+    procedure TestUnitQualifiedArrayBounds;
     { a record declared in a class keeps its 'packed' }
     procedure TestNestedPackedRecord_ColdAndWarm;
     { a generic routine declares types of its own: instantiated from the
@@ -10038,6 +10041,77 @@ begin
     Rc := RunBinary(Bin, Captured);
     AssertEquals(Format('run %d', [Pass]),
       '5551' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestUnitQualifiedArrayBounds;
+const
+  UnitSrc =
+    '''
+    unit Ab.Unit1;
+    interface
+    const
+      N = 3;
+      M = 2;
+    type
+      TE = (x, y);
+      TS = 1..4;
+    implementation
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program AbProg;
+    uses Ab.Unit1;
+    type
+      TC = class
+      public
+        const M = 7;
+        var A: array[0..Ab.Unit1.N] of Byte;
+      end;
+    const
+      C: array[Ab.Unit1.TE] of Int = (4, 5);
+      D: array[Ab.Unit1.TE, 0..Ab.Unit1.M] of Int = ((1, 2, 3), (4, 5, 6));
+    var
+      E: array[0..Ab.Unit1.N - 1, Ab.Unit1.TS] of Byte;
+      F: array[Ab.Unit1.TE] of Int;
+      G: array[Ab.Unit1.x..Ab.Unit1.y] of Int;
+      H: array[Ab.Unit1.M..Ab.Unit1.N * 2] of Int;
+    procedure P(Ab: TC);
+    var
+      L: array[0..Ab.M] of Byte;
+    begin
+      WriteLn(Length(L))
+    end;
+    begin
+      WriteLn(SizeOf(TC.Create().A), C[Ab.Unit1.y], D[Ab.Unit1.y, 2]);
+      WriteLn(SizeOf(E), Length(F), Length(G), Length(H));
+      P(nil)
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/Ab.Unit1.pas', UnitSrc);
+  ProgPas := FScratch + '/abprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/abprog';
+  CacheDir := FScratch + '/units-abprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '456' + #10 + '12225' + #10 + '8' + #10, Captured);
   end
 end;
 

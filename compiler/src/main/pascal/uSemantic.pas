@@ -713,6 +713,7 @@ type
       the named, inline, inferred-const and 'in [...]' set forms. }
     procedure CheckEnumSetBase(AEnum: TEnumTypeDesc; const AName: string;
                                ALine, ACol: Int);
+    procedure AddUnitsNamedIn(const AText: string; AParser: TParser);
     function  ResolveArrayBound(const ABoundText: string;
       out AEnum: TTypeDesc): Int;
     { The bounds ALowText..AHighText of an array dimension, and the enumeration
@@ -7523,7 +7524,7 @@ begin
     OfPos    := StrPos(' of ', AName);
     IdxName  := StrCopyFrom(AName, 7, RBrPos - 7);
     ElemName := StrCopyTail(AName, OfPos + 4);
-    IdxTD    := FTable.FindType(IdxName);
+    IdxTD    := FindTypeOrInstantiate(IdxName);
     BaseType := FindTypeOrInstantiate(ElemName);
     { The index type supplies the range (OrdinalIndexRange): a full enum
       spans its MIN..MAX declared ordinal, NOT 0..N-1, which mis-sized the
@@ -11216,6 +11217,52 @@ begin
       FBoundLine, FBoundCol);
 end;
 
+function IsNameChar(C: Int32): Boolean;
+begin
+  Result := ((C >= Ord('a')) and (C <= Ord('z'))) or
+    ((C >= Ord('A')) and (C <= Ord('Z'))) or
+    ((C >= Ord('0')) and (C <= Ord('9'))) or (C = Ord('_'));
+end;
+
+{ Tells the parser of a bound's text which names in it are units: every
+  dotted prefix that names a visible unit, unless its first name is declared. }
+procedure TSemanticAnalyser.AddUnitsNamedIn(const AText: string;
+  AParser: TParser);
+var
+  I, Start, Stop: Int;
+  Sym: TSymbol;
+  Name: string;
+begin
+  I := 0;
+  while I < Length(AText) do
+  begin
+    if not IsNameChar(AText[I]) then
+    begin
+      Inc(I);
+      Continue;
+    end;
+    Start := I;
+    Stop := -1;
+    while (I < Length(AText)) and (IsNameChar(AText[I]) or (AText[I] = '.')) do
+    begin
+      if AText[I] = '.' then
+      begin
+        Name := Copy(AText, Start, I - Start);
+        if Stop < 0 then
+        begin
+          Stop := I;
+          Sym := FTable.Lookup(Name);
+          if (Sym <> nil) and (Sym.Kind <> skModule) then
+            Name := '';
+        end;
+        if (Name <> '') and Self.IsUnitVisible(Name) then
+          AParser.AddUsedUnit(Name);
+      end;
+      Inc(I);
+    end;
+  end;
+end;
+
 function TSemanticAnalyser.ResolveArrayBound(const ABoundText: string;
   out AEnum: TTypeDesc): Int;
 var
@@ -11260,7 +11307,7 @@ begin
       IdxName := Copy(ABoundText, 3, Length(ABoundText) - 3)
     else
       IdxName := Copy(ABoundText, 1, Length(ABoundText) - 1);
-    IdxType := FTable.FindType(IdxName);
+    IdxType := Self.FindTypeOrInstantiate(IdxName);
     if not Self.OrdinalIndexRange(IdxType, ELo, EHi) then
       Self.RejectArrayIndexType(IdxName, IdxType);
     AEnum := IndexEnumOf(IdxType);
@@ -11302,6 +11349,7 @@ begin
   Lx := TLexer.Create(Src);
   Px := TParser.Create(Lx);
   try
+    Self.AddUnitsNamedIn(ABoundText, Px);
     Prog := Px.Parse();
     try
       if Prog.Block.ConstDecls.Count = 0 then
