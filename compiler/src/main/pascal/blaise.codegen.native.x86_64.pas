@@ -23544,7 +23544,14 @@ begin
           Self.Emit(#9'movzbl %al, %eax');
           Self.Emit(Format(#9'movq %%rax, %d(%%rbx)', [Off + 8]));
         end;
-      tyInteger, tyUInt32, tyByte, tySmallInt, tyInt8, tyWord:
+      tyUInt32:
+        begin
+          Tag := 0;   { vtInteger }
+          Self.EmitExprToEax(Elem);
+          Self.Emit(#9'movl %eax, %eax');       { zero-extend to 64 bits }
+          Self.Emit(Format(#9'movq %%rax, %d(%%rbx)', [Off + 8]));
+        end;
+      tyInteger, tyByte, tySmallInt, tyInt8, tyWord:
         begin
           Tag := 0;   { vtInteger }
           Self.EmitExprToEax(Elem);
@@ -28803,7 +28810,9 @@ begin
       IsIntArg := (Arg.ResolvedType = nil) or
         (Arg.ResolvedType.Kind in [tyInteger, tyBoolean, tyByte, tyUInt32,
                                     tyInt64, tyUInt64, tyInt8, tySmallInt, tyWord, tyEnum]);
-      if IsIntArg then
+      if (Arg.ResolvedType <> nil) and (Arg.ResolvedType.Kind = tyUInt64) then
+        Self.Emit(Format(#9'movq $3, %d(%%rbx)', [I * 16]))
+      else if IsIntArg then
         Self.Emit(Format(#9'movq $0, %d(%%rbx)', [I * 16]))
       else
         Self.Emit(Format(#9'movq $1, %d(%%rbx)', [I * 16]));

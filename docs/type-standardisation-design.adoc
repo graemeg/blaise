@@ -934,7 +934,9 @@ values above `High(Int64)` format correctly.  Done 2026-10-27, in
 stdlib), with an e2e test in `cp.test.e2e.typestd`.  `%u` reads the 64-bit
 argument as unsigned: the argument record does not carry the original
 width, so a negative `Integer` prints its 64-bit two's complement where
-Delphi prints the 32-bit one.
+Delphi prints the 32-bit one.  Since 2026-12-24 `%d` and `%s` print a
+`UInt64` unsigned as well; an `array of const` passed on to `Format` still
+carries a `UInt64` as `vtInt64`, which `%d` prints signed.
 
 *4.3 — literal default (D4).*  Change the unhinted default from `Integer` to
 `Int` at both typing sites.  Before committing, measure the effect on the

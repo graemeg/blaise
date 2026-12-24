@@ -178,6 +178,7 @@ function _ExcludeTrailingPathDelimiter(Path: Pointer): Pointer;
     Tag=0 → integer (Value is the int).
     Tag=1 → string  (Value is the data pointer).
     Tag=2 → float   (Value is the IEEE-754 binary64 bit pattern).
+    Tag=3 → UInt64  (%d and %s print it unsigned).
   Specifier syntax: %[-][width][.prec]<conv>
     -      left-justify within the field width (default: right-justify).
     width  minimum field width; the rendered value is space-padded to it.
@@ -1298,7 +1299,8 @@ end;
   function result.  The caller must _BlaiseFreeMem(OutBuf) when OutFree is
   True; when OutFree is False, OutBuf aliases an existing buffer (a string
   argument's data pointer) and must NOT be freed.
-    Tag    : 0=int, 1=string, 2=float (raw double bits in Val).
+    Tag    : 0=int, 1=string, 2=float (raw double bits in Val),
+             3=UInt64.
     Conv   : ASCII code of the conversion letter ('d','s','f','e','g',...).
     Prec   : precision (-1 = default). }
 function RenderFmtArg(Tag: Int; Val: Int64; Conv: Int; Prec: Int;
@@ -1338,10 +1340,10 @@ begin
       N := Prec;
     Exit(N);
   end;
-  { Integer (Tag = 0) — render decimal into a small heap buffer.  %u reads
-    the 64-bit argument as unsigned, so a UInt64 above High(Int64) prints
-    as itself (a negative signed argument prints its 64-bit two's
-    complement; the argument record carries no narrower width). }
+  { Integer (Tag 0 or 3) — render decimal into a small heap buffer.  A UInt64
+    (tag 3) is unsigned under every conversion; %u reads any argument as
+    unsigned (a negative signed one prints its 64-bit two's complement; the
+    argument record carries no narrower width). }
   if Conv = 120 then
   begin
     { %x: upper-case hex of the 64-bit value (a negative argument prints its
@@ -1359,7 +1361,7 @@ begin
     Buf := PChar(_BlaiseGetMem(Prec + 2))
   else
     Buf := PChar(_BlaiseGetMem(24));
-  if Conv = 117 then
+  if (Conv = 117) or (Tag = 3) then
     N := WriteDecimalU(UInt64(Val), Buf)
   else
     N := WriteDecimal(Val, Buf);

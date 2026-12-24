@@ -6723,7 +6723,10 @@ begin
     tyBoolean:
       begin Tag := 1; Self.EmitExprToX0(AElem);
         Self.Emit(#9'and x0, x0, #0xff'); end;   { zero-extend the byte }
-    tyInteger, tyUInt32, tyByte, tySmallInt, tyInt8, tyWord:
+    tyUInt32:
+      begin Tag := 0; Self.EmitExprToX0(AElem);
+        Self.Emit(#9'mov w0, w0'); end;           { zero-extend to 64 bits }
+    tyInteger, tyByte, tySmallInt, tyInt8, tyWord:
       begin Tag := 0; Self.EmitExprToX0(AElem);
         Self.Emit(#9'sxtw x0, w0'); end;          { sign-extend to 64 bits }
     tyEnum:
@@ -14956,7 +14959,9 @@ begin
     if (Arg.ResolvedType <> nil) and (Arg.ResolvedType.Kind = tyString) and
        ArcBuiltinStrArgOwnsRef(Arg) then
       ShadowHs[I] := UnwShadowOpen(UnwStrKindOf(Arg));
-    if IsIntArg then
+    if (Arg.ResolvedType <> nil) and (Arg.ResolvedType.Kind = tyUInt64) then
+      Self.Emit(#9'movz x9, #3')
+    else if IsIntArg then
       Self.Emit(#9'movz x9, #0')
     else
       Self.Emit(#9'movz x9, #1');

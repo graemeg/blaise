@@ -28,6 +28,9 @@ type
       read back from a cached unit interface
       (BUG-20261113-uint64-cast-const-type) }
     procedure TestRun_ConstCast_BoundaryValuesAndType;
+    { a UInt64 from 2^63 up under %d and %s, and a UInt32 from 2^31 up
+      forwarded in an 'array of const' }
+    procedure TestRun_Format_LargeUnsigned;
     { a class's member constants keep their type and value when the unit
       comes from the cache: a Float64 one read back as 0 and every one was
       typed Int32 (BUG-20261127-cached-member-const-type) }
@@ -60,7 +63,7 @@ type
     procedure TestRun_NarrowArg_ReachesClosestOverload;
     { Phase 4.2: Format('%u') prints its argument unsigned, so a UInt64
       above High(Int64) and a UInt32 above High(Int32) format correctly;
-      %d of the same UInt64 shows why it is needed }
+      %d prints a UInt64 unsigned too (BUG-20261224-format-uint64-signed) }
     procedure TestRun_Format_U_Unsigned;
     { Phase 4.3 (D4): an unhinted integer literal, and an untyped integer
       constant, is Int.  F(42) against an Int32 / Int64 pair reaches Int64,
@@ -435,7 +438,7 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src,
     '18446744073709551615' + #10 +
-    '-1' + #10 +
+    '18446744073709551615' + #10 +
     '[4294967295] [   42] [42   ]' + #10 +
     '42%' + #10, 0);
 end;
@@ -1022,6 +1025,36 @@ begin
   AssertEquals('warm', '18446744073709551615' + #10 + '18446744073709551615' +
     #10 + '3' + #10 + '-56' + #10 + '5000000000' + #10 + 'foo True' + #10,
     Output);
+end;
+
+procedure TE2ETypeStdTests.TestRun_Format_LargeUnsigned;
+const
+  Src = '''
+    program P;
+    uses SysUtils;
+    procedure Fwd(const A: array of const);
+    begin
+      WriteLn(Format('%d %u', A), ' ', Int32(A[0].VValue))
+    end;
+    var
+      U: UInt64;
+      W: UInt32;
+    begin
+      U := High(UInt64);
+      W := High(UInt32);
+      WriteLn(Format('%d|%22d|%-22d|%.22d|%s', [U, U, U, U, U]));
+      WriteLn(Format('%d %d %d', [U shr 1, High(UInt64), Int64(-1)]));
+      WriteLn(Format('%d', W));
+      Fwd([W, W])
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '18446744073709551615|  18446744073709551615|18446744073709551615  |0018446744073709551615|18446744073709551615' + LineEnding +
+    '9223372036854775807 18446744073709551615 -1' + LineEnding +
+    '4294967295' + LineEnding +
+    '4294967295 4294967295 -1' + LineEnding, 0);
 end;
 
 initialization
