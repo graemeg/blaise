@@ -814,6 +814,11 @@ begin
       Result := Result + ' shr ';
       Advance();
     end
+    else if Check(tkSar) then
+    begin
+      Result := Result + ' sar ';
+      Advance();
+    end
     else
       raise EParseError.Create(Format(
         'Expected constant bound expression at line %d col %d in %s',
@@ -1218,7 +1223,7 @@ begin
      ((PeekKind() in [tkPlus, tkMinus, tkStar, tkSlash, tkDiv, tkMod,
                       tkNotEquals, tkLessThan, tkGreaterThan, tkLessEqual,
                       tkGreaterEqual, tkAnd, tkOr, tkXor, tkNot, tkIn, tkShl,
-                      tkShr]) or
+                      tkShr, tkSar]) or
       ((PeekKind() in [tkAssign, tkEquals]) and (PeekKind2() = tkLParen) and
        ((PeekKindAt(3) in [tkConst, tkVar, tkOut]) or
         ((PeekKindAt(3) = tkIdent) and (PeekKindAt(4) = tkColon))))) then
@@ -1951,7 +1956,7 @@ begin
 end;
 
 { True when FCurrent is one of the bitwise operators legal inside a
-  const initialiser: 'or', 'and', 'xor', 'shl', 'shr'.  Used to detect
+  const initialiser: 'or', 'and', 'xor', 'shl', 'shr', 'sar'.  Used to detect
   the start of a deferred bit-op expression chain after the first
   operand has been parsed. }
 { True when the const RHS is a multi-token integer expression that must be
@@ -1967,7 +1972,7 @@ begin
   Result := (AKind = tkPlus) or (AKind = tkMinus) or (AKind = tkStar)
          or (AKind = tkSlash) or (AKind = tkDiv)  or (AKind = tkMod)
          or (AKind = tkOr)   or (AKind = tkAnd)   or (AKind = tkXor)
-         or (AKind = tkShl)  or (AKind = tkShr);
+         or (AKind = tkShl)  or (AKind = tkShr)   or (AKind = tkSar);
 end;
 
 { True when AName is an integer type a constant may be cast to (the names
@@ -2027,14 +2032,15 @@ begin
            (PeekKind() = tkDiv)  or (PeekKind() = tkMod) or
            (PeekKind() = tkMinus) or (PeekKind() = tkOr) or
            (PeekKind() = tkAnd) or (PeekKind() = tkXor) or
-           (PeekKind() = tkShl) or (PeekKind() = tkShr)) then
+           (PeekKind() = tkShl) or (PeekKind() = tkShr) or
+           (PeekKind() = tkSar)) then
     Result := True;
 end;
 
 function TParser.CurrentIsConstBitOp: Boolean;
 begin
   Result := Check(tkOr)  or Check(tkAnd) or Check(tkXor)
-         or Check(tkShl) or Check(tkShr);
+         or Check(tkShl) or Check(tkShr) or Check(tkSar);
 end;
 
 { Map current bit-op token to its lowercase name, then advance past it.
@@ -2047,6 +2053,7 @@ begin
     tkXor: Result := 'xor';
     tkShl: Result := 'shl';
     tkShr: Result := 'shr';
+    tkSar: Result := 'sar';
   else
     Result := '';  { unreachable — caller gated }
   end;
@@ -2710,7 +2717,7 @@ begin
       end;
     end
     else if Check(tkIdent)
-         and (PeekKind() in [tkOr, tkAnd, tkXor, tkShl, tkShr]) then
+         and (PeekKind() in [tkOr, tkAnd, tkXor, tkShl, tkShr, tkSar]) then
     begin
       { Bit-op chain whose first operand is a named constant. }
       FirstOperand := FCurrent.Value;
@@ -2720,7 +2727,7 @@ begin
     end
     else if Check(tkIdent)
          and (SameText(FCurrent.Value, 'True') or SameText(FCurrent.Value, 'False'))
-         and not (PeekKind() in [tkPlus, tkOr, tkAnd, tkXor, tkShl, tkShr]) then
+         and not (PeekKind() in [tkPlus, tkOr, tkAnd, tkXor, tkShl, tkShr, tkSar]) then
     begin
       { Boolean literal constant: const Enabled = True;  True/False are plain
         identifiers (no dedicated token), so catch them here before the generic

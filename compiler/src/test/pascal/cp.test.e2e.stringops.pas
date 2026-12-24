@@ -64,6 +64,10 @@ type
       call or brackets, in constants of a program, a routine and a type;
       only a literal could follow it }
     procedure TestRun_NegatedConstantExpressions;
+    { BUG-20261224-sar-constant: sar in a constant keeps the sign, as at run
+      time; it folded as shr after a name and did not parse after a
+      literal }
+    procedure TestRun_SarInConstants;
     procedure TestRun_CurrentExceptionMessage;
     procedure TestRun_StringBuiltins_Combined;
     procedure TestRun_StringOps_Length;
@@ -1699,6 +1703,40 @@ begin
     '-4 -3 -97 -10 128' + LE +
     '-2.5 3 -4 -8' + LE +
     '-16' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_SarInConstants;
+const
+  Src = '''
+    program P;
+    const
+      N = -8;
+      A = N sar 1;
+      B = -8 sar 2;
+      C = 8 sar 1;
+      D = -N sar 1;
+      E = (N - 1) sar 1 + 1;
+      F: Int8 = N sar 3;
+      G = N shr 60;
+      T: array[0..2] of Int = (-8 sar 1, N sar 2, 9 sar 1);
+    type
+      TR = record
+        const K = N sar 1;
+      end;
+    var
+      X: array[N sar 1..0] of Byte;
+      V: Int;
+    begin
+      V := N;
+      WriteLn(A, ' ', B, ' ', C, ' ', D, ' ', E, ' ', F, ' ', G, ' ', TR.K);
+      WriteLn(T[0], ' ', T[1], ' ', T[2], ' ', Low(X), ' ', V sar 1 = A);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '-4 -2 4 4 -4 -1 15 -4' + LE +
+    '-4 -2 4 -4 True' + LE, 0);
 end;
 
 initialization

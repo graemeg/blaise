@@ -908,7 +908,7 @@ type
       stored alternating operand/operator: tokens[0,2,4,...] are operands
       (Objects[i] = nil → integer literal, the string is the int;
       Objects[i] <> nil → ident reference); tokens[1,3,5,...] are
-      operator names (one of 'or'/'and'/'xor'/'shl'/'shr').  Semantic
+      operator names (one of 'or'/'and'/'xor'/'shl'/'shr'/'sar').  Semantic
       resolves idents and folds to CD.IntVal. }
     IntExprTokens:  TStringList;
     { Integer constant expression in the value position — non-nil when the RHS

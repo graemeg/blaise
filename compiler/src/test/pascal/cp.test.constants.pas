@@ -50,6 +50,9 @@ type
       untyped (High(UInt64), a cast) or typed, and still cannot pass to an
       Int64 or narrower one (BUG-20261215-uint64-const-arg). }
     procedure TestConstArg_UInt64AboveInt64_MatchesUInt64Param;
+    { -8 sar 1 is negative, so it does not mix with a UInt64: folded as shr
+      it was taken for a large positive constant (BUG-20261224-sar-constant) }
+    procedure TestCompare_NegativeSarWithUInt64_Rejected;
     { such a constant does not mix with an Int64, named as little as written
       out (BUG-20261224-named-uint64-const-operand) }
     procedure TestCompare_HugeNamedConstantWithInt64_Rejected;
@@ -1388,6 +1391,23 @@ begin
     end.
     ''');
   AssertTrue('Int64 beside UInt64 refused: ' + Err,
+    Pos('Type mismatch in comparison', Err) >= 0);
+end;
+
+procedure TConstTests.TestCompare_NegativeSarWithUInt64_Rejected;
+var
+  Err: string;
+begin
+  Err := SemanticError('''
+    program P;
+    var
+      U: UInt64;
+    begin
+      U := 5;
+      WriteLn(U > (-8 sar 1))
+    end.
+    ''');
+  AssertTrue('UInt64 beside -4 refused: ' + Err,
     Pos('Type mismatch in comparison', Err) >= 0);
 end;
 

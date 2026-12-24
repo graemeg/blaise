@@ -9611,7 +9611,7 @@ end;
 
     Tokens[0,2,4,...]  operands; Objects[i] = nil → literal,
                                  Objects[i] <> nil → ident reference
-    Tokens[1,3,5,...]  operator names: 'or'/'and'/'xor'/'shl'/'shr'
+    Tokens[1,3,5,...]  operator names: 'or'/'and'/'xor'/'shl'/'shr'/'sar'
 
   Idents must resolve to integer-typed constants in the current scope.
   Left-to-right associativity (no precedence between bit ops). }
@@ -9660,6 +9660,7 @@ begin
       else if Op = 'xor' then Result := Result xor Operand
       else if Op = 'shl' then Result := Result shl Operand
       else if Op = 'shr' then Result := Result shr Operand
+      else if Op = 'sar' then Result := Result sar Operand
       else
         SemanticError(Format('Unsupported const bit-op ''%s''', [Op]),
                       ALine, ACol);
@@ -9973,7 +9974,8 @@ begin
       boOr:  Exit(L or R);
       boXor: Exit(L xor R);
       boShl: Exit(L shl R);
-      boShr, boSar: Exit(L shr R);
+      boShr: Exit(L shr R);
+      boSar: Exit(L sar R);
     else
       SemanticError(
         'Unsupported operator in integer constant expression', ALine, ACol);
@@ -10290,13 +10292,13 @@ var
 begin
   Result := False;
   if not (ABin.Op in [boAdd, boSub, boMul, boDiv, boMod, boAnd, boOr, boXor,
-                      boShl, boShr]) then
+                      boShl, boShr, boSar]) then
     Exit;
   T := Self.ConstExprOrdinalType(ABin.Left);
   if (T <> nil) and (T.Kind = tyUInt64) then
     Exit(True);
   { a shift count does not make the value unsigned }
-  if ABin.Op in [boShl, boShr] then
+  if ABin.Op in [boShl, boShr, boSar] then
     Exit;
   T := Self.ConstExprOrdinalType(ABin.Right);
   Result := (T <> nil) and (T.Kind = tyUInt64);
@@ -10523,7 +10525,8 @@ begin
       boOr:  begin AValue := L or R;  Exit(True); end;
       boXor: begin AValue := L xor R; Exit(True); end;
       boShl: begin AValue := L shl R; Exit(True); end;
-      boShr, boSar: begin AValue := L shr R; Exit(True); end;
+      boShr: begin AValue := L shr R; Exit(True); end;
+      boSar: begin AValue := L sar R; Exit(True); end;
     end;
   end;
 end;

@@ -869,7 +869,7 @@ ConstArrayValue
  * compile-time integer expression, or a compile-time float expression.
  *
  * INTEGER expressions: integer literals, named integer-constant references,
- * binary operators ( + - * div mod and or xor shl shr ), unary minus, and
+ * binary operators ( + - * div mod and or xor shl shr sar ), unary minus, and
  * parentheses, with the usual operator precedence.
  *
  * FLOAT expressions: any expression that contains at least one float literal,
@@ -916,7 +916,7 @@ ConstArithExpr
     ;
 
 ConstArithTerm
-    = ConstArithFactor { ( STAR | SLASH | DIV | MOD | AND | SHL | SHR ) ConstArithFactor }
+    = ConstArithFactor { ( STAR | SLASH | DIV | MOD | AND | SHL | SHR | SAR ) ConstArithFactor }
     ;
 
 ConstArithFactor
