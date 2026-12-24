@@ -39,6 +39,9 @@ type
       unsigned one of up to 32 bits, and enumerations with negative
       ordinals, compare by value; the bits were compared unsigned }
     procedure TestRun_SignedAgainstUnsigned_ComparesValues;
+    { BUG-20261224-arm64-for-bound-width: on arm64 the end of a loop kept
+      bits its counter does not have, and the loop never ended }
+    procedure TestRun_For_BoundWiderThanCounter;
     { a UInt64 above High(Int64) is the larger one on either side of the
       operator, beside every unsigned type and a signed value that is not
       negative }
@@ -1856,6 +1859,30 @@ begin
     'True True True True True True' + LE +
     'True True False True True' + LE +
     '18446744073709551615' + LE, 0);
+end;
+
+procedure TE2EControlFlowTests.TestRun_For_BoundWiderThanCounter;
+const
+  Src = '''
+    program P;
+    var
+      B: Byte;
+      I, N: Int32;
+    begin
+      I := 300;
+      N := 0;
+      for B := 0 to I do
+      begin
+        Inc(N);
+        if N = 1000 then Break;
+      end;
+      WriteLn(N);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '45' + LE, 0);
 end;
 
 initialization

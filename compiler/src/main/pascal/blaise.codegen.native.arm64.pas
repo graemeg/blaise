@@ -13822,6 +13822,10 @@ begin
   Self.EmitExprToX0(AStmt.StartExpr);
   StoreCounter();
   Self.EmitExprToX0(AStmt.EndExpr);      { bound evaluated ONCE }
+  { the bound has the counter's type, as the start has: a Byte counter never
+    equals 300 }
+  if IsIntFam(AStmt.VarType) then
+    EmitNarrowX0(AStmt.VarType);
   { the bound is a promotion candidate after the declared names }
   if FPromo <> nil then
     FPromo.NoteHidden(EndSlot);
