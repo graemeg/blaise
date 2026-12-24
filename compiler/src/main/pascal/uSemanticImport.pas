@@ -1746,7 +1746,7 @@ begin
     else
       Sym := TSymbol.Create(Sig.Name, skProcedure, nil);
 
-    Sym.IsOverload := False;
+    Sym.IsOverload := Sig.IsOverload;
 
     for J := 0 to Sig.Params.Count - 1 do
     begin

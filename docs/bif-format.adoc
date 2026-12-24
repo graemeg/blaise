@@ -325,6 +325,9 @@ Param flags (`EncodeParamFlags`):
 * bit 1 = `IsConstParam`
 * bit 2 = `IsOpenArray`
 
+Each entry also carries whether the routine is marked `overload`: such
+routines of several units form one set, from a cached interface as from source.
+
 == Section: GENROUT
 
 ----

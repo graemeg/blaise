@@ -56,6 +56,9 @@ type
     { a generic's code, instantiated by another unit }
     procedure TestRun_GenericReachesItsUnitsPrivateMembers;
     procedure TestRun_PropertyOfAnImportedGenericRecord;
+    { a forward routine named like one of a used unit or of a hidden one; an
+      `overload` one forms a set with the used unit's, also a cached unit's }
+    procedure TestRun_ForwardNamedLikeAUsedUnitsRoutine;
     { a generic method of a generic class calls a generic of a unit that only
       its own unit uses }
     procedure TestRun_GenericMethodUsesItsUnitsGenerics;
@@ -701,6 +704,90 @@ begin
       WriteLn(R.V);
     end.
     ''', '3' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_ForwardNamedLikeAUsedUnitsRoutine;
+begin
+  AddUnit('fa', '''
+    unit fa;
+    interface
+    procedure Foo;
+    procedure Bar(const A: string); overload;
+    implementation
+    procedure Foo;
+    begin
+      WriteLn('fa.Foo');
+    end;
+    procedure Bar(const A: string);
+    begin
+      WriteLn('fa.Bar');
+    end;
+    end.
+    ''');
+  AddUnit('fb', '''
+    unit fb;
+    interface
+    procedure Go;
+    implementation
+    uses fa;
+    procedure Go;
+    begin
+      Foo();
+    end;
+    end.
+    ''');
+  AssertPrints('used', '''
+    program p;
+    uses fa;
+    function Foo(X: Int64): Int64; forward;
+    function Bar(X: Int64): Int64; overload; forward;
+    procedure Early;
+    begin
+      WriteLn(Foo(5), Bar(6));
+    end;
+    function Foo(X: Int64): Int64;
+    begin
+      Result := X + 1;
+    end;
+    function Bar(X: Int64): Int64;
+    begin
+      Result := X + 2;
+    end;
+    begin
+      WriteLn(Foo(1), Bar(3));
+      Early();
+      Bar('a');
+      fa.Foo();
+    end.
+    ''', '25' + #10 +
+    '68' + #10 +
+    'fa.Bar' + #10 +
+    'fa.Foo' + #10);
+  AssertPrints('hidden', '''
+    program p;
+    uses fb;
+    function Foo(X: Int64): Int64; forward;
+    function Bar(X: Int64): Int64; overload; forward;
+    procedure Early;
+    begin
+      WriteLn(Foo(5), Bar(6));
+    end;
+    function Foo(X: Int64): Int64;
+    begin
+      Result := X + 1;
+    end;
+    function Bar(X: Int64): Int64;
+    begin
+      Result := X + 2;
+    end;
+    begin
+      WriteLn(Foo(1), Bar(3));
+      Early();
+      Go();
+    end.
+    ''', '25' + #10 +
+    '68' + #10 +
+    'fa.Foo' + #10);
 end;
 
 procedure TE2EUnitScopeTests.TestRun_GenericMethodUsesItsUnitsGenerics;

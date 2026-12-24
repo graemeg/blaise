@@ -1298,7 +1298,7 @@ begin
       Line := Line + EncodeBool(R.IsExternal) + EncodeLpstr(R.ExternalName);
       { varargs (v14): a C-variadic external accepts extra call arguments;
         without the flag a cached import re-imposes the fixed arity. }
-      Line := Line + EncodeBool(R.IsVarArgs);
+      Line := Line + EncodeBool(R.IsVarArgs) + EncodeBool(R.IsOverload);
       SB.AppendLine(Line);
     end;
     SB.AppendLine('END');
@@ -3725,6 +3725,7 @@ begin
     R.IsExternal := DecodeBool(AText, APos);
     R.ExternalName := ReadLpstrAt(AText, APos);
     R.IsVarArgs := DecodeBool(AText, APos);
+    R.IsOverload := DecodeBool(AText, APos);
     AIface.AddRoutine(R);
   end;
   if ReadTag(AText, APos) <> 'END' then

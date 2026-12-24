@@ -17137,6 +17137,7 @@ begin
         CheckImplParamNames(ADecl, Fwd);
         ADecl.IsOverload := True;
         ADecl.ResolvedEmitName := Fwd.ResolvedEmitName;
+        ADecl.OwningUnit := Fwd.OwningUnit;
         TransferDefaultValues(Fwd, ADecl);
         ReplaceProcIndexObject(J, ADecl);
         Continue;
@@ -17157,6 +17158,9 @@ begin
         { one routine, one symbol: that of its first declaration, which calls
           and '@' already name }
         ADecl.ResolvedEmitName := TMethodDecl(FProcIndex.Objects[J]).ResolvedEmitName;
+        { without its unit it was one of no unit, which a used unit's routine
+          of the name hides }
+        ADecl.OwningUnit := TMethodDecl(FProcIndex.Objects[J]).OwningUnit;
         ReplaceProcIndexObject(J, ADecl);
         Continue;
       end;
