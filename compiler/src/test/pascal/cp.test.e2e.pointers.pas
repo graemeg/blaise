@@ -50,6 +50,10 @@ type
     procedure TestRun_Int32ThroughPointer_ReadsBack;
     procedure TestRun_Pointer_TypedPointer_Deref;
     procedure TestRun_Pointer_NilCheck;
+    { BUG-20261224-x86-pchar-compare-32bit: two PChars compare as whole
+      addresses, unsigned: x86-64 compared their low 32 bits, so one whose
+      low half is 0 was equal to nil }
+    procedure TestRun_PCharComparison_WholeAddress;
     procedure TestRun_PCharSubscript_ChrAssignment;
     procedure TestRun_PCharSubscript_HashCharLiteralAssignment;
     { PChar(P)[I] := V writes through a cast base, as the read does
@@ -1837,6 +1841,54 @@ begin
     '0 1 -2 5' + LineEnding +
     '0 0 0 7' + LineEnding +
     '1 1 1 -1 4294967295' + LineEnding, 0);
+end;
+
+procedure TE2EPointersTests.TestRun_PCharComparison_WholeAddress;
+const
+  Src = '''
+    program P;
+    type
+      TBase = class
+      end;
+      TBaseClass = class of TBase;
+    procedure Show(A, B: PChar);
+    begin
+      WriteLn(A = B, ' ', A <> B, ' ', A < B, ' ', A > B, ' ', A <= B, ' ', A >= B);
+      if A = B then
+        WriteLn('same');
+      if A < B then
+        WriteLn('below');
+    end;
+    var
+      A, B: PChar;
+      C: TBaseClass;
+    begin
+      A := PChar(Pointer(Int64(4294967296)));
+      WriteLn(A = nil, ' ', nil <> A);
+      if A = nil then
+        WriteLn('nil');
+      Show(A, A + 4294967296);
+      Show(PChar(Pointer(Int64(12884901887))), PChar(Pointer(Int64(12884901889))));
+      B := PChar(Pointer(Low(Int64)));
+      Show(A, B);
+      Show(B, B);
+      C := TBase;
+      WriteLn(C = TBase, ' ', C = nil);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'False True' + LE +
+    'False True True False True False' + LE +
+    'below' + LE +
+    'False True True False True False' + LE +
+    'below' + LE +
+    'False True True False True False' + LE +
+    'below' + LE +
+    'True False False False True True' + LE +
+    'same' + LE +
+    'True False' + LE, 0);
 end;
 
 initialization

@@ -7959,8 +7959,9 @@ end;
 function IsWideCmpOperand(AType: TTypeDesc): Boolean;
 begin
   Result := (AType <> nil) and
-    (AType.Kind in [tyInt64, tyUInt64, tyClass, tyPointer, tyInterface,
-                    tyString, tyDynArray, tyProcedural]);
+    (AType.Kind in [tyInt64, tyUInt64, tyClass, tyMetaClass, tyPointer,
+                    tyPChar, tyInterface, tyString, tyDynArray,
+                    tyProcedural]);
 end;
 
 function IsNarrowCmpInt(AType: TTypeDesc): Boolean;
