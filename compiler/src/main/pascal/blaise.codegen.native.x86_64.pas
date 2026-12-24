@@ -589,7 +589,8 @@ type
       body behind BOTH program-exit teardown (EmitGlobalReleases) and the
       per-unit <Unit>.fini walk (EmitUnit), so they cannot drift apart. }
     procedure EmitGlobalReleaseOne(const AName: string; ATy: TTypeDesc);
-    { The <Unit>_fini release walk over one unit block's module-level var
+    procedure EmitTakeGlobal(const ASlot: string);
+    { The <Unit>.fini release walk over one unit block's module-level var
       decls: releases every managed, non-threadvar, non-[Unretained] global
       via EmitGlobalReleaseOne and records the owner-prefixed name in
       FFiniReleased so the whole-program EmitGlobalReleases does not release
@@ -3842,12 +3843,21 @@ begin
   end;
 end;
 
+{ %rdi := global slot ASlot, which is left nil: the destructor that the release
+  runs may read or assign that variable itself (a singleton that clears its
+  own reference). }
+procedure TX86_64Backend.EmitTakeGlobal(const ASlot: string);
+begin
+  Self.Emit(Format(#9'movq %s(%%rip), %%rdi', [ASlot]));
+  Self.Emit(Format(#9'movq $0, %s(%%rip)', [ASlot]));
+end;
+
 procedure TX86_64Backend.EmitGlobalReleaseOne(const AName: string; ATy: TTypeDesc);
 begin
     case ArcScopeExitReleaseKind(ATy) of
       arkString:
         begin
-          Self.Emit(Format(#9'movq %s(%%rip), %%rdi', [AName]));
+          Self.EmitTakeGlobal(AName);
           Self.Emit(#9'callq _StringRelease');
         end;
       arkClass:
@@ -3859,13 +3869,13 @@ begin
           end
           else
           begin
-            Self.Emit(Format(#9'movq %s(%%rip), %%rdi', [AName]));
+            Self.EmitTakeGlobal(AName);
             Self.Emit(#9'callq _ClassRelease');
           end;
         end;
       arkDynArray:
         begin
-          Self.Emit(Format(#9'movq %s(%%rip), %%rdi', [AName]));
+          Self.EmitTakeGlobal(AName);
           Self.Emit(#9'callq _DynArrayRelease');
         end;
       arkIntf:
@@ -3877,7 +3887,7 @@ begin
           end
           else
           begin
-            Self.Emit(Format(#9'movq %s.obj(%%rip), %%rdi', [AName]));
+            Self.EmitTakeGlobal(AName + '.obj');
             Self.Emit(#9'callq _ClassRelease');
           end;
         end;
@@ -3896,7 +3906,7 @@ begin
             (A)/(B) drift the shared classifier exists to prevent — with the
             case statements aligned, the gap is now visible as a missing arm
             rather than an invisible fall-off-the-end. }
-          Self.Emit(Format(#9'movq %s+8(%%rip), %%rdi', [AName]));
+          Self.EmitTakeGlobal(AName + '+8');
           Self.Emit(#9'callq _ClassRelease');
         end;
       arkAggregate:

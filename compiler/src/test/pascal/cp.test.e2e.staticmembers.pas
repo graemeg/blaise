@@ -84,6 +84,9 @@ type
     { the managed static vars of a used unit are released at exit by that unit,
       once each, whether or not the program refers to them }
     procedure TestRun_StaticVarsOfAUnit_ReleasedAtExit;
+    { a destructor that runs at exit clears the variable it was released from,
+      and others: each is empty by then, and no instance goes twice }
+    procedure TestRun_DestructorAtExit_ClearsItsVariables;
     procedure TestRun_StaticVar_ReleasedAtExit_AndIntfFirstArg;
     procedure TestRun_StaticMethod_NoSelf;
     procedure TestRun_StaticVar_SharedAcrossCalls;
@@ -1349,6 +1352,107 @@ begin
     CompileAndRunWithUnit('CProps', USrc, Src, RunOut, Code));
   AssertEquals('exit code', 0, Code);
   AssertEquals('stdout', '5 nx' + LE, RunOut);
+end;
+
+procedure TE2EStaticMembersTests.TestRun_DestructorAtExit_ClearsItsVariables;
+const
+  USrc = '''
+    unit CSelf;
+    interface
+    type
+      TReg = class
+        static var FInst: TReg;
+        static var Names: array of string;
+        static var Last: string;
+        destructor Destroy; override;
+      end;
+      IThing = interface
+        procedure Say;
+      end;
+      TThing = class(TObject, IThing)
+        procedure Say;
+        destructor Destroy; override;
+      end;
+      TRec = record
+        A: TReg;
+        S: string;
+      end;
+      TNote = reference to procedure;
+      THeld = class
+        destructor Destroy; override;
+      end;
+    var
+      T: IThing;
+      G: TReg;
+      R: TRec;
+      Arr: array[0..1] of TThing;
+      Note: TNote;
+    procedure Fill;
+    implementation
+    destructor TReg.Destroy;
+    begin
+      WriteLn('reg ', Length(Names), Last, '.', FInst = Self);
+      FInst := nil;
+      G := nil;
+      R.A := nil;
+      Names := nil;
+      Last := 'z' + Last;
+      inherited Destroy();
+    end;
+    procedure TThing.Say;
+    begin
+    end;
+    destructor TThing.Destroy;
+    begin
+      WriteLn('thing ', T = nil);
+      T := nil;
+      Arr[0] := nil;
+      Arr[1] := nil;
+      inherited Destroy();
+    end;
+    destructor THeld.Destroy;
+    begin
+      WriteLn('held');
+      Note := nil;
+      inherited Destroy();
+    end;
+    procedure Fill;
+    var
+      H: THeld;
+    begin
+      H := THeld.Create();
+      Note := procedure begin if H <> nil then WriteLn('note'); end;
+      Note();
+      TReg.FInst := TReg.Create();
+      T := TThing.Create();
+      G := TReg.Create();
+      R.A := TReg.Create();
+      R.S := 'r';
+      Arr[0] := TThing.Create();
+      Arr[1] := TThing.Create();
+      SetLength(TReg.Names, 2);
+      TReg.Last := 'l';
+      TReg.Last := TReg.Last + 'm';
+    end;
+    end.
+    ''';
+var
+  RunOut: string;
+  Code: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + RunOut,
+    CompileAndRunWithUnit('CSelf', USrc,
+      'program P; uses CSelf; begin Fill(); end.', RunOut, Code));
+  AssertEquals('exit code: ' + RunOut, 0, Code);
+  AssertEquals('stdout', 'note' + #10 +
+    'thing True' + #10 +
+    'thing True' + #10 +
+    'thing True' + #10 +
+    'reg 2lm.False' + #10 +
+    'reg 2lm.False' + #10 +
+    'reg 2lm.False' + #10 +
+    'held' + #10, RunOut);
 end;
 
 procedure TE2EStaticMembersTests.TestRun_StaticVarsOfAUnit_ReleasedAtExit;
