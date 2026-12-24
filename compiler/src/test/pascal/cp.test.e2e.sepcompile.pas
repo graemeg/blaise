@@ -191,7 +191,7 @@ type
       leaf units (each using a shared rtl.* base unit) standalone with
       --no-incremental, archives all three, and links a driver that pulls BOTH
       leaves — the link must succeed and the program run. }
-    procedure TestNoIncremental_UnmangledUnitClass_ArchiveLinks;
+    procedure TestNoIncremental_RtlUnitClass_ArchiveLinks;
     { Regression: a class declared in a unit's IMPLEMENTATION section (not its
       interface) was rejected at compile and never had its method bodies /
       typeinfo / vtable / _FieldCleanup emitted — both backends' unit-emission
@@ -2795,7 +2795,7 @@ end;
 procedure TSepCompileTests.AssertNotStrongDef(const ANm, ASym, AWhere: string);
 { nm prints one line '<addr> <bind> <name>' per symbol: 'T'/'D' = strong
   text/data def (the GH #174 collision), 'W'/'V' = weak def (the fix), 'U' =
-  external reference.  The bare base-class symbol re-defined by a leaf object
+  external reference.  A base-class symbol re-defined by a leaf object
   must not be strong; weak or extern is fine.  (Blaise Pos is 0-based and
   returns -1 when not found.)
 
@@ -2812,7 +2812,7 @@ var
 begin
   if HostTarget().OS = osMacOS then
   begin
-    if ASym = 'GGh174' then
+    if ASym = 'rtl.gh174base.GGh174' then
       MName := '_g_' + ASym
     else
       MName := '_' + ASym;
@@ -2836,12 +2836,12 @@ begin
     ' — GH #174', Pos(' D ' + ASym + #10, ANm + #10) < 0)
 end;
 
-procedure TSepCompileTests.TestNoIncremental_UnmangledUnitClass_ArchiveLinks;
+procedure TSepCompileTests.TestNoIncremental_RtlUnitClass_ArchiveLinks;
 { GH #174: two rtl.* leaf units, each USING a shared rtl.* base unit that
   declares a class + a unit global, are each compiled STANDALONE with
   --no-incremental (the runtime/Makefile archive-producer path).  Because the
-  base unit is unmangled its class typeinfo/vtable/_FieldCleanup and its global
-  are BARE, and every inlining object re-DEFINES them.  Before the fix each such
+  base unit is inlined into both, every inlining object re-DEFINES its class
+  typeinfo/vtable/_FieldCleanup and its global.  Before the fix each such
   definition was STRONG (a gas .globl), so archiving the two leaves and linking
   a puller that pulls BOTH failed with 'multiple definition of
   typeinfo_TGh174Base' / GGh174.  The fix emits them WEAK; nm must show 'W'/'V'
@@ -2851,8 +2851,8 @@ procedure TSepCompileTests.TestNoIncremental_UnmangledUnitClass_ArchiveLinks;
   --no-incremental object also inlines its runtime.* deps. }
 const
   { The base is ABSTRACT and published and implements an interface, so it emits
-    the FULL set of bare per-class symbols a referencing object re-defines —
-    typeinfo/vtable/_FieldCleanup/methods/itab/impllist — plus a bare unit
+    the FULL set of per-class symbols an inlining object re-defines —
+    typeinfo/vtable/_FieldCleanup/methods/itab/impllist — plus a unit
     global, while emitting NO concrete method body of its own (Kind is abstract;
     the override lives in each leaf).  Every one of those definitions must be
     weak.  (A concrete base method body is a separate, still-latent case not
@@ -2899,11 +2899,16 @@ const
     end.
     ''';
 
+  Syms: array[0..6] of string = (
+    'typeinfo_rtl.gh174base.TGh174Base', 'vtable_rtl.gh174base.TGh174Base',
+    '_FieldCleanup_rtl.gh174base.TGh174Base',
+    'methods_rtl.gh174base.TGh174Base', 'impllist_rtl.gh174base.TGh174Base',
+    'typeinfo_rtl.gh174base.IGh174', 'rtl.gh174base.GGh174');
 var
   BasePas, LeafAPas, LeafBPas: string;
   BaseObj, LeafAObj, LeafBObj: string;
-  Captured, NmA, NmB: string;
-  Rc: Int;
+  Captured, NmA, NmB, Itab: string;
+  Rc, I: Int;
 begin
   if not FileExists(BlaisePath()) then
   begin
@@ -2918,7 +2923,7 @@ begin
     base unit from source (--no-incremental) rather than auto-discovering a
     prebuilt base.o and importing it externally — matching runtime/Makefile,
     whose .o outputs land in target/ while --unit-path points at the sources.
-    This is what makes every leaf re-define the bare base symbols. }
+    This is what makes every leaf re-define the base symbols. }
   ForceDirectories(FScratch + '/obj');
   BaseObj  := FScratch + '/obj/rtl.gh174base.o';
   LeafAObj := FScratch + '/obj/rtl.gh174a.o';
@@ -2943,8 +2948,14 @@ begin
                    '--no-incremental', '--unit-path', FScratch], Captured);
   AssertEquals('compile leaf B (out: ' + Captured + ')', 0, Rc);
 
+  { arm64 names the interface without its unit }
+  if HostTarget().CPU = cpuArm64 then
+    Itab := 'itab_rtl.gh174base.TGh174Base_IGh174'
+  else
+    Itab := 'itab_rtl.gh174base.TGh174Base_rtl.gh174base.IGh174';
+
   { Both leaf objects inline the base unit, so each re-defines the base class's
-    bare symbols and the bare global.  None of these may be a STRONG local
+    symbols and the global.  None of these may be a STRONG local
     definition, or two members collide when archived + both pulled. }
   { Mach-O: 'nm -m' spells the binding out (see AssertNotStrongDef) }
   if HostTarget().OS = osMacOS then
@@ -2962,22 +2973,13 @@ begin
     AssertEquals('nm leaf B', 0, Rc)
   end;
 
-  AssertNotStrongDef(NmA, 'typeinfo_TGh174Base', 'leaf A');
-  AssertNotStrongDef(NmA, 'vtable_TGh174Base', 'leaf A');
-  AssertNotStrongDef(NmA, '_FieldCleanup_TGh174Base', 'leaf A');
-  AssertNotStrongDef(NmA, 'methods_TGh174Base', 'leaf A');
-  AssertNotStrongDef(NmA, 'itab_TGh174Base_IGh174', 'leaf A');
-  AssertNotStrongDef(NmA, 'impllist_TGh174Base', 'leaf A');
-  AssertNotStrongDef(NmA, 'typeinfo_IGh174', 'leaf A');
-  AssertNotStrongDef(NmA, 'GGh174', 'leaf A');
-  AssertNotStrongDef(NmB, 'typeinfo_TGh174Base', 'leaf B');
-  AssertNotStrongDef(NmB, 'vtable_TGh174Base', 'leaf B');
-  AssertNotStrongDef(NmB, '_FieldCleanup_TGh174Base', 'leaf B');
-  AssertNotStrongDef(NmB, 'methods_TGh174Base', 'leaf B');
-  AssertNotStrongDef(NmB, 'itab_TGh174Base_IGh174', 'leaf B');
-  AssertNotStrongDef(NmB, 'impllist_TGh174Base', 'leaf B');
-  AssertNotStrongDef(NmB, 'typeinfo_IGh174', 'leaf B');
-  AssertNotStrongDef(NmB, 'GGh174', 'leaf B')
+  for I := 0 to High(Syms) do
+  begin
+    AssertNotStrongDef(NmA, Syms[I], 'leaf A');
+    AssertNotStrongDef(NmB, Syms[I], 'leaf B');
+  end;
+  AssertNotStrongDef(NmA, Itab, 'leaf A');
+  AssertNotStrongDef(NmB, Itab, 'leaf B');
 end;
 
 procedure TSepCompileTests.TestNativeImplSectionClass_Compiles;

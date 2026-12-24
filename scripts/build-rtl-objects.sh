@@ -211,7 +211,7 @@ for u in $RTL_UNITS; do
   # ~228 e2e failures: `Undefined symbols for architecture arm64`.
   #
   # Supplying a partially-overlapping object is safe because the backend binds
-  # RTL-owned definitions WEAK (the IsUnmangledUnit rule in the native
+  # RTL-owned definitions WEAK (the IsRtlUnit rule in the native
   # backends), so ld resolves each shared symbol to the program's strong
   # definition and ignores the RTL's weak copy.  Verified on macos-arm64: the
   # program object defines _typeinfo_TObject `external`, the RTL object

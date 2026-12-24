@@ -91,86 +91,52 @@ variable slots — are not prefixed.  They are local to the function they
 appear in.
 
 
-== When Mangling Does *Not* Apply
+== Units of the RTL
 
-A small allowlist of units stay literal. Their exports keep bare names
-so the runtime's hand-written hooks and codegen-emitted hardcoded
-references continue to resolve.
+The RTL units (`runtime.*`, `rtl.*`, and the older family name `blaise_*`)
+are linked into every program, whether the program uses them or not, and
+their definitions are bound weak.  A symbol of theirs that a program could
+also define would therefore be replaced by the program's, silently.
 
-The allowlist lives in `uSemantic.pas` as `IsUnmangledUnit`:
+Their prefix is the unit's name in lower case followed by a dot:
 
-[source,pascal]
 ----
-function IsUnmangledUnit(const AUnitName: string): Boolean;
-begin
-  Result := True;
-  if AUnitName = ''                                    then Exit;
-  if SameText(AUnitName, 'System')                     then Exit;
-  if (Length(AUnitName) >= 4)
-     and SameText(Copy(AUnitName, 0, 4), 'rtl.')       then Exit;
-  if (Length(AUnitName) >= 7)
-     and SameText(Copy(AUnitName, 0, 7), 'blaise_')    then Exit;
-  Result := False;
-end;
+runtime.str.WriteDecimal
+typeinfo_rtl.platform.posix.TRtlPlatformPosix
 ----
 
-Five categories accepted as "unmangled":
+A Pascal identifier has no dot in it, so no declaration in a program or in
+another unit can spell such a symbol, and two RTL units may each have a
+private helper of one name.
 
-. **The empty unit name** — program-scope code. Program-private
-  routines and classes stay unprefixed because they aren't shared
-  across compilation units.
+`IsRtlUnit` in `uSymbolTable.pas` says which units these are, and
+`MangleUnitPrefix` returns the prefix of any unit.
 
-. **`System`** — the implicit unit every program uses. Carries `TObject`,
-  `TCustomAttribute`, foundational routines.
+=== Names that stay bare
 
-. **`rtl.*` family** — `rtl.platform`, `rtl.platform.posix`, etc.
-  The OS-abstraction layer.
+Some RTL routines are reached by a name that is written down somewhere: in
+the code the backends emit (`_StringRelease`, `_ClassAlloc`), in an
+`external name` clause of another unit, in an `asm` block, or by the linker
+(`_start`).  These keep their bare names.  They are listed one by one in
+`uRtlNames.pas`, with the names of the system libraries that the RTL and the
+standard library bind (`write`, `memcpy`, `ReadFile`).
 
-. **`blaise_*` family** — `blaise_arc`, `blaise_exc`, `blaise_float`,
-  `blaise_mem`, `blaise_str`, `blaise_thread`, `blaise_weak`. The
-  runtime support library.
+`UnitSymName(Unit, Name)` applies the rule: bare for a listed name of an RTL
+unit, prefixed otherwise.
 
-. **Anything else** is mangled.
+=== Program scope
 
+A program's routines and variables have no prefix.  One whose name is on the
+list is given the symbol `program.<name>` instead (`ProgramSymName`), so that
+a program may declare its own `write` or `_StringRelease`.  On arm64 a
+variable's symbol is `\_g_<name>`, apart from every routine, and needs no
+such care.
 
-== Why These Specific Allowlist Rules
+=== System
 
-The runtime is hand-written and has *hardcoded* references to specific
-symbol names that originate in these units. Concretely:
-
-The native backends emit calls and references like:
-
-* `$_StartUp` (program init, in `System` / `rtl.*`)
-* `$_SetArgs`
-* `$_SysWriteStr`
-* `$_StringRelease`
-* `$_BlaiseGetMem` (in `blaise_mem`)
-* `$_ClassAlloc`
-* `$_FieldCleanup_TObject` (System)
-* `$TObject_Destroy`
-* `$TObject_Cleanup`
-* `$TObject_ToString`
-* `$TCustomAttribute_Create`
-* `$_AbstractMethodError`
-
-These names appear *literally* in codegen — there is no symbol-table
-lookup at the call site. If the runtime emitted them with a prefix
-(`$blaise_mem_BlaiseGetMem`, `$System_TObject_Destroy`), every codegen
-call site would also need to know about the prefix, and a `grep` for
-the bare names in the codebase would suddenly miss what it used to
-catch.
-
-Two paths to fix this:
-
-[loweralpha]
-. **Allowlist** — exempt the small set of units the runtime lives in
-  from mangling. Bare names stay bare. *Chosen approach.* Minimal
-  churn; runtime hand-roll continues to work as is.
-. **Route everything through the symbol table** — every `$_Foo` in
-  codegen becomes `RtlSym('_Foo')`, which consults a registry mapping
-  logical names to mangled names. Cleaner long-term; mechanical refactor
-  of every hand-named RTL call site in the backends. Documented as a follow-up
-  in `memory/project_unit_prefix_mangling.md`.
+`TObject` and `TCustomAttribute` belong to `System` and stay bare
+(`TObject_Destroy`, `typeinfo_TObject`): the backends emit them, and a
+program cannot declare a class of either name.
 
 
 == Worked Examples
@@ -276,31 +242,21 @@ The angle brackets in `TBox<Integer>` collapse to underscore-separated
 text via `CodegenMangle`, then get the unit prefix on top.
 
 
-== Adding a Unit to the Allowlist
+== Adding a Bare RTL Name
 
-Rare. Don't do it unless the unit ships with hand-rolled assembly,
-codegen-emitted references to its symbols, or some other strong reason
-for bare names.
+Needed when a backend starts to call a new RTL routine by name, when a unit
+binds one with `external name`, or when the RTL binds a new function of a
+system library:
 
-To add `mynew_rtl_unit` to the allowlist:
+. Add the name to the fitting array in `uRtlNames.pas`, and raise the bound.
+. Raise `IFACE_VERSION` in `uUnitInterfaceIO.pas` if the name was prefixed
+  before: objects compiled earlier refer to the prefixed symbol.
+. Run `TRtlNamesTests`.  It compares the list with the `external name`
+  clauses of the RTL sources, and with the symbols of the RTL objects of
+  every target.
 
-. In `uSymbolTable.pas`, edit `IsUnmangledUnit`:
-+
-[source,pascal]
-----
-if SameText(AUnitName, 'mynew_rtl_unit') then Exit;  { add this line }
-----
-. Nothing to mirror: both ISA backends call the same `IsUnmangledUnit`.
-. Bump `COMPILER_ID` in `uCompilerId.pas` — the change affects which
-  units emit prefixed symbols, so previously-built `.bif`s on disk
-  become semantically incompatible.
-. Rebuild RTL: `make -C runtime clean all install`.
-. Run the gate.
-
-If you add a unit AND the existing allowlist no longer fits a clean
-pattern (e.g. the new unit is `core_rtl_x` not `blaise_x`), prefer
-extending the family-name check (`Copy(AUnitName, 0, 5) = 'core_'`)
-over a long list of explicit equality checks.
+A name that is missing from the list shows up as an undefined symbol when a
+program is linked.
 
 
 == Subtleties
@@ -309,7 +265,7 @@ over a long list of explicit equality checks.
 
 `TSymbol.OwningUnit` is empty for builtins (no unit owns them) and for
 program-scope symbols (`FProg <> nil` during `Analyse(AProg)`, so the
-analyser skips tagging). `IsUnmangledUnit('')` returns True, so empty
+analyser skips tagging). `MangleUnitPrefix('')` returns no prefix, so empty
 flows through cleanly.
 
 === Class methods and OwningUnit
@@ -334,8 +290,8 @@ so `MyList.Strings[0]` compiles to a call like
 The `_FieldCleanup` emission walks the parent chain looking for the
 nearest `HasDestroyMethod = True` class and calls `<Class>_Destroy`.
 When that class is `TObject` (the typical case), the call site emits
-`$TObject_Destroy` (bare) because `TObject` is in the System
-allowlist. When the destructor is on a user class, the call emits
+`$TObject_Destroy` (bare) because `TObject` is a
+System class. When the destructor is on a user class, the call emits
 `$UserUnit_TUserClass_Destroy` — prefixed by the class's owning unit.
 
 === Imported class-method resolution
@@ -374,3 +330,6 @@ consumer-side.
   works.
 * `18c7c72` — class data symbols (`typeinfo_`, `vtable_`, `__cn_`,
   `_FieldCleanup_`, `methods_`, `attrs_`, `impllist_`, `itab_`).
+* 2026-12-24 — RTL units, bare until then, take a dotted prefix; the names
+  that stay bare are listed in `uRtlNames.pas`, and `IsUnmangledUnit` became
+  `IsRtlUnit`.

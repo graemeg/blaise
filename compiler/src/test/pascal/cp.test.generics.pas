@@ -127,7 +127,7 @@ type
     { archive members both strong-define them and the link collides        }
     { (GH #174).  Emitting them WEAK lets duplicates collapse.             }
     { ------------------------------------------------------------------ }
-    procedure TestCodegen_UnmangledUnitClass_WeakSymbols;
+    procedure TestCodegen_RtlUnitClass_WeakSymbols;
 
     { ------------------------------------------------------------------ }
     { Multi-instance: same generic class with two different type args     }
@@ -1121,16 +1121,14 @@ begin
   end;
 end;
 
-procedure TGenericsTests.TestCodegen_UnmangledUnitClass_WeakSymbols;
-{ A class declared in an rtl.* unit gets BARE typeinfo/vtable/_FieldCleanup
-  symbols (IsUnmangledUnit strips the unit prefix so the whole RTL agrees on
-  one name).  Because the symbol is bare, EVERY object that references the
-  class re-defines it — so under --no-incremental (which inlines a source dep
-  via AppendUnit) two archive members both strong-define e.g.
-  typeinfo_TRtlPlatform and the link fails with a multiple-definition error
+procedure TGenericsTests.TestCodegen_RtlUnitClass_WeakSymbols;
+{ Under --no-incremental (which inlines a source dep via AppendUnit) every
+  object that uses a class of an rtl.* unit re-defines its typeinfo/vtable/
+  _FieldCleanup, so two RTL objects both strong-define e.g.
+  typeinfo_rtl.platform.TRtlPlatform and the link fails with a
+  multiple-definition error
   (GH #174).  The definitions must be WEAK so duplicates collapse; a single
-  strong owner (the incremental per-unit .o) still wins.  Non-RTL classes are
-  immune — their symbols are unit-prefixed and referenced externally. }
+  strong owner (the incremental per-unit .o) still wins. }
 const
   BareUnitSrc =
     '''
@@ -1165,17 +1163,16 @@ var
   I: Int;
   Syms: array[0..6] of string;
 begin
-  Syms[0] := 'typeinfo_TTestPlat';
-  Syms[1] := 'vtable_TTestPlat';
-  Syms[2] := '_FieldCleanup_TTestPlat';
-  Syms[3] := 'itab_TTestPlat_ITestPlat';
-  Syms[4] := 'impllist_TTestPlat';
-  Syms[5] := 'typeinfo_ITestPlat';
-  Syms[6] := 'TTestPlat_Kind';
+  Syms[0] := 'typeinfo_rtl.testplat.TTestPlat';
+  Syms[1] := 'vtable_rtl.testplat.TTestPlat';
+  Syms[2] := '_FieldCleanup_rtl.testplat.TTestPlat';
+  Syms[3] := 'itab_rtl.testplat.TTestPlat_';
+  Syms[4] := 'impllist_rtl.testplat.TTestPlat';
+  Syms[5] := 'typeinfo_rtl.testplat.ITestPlat';
+  Syms[6] := 'rtl.testplat.TTestPlat_Kind';
   X86 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetX86_64);
   A64 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetArm64);
-  { The class data is bare (no rtl_testplat_ prefix) and every per-class
-    symbol a referencing object re-defines is WEAK on both ISAs. }
+  { Every per-class symbol a referencing object re-defines is WEAK on both ISAs. }
   for I := 0 to 6 do
   begin
     AssertTrue('x86-64: ' + Syms[I] + ' weak',
@@ -1186,11 +1183,11 @@ begin
   { The published-methods table: weak on x86-64; arm64 keeps it local to the
     object (no .globl), which collapses duplicates just as well. }
   AssertTrue('x86-64: methods table weak',
-    Pos('.weak methods_TTestPlat', X86) >= 0);
+    Pos('.weak methods_rtl.testplat.TTestPlat', X86) >= 0);
   AssertTrue('arm64: methods table defined',
-    Pos(#10 + 'methods_TTestPlat:', A64) >= 0);
+    Pos(#10 + 'methods_rtl.testplat.TTestPlat:', A64) >= 0);
   AssertTrue('arm64: methods table not exported',
-    Pos('.globl methods_TTestPlat', A64) < 0);
+    Pos('.globl methods_rtl.testplat.TTestPlat', A64) < 0);
 end;
 
 { ------------------------------------------------------------------ }

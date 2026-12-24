@@ -54,7 +54,11 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 48; { v48: a body carries the types it declares, so a
+  IFACE_VERSION = 49; { v49: the same format; the symbols of an RTL unit carry
+                          its name ('runtime.str.StrLen'), so objects compiled
+                          before cannot be linked with those compiled after
+                          (BUG-20261223-program-names-bind-rtl).
+                        v48: a body carries the types it declares, so a
                           generic routine with a local type can be
                           instantiated from a cached interface; a record
                           declared in a class or record carries IsPacked.

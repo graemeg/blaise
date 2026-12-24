@@ -1614,7 +1614,7 @@ end;
   qual-ref, sufficient for downstream call-site analysis: param
   list with ResolvedType set, ResolvedReturnType, ResolvedEmitName,
   IsOverload.  Body stays nil.  AOwningUnit is the iface's unit name
-  — combined with the routine's bare Name through MangleUnitPrefix
+  — combined with the routine's bare Name through UnitSymName
   to produce ResolvedEmitName, so the call site emits the same global
   symbol the exporting unit defines. }
 function SynthesiseMethodDecl(ASig: TRoutineSig;
@@ -1635,7 +1635,7 @@ begin
   if ASig.ResolvedEmitName <> '' then
     Result.ResolvedEmitName := ASig.ResolvedEmitName
   else
-    Result.ResolvedEmitName := MangleUnitPrefix(AOwningUnit) + ASig.Name;
+    Result.ResolvedEmitName := UnitSymName(AOwningUnit, ASig.Name);
   { Carry external-name linkage: a free routine declared `external name 'x'`
     has no Blaise wrapper symbol, so the call site must link to the C name.
     Without these the codegen falls back to NativeMangle(ResolvedEmitName) — the

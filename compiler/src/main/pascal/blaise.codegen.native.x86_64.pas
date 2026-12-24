@@ -26,7 +26,7 @@ unit blaise.codegen.native.x86_64;
 interface
 
 uses
-  SysUtils, Classes, contnrs, Generics.Collections, uAST, uSymbolTable, uStrCompat,
+  SysUtils, Classes, contnrs, Generics.Collections, uAST, uSymbolTable, uRtlNames, uStrCompat,
   blaise.codegen, blaise.codegen.arcshapes, uDebugFacts, strutils,
   blaise.codegen.native.backend, blaise.codegen.target, uUnwindFacts,
   blaise.codegen.native.x86_64.abi;
@@ -542,20 +542,20 @@ type
       (SkipDepCodegen): the cached object DEFINES the global, so this object
       must reference it only — emitting a definition here would clash at link. }
     function IsImportedGlobal(const AName: string): Boolean;
-    { True when this global is defined in an unmangled unit (rtl.*/runtime.*/
-      System), so its symbol is BARE and re-defined by every object that inlines
+    { True when this global is defined in an RTL unit (rtl.*/runtime.*/
+      System), so it is re-defined by every object that inlines
       the unit (--no-incremental).  Such definitions must get WEAK link binding
       so archive-member duplicates collapse instead of colliding (GH #174).
       Distinct from IsWeakGlobal, which flags a [Weak] ARC reference. }
     function GlobalLinkWeak(const AName: string): Boolean;
     { The binding directive ('.weak ' or '.globl ') for a global's DEFINITION,
-      chosen by GlobalLinkWeak.  Used at every module-var definition site so a
-      bare unmangled-unit global gets weak binding (GH #174). }
+      chosen by GlobalLinkWeak.  Used at every module-var definition site so an
+      RTL unit's global gets weak binding (GH #174). }
     function GlobalBindDir(const AName: string): string;
     { The owner-correct emit symbol for a MODULE global (a unit-level var or
       threadvar).  Mirrors the QBE backend's GlobalVarUnitPrefix + VarRef: a
-      plain module var owned by unit ua emits as 'ua_GVal'; a program var or an
-      RTL/runtime var stays bare.  Names that are NOT module vars in the symbol
+      plain module var owned by unit ua emits as 'ua_GVal'; a program var stays
+      bare, and an RTL unit's is 'runtime.arc.GVal'.  Names that are NOT module vars in the symbol
       table (class-var ClassVarEmitName, which is already fully mangled, and
       internal labels such as _exc_frame_) are returned verbatim
       so they are never double-prefixed.  This is the native counterpart to the
@@ -565,9 +565,8 @@ type
     function GlobalSymName(const AName: string): string;
     { True when the emitting unit (FCurrentUnitName) declares module var AName. }
     function IsOwnModuleVar(const AName: string): Boolean;
-    { Module-var owner→prefix, matching QBE.MangleGlobalOwner (program-name and
-      RTL units → bare).  NOT ClassOwnerPrefix (which prefixes runtime.* classes). }
-    function GlobalOwnerPrefix(const AOwner: string): string;
+    { The symbol of module var AName of unit AOwner, or of the program. }
+    function GlobalOwnerSym(const AOwner, AName: string): string;
     { The static type of a frame-local slot, or nil if AName is not a local. }
     function LocalType(const AName: string): TTypeDesc;
     { The static type of a program global, or nil if AName is not registered. }
@@ -2887,7 +2886,7 @@ begin
   { Owner resolution mirrors IsImportedGlobal: EmitDataSection passes the
     canonical (owner-prefixed) key, whose owning unit is recorded in
     FGlobalOwners; fall back to a symbol re-lookup for a bare name.  A global
-    owned by an unmangled unit carries a bare symbol every inlining object
+    owned by an RTL unit is one every inlining object
     re-defines — weak binding lets the copies collapse (GH #174). }
   Result := False;
   { a generic instance's static var: every instantiating object defines it }
@@ -2903,8 +2902,8 @@ begin
       Owner := Sym.OwningUnit;
   end;
   if Owner = '' then Exit;
-  { The program itself is not unmangled here — its own globals stay strong. }
-  Result := IsUnmangledUnit(Owner);
+  { The program itself is no RTL unit — its own globals stay strong. }
+  Result := IsRtlUnit(Owner);
 end;
 
 function TX86_64Backend.GlobalBindDir(const AName: string): string;
@@ -2915,19 +2914,15 @@ begin
     Result := '.globl ';
 end;
 
-function TX86_64Backend.GlobalOwnerPrefix(const AOwner: string): string;
+function TX86_64Backend.GlobalOwnerSym(const AOwner, AName: string): string;
 begin
-  { The module-var owner→prefix, mirroring QBE.MangleGlobalOwner EXACTLY: the
-    program name and every unmangled RTL unit (System, rtl.*, runtime.*,
-    blaise_*) map to '' (bare); any other unit maps to its dotted-to-underscore
-    prefix.  Deliberately NOT ClassOwnerPrefix — that one prefixes runtime.*
-    class symbols, which is right for CLASS mangling but wrong for module vars,
-    where runtime.* globals must stay bare like the RTL routines they sit
-    beside. }
-  Result := '';
-  if AOwner = '' then Exit;
-  if (FProgramName <> '') and SameText(AOwner, FProgramName) then Exit;
-  Result := MangleUnitPrefix(AOwner);
+  { A program variable has a label of its own when its name is one the RTL's
+    code reaches (a routine and a variable share one namespace here). }
+  if (AOwner = '') or
+     ((FProgramName <> '') and SameText(AOwner, FProgramName)) then
+    Result := ProgramSymName(AName)
+  else
+    Result := UnitSymName(AOwner, AName);
 end;
 
 function TX86_64Backend.IsOwnModuleVar(const AName: string): Boolean;
@@ -2952,7 +2947,7 @@ begin
         so resolving through it gave two units' same-named vars one owner. }
   if Self.IsOwnModuleVar(AName) then
   begin
-    Result := Self.GlobalOwnerPrefix(FCurrentUnitName) + AName;
+    Result := Self.GlobalOwnerSym(FCurrentUnitName, AName);
     Exit;
   end;
   { Owner resolution mirrors QBE.GlobalVarUnitPrefix + VarRef:
@@ -2971,12 +2966,12 @@ begin
     Sym := FSymTable.Lookup(AName);
     if (Sym <> nil) and (Sym.Kind = skVariable) and (Sym.OwningUnit <> '') then
     begin
-      Result := Self.GlobalOwnerPrefix(Sym.OwningUnit) + AName;
+      Result := Self.GlobalOwnerSym(Sym.OwningUnit, AName);
       Exit;
     end;
   end;
   if (FModuleVarNames <> nil) and (FModuleVarNames.IndexOf(AName) >= 0) then
-    Result := Self.GlobalOwnerPrefix(FCurrentUnitName) + AName;
+    Result := Self.GlobalOwnerSym(FCurrentUnitName, AName);
 end;
 
 function TX86_64Backend.DynElemHookSym(AElem: TTypeDesc): string;
@@ -4199,27 +4194,12 @@ begin
 end;
 
 function TX86_64Backend.ClassOwnerPrefix(const AOwner: string): string;
-var
-  I: Int;
-  Ch: string;
 begin
-  Result := '';
-  { Program-scope classes keep bare names — see the QBE backend's
-    ClassUnitPrefix and uSemantic.CurrentUnitPrefix. }
-  if (AOwner <> '') and
-     not ((FProgramName <> '') and SameText(AOwner, FProgramName)) and
-     not SameText(AOwner, 'System') and
-     not ((Length(AOwner) >= 4) and SameText(Copy(AOwner, 0, 4), 'rtl.')) and
-     not ((Length(AOwner) >= 7) and SameText(Copy(AOwner, 0, 7), 'blaise_')) then
-  begin
-    for I := 0 to Length(AOwner) - 1 do
-    begin
-      Ch := Copy(AOwner, I, 1);
-      if Ch = '.' then Result := Result + '_'
-      else              Result := Result + Ch;
-    end;
-    Result := Result + '_';
-  end;
+  { program-scope classes keep bare names, as uSemantic.CurrentUnitPrefix }
+  if (FProgramName <> '') and SameText(AOwner, FProgramName) then
+    Result := ''
+  else
+    Result := MangleUnitPrefix(AOwner);
 end;
 
 function TX86_64Backend.ClassSymName(const AClassName: string): string;
@@ -5169,8 +5149,8 @@ var
   EmitSys:      Boolean;
   BareClass:    Boolean;
 begin
-  { Classes in an unmangled unit (rtl.*/runtime.*/System) carry BARE symbols
-    that every object referencing the class re-defines.  Under --no-incremental
+  { Classes in an RTL unit (rtl.*/runtime.*/System) carry symbols
+    that every object inlining the unit re-defines.  Under --no-incremental
     two archive members both strong-define e.g. typeinfo_TRtlPlatform and the
     link fails with a multiple-definition error (GH #174).  Emit their
     typeinfo/vtable/_FieldCleanup WEAK so duplicate definitions collapse — the
@@ -5178,7 +5158,7 @@ begin
     class is referenced externally by other units, so it stays strong.
     EmitClassSection also runs for program-scope classes (FCurrentUnitName is
     the program, never rtl.*), which correctly stay strong. }
-  BareClass := IsUnmangledUnit(FCurrentUnitName);
+  BareClass := IsRtlUnit(FCurrentUnitName);
   { Fixed RTL class-name strings and stubs for TObject and TCustomAttribute.
     Emitted exactly once across the whole program (the first class section that
     runs); guarded so multiple units + the program do not redefine the symbols.
@@ -5249,7 +5229,7 @@ begin
         end;
       end;
       Self.Emit('.balign 8');
-      { Bare (unmangled-unit) methods table is re-defined by every referencing
+      { An RTL unit's methods table is re-defined by every referencing
         object — mark it WEAK too (GH #174). }
       if BareClass then
         Self.Emit('.weak methods_' + CSym)
@@ -6155,12 +6135,12 @@ var
 begin
   Thunks := TStringList.Create();
   try
-  { A class in an unmangled unit (rtl.*/runtime.*/System) has BARE itab/impllist
+  { A class in an RTL unit (rtl.*/runtime.*/System) has itab/impllist
     symbols that every inlining object re-defines — emit them WEAK so archive
     members collapse instead of colliding (GH #174), matching EmitClassSection's
     treatment of typeinfo/vtable/methods.  Program-scope classes stay strong
     (FCurrentUnitName is the program, never rtl.*). }
-  BareClass := IsUnmangledUnit(FCurrentUnitName);
+  BareClass := IsRtlUnit(FCurrentUnitName);
   { Typeinfo blocks for every plain interface. }
   for I := 0 to ATypeDecls.Count - 1 do
   begin
@@ -6168,7 +6148,7 @@ begin
     if not (TD.Def is TInterfaceTypeDef) then Continue;
     CSym := Self.ClassSymNameForDecl(TD);
     Self.Emit('.balign 8');
-    { A bare (unmangled-unit) interface's own typeinfo is re-defined by every
+    { An RTL unit's interface's own typeinfo is re-defined by every
       inlining object too — mark it WEAK (GH #174). }
     if BareClass then
       Self.Emit('.weak typeinfo_' + CSym)
@@ -6184,7 +6164,7 @@ begin
     semantic pass as BaseName + '_' + each argument's source spelling, so a
     NESTED generic argument (IBox<TList<Integer>>) leaves the inner '<'/'>'
     in place.  Every REFERENCE computes its name through NativeMangle (see
-    IntfTypeInfoName), so an unmangled definition emitted
+    IntfTypeInfoName), so a bare definition emitted
     typeinfo_IBox_TList<Integer> while the reference asked for
     typeinfo_IBox_TList_Integer and dangled at link.  Mangling at the
     emission site mirrors how generic CLASS instances are handled (the
@@ -30274,22 +30254,22 @@ begin
       The internal assembler gives .globl precedence over .weak, so emit
       .weak INSTEAD OF .globl — gas treats a lone .weak the same way.
 
-      Functions owned by an unmangled RTL unit (System, rtl.*, runtime.*,
+      Functions owned by an RTL unit (System, rtl.*, runtime.*,
       blaise_*) are ALSO emitted weak.  In the RTL archive each unit is a
       separate member, but a whole-program-per-unit build (--no-incremental
       without --skip-dep-codegen, as the RTL Makefile uses) inlines a
       dependency unit's bodies into every importing object.  Two archive
-      members then define the same bare RTL symbol (e.g. _AtomicAddInt32 in
+      members then define the same RTL symbol (e.g. _AtomicAddInt32 in
       both runtime.atomic.o and runtime.mem.o), and pulling both at link
       time is a multiple-definition error.  Weak binding lets the copies
       collapse — exactly the treatment RTL GLOBALS already get (GH #174,
       GlobalLinkWeak).  This fixes GH #180. }
     { _start is the ELF entry point: the internal linker resolves the entry
       symbol by name and requires a STRONG definition, so it must never be
-      weakened even though runtime.start is an unmangled RTL unit. }
+      weakened even though runtime.start is an RTL unit. }
     if (StrPos('<', ADecl.OwnerTypeName) >= 0) or
        (StrPos('<', ADecl.Name) >= 0) or
-       ((ADecl.OwningUnit <> '') and IsUnmangledUnit(ADecl.OwningUnit)
+       ((ADecl.OwningUnit <> '') and IsRtlUnit(ADecl.OwningUnit)
         and (Sym <> '_start')) then
       Self.Emit('.weak ' + Sym)
     else
@@ -31304,14 +31284,14 @@ begin
     FFinallyStack := TList<TCompoundStmt>.Create();
     FHeldLoops.Clear();
     Self.Emit('.text');
-    { An RTL (unmangled) unit's <Unit>_fini must be WEAK: the RTL Makefile
+    { An RTL unit's <Unit>_fini must be WEAK: the RTL Makefile
       builds each RTL object whole-program-per-unit, so a dependency RTL
       unit (e.g. rtl.platform, imported by both rtl.platform.posix and
       rtl.platform.layout.linux) has its fini inlined into every importing
       object.  A strong .globl then multiply-defines <Unit>_fini across
       archive members and an end-user link fails (GH #191) — exactly the
       RTL-function weak treatment of GH #180, which this site missed. }
-    if IsUnmangledUnit(AUnit.Name) then
+    if IsRtlUnit(AUnit.Name) then
       Self.Emit('.weak ' + NativeMangle(AUnit.Name) + '_fini')
     else
       Self.Emit('.globl ' + NativeMangle(AUnit.Name) + '_fini');

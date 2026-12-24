@@ -1143,11 +1143,6 @@ type
     property TypeSingle:  TTypeDesc        read FTypeSingle;
   end;
 
-{ Foundational units whose exports stay as literal global symbols (no
-  unit prefix) so codegen-emitted hardcoded references like
-  @_BlaiseGetMem, @TObject_Destroy, @_StartUp, @_StringRelease keep
-  resolving.  The empty unit name is also unmangled — that's
-  program-level code or builtins. }
 { The name a type contributes to the identity of the types built from it
   (generic instances, dynamic and static arrays, pointers, sets).  A record,
   class, interface or enum declared in a unit is qualified with the unit
@@ -1181,14 +1176,20 @@ var
     TypeKeyName (nothing can shadow them from outside). }
   GProgramOwner: string;
 
-function IsUnmangledUnit(const AUnitName: string): Boolean;
+{ True for a unit of the RTL, and for no unit at all.  Its definitions are
+  bound weak: a whole-program-per-unit build inlines them into every object
+  that uses the unit (GH #174, #180). }
+function IsRtlUnit(const AUnitName: string): Boolean;
 
-{ Returns 'UnitName_' (dots collapse to underscores) for mangled
-  units, '' for unmangled ones.  The same prefix is applied at both
-  the symbol-defining site (codegen of the exporting unit) and the
-  symbol-using site (call/reference in another unit), so they always
-  agree on the global symbol name. }
+{ The prefix of the symbols of a unit's declarations: 'UnitName_' with dots
+  made underscores, 'unitname.' for a unit of the RTL, '' for the program and
+  the built-ins.  Both the defining and the using site take it, so they agree
+  on the symbol. }
 function MangleUnitPrefix(const AUnitName: string): string;
+
+{ The symbol of a unit's routine or variable: its name behind that prefix,
+  except for the RTL's names that must stay bare (uRtlNames). }
+function UnitSymName(const AUnitName, AName: string): string;
 
 { Shared diagnostic text for a cross-unit generic-template collision, so the
   source-analysis path (uSemantic) and the cached-.bif import path
@@ -1220,7 +1221,7 @@ const
 implementation
 
 uses
-  blaise.codegen.target, uStrCompat;
+  blaise.codegen.target, uStrCompat, uRtlNames;
 
 { ------------------------------------------------------------------ }
 { TUsesChainProvider                                                  }
@@ -3830,13 +3831,11 @@ begin
   Result := AType.OwningUnit + '.' + AType.Name;
 end;
 
-function IsUnmangledUnit(const AUnitName: string): Boolean;
+function IsRtlUnit(const AUnitName: string): Boolean;
 begin
-  { RTL units export their runtime symbols (_SetArgs, _BlaiseGetMem, _start, …)
-    UNMANGLED — the compiler emits bare calls to them — so their unit prefix is
-    empty.  The RTL units are: System, the rtl.* platform units, and the
-    runtime.* units (dotted-flat names after the RTL-unification move; the
-    legacy blaise_* names are still accepted for any not-yet-renamed source). }
+  { System, the rtl.* platform units and the runtime.* units (the blaise_*
+    names they once had are still accepted).  No unit at all counts too:
+    a built-in has none. }
   Result := True;
   if AUnitName = '' then Exit;
   if SameText(AUnitName, 'System') then Exit;
@@ -3854,11 +3853,15 @@ var
   I:  Int;
   Ch: string;
 begin
-  if IsUnmangledUnit(AUnitName) then
-  begin
-    Result := '';
-    Exit;
-  end;
+  { built-ins, and what the backends emit for System themselves }
+  if (AUnitName = '') or SameText(AUnitName, 'System') then
+    Exit('');
+  { An RTL unit is linked into every program, whether the program knows of it
+    or not, so its prefix must be one no declaration can spell: the unit name
+    as it is, and a dot ('runtime.str.WriteDecimal').  Another unit's dots
+    turn into underscores ('Net_Tcp_Connect'). }
+  if IsRtlUnit(AUnitName) then
+    Exit(LowerCase(AUnitName) + '.');
   Result := '';
   for I := 0 to Length(AUnitName) - 1 do
   begin
@@ -3867,6 +3870,14 @@ begin
     else             Result := Result + Ch;
   end;
   Result := Result + '_';
+end;
+
+function UnitSymName(const AUnitName, AName: string): string;
+begin
+  if IsRtlUnit(AUnitName) and IsReservedSymbol(AName) then
+    Result := AName
+  else
+    Result := MangleUnitPrefix(AUnitName) + AName;
 end;
 
 end.

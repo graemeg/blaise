@@ -15794,8 +15794,8 @@ begin
   { Owner resolution mirrors TX86_64Backend.GlobalSymName: an exported
     unit var carries its OwningUnit in the symbol table; an implementation-
     private one is invisible to Lookup and only ever referenced from its
-    own unit, so the emitting unit is the owner.  The program name (and
-    unmangled RTL units, via MangleUnitPrefix) map to a bare name. }
+    own unit, so the emitting unit is the owner.  The program name maps
+    to a bare name; '_g_' keeps every variable apart from the routines. }
   Result := AName;
   Owner := '';
   Base := ItabBaseName(AName);
@@ -17553,7 +17553,7 @@ var
 begin
   if ADecl.NoStackFrame then
     Exit;
-  if (ADecl.OwningUnit <> '') and IsUnmangledUnit(ADecl.OwningUnit) and
+  if (ADecl.OwningUnit <> '') and IsRtlUnit(ADecl.OwningUnit) and
      (RoutineSym(ADecl, ADecl.Name) <> DarwinSym('main')) then
     AWeakBind := True;
   OuterPacked := TStringList.Create();
@@ -17704,9 +17704,9 @@ begin
     verbatim block only. }
   { RTL-owned routines bind WEAK (GH #180): a whole-program-per-unit
     build inlines dependency bodies into every importing object, so two
-    objects may define the same bare RTL symbol — weak copies collapse
+    objects may define the same RTL symbol — weak copies collapse
     at link.  _main stays strong: it is the LC_MAIN entry. }
-  if (ADecl.OwningUnit <> '') and IsUnmangledUnit(ADecl.OwningUnit) and
+  if (ADecl.OwningUnit <> '') and IsRtlUnit(ADecl.OwningUnit) and
      (Sym <> DarwinSym('main')) then
     AWeakBind := True;
   if ADecl.NoStackFrame then
@@ -20104,15 +20104,15 @@ end;
 
 function TArm64Backend.ClassPrefixOwner(const AOwner: string): string;
 begin
-  { mirror of TCodeGenQBE.ClassUnitPrefixOwner: the program name and the
-    unmangled RTL units keep bare class symbols }
+  { mirror of TCodeGenQBE.ClassUnitPrefixOwner: the program name and
+    System keep bare class symbols }
   Result := '';
   if AOwner = '' then Exit;
   if (FProgramName <> '') and SameText(AOwner, FProgramName) then Exit;
-  if SameText(AOwner, 'System') then Exit;
-  if (Length(AOwner) >= 4) and SameText(Copy(AOwner, 0, 4), 'rtl.') then Exit;
-  if (Length(AOwner) >= 7) and SameText(Copy(AOwner, 0, 7), 'blaise_') then Exit;
-  Result := CodegenMangle(AOwner) + '_';
+  if IsRtlUnit(AOwner) then
+    Result := MangleUnitPrefix(AOwner)
+  else
+    Result := CodegenMangle(AOwner) + '_';
 end;
 
 function TArm64Backend.PropAccessorSym(const AOwnerType: string;
@@ -20293,7 +20293,7 @@ begin
     Sym := FieldCleanupSym(ClassSym(TD));
     Self.Emit('');
     if (Pos('<', TD.Name) >= 0) or
-       IsUnmangledUnit(ClassDescOf(TD).OwningUnit) then
+       IsRtlUnit(ClassDescOf(TD).OwningUnit) then
       EmitWeakDef(Sym)
     else
       EmitGloblDef(Sym);
@@ -20794,7 +20794,7 @@ begin
     Self.Emit(SecData());
     Self.Emit('.balign 8');
     if (Pos('<', TD.Name) >= 0) or
-       IsUnmangledUnit(ClassDescOf(TD).OwningUnit) then
+       IsRtlUnit(ClassDescOf(TD).OwningUnit) then
       EmitWeakDef(TypeinfoSym(Sym))
     else
       EmitGloblDef(TypeinfoSym(Sym));
@@ -20818,7 +20818,7 @@ begin
     Self.Emit(Format(#9'.quad %s', [AttrsRef]));
     Self.Emit(Format(#9'.quad %s', [MethAttrsRef]));
     if (Pos('<', TD.Name) >= 0) or
-       IsUnmangledUnit(ClassDescOf(TD).OwningUnit) then
+       IsRtlUnit(ClassDescOf(TD).OwningUnit) then
       EmitWeakDef(VtableSym(Sym))
     else
       EmitGloblDef(VtableSym(Sym));
@@ -21068,14 +21068,14 @@ begin
       reference (impllist, Supports/is/as via EmitTypeinfoAddr) computes through
       TypeinfoSymFor — a bare definition here dangled the prefixed references at
       link (LINK-1: typeinfo_Streams_IReaderFrom).  A unit-mangled owner keeps
-      it .globl; an unmangled RTL unit's copy binds weak so per-object copies
+      it .globl; an RTL unit's copy binds weak so per-object copies
       collapse (GH #174 parity). }
     IDesc := TTypeDesc(ITD.ResolvedDesc);
     if (IDesc = nil) and (FSymTable <> nil) then
       IDesc := FSymTable.FindType(ITD.Name);
     ISym := TypeinfoSymForDesc(IDesc, ITD.Name);
     Self.Emit('.balign 8');
-    if (IDesc <> nil) and IsUnmangledUnit(IDesc.OwningUnit) then
+    if (IDesc <> nil) and IsRtlUnit(IDesc.OwningUnit) then
       EmitWeakDef(ISym)
     else
       EmitGloblDef(ISym);
@@ -21144,15 +21144,15 @@ begin
       { Visibility of the itab + impllist definitions (LINK-2):
         * generic instance — WEAK bare, deduped across the many objects that
           materialise it (BUG-004);
-        * a class in an UNMANGLED RTL unit (System/rtl.*/runtime.*) — also WEAK,
-          because such a class's symbols are bare and re-emitted by every object
-          that touches it, so a strong .globl would collide (GH #174 parity,
+        * a class in an RTL unit (System/rtl.*/runtime.*) — also WEAK,
+          because such a class's symbols are re-emitted by every object
+          that inlines it, so a strong .globl would collide (GH #174 parity,
           matching the typeinfo def above and x86-64's BareClass rule);
         * an ordinary class — GLOBL, so the definition in the class's own object
           is visible to an interface assignment / Supports in ANOTHER object
           (without this the cross-object reference dangles at link — LINK-2). }
       IsBareVis := IsGen
-        or ((ClassRT <> nil) and IsUnmangledUnit(ClassRT.OwningUnit));
+        or ((ClassRT <> nil) and IsRtlUnit(ClassRT.OwningUnit));
       for J := 0 to Intfs.Count - 1 do
       begin
         ID := TInterfaceTypeDesc(Intfs.Items[J]);
@@ -21203,7 +21203,7 @@ begin
       end;
       Self.Emit('.balign 8');
       { Same visibility rule as the itab above (IsBareVis): weak for a generic
-        instance or an unmangled-RTL-unit class, globl for an ordinary class so
+        instance or an RTL unit's class, globl for an ordinary class so
         a cross-object Supports / interface-assignment reference resolves. }
       if IsBareVis then
         EmitWeakDef(ImpllistSym(Sym))
@@ -23326,10 +23326,10 @@ begin
   FForN := 0;
   FrameAligned := (FFrameSize + 15) and (not 15);
   Self.Emit('');
-  { An RTL (unmangled) unit's final is WEAK, like its globals: every object
+  { An RTL unit's final is WEAK, like its globals: every object
     that inlines the RTL unit carries a copy, and the copies must collapse
     rather than multiply-define (x86-64 <Unit>_fini, GH #191). }
-  if (AReleaseUnit <> nil) and IsUnmangledUnit(AReleaseUnit.Name) then
+  if (AReleaseUnit <> nil) and IsRtlUnit(AReleaseUnit.Name) then
     EmitWeakDef(ASym)
   else
     EmitGloblDef(ASym);
@@ -23802,15 +23802,15 @@ begin
       begin
         { an RTL-unit threadvar collapses across objects like a plain RTL
           global (GH #174) -- separate TLS slots would be wrong }
-        if (FCurrentUnitName <> '') and IsUnmangledUnit(FCurrentUnitName) then
+        if (FCurrentUnitName <> '') and IsRtlUnit(FCurrentUnitName) then
           FGlobalWeak.Add('__tlv_' + N);
         RegisterTlvGlobal(N, VD);
         Continue;
       end;
       FGlobalNames.Add(N);
-      { an RTL-unit global carries a bare symbol every inlining object
+      { an RTL-unit global is one every inlining object
         re-defines — weak binding lets the copies collapse (GH #174) }
-      if (FCurrentUnitName <> '') and IsUnmangledUnit(FCurrentUnitName) then
+      if (FCurrentUnitName <> '') and IsRtlUnit(FCurrentUnitName) then
         FGlobalWeak.Add(N);
       if VD.InitConst <> nil then
         RegisterGlobalInit(N, VD);

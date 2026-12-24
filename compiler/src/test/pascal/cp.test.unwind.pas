@@ -851,7 +851,8 @@ const
     Lo := IndexOfPrefix(L, ALocalPrefix + 'unw_rl', Sym);
     Hi := IndexOfPrefix(L, ALocalPrefix + 'unw_rh', Lo);
     AssertTrue('the destructor runs inside the range',
-      (Lo > Sym) and (IndexOfSub(L, 'TBox_Destroy', Lo) < Hi));
+      (Lo > Sym) and (IndexOfSub(L, 'TBox_Destroy', Lo) > Lo) and
+      (IndexOfSub(L, 'TBox_Destroy', Lo) < Hi));
     AssertTrue('so do the field releases',
       IndexOfSub(L, '_ClassRelease', Lo) < Hi);
     AssertTrue('a range of the DYING kind',

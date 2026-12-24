@@ -334,15 +334,15 @@ type
 
     { The emitted/imported link symbol for a standalone routine: the
       `external name` for an external binding (defaulting to the Pascal name),
-      else ResolvedEmitName (bare name for unmangled RTL units) or the name. }
+      else ResolvedEmitName or the name. }
     function EffectiveLinkName(A: TMethodDecl): string;
 
     { True when A and B denote the SAME underlying link symbol with the same
       arity, where AT LEAST one side is an external binding.  Covers two units
       each declaring `external name 'strlen'` AND a binding (`external name
-      '_BlaiseGetMem'`) targeting a real function exported by an unmangled RTL
-      unit.  Used to collapse false "ambiguous overload" / "duplicate
-      identifier" errors in the multi-unit flat-merge. }
+      '_BlaiseGetMem'`) targeting a real function of an RTL unit that keeps
+      its bare name (uRtlNames).  Used to collapse false "ambiguous overload" /
+      "duplicate identifier" errors in the multi-unit flat-merge. }
     function SameLinkSymbol(A, B: TMethodDecl): Boolean;
 
     { True when A and B are two declarations of the SAME external C function —
@@ -2145,7 +2145,7 @@ var
 implementation
 
 uses
-  blaise.codegen, blaise.codegen.target;
+  blaise.codegen, blaise.codegen.target, uRtlNames;
 
 { The convention a routine is called with: the C one when it is declared
   cdecl or binds a named library (external '<lib>', D6), else the Blaise
@@ -4279,8 +4279,10 @@ begin
     Result := ADecl.Name
   else if ADecl.IsOverload then
     Result := CurrentUnitPrefix() + ADecl.Name + '$' + MangleParamSig(ADecl)
+  else if FProg <> nil then
+    Result := ProgramSymName(ADecl.Name)
   else
-    Result := CurrentUnitPrefix() + ADecl.Name;
+    Result := UnitSymName(FCurrentUnitName, ADecl.Name);
 end;
 
 function TSemanticAnalyser.CurrentUnitPrefix: string;
@@ -4288,8 +4290,7 @@ begin
   { Program-scope routines (compiled via Analyse(AProg) with FProg
     non-nil) keep their bare names — they aren't shared across
     compilation units.  Unit-scope routines (AnalyseUnitForExport,
-    FProg = nil) get the unit prefix via MangleUnitPrefix's
-    allowlist semantics. }
+    FProg = nil) get the unit prefix (MangleUnitPrefix). }
   if FProg <> nil then
     Result := ''
   else
@@ -4436,8 +4437,8 @@ begin
   end
   else
   begin
-    { Real routine: emitted symbol is ResolvedEmitName when set (bare name for
-      unmangled RTL units blaise_*/rtl.*), else the Pascal name. }
+    { Real routine: emitted symbol is ResolvedEmitName when set, else the
+      Pascal name. }
     if A.ResolvedEmitName <> '' then Result := A.ResolvedEmitName
     else                            Result := A.Name;
   end;
@@ -12791,10 +12792,10 @@ begin
     Exit;
   if not AQualified and (FContestedGlobals.IndexOf(ASym.Name) < 0) then
     Exit;
-  { an unmangled RTL unit's var keeps its bare symbol }
-  if MangleUnitPrefix(ASym.OwningUnit) = '' then
-    Exit;
-  Result := MangleUnitPrefix(ASym.OwningUnit) + ASym.Name;
+  Result := UnitSymName(ASym.OwningUnit, ASym.Name);
+  { an RTL variable the C startup code owns keeps its bare symbol }
+  if Result = ASym.Name then
+    Exit('');
   { Make the emit name a global variable the backends can look up, as they
     do any cross-unit var: no owning unit, so they use it verbatim. }
   if FTable.Lookup(Result) = nil then
@@ -16791,6 +16792,9 @@ begin
       suffix ('$<codes>'); non-overloaded decls keep their plain name. }
     if ADecl.IsOverload and not ADecl.IsExternal then
       ADecl.ResolvedEmitName := ADecl.Name + '$' + MangleParamSig(ADecl)
+    else if (FProg <> nil) and not ADecl.IsExternal and
+            (FCurrentEnclosingDecl = nil) and (FCurrentMethodOwner = nil) then
+      ADecl.ResolvedEmitName := ProgramSymName(ADecl.Name)
     else
       ADecl.ResolvedEmitName := ADecl.Name;
     { A nested routine's symbol is its enclosing routine's plus its own name
@@ -18624,8 +18628,8 @@ begin
   D := TMethodDecl.Create();
   D.Line := First.Line;
   D.Col := First.Col;
-  { the unit's name with its dots as underscores: unmangled (RTL) units share
-    one prefix, so the name itself must be unique }
+  { the unit's name with its dots as underscores, so that a debugger's or
+    a stack trace's bare name says which unit it is }
   Mangled := '';
   for I := 0 to Length(AUnit.Name) - 1 do
     if StrAt(AUnit.Name, I) = 46 then

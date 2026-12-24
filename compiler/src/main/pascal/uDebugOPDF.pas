@@ -22,7 +22,7 @@ unit uDebugOPDF;
 interface
 
 uses
-  SysUtils, Classes, contnrs, uAST, uSymbolTable, uDebugFacts, blaise.codegen;
+  SysUtils, Classes, contnrs, uAST, uSymbolTable, uRtlNames, uDebugFacts, blaise.codegen;
 
 type
   TOPDFEmitter = class
@@ -50,6 +50,7 @@ type
 
     function  AsmSym(const AName: string): string;
     function  DisplayName(const ASymbol: string): string;
+    function  ProgramHasRoutine(const AName: string): Boolean;
     function  GlobalVarSym(const AVarName: string; AType: TTypeDesc;
       AIsClassVar: Boolean): string;
     function  FNV1a32(const S: string): UInt32;
@@ -673,16 +674,14 @@ begin
     it, so its symbols are unit-independent, and its OwningUnit is merely the
     unit that first instantiated it (StrUtils for TList<String>), which a
     dependent unit's section must not name (GH #253).  The program's own
-    classes, System's and the RTL units' are bare as well. }
+    classes and System's are bare as well. }
   if Pos('<', AType.Name) >= 0 then
     Exit('');
   Result := AType.OwningUnit;
   if (Result = '') or (Result = '<program>') or
      SameText(Result, GProgramOwner) or
      ((FProgram <> nil) and SameText(Result, FProgram.Name)) or
-     SameText(Result, 'System') or
-     ((Length(Result) >= 4) and SameText(Copy(Result, 0, 4), 'rtl.')) or
-     ((Length(Result) >= 7) and SameText(Copy(Result, 0, 7), 'blaise_')) then
+     SameText(Result, 'System') then
     Result := '';
 end;
 
@@ -697,7 +696,7 @@ begin
   Owner := ClassOwnerUnit(AType);
   if Owner = '' then
     Result := CodegenMangle(AType.Name)
-  else if FTargetArch = 4 then
+  else if (FTargetArch = 4) and not IsRtlUnit(Owner) then
     Result := CodegenMangle(Owner) + '_' + CodegenMangle(AType.Name)
   else
     Result := MangleUnitPrefix(Owner) + CodegenMangle(AType.Name);
@@ -771,9 +770,25 @@ begin
     Result := Copy(ASymbol, 1, Length(ASymbol) - 1);
 end;
 
+function TOPDFEmitter.ProgramHasRoutine(const AName: string): Boolean;
+var
+  I: Int;
+  D: TMethodDecl;
+begin
+  { x86-64 gives such a variable a '__pv_' label (FProgVarClash) }
+  Result := False;
+  if FProgram = nil then Exit;
+  for I := 0 to FProgram.Block.ProcDecls.Count - 1 do
+  begin
+    D := TMethodDecl(FProgram.Block.ProcDecls.Items[I]);
+    if (D.OwnerTypeName = '') and SameText(D.Name, AName) then
+      Exit(True);
+  end;
+end;
+
 { The storage symbol of a global (or class) variable, as the backend names it.
   A unit's module variable carries its owner's prefix on both CPUs
-  (MangleUnitPrefix: empty for the program and the unmangled RTL units).
+  (MangleUnitPrefix: empty for the program).
   x86-64: the prefixed name (TX86_64Backend.GlobalSymName); an interface
   global's object half is <sym>_obj.  arm64: '_g_' + the prefixed name on
   every OS (TArm64Backend.GlobalSym and EmitGlobalsSection) -- never
@@ -784,17 +799,25 @@ function TOPDFEmitter.GlobalVarSym(const AVarName: string; AType: TTypeDesc;
 var
   Prefix: string;
 begin
-  Prefix := '';
-  if (not AIsClassVar) and (FUnit <> nil) then
-    Prefix := MangleUnitPrefix(FUnit.Name);
   if FTargetArch = 4 then
-    Result := '_g_' + Prefix + AVarName
-  else if (AType <> nil) and (AType.Kind = tyInterface) then
-    { Interface globals are two labels, <sym>_obj + <sym>_itab -- there is
-      no bare symbol.  Point the record at the object-pointer half. }
-    Result := Prefix + AVarName + '_obj'
+  begin
+    Prefix := '';
+    if (not AIsClassVar) and (FUnit <> nil) then
+      Prefix := MangleUnitPrefix(FUnit.Name);
+    Exit('_g_' + Prefix + AVarName);
+  end;
+  if AIsClassVar then
+    Result := AVarName
+  else if FUnit <> nil then
+    Result := UnitSymName(FUnit.Name, AVarName)
+  else if ProgramHasRoutine(AVarName) then
+    Result := '__pv_' + AVarName
   else
-    Result := Prefix + AVarName;
+    Result := ProgramSymName(AVarName);
+  { Interface globals are two labels, <sym>_obj + <sym>_itab -- there is
+    no bare symbol.  Point the record at the object-pointer half. }
+  if (AType <> nil) and (AType.Kind = tyInterface) then
+    Result := Result + '_obj';
 end;
 
 procedure TOPDFEmitter.EmitGlobalVar(const AVarName: string; AType: TTypeDesc;
