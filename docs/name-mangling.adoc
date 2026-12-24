@@ -189,6 +189,12 @@ ordinary classes and of generic instances, for generic methods, static
 variables and class constants, and for the entries of a method table, which
 must name the symbol the method's body defines.
 
+=== Names a program binds
+
+A function of a C library may have any name.  One bound with `external
+'<library>' name '<name>'` is recorded in the interface of its unit
+(`BoundNames`), and the linkers do not take it for a symbol of the RTL or of
+the compiler.
 
 === Assembler blocks
 

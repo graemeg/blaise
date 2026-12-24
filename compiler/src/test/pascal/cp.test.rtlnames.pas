@@ -60,6 +60,8 @@ type
     { an ELF link that lacks a symbol of the RTL's, or has one twice, fails;
       it does not go to the C library or take the first }
     procedure TestLink_Elf_RefusesWhatItCannotMean;
+    { a C function is linked whatever the compiler's labels look like }
+    procedure TestLink_Elf_TakesNamesAProgramBinds;
     { the debug records of a renamed routine and variable, and of a variable
       in a program with a routine of its name, point at the symbols the code
       defines and show the names as declared }
@@ -872,6 +874,48 @@ begin
     { the last one is a program for the C library }
     AssertEquals(Expected[I] + ', linked', I = 3, Rc = 0);
   end;
+end;
+
+procedure TRtlNamesTests.TestLink_Elf_TakesNamesAProgramBinds;
+const
+  Names: array[0..6] of string = ('attrs_get', 'methods_count',
+    'typeinfo_new', '_tvn_x', 'itab_get', '_sys_read', '_WouldBlock');
+var
+  Root, Dir, Out_, Src: string;
+  Rc, I: Int;
+begin
+  Root := ProjectRoot();
+  if not FileExists(Root + 'compiler/target/blaise') then
+  begin
+    Ignore('compiler/target/blaise not built');
+    Exit;
+  end;
+  Dir := Root + 'compiler/target/rtlnames_scratch/link';
+  ForceDirectories(Dir + '/units');
+  Src := 'program p;' + #10;
+  for I := 0 to High(Names) do
+    Src := Src + 'function F' + IntToStr(I) + ': Int32; external ''foo'' name ''' +
+      Names[I] + ''';' + #10;
+  Src := Src + 'begin WriteLn(0';
+  for I := 0 to High(Names) do
+    Src := Src + ' + F' + IntToStr(I) + '()';
+  WriteFile(Dir + '/p.pas', Src + '); end.');
+  Rc := RunCompiler([Root + 'compiler/target/blaise', '--source',
+    Dir + '/p.pas', '--output', Dir + '/p', '--target', 'linux-x86_64',
+    '--unit-cache', Dir + '/units', '--rtl-src',
+    Root + 'compiler/src/main/pascal', '--unit-path',
+    Root + 'stdlib/src/main/pascal'], Out_);
+  AssertEquals('linked: ' + Out_, 0, Rc);
+  { the RTL's own names are refused beside a library too }
+  WriteFile(Dir + '/p.pas', 'program p; procedure Z; external ''foo'' name ''zzz'';' +
+    ' procedure Go; external name ''AllocArena''; begin Z(); Go(); end.');
+  Rc := RunCompiler([Root + 'compiler/target/blaise', '--source',
+    Dir + '/p.pas', '--output', Dir + '/p', '--target', 'linux-x86_64',
+    '--unit-cache', Dir + '/units', '--rtl-src',
+    Root + 'compiler/src/main/pascal', '--unit-path',
+    Root + 'stdlib/src/main/pascal'], Out_);
+  AssertTrue('refused: ' + Out_, (Rc <> 0) and
+    (Pos('has the symbol ''runtime.mem.AllocArena''', Out_) >= 0));
 end;
 
 procedure TRtlNamesTests.TestDebugRecords_NamesAndSymbols;

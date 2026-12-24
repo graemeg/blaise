@@ -1720,6 +1720,7 @@ type
     GenericIntfInstances:   TObjectList;    { owned TGenericInterfaceInstance — populated by uSemantic }
     GenericRecordInstances: TObjectList;    { owned TGenericRecordInstance — populated by uSemantic }
     LinkLibs:               TObjectList;    { owned TLinkLibDecl — libraries to link, collected by the parser }
+    BoundNames:             TStringList;    { owned; the symbols its external 'lib' routines bind }
     constructor Create;
     destructor Destroy; override;
   end;
@@ -1744,6 +1745,7 @@ type
     GenericIntfInstances:   TObjectList;
     GenericRecordInstances: TObjectList;
     LinkLibs:               TObjectList; { owned TLinkLibDecl — libraries to link, collected by the parser }
+    BoundNames:             TStringList;    { owned; the symbols its external 'lib' routines bind }
     constructor Create;
     destructor Destroy; override;
   end;
@@ -2775,6 +2777,7 @@ begin
   GenericIntfInstances   := TObjectList.Create(True);
   GenericRecordInstances := TObjectList.Create(True);
   LinkLibs               := TObjectList.Create(True);
+  BoundNames := TStringList.Create();
 end;
 
 destructor TConstDecl.Destroy;
@@ -2806,6 +2809,7 @@ begin
   GenericIntfInstances   := TObjectList.Create(True);
   GenericRecordInstances := TObjectList.Create(True);
   LinkLibs               := TObjectList.Create(True);
+  BoundNames := TStringList.Create();
 end;
 
 destructor TUnit.Destroy;

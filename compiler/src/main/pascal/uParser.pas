@@ -68,6 +68,8 @@ type
       (not owned), so a method implementation can declare its type's members
       and those of ancestors declared in the same source. }
     FTypeDefs:   TStringList;
+    FBoundNames: TStringList; { non-owning ref to the current module's
+                                BoundNames; nil outside a module }
     FLinkLibs:   TObjectList; { non-owning ref to the current TUnit/TProgram.LinkLibs;
                                 external 'lib' decls append a TLinkLibDecl here as they
                                 are parsed (any section). nil outside a unit/program. }
@@ -80,6 +82,7 @@ type
 
     { Record a 'link library X' dependency on the unit/program being parsed. }
     procedure AddLinkLib(const ALibName: string; ALine, ACol: Int);
+    procedure NoteBoundName(ADecl: TMethodDecl);
     function  IsUsedUnit(const AName: string): Boolean;
     { The comma or bracket that ends the dimension when it is only the name of
       an index type (TE, U.TE), else tkEOF. }
@@ -539,6 +542,17 @@ begin
   LL.Line := ALine;
   LL.Col  := ACol;
   FLinkLibs.Add(LL);
+end;
+
+{ Record the symbol that the external routine ADecl binds in a library. }
+procedure TParser.NoteBoundName(ADecl: TMethodDecl);
+begin
+  if (FBoundNames = nil) or (ADecl.ExternalLib = '') then
+    Exit;
+  if ADecl.ExternalName <> '' then
+    FBoundNames.Add(ADecl.ExternalName)
+  else
+    FBoundNames.Add(ADecl.Name);
 end;
 
 function TParser.IsUsedUnit(const AName: string): Boolean;
@@ -1330,6 +1344,7 @@ function TParser.ParseProgram: TProgram;
 begin
   Result := TProgram.Create();
   FLinkLibs := Result.LinkLibs;   { collect external 'lib' deps into the program }
+  FBoundNames := Result.BoundNames;
   try
     Result.Line := FCurrent.Line;
     Result.Col  := FCurrent.Col;
@@ -3902,6 +3917,7 @@ begin
           Result.ExternalName := FCurrent.Value;
           Expect(tkStringLit);
         end;
+        NoteBoundName(Result);
         if Check(tkSemicolon) then Advance();
       end
       else if Check(tkIdent) and SameText(FCurrent.Value, 'overload') then
@@ -6677,6 +6693,7 @@ begin
           Result.ExternalName := FCurrent.Value;
           Expect(tkStringLit);
         end;
+        NoteBoundName(Result);
         if Check(tkSemicolon) then Advance();
       end
       else if Check(tkIdent) and SameText(FCurrent.Value, 'overload') then
@@ -6721,6 +6738,7 @@ var
 begin
   Result := TUnit.Create();
   FLinkLibs := Result.LinkLibs;   { collect external 'lib' deps into the unit }
+  FBoundNames := Result.BoundNames;
   try
     Result.Line := FCurrent.Line;
     Result.Col  := FCurrent.Col;

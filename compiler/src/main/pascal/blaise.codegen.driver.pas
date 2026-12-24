@@ -131,6 +131,10 @@ type
                                    to its SONAME (GH #188).  Prepended ahead of
                                    the default system lib dirs.  nil = none.
                                    Owned; released with the opts object. }
+    BoundNames: TStringList;     { the symbols that external 'lib' routines outside
+                                   the RTL bind: one of them that nothing defines is
+                                   no fault of the compiler's, whatever its
+                                   name.  nil = none.  Owned }
     UserLinkLibs: TStringList;   { the subset of LinkLibs that USER code bound
                                    (external 'lib' in the program / non-RTL
                                    units, plus backend-demanded libs).  Libs

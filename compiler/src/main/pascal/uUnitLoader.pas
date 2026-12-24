@@ -21,7 +21,7 @@ interface
 uses
   SysUtils, Classes, contnrs,
   uStrCompat,
-  uLexer, uParser, uAST,
+  uLexer, uParser, uAST, uRtlNames,
   uUnitInterface, uUnitInterfaceIO, uIfaceObject, uCompilerId,
   blaise.codegen.target;
 
@@ -80,6 +80,8 @@ type
       through a cached unit's implementation section links with no libssl
       (BUG-20261128-link-only-dep-loses-link-libs). }
     property LinkOnlyLibs:        TStringList read FLinkOnlyLibs;
+    { The BoundNames of the impl-only dependencies that are no RTL units. }
+    property LinkOnlyBoundNames: TStringList read FLinkOnlyBoundNames;
     { The unit each LinkOnlyLibs entry came from; parallel to LinkOnlyLibs. }
     property LinkOnlyLibOwners:   TStringList read FLinkOnlyLibOwners;
     { The names of the generics the impl-only deps declare
@@ -120,6 +122,7 @@ type
                                            section; Objects[I] non-nil when the
                                            unit also has a finalization one }
     FLinkOnlyLibs:         TStringList;  { (library, owning unit) pairs of }
+    FLinkOnlyBoundNames: TStringList;
     FLinkOnlyLibOwners:    TStringList;  { the impl-only deps; parallel lists }
     FLinkOnlyGenerics: TStringList;  { (generic, owning unit) pairs of the }
     FLinkOnlyGenericUnits: TStringList;  { impl-only deps; parallel lists }
@@ -518,6 +521,8 @@ begin
       FLinkOnlyLibs.Add(Iface.LinkLibs.Strings[I]);
       FLinkOnlyLibOwners.Add(AName);
     end;
+    if not IsRtlUnitName(AName) then
+      FLinkOnlyBoundNames.AddStrings(Iface.BoundNames);
     for I := 0 to Iface.GenericNames.Count - 1 do
     begin
       FLinkOnlyGenerics.Add(Iface.GenericNames.Strings[I]);
@@ -975,6 +980,7 @@ begin
   FLinkOnlySeen        := TStringList.Create();
   FLinkOnlyInitUnits   := TStringList.Create();
   FLinkOnlyLibs        := TStringList.Create();
+  FLinkOnlyBoundNames := TStringList.Create();
   FLinkOnlyLibOwners   := TStringList.Create();
   FLinkOnlyGenerics := TStringList.Create();
   FLinkOnlyGenericUnits := TStringList.Create();
@@ -988,6 +994,7 @@ begin
   FLinkOnlyGenerics.Free();
   FLinkOnlyGenericUnits.Free();
   FLinkOnlyLibs.Free();
+  FLinkOnlyBoundNames.Free();
   FLinkOnlyInitUnits.Free();
   FLinkOnlyObjects.Free();
   FPrebuiltObjectPaths.Free();

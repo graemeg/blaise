@@ -1322,6 +1322,7 @@ begin
            EncodeStringList(AIface.UsedUnits) +
            EncodeStringList(AIface.ImplUsedUnits) +
            EncodeStringList(AIface.LinkLibs) +
+           EncodeStringList(AIface.BoundNames) +
            EncodeStringList(AIface.GenericDepHashes) +
            EncodeStringList(AIface.ImplicitDeps) +
            EncodeStringList(AIface.GenericNames) +
@@ -3308,6 +3309,9 @@ begin
   C := DecodeCount(AText, APos);
   for I := 1 to C do
     AIface.LinkLibs.Add(ReadLpstrAt(AText, APos));
+  C := DecodeCount(AText, APos);
+  for I := 1 to C do
+    AIface.BoundNames.Add(ReadLpstrAt(AText, APos));
   C := DecodeCount(AText, APos);
   for I := 1 to C do
     AIface.GenericDepHashes.Add(ReadLpstrAt(AText, APos));

@@ -279,6 +279,9 @@ type
       caches).  Comparing against the hash the dependency's current object
       carries catches it. }
     PrebuiltDepHashes: TStringList; { owned — Name=Hash of prebuilt deps }
+    BoundNames:      TStringList; { owned; the symbols its external 'lib'
+                                    routines bind, those of the implementation section
+                                    included (see TBackendOpts.BoundNames) }
     LinkLibs:        TStringList; { owned — bare library names this unit must be
                                     linked against (deduped), hoisted from every
                                     'external ''lib''' decl, interface OR
@@ -516,6 +519,7 @@ begin
   PrebuiltDepHashes := TStringList.Create();
   PrebuiltDepHashes.CaseSensitive := False;
   LinkLibs  := TStringList.Create();
+  BoundNames := TStringList.Create();
 
   Types         := TObjectList.Create(True);
   Consts        := TObjectList.Create(True);
@@ -547,6 +551,7 @@ begin
   Types.Free();
 
   LinkLibs.Free();
+  BoundNames.Free();
   GenericDepHashes.Free();
   PrebuiltDepHashes.Free();
   GenericNames.Free();

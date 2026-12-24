@@ -190,6 +190,11 @@ Fields:
   List of unit names this unit `uses`. Stored so the loader can
   recurse without re-parsing the source.
 
+`BoundNames`::
+  The external names the unit binds from a C library (`external '<library>'
+  name '<name>'`). The linkers do not take them for symbols of the RTL or of
+  the compiler.
+
 A `stringlist` is encoded as `<count lpstr>` followed by `<count>`
 lpstrs back-to-back.
 

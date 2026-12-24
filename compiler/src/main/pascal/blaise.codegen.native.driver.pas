@@ -588,16 +588,20 @@ begin
   Result := IsCompilerLabel(ASymbol) or IsRtlSymbol(ASymbol);
 end;
 
-{ Partition AList into the symbols the compiler itself emits (ADest) and the
-  rest.  Returns True when any compiler-emitted symbol was found. }
-function SplitCompilerSymbols(AList, ADest: TStringList): Boolean;
+{ Appends to ADest the symbols of AList that the compiler itself emits, but for
+  those in ABound (may be nil): an external routine of the program's binds
+  them, so it is for a library to define them.  A name with a dot is always
+  the compiler's.  Returns True when any was found. }
+function SplitCompilerSymbols(AList, ADest, ABound: TStringList): Boolean;
 var
   I: Int;
 begin
   Result := False;
   if (AList = nil) or (ADest = nil) then Exit;
   for I := 0 to AList.Count - 1 do
-    if IsCompilerEmittedSymbol(AList.Strings[I]) then
+    if IsCompilerEmittedSymbol(AList.Strings[I]) and
+       ((ABound = nil) or (ABound.IndexOf(AList.Strings[I]) < 0) or
+        (Pos('.', AList.Strings[I]) >= 0)) then
     begin
       ADest.Add(AList.Strings[I]);
       Result := True;
@@ -929,11 +933,27 @@ begin
           try
             if Lk.CollectUnresolvedExternals(Unresolved) > 0 then
             begin
-              if SplitCompilerSymbols(Unresolved, OurSyms) then
+              if SplitCompilerSymbols(Unresolved, OurSyms,
+                   AOpts.BoundNames) then
                 Exit('internal error: the compiler emitted references to '
                   + 'symbols it never defined (' + JoinNames(OurSyms)
                   + ') - this is a codegen bug, not a missing C library. '
                   + 'Please report it with the source that triggered it');
+              { A name the RTL defines under its unit's prefix is no C
+                library's: the program would link and fail to start.  Unless a
+                library is named for it, or it is a system library's. }
+              for I := 0 to Unresolved.Count - 1 do
+              begin
+                if IsReservedSymbol(Unresolved.Strings[I]) or
+                   ((AOpts.BoundNames <> nil) and
+                    (AOpts.BoundNames.IndexOf(Unresolved.Strings[I]) >= 0)) then
+                  Continue;
+                RtlName := Lk.RtlDefinitionOf(Unresolved.Strings[I]);
+                if RtlName <> '' then
+                  Exit('undefined symbol ''' + Unresolved.Strings[I]
+                    + ''': the RTL''s routine of that name has the symbol '''
+                    + RtlName + '''');
+              end;
               if not EffDynamic then
               begin
                 if AOpts.LinkMode = lmStatic then
@@ -941,17 +961,6 @@ begin
                     + JoinNames(Unresolved)
                     + ') - a freestanding binary must resolve every '
                     + 'external from the RTL');
-                { A name the RTL defines under its unit's prefix is no C
-                  library's either: the program would link and fail to
-                  start. }
-                for I := 0 to Unresolved.Count - 1 do
-                begin
-                  RtlName := Lk.RtlDefinitionOf(Unresolved.Strings[I]);
-                  if RtlName <> '' then
-                    Exit('undefined symbol ''' + Unresolved.Strings[I]
-                      + ''': the RTL''s routine of that name has the symbol '''
-                      + RtlName + '''');
-                end;
                 WriteLn(StdErr, 'note: linking dynamically against libc: '
                   + 'unresolved C symbols (' + JoinNames(Unresolved) + ')');
                 EffDynamic := True;

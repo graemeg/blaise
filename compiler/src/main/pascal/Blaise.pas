@@ -30,7 +30,7 @@ uses
   blaise.codegen.native.driver,
   uUnitLoader, uDebugOPDF, uDebugFacts, uUnwindFacts, uUnitInterface, uSemanticExport, uSemanticImport,
   uUnitInterfaceIO, uIfaceObject, uASTDump,
-  blaise.frontend.opts, uConfig, uToolchain;
+  blaise.frontend.opts, uConfig, uToolchain, uRtlNames;
 
 type
   { Alias so existing signatures (ParseArgs out param, locals) read
@@ -1016,6 +1016,33 @@ begin
   Result := True;
 end;
 
+{ Notes in AOpts.BoundNames the symbols that external routines of the program
+  and its units bind.  The RTL's own units are left out: a name of theirs that
+  nothing defines is a fault of the RTL's. }
+procedure CollectBoundNames(AOpts: TBackendOpts; AProg: TProgram;
+  AUnits: TObjectList; ALoader: TUnitLoader);
+var
+  I: Int;
+  Iface: TUnitInterface;
+begin
+  AOpts.BoundNames := TStringList.Create();
+  if AProg <> nil then
+    AOpts.BoundNames.AddStrings(AProg.BoundNames);
+  if AUnits <> nil then
+    for I := 0 to AUnits.Count - 1 do
+      if not IsRtlUnitName(TUnit(AUnits.Items[I]).Name) then
+        AOpts.BoundNames.AddStrings(TUnit(AUnits.Items[I]).BoundNames);
+  if ALoader = nil then
+    Exit;
+  for I := 0 to ALoader.PrebuiltIfaces.Count - 1 do
+  begin
+    Iface := TUnitInterface(ALoader.PrebuiltIfaces.Items[I]);
+    if not IsRtlUnitName(Iface.Name) then
+      AOpts.BoundNames.AddStrings(Iface.BoundNames);
+  end;
+  AOpts.BoundNames.AddStrings(ALoader.LinkOnlyBoundNames);
+end;
+
 { Analyse the source-loaded units of AList (the loader's units, plus the
   top-level unit last in unit-as-source mode) in phases, for an order
   WholeUnitOrderValid rejects.  A unit's interface is analysed once every
@@ -1944,6 +1971,7 @@ begin
       via GetRequiredLibs, unioned in below. }
     if Opts.LinkLibs = nil then Opts.LinkLibs := TStringList.Create();
     if Opts.UserLinkLibs = nil then Opts.UserLinkLibs := TStringList.Create();
+    CollectBoundNames(Opts, Prog, Units, Loader);
     { Backend-demanded libraries: libraries the generated code itself calls
       into, reported by the codegen (none today -- float math lowers to the
       pure-Pascal runtime.math). }
