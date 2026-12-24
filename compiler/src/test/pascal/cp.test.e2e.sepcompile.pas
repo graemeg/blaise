@@ -580,6 +580,10 @@ type
       (BUG-20261119-warm-cache-generic-type-uses, Blaise Canvas UI's
       TBackgroundTask<T>). }
     procedure TestGenericBody_ClosureUsesDeclaringUnit_ColdAndWarm;
+    { A literal above High(Int64) is unsigned in an importer's copy of a
+      default argument and of a generic body, also from the cache
+      (BUG-20261224-uint64-to-float). }
+    procedure TestUInt64Literal_StaysUnsigned_ColdAndWarm;
     { The consumer's type argument shares its name with a type the generic's
       declaring unit can see: the instance must use the CONSUMER's type. }
     procedure TestGenericBody_TypeArgShadowsDeclaringUnitName;
@@ -9350,6 +9354,64 @@ begin
   WriteFile(LibDir + '/ocshape.pas', ShapeV2);
   Build('build2');
   AssertEquals('build2 stdout', '32 3 3' + #10, Captured);
+end;
+
+procedure TSepCompileTests.TestUInt64Literal_StaysUnsigned_ColdAndWarm;
+const
+  UnitSrc =
+    '''
+    unit UlUnit;
+    interface
+    type
+      TUl<T> = class
+        procedure Show();
+      end;
+    procedure Def(U: UInt64 = 18446744073709551615; F: Float64 = 9223372036854775808; I: Int64 = -5);
+    implementation
+    procedure TUl<T>.Show();
+    begin
+      WriteLn(18446744073709551614)
+    end;
+    procedure Def(U: UInt64; F: Float64; I: Int64);
+    begin
+      WriteLn(U, ' ', F > 0, ' ', I)
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program UlProg;
+    uses UlUnit;
+    begin
+      Def();
+      TUl<Int32>.Create().Show()
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/UlUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/ulprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/ulprog';
+  CacheDir := FScratch + '/units-ul';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '18446744073709551615 True -5' + #10 + '18446744073709551614' + #10,
+      Captured);
+  end
 end;
 
 initialization
