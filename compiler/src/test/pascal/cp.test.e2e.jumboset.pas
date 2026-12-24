@@ -31,6 +31,10 @@ type
       (several forms handed it none, on one ISA or the other, and it wrote
       its result over the receiver object or through a stale x8) }
     procedure TestRun_AggregateResults_EveryCallForm;
+    { BUG-20261224-x86-large-set-indirect-result: a call through a procedural
+      value and a getter pass the hidden result pointer, for a static array
+      as well }
+    procedure TestRun_LargeResults_ThroughProcValuesAndGetters;
     { a jumbo-set call result as an operand -- of 'in', of '=', twice in
       one expression: x86-64 left the result buffer on the stack, so an
       operand saved before the call was popped from inside the buffer }
@@ -652,6 +656,107 @@ begin
     'ab abab ! zz' + LineEnding +
     'tag 42 calls 16' + LineEnding, 0);
   AssertLeakFreeOnAll(Src, '');
+end;
+
+procedure TE2EJumboSetTests.TestRun_LargeResults_ThroughProcValuesAndGetters;
+const
+  Src = '''
+    program P;
+    uses SysUtils;
+    type
+      TB = set of Byte;
+      TFn = function(N: Int): TB;
+      TRef = reference to function(N: Int): TB;
+      TOf = function(N: Int): TB of object;
+      TArr = array[0..2] of string;
+      TArrFn = function(N: Int): TArr;
+      TC = class
+        S: TB;
+        F: TFn;
+        R: TRef;
+        M: TOf;
+        function Item(I: Int): TB;
+        function G(N: Int): TB;
+        static function Mk(N: Int): TB;
+        procedure Go();
+        property Items[I: Int]: TB read Item; default;
+      end;
+
+    function TC.Item(I: Int): TB;
+    begin
+      Result := S + [I];
+    end;
+
+    function TC.G(N: Int): TB;
+    begin
+      Result := S + [N];
+    end;
+
+    static function TC.Mk(N: Int): TB;
+    begin
+      Result := [N];
+    end;
+
+    function Plain(N: Int): TB;
+    begin
+      Result := [N, 200];
+    end;
+
+    function GetFn(): TFn;
+    begin
+      Result := @Plain;
+    end;
+
+    function Arr(N: Int): TArr;
+    begin
+      Result[1] := IntToStr(N);
+    end;
+
+    procedure TC.Go();
+    var
+      L: TB;
+    begin
+      L := G(3) + Items[4];
+      WriteLn(Ord(3 in L), Ord(4 in L), Ord(5 in L));
+      L := F(9) + R(8) + M(7);
+      WriteLn(Ord(9 in L), Ord(8 in L), Ord(7 in L));
+    end;
+
+    var
+      C: TC;
+      V: TB;
+      F: TArrFn;
+      A: TArr;
+    begin
+      C := TC.Create();
+      C.S := [1];
+      C.F := @Plain;
+      C.R := function(N: Int): TB begin Result := [N] end;
+      C.M := @C.G;
+      V := C[5] + C.Items[6];
+      WriteLn(Ord(5 in V), Ord(6 in V), Ord(1 in V), Ord(6 in C.F(6)));
+      V := GetFn()(3) - TC.Mk(3);
+      WriteLn(Ord(3 in V), Ord(200 in V));
+      V := C.F(4) * C.F(5);
+      WriteLn(Ord(4 in V), Ord(200 in V));
+      V := C.R(4) + C.M(8);
+      WriteLn(Ord(4 in V), Ord(8 in V));
+      C.Go();
+      F := @Arr;
+      A := F(3);
+      WriteLn(A[1], F(4)[1]);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1111' + LE +
+    '01' + LE +
+    '01' + LE +
+    '11' + LE +
+    '110' + LE +
+    '111' + LE +
+    '34' + LE, 0);
 end;
 
 initialization

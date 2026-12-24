@@ -1112,6 +1112,10 @@ type
     function  SretUserSlots(ADecl: TMethodDecl; AArgs: TObjectList): Int;
     { True when AExpr is a record-returning function or method call. }
     function  IsNativeRecordCall(AExpr: TASTExpr): Boolean;
+    { AExpr yields a large set through the hidden result pointer, in every form
+      of call but that of a plain function, or a static array from a call
+      through a procedural value. }
+    function IsHiddenResultCall(AExpr: TASTExpr): Boolean;
     { True when AExpr is a call whose result comes back through a hidden
       result buffer: a record (IsNativeRecordCall), a static array or a jumbo
       set returned by a function, method or inherited call. }
@@ -1892,6 +1896,14 @@ begin
     GNativeMethodPtrRec.AddField('Data', GNativeMethodPtrLeaf);
   end;
   Result := GNativeMethodPtrRec;
+end;
+
+{ True for a result that comes back through the hidden pointer whatever its
+  content; a record depends on it (AggRetRec, ClassifyRecordReturn). }
+function RetInMemory(AType: TTypeDesc): Boolean;
+begin
+  Result := (AType <> nil) and
+    ((AType.Kind in [tyInterface, tyStaticArray]) or IsJumboSet(AType));
 end;
 
 { The record descriptor governing AType's by-aggregate return ABI: AType itself
@@ -8468,11 +8480,47 @@ begin
               (AExpr.ResolvedType.Kind = tyInterface);
 end;
 
+function TX86_64Backend.IsHiddenResultCall(AExpr: TASTExpr): Boolean;
+var
+  MC: TMethodCallExpr;
+  FA: TFieldAccessExpr;
+begin
+  if (AExpr = nil) or not RetInMemory(AExpr.ResolvedType) or
+     (AExpr.ResolvedType.Kind = tyInterface) then
+    Exit(False);
+  if (AExpr is TIndirectFuncCallExpr) or IsProcFieldCallExpr(AExpr) or
+     ((AExpr is TFuncCallExpr) and TFuncCallExpr(AExpr).IsIndirectCall and
+      (TFuncCallExpr(AExpr).ResolvedProcType <> nil)) then
+    Exit(True);
+  if AExpr.ResolvedType.Kind = tyStaticArray then
+    Exit(False);
+  if IsFoldedPropSubscript(AExpr) then
+    AExpr := TStringSubscriptExpr(AExpr).StrExpr;
+  if AExpr is TMethodCallExpr then
+  begin
+    MC := TMethodCallExpr(AExpr);
+    if MC.IsConstructorCall then
+      Exit(False);
+    Exit((MC.ResolvedMethod <> nil) or
+      ((MC.ResolvedClassType <> nil) and
+       (MC.ResolvedClassType.Kind = tyInterface)));
+  end;
+  if AExpr is TInheritedCallExpr then
+    Exit(TInheritedCallExpr(AExpr).ResolvedMethod <> nil);
+  if AExpr is TFieldAccessExpr then
+  begin
+    FA := TFieldAccessExpr(AExpr);
+    Exit(FA.IsStaticPropGet or
+         ((FA.PropRead <> nil) and (FA.PropReadDecl <> nil)));
+  end;
+  Result := False;
+end;
+
 function TX86_64Backend.IsAggregateResultCall(AExpr: TASTExpr): Boolean;
 var
   RT: TTypeDesc;
 begin
-  if Self.IsNativeRecordCall(AExpr) then
+  if Self.IsNativeRecordCall(AExpr) or Self.IsHiddenResultCall(AExpr) then
     Exit(True);
   RT := nil;
   if (AExpr is TFuncCallExpr) and (TFuncCallExpr(AExpr).ResolvedDecl <> nil) then
@@ -10446,17 +10494,11 @@ begin
     comes back through the hidden result pointer too.  It was emitted as a
     plain call, so the callee took Self as the result pointer (9 in
     H.Pair(9, 10) crashed); an interface call (no ResolvedMethod) dispatches
-    through the itab helper EmitRecordCallSretAt selects.  A plain function
-    call takes the FC arm below. }
-  if IsJumboSet(AExpr.ResolvedType) and
-     (((AExpr is TMethodCallExpr) and
-       ((TMethodCallExpr(AExpr).ResolvedMethod <> nil) or
-        ((TMethodCallExpr(AExpr).ResolvedClassType <> nil) and
-         (TMethodCallExpr(AExpr).ResolvedClassType.Kind = tyInterface))) and
-       not TMethodCallExpr(AExpr).IsConstructorCall and
-       not TMethodCallExpr(AExpr).IsProcFieldCall) or
-      ((AExpr is TInheritedCallExpr) and
-       (TInheritedCallExpr(AExpr).ResolvedMethod <> nil))) then
+    through the itab helper EmitRecordCallSretAt selects.  So do a call
+    through a procedural value and a getter, which crashed the same way
+    (BUG-20261224-x86-large-set-indirect-result).  A plain function call
+    takes the FC arm below. }
+  if Self.IsHiddenResultCall(AExpr) then
   begin
     Self.EmitAggCallToRax(AExpr);
     Exit;
@@ -26845,19 +26887,18 @@ procedure TX86_64Backend.EmitCallIndirectRec(const APtrOperand: string;
 var
   RC:      TRecReturnClass;
   RetRec:  TRecordTypeDesc;
-  IsIntf:  Boolean;
+  InMem:   Boolean;
   RetSize: Int;
   Decl:    TMethodDecl;
 begin
   RetRec := nil;
-  IsIntf := False;
+  InMem := False;
   if AProcType <> nil then
   begin
     RetRec := AggRetRec(AProcType.ReturnType);
-    IsIntf := (AProcType.ReturnType <> nil) and
-              (AProcType.ReturnType.Kind = tyInterface);
+    InMem := RetInMemory(AProcType.ReturnType);
   end;
-  if (RetRec = nil) and not IsIntf then
+  if (RetRec = nil) and not InMem then
   begin
     Self.EmitCallIndirectEx(APtrOperand, AProcType, AArgs, AFatPtr, False);
     Exit;
@@ -26873,9 +26914,9 @@ begin
     end;
     Exit;
   end;
-  { an interface is a 16-byte (obj, itab) pair returned through the hidden
-    pointer, whatever its content }
-  if IsIntf then
+  { an interface (a 16-byte pair), a large set and a static array come back
+    through the hidden pointer, whatever their content }
+  if InMem then
   begin
     RC := rcSret;
     RetSize := 16;
@@ -27005,8 +27046,7 @@ begin
     managed content is released when the call is a statement. }
   RetType := nil;
   if (AProcType <> nil) and ((AggRetRec(AProcType.ReturnType) <> nil) or
-     ((AProcType.ReturnType <> nil) and
-      (AProcType.ReturnType.Kind = tyInterface))) then
+     RetInMemory(AProcType.ReturnType)) then
     RetType := AProcType.ReturnType;
   Dest := '';
   if RetType <> nil then
