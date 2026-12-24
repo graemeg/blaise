@@ -701,6 +701,7 @@ type
     { Fold the element texts of array constant or initialiser ACD, whose
       scalar element type is AElemType, to the values the data section
       takes. }
+    procedure ElementNameToExpr(ACD: TConstDecl; AIndex: Int);
     procedure CheckConstElemKind(ACD: TConstDecl; AIndex: Int;
       AElemType: TTypeDesc);
     procedure FoldConstArrayElements(ACD: TConstDecl; AElemType: TTypeDesc);
@@ -716,18 +717,14 @@ type
     { AExpr, a member access in a constant expression, names a scalar
       constant; it is analysed when it has not been. }
     function  IsConstMember(AExpr: TASTExpr): Boolean;
-    { The data text of a constant named AElem, of type AType with value AInt
-      or AStr, as an element of type AElemType. }
-    function  ConstElemText(const AElem: string; AElemType, AType: TTypeDesc;
-      AInt: Int64; const AStr: string; ALine, ACol: Int): string;
     { Resolve a bare enum member that is the whole value AExpr of a constant
       of type ATyp, as an assignment to that type does. }
     procedure HintConstMember(AExpr: TASTExpr; ATyp: TTypeDesc);
     { ResolveEnumMember for a name that may be qualified by its type. }
     function  EnumMemberNamed(const AName: string;
       AExpectedType: TTypeDesc): TEnumMemberRef;
-    function  ResolveConstArrayElem(const AElem: string; AElemType: TTypeDesc;
-                                    ALine, ACol: Int): string;
+    function  ConstArrayLiteral(const AElem: string; AElemType: TTypeDesc;
+      ALine, ACol: Int): string;
     procedure AnalyseTypeDecls(ABlock: TBlock);
     procedure LinkClassMethodImpls(ABlock: TBlock);
     procedure LinkGenericClassMethodImpls(ABlock: TBlock);
@@ -792,14 +789,15 @@ type
                                           const ADecl: TMethodDecl): Boolean;
     procedure AnalyseVarDecls(ABlock: TBlock);
     procedure AnalyseVarInitializer(ADecl: TVarDecl; AIsInterface: Boolean = False);
-    { Fold and check a scalar, string, set or nil initialiser value CD against
-      ATyp.  False for nil, which has nothing to emit. }
     { Check that the folded value of CD, a typed constant or an initialiser,
       is one that a variable of type ATyp may be assigned, and cut an integer
       to that type's width. }
-    procedure ConstIntToFloat(CD: TConstDecl; AType: TTypeDesc);
     procedure FitScalarValue(CD: TConstDecl; ATyp: TTypeDesc;
       const ATypeName: string);
+    function  IsConstCast(AExpr: TASTExpr): Boolean;
+    procedure ConstIntToFloat(CD: TConstDecl; AType: TTypeDesc);
+    { Fold and check a scalar, string, set or nil initialiser value CD against
+      ATyp.  False for nil, which has nothing to emit. }
     function  FoldScalarInit(CD: TConstDecl; ATyp: TTypeDesc;
       const ATypeName: string; AIsInterface: Boolean): Boolean;
     { Fold the record aggregate CD of record type ARec, at byte offset ABase,
@@ -11135,6 +11133,14 @@ begin
   Result := True;
 end;
 
+{ True for the text of an integer literal, signed or not, decimal or with a
+  radix prefix; False for a real. }
+function IsIntLiteralText(const S: string): Boolean;
+begin
+  Result := IsPlainInt(S) or (Pos('$', S) >= 0) or (Pos('%', S) >= 0) or
+    (Pos('&', S) >= 0);
+end;
+
 { The enumeration whose values index an array dimension of type AType. }
 function IndexEnumOf(AType: TTypeDesc): TTypeDesc;
 begin
@@ -11381,6 +11387,8 @@ begin
       Item.IntValueExpr := TASTExpr(ACD.ArrayElementExprs.Items[J]);
       if Item.IntValueExpr = nil then
         Continue;
+      Item.Line := Item.IntValueExpr.Line;
+      Item.Col := Item.IntValueExpr.Col;
       Item.IsString := False;
       Item.IsFloat := False;
       Self.FoldScalarInit(Item, AElemType, AElemType.Name, False);
@@ -11394,6 +11402,30 @@ begin
     Item.Free();
   end;
   ACD.ArrayElementExprs := nil;
+end;
+
+{ Element AIndex, a name, becomes the expression it is, so that it is typed
+  and checked as the same name in a single constant is. }
+procedure TSemanticAnalyser.ElementNameToExpr(ACD: TConstDecl; AIndex: Int);
+var
+  Name: string;
+  Ref: TASTExpr;
+begin
+  Name := ACD.ArrayElements[AIndex];
+  Ref := Self.QualifiedConstRef(Name, ACD.Line, ACD.Col);
+  if Ref = nil then
+  begin
+    Ref := TIdentExpr.Create();
+    TIdentExpr(Ref).Name := Name;
+    Ref.Line := ACD.Line;
+    Ref.Col := ACD.Col;
+  end;
+  if ACD.ArrayElementExprs = nil then
+    ACD.ArrayElementExprs := TObjectList.Create(True);
+  while ACD.ArrayElementExprs.Count < ACD.ArrayElements.Count do
+    ACD.ArrayElementExprs.Add(nil);
+  ACD.ArrayElementExprs.Put(AIndex, Ref);
+  ACD.ArrayElements.Objects[AIndex] := nil;
 end;
 
 procedure TSemanticAnalyser.CheckConstElemKind(ACD: TConstDecl; AIndex: Int;
@@ -11413,8 +11445,7 @@ begin
   end
   else if ACD.ArrayElements.Objects[AIndex] = TObject(cekNumber) then
   begin
-    if IsPlainInt(Text) or (Pos('$', Text) >= 0) or (Pos('%', Text) >= 0) or
-       (Pos('&', Text) >= 0) then
+    if IsIntLiteralText(Text) then
     begin
       What := 'Numeric';
       Fits := AElemType.IsNumeric() or
@@ -11429,12 +11460,16 @@ begin
   else
   begin
     { a routine or a class has no constant value to store }
-    if (ACD.ArrayElements.Objects[AIndex] = TObject(cekName)) and
-       not (AElemType.IsNumeric() or AElemType.IsString() or
-            (AElemType.Kind in [tyBoolean, tyPointer, tyPChar])) then
-      SemanticError(Format(
-        'Array const ''%s'' element ''%s'' is not a constant of type ''%s''',
-        [ACD.Name, Text, AElemType.Name]), ACD.Line, ACD.Col);
+    if ACD.ArrayElements.Objects[AIndex] = TObject(cekName) then
+    begin
+      if not (AElemType.IsNumeric() or AElemType.IsString() or
+              (AElemType.Kind in [tyBoolean, tyPointer, tyPChar])) then
+        SemanticError(Format(
+          'Array const ''%s'' element ''%s'' is not a constant of type ''%s''',
+          [ACD.Name, Text, AElemType.Name]), ACD.Line, ACD.Col);
+      if not AElemType.IsString() then
+        Self.ElementNameToExpr(ACD, AIndex);
+    end;
     Exit;
   end;
   if not Fits then
@@ -11463,32 +11498,18 @@ begin
   if AElemType <> nil then
     for J := 0 to ACD.ArrayElements.Count - 1 do
       Self.CheckConstElemKind(ACD, J, AElemType);
-  Self.FoldArrayElementExprs(ACD, AElemType);
-  { names: the parser stores them verbatim, not knowing the element type }
+  { the literals first: a folded expression is a value already, checked as
+    one, and a cast may have put it outside the element type's range }
   if (AElemType <> nil) and
      ((AElemType.Kind in [tyBoolean, tyPointer, tyPChar]) or
       AElemType.IsNumeric()) then
     for J := 0 to ACD.ArrayElements.Count - 1 do
-      ACD.ArrayElements.Put(J, Self.ResolveConstArrayElem(
-        ACD.ArrayElements[J], AElemType, ACD.Line, ACD.Col));
+      if (ACD.ArrayElementExprs = nil) or
+         (ACD.ArrayElementExprs.Items[J] = nil) then
+        ACD.ArrayElements.Put(J, Self.ConstArrayLiteral(
+          ACD.ArrayElements[J], AElemType, ACD.Line, ACD.Col));
+  Self.FoldArrayElementExprs(ACD, AElemType);
   Self.ResolveStringConstArrayElems(ACD, AElemType);
-end;
-
-function TSemanticAnalyser.ConstElemText(const AElem: string;
-  AElemType, AType: TTypeDesc; AInt: Int64; const AStr: string;
-  ALine, ACol: Int): string;
-begin
-  if (AType <> nil) and ((not AType.IsOrdinal() and not AType.IsFloat()) or
-     (AType.IsFloat() and not AElemType.IsFloat())) then
-    SemanticError(Format(
-      'Type mismatch in array constant element ''%s'': expected ''%s'' but ' +
-      'got ''%s''', [AElem, AElemType.Name, AType.Name]), ALine, ACol);
-  if (AType <> nil) and AType.IsFloat() then
-    Exit(AStr);
-  if AElemType.IsFloat() then
-    Exit(IntegerAsFloatText(AInt,
-      (AType <> nil) and (AType.Kind = tyUInt64), AElemType));
-  Result := IntToStr(AInt);
 end;
 
 function TSemanticAnalyser.QualifiedConstRef(const AName: string;
@@ -11578,102 +11599,33 @@ begin
     Result := nil;
 end;
 
-function TSemanticAnalyser.ResolveConstArrayElem(const AElem: string;
+function TSemanticAnalyser.ConstArrayLiteral(const AElem: string;
   AElemType: TTypeDesc; ALine, ACol: Int): string;
-{ Resolve one array-const element to the numeric string codegen needs.  The
-  parser stores identifiers verbatim because it does not yet know the element
-  type; with the type now known, fold bare identifiers — Boolean True/False,
-  enum members, and named integer/boolean constants — to their ordinal value.
-  Numeric and float literals (and already-folded integers) pass through. }
+{ Literal element AElem of an array constant, checked for its kind
+  (CheckConstElemKind), as the decimal text of the value an element of type
+  AElemType stores: the one a single constant written so has. }
 var
-  Sym:     TSymbol;
-  EnumRef: TEnumMemberRef;
-  Ref:     TASTExpr;
-  RadixVal: Int64;
-  RadixIsU: Boolean;
+  V: Int64;
+  Digits: string;
+  Neg, IsUnsigned: Boolean;
 begin
-  Result := AElem;
-  if AElem = '' then Exit;
-  { Radix-prefixed integer literal — $hex, %binary, &octal (with optional
-    leading sign).  The lexer keeps the prefixed form in the token text, but
-    the rest of the const-array pipeline (codegen, OPDF) expects a plain
-    decimal string.  Fold through ParseIntOrUInt64Literal, the same tolerant
-    parser the scalar typed-const path uses (issue #133), so a sign-bit bit
-    pattern like $8080808080808080 is accepted here too (issue #159): the
-    folded decimal is the signed rendering of the same 64-bit image. }
-  if (AElem[0] = '$') or (AElem[0] = '%') or (AElem[0] = '&') then
+  { a real's text is its value; '' is an element left out }
+  if (AElem = '') or not IsIntLiteralText(AElem) then
+    Exit(AElem);
+  Neg := AElem[0] = '-';
+  Digits := AElem;
+  if Neg then
+    Digits := StrCopyTail(AElem, 1);
+  ParseIntOrUInt64Literal(Digits, V, IsUnsigned);
+  if Neg then
   begin
-    ParseIntOrUInt64Literal(AElem, RadixVal, RadixIsU);
-    if AElemType.IsFloat() then
-      Exit(IntegerAsFloatText(RadixVal, RadixIsU, AElemType));
-    Exit(IntToStr(RadixVal));
+    V := -V;   { the parser refused one below Low(Int64) }
+    IsUnsigned := False;
   end;
-  if (Length(AElem) > 1) and (AElem[0] = '-') and
-     ((AElem[1] = '$') or (AElem[1] = '%') or (AElem[1] = '&')) then
-    Exit(IntToStr(-ParseIntLiteral(StrCopyTail(AElem, 1))));
-  { Already a numeric literal (int, negative int, or float): its text is the
-    value, if the element type can hold it. }
-  if IsPlainInt(AElem) then
-  begin
-    if AElemType.IsSubrange or (AElemType.Kind = tyEnum) then
-      Self.CheckConstIntInRange(AElemType, StrToInt64(AElem), ALine, ACol);
-    if AElemType.Kind = tySingle then
-    begin
-      if AElem[0] = '-' then
-        Exit(IntegerAsFloatText(StrToInt64(AElem), False, AElemType));
-      ParseIntOrUInt64Literal(AElem, RadixVal, RadixIsU);
-      Exit(IntegerAsFloatText(RadixVal, RadixIsU, AElemType));
-    end;
-    Exit;
-  end;
-  if ((AElem[0] >= '0') and (AElem[0] <= '9')) or (AElem[0] = '-') or
-     (AElem[0] = '+') or (AElem[0] = '.') then
-  begin
-    if not AElemType.IsFloat() then
-      SemanticError(Format('Real initialiser is incompatible with type ''%s''',
-        [AElemType.Name]), ALine, ACol);
-    Exit;
-  end;
-  if (AElemType.Kind <> tyBoolean) and
-     (SameText(AElem, 'True') or SameText(AElem, 'False')) then
-    SemanticError(Format('Boolean initialiser is incompatible with type ''%s''',
-      [AElemType.Name]), ALine, ACol);
-  { Boolean literals. }
-  if SameText(AElem, 'True') then Exit('1');
-  if SameText(AElem, 'False') then Exit('0');
-  { Named constant carrying its value in ConstValue. }
-  Ref := Self.QualifiedConstRef(AElem, ALine, ACol);
-  if Ref <> nil then
-  try
-    Self.CheckConstEnumeration(AElemType, Ref.ResolvedType,
-      'array constant element', ALine, ACol);
-    Exit(Self.ConstElemText(AElem, AElemType, Ref.ResolvedType,
-      ConstRefInt(Ref), ConstRefString(Ref), ALine, ACol));
-  finally
-    Ref.Free();
-  end;
-  Sym := Self.LookupConstSym(AElem);
-  if (Sym <> nil) and (Sym.Kind = skConstant) then
-  begin
-    Self.CheckConstEnumeration(AElemType, Sym.TypeDesc,
-      'array constant element', ALine, ACol);
-    Exit(Self.ConstElemText(AElem, AElemType, Sym.TypeDesc, Sym.ConstValue,
-      Sym.ConstString, ALine, ACol));
-  end;
-  { Bare enum member (no longer a global symbol) — resolve via the reverse
-    index, using the array's element type as context when it is an enum. }
-  EnumRef := ResolveEnumMember(AElem, AElemType);
-  if EnumRef <> nil then
-  begin
-    Self.CheckConstEnumeration(AElemType, EnumRef.EnumDesc,
-      'array constant element', ALine, ACol);
-    Exit(IntToStr(EnumRef.Ordinal));
-  end;
-  { Unresolved identifier in a numeric/boolean/enum array — a real error;
-    leaving it would emit an undefined symbol reference at link time. }
-  SemanticError(Format(
-    'Cannot resolve array-const element ''%s'' to a constant value', [AElem]),
-    ALine, ACol);
+  if AElemType.IsFloat() then
+    Exit(IntegerAsFloatText(V, IsUnsigned, AElemType));
+  Self.CheckConstIntInRange(AElemType, V, ALine, ACol);
+  Result := IntToStr(TruncConstToOrdinal(V, AElemType));
 end;
 
 function TSemanticAnalyser.ResolveSetMemberOrd(const AMember: string;
@@ -17465,6 +17417,18 @@ begin
     ADecl.InitConst := nil;
 end;
 
+{ True when constant expression AExpr is a cast, T(X). }
+function TSemanticAnalyser.IsConstCast(AExpr: TASTExpr): Boolean;
+var
+  Sym: TSymbol;
+begin
+  if not (AExpr is TFuncCallExpr) or
+     (TFuncCallExpr(AExpr).Args.Count <> 1) then
+    Exit(False);
+  Sym := FTable.Lookup(TFuncCallExpr(AExpr).Name);
+  Result := (Sym <> nil) and (Sym.Kind = skType);
+end;
+
 function TSemanticAnalyser.FoldScalarInit(CD: TConstDecl; ATyp: TTypeDesc;
   const ATypeName: string; AIsInterface: Boolean): Boolean;
 var
@@ -17565,9 +17529,9 @@ begin
   if CD.IsString or CD.IsFloat then
     Exit;
   { a subrange or an enumeration holds only its own values, unless a cast
-    says otherwise: TE(-1) (ADR-0135).  Another integer type keeps the low
-    bits, as an assignment does }
-  if T <> ATyp then
+    says otherwise: TE(-1), or a constant of that type (ADR-0135).  Another
+    integer type keeps the low bits, as an assignment does }
+  if (T <> ATyp) and not Self.IsConstCast(CD.IntValueExpr) then
     Self.CheckConstIntInRange(ATyp, CD.IntVal, CD.Line, CD.Col);
   CD.IntVal := TruncConstToOrdinal(CD.IntVal, ATyp);
 end;

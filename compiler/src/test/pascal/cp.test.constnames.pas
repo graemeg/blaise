@@ -183,11 +183,11 @@ begin
   Self.AssertRejected('initialiser', 'var A: array[0..0] of TEn = (xA);',
     'expected ''TEn'' but got ''TOther''');
   Self.AssertRejected('string for an integer',
-    'const K = ''s''; var A: array[0..0] of Int32 = (K);', 'ismatch');
+    'const K = ''s''; var A: array[0..0] of Int32 = (K);', 'initialiser is incompatible');
   Self.AssertRejected('float for an integer',
-    'const K = 1.5; var A: array[0..0] of Int32 = (K);', 'ismatch');
+    'const K = 1.5; var A: array[0..0] of Int32 = (K);', 'initialiser is incompatible');
   Self.AssertRejected('unknown name', 'var A: array[0..0] of Int32 = (Nix);',
-    'Cannot resolve');
+    '''Nix'', which is not a constant');
 end;
 
 procedure TConstNameTests.TestNamedElement_Values;

@@ -33,7 +33,8 @@ The check applies to every constant-carrying store position:
 * a value argument at a call site, including a constructor argument;
 * a parameter's default value;
 * a global variable's initialiser;
-* a typed constant's value, and an element of an array constant.
+* a typed constant's value, and an element of an array constant, whether it
+  is written as a literal, a name or an expression.
 
 An enumeration's valid range is its *minimum to maximum declared ordinal*.
 For `TX = (xA = 5, xB = 10)` that is 5..10, so `x := 7` is accepted even
@@ -63,6 +64,8 @@ Three constant positions are *not* checked, each for a reason:
 * *An explicit typecast.* `x := TE(99)` is the programmer deliberately
   overriding the type system, and `TE(-1)` is an established sentinel idiom.
   Rejecting a cast would remove the only escape hatch the language offers.
+  The same holds for a cast to a wider or a sibling type of the same
+  enumeration, and for a constant declared with the destination's own type.
 * *`for`-loop bounds.* `for v := 0 to 6` with `v: TStd` is not diagnosed.
 * *`case` labels.* `case v of 7:` on `v: TStd` is an unreachable branch rather
   than a bad store, and costs nothing at runtime.

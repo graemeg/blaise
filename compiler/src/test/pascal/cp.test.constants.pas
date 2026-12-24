@@ -62,6 +62,9 @@ type
     { BUG-20261224-const-fold-exponential: each operator folded its operands
       twice and more, so 40 of them never finished }
     procedure TestConst_LongOperatorChains_FoldOnce;
+    { a name in an array constant is checked as the same name in a single
+      constant is, and an error names the element's own line }
+    procedure TestArrayConst_NamedElement_CheckedAsScalar;
     { a constant's value and operands are checked as a variable's are: a
       string or real constant read as 0 in an integer, True as 1, and a
       value outside a subrange was taken
@@ -1549,7 +1552,7 @@ const
   Cases: array[0..14, 0..2] of string = (
     ('Boolean', '2', Num), ('Boolean', '-1', Num), ('Boolean', '$1', Num),
     ('string', '5', Num), ('string', '1.5', 'Real initialiser'),
-    ('PChar', '''x''', Str), ('PChar', 'S', 'Type mismatch'),
+    ('PChar', '''x''', Str), ('PChar', 'S', Str),
     ('Int', '''N''', Str), ('Int', '''5''', Str), ('Byte', '''a''', Str),
     ('Boolean', '''True''', Str), ('Float64', '''1.5''', Str),
     ('TE', '''eB''', Str), ('Pointer', '1.5', 'Real initialiser'),
@@ -1605,6 +1608,45 @@ begin
   for J := 1 to 40 do
     Chain := Chain + 'not ';
   Accept(Chain + 'N');
+end;
+
+procedure TConstTests.TestArrayConst_NamedElement_CheckedAsScalar;
+const
+  Head = 'program P; type T = 1..5; TE = (eA, eB); const N = 11; D = True; ' +
+    'F = 1.5; ';
+  Cases: array[0..5, 0..2] of string = (
+    ('T', 'N', 'Constant 11 is out of range'),
+    ('TE', 'N', 'Constant 11 is out of range'),
+    ('Int32', 'D', 'Boolean initialiser is incompatible'),
+    ('Boolean', 'eA', 'initialiser is incompatible'),
+    ('Boolean', 'N', 'initialiser is incompatible'),
+    ('Int32', 'F', 'Real initialiser is incompatible'));
+var
+  I: Int;
+  Err: string;
+begin
+  for I := 0 to High(Cases) do
+  begin
+    Err := SemanticError(Head + Format('A: %s = %s; begin end.',
+      [Cases[I, 0], Cases[I, 1]]));
+    AssertTrue('single: ' + Err, Pos(Cases[I, 2], Err) >= 0);
+    Err := SemanticError(Head + Format('A: array[0..0] of %s = (%s); begin end.',
+      [Cases[I, 0], Cases[I, 1]]));
+    AssertTrue('element: ' + Err, Pos(Cases[I, 2], Err) >= 0);
+  end;
+  Err := SemanticError('program P;' + LineEnding +
+    'const A: array[0..1] of Int = (1,' + LineEnding + '  Foo + 1);' +
+    LineEnding + 'begin end.');
+  AssertTrue(Err, Pos('line 3', Err) >= 0);
+  Err := '';
+  try
+    SemanticError('program P; const N = 1; A: array[0..1] of Int = ' +
+      '(1, (N + 1) * 2); begin end.');
+  except
+    on E: EParseError do
+      Err := E.Message;
+  end;
+  AssertTrue(Err, Pos('cannot begin with a parenthesis', Err) >= 0);
 end;
 
 initialization

@@ -2376,7 +2376,15 @@ begin
         'at line %d col %d in %s',
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     if Check(tkLParen) then
-      Self.ParseConstArrayGroup(CD)
+    begin
+      Self.ParseConstArrayGroup(CD);
+      if Self.IsConstExprOp(FCurrent.Kind) then
+        raise EParseError.Create(Format(
+          'An element of an array constant cannot begin with a parenthesis, ' +
+          'which opens a row: write 2 * (N + 1), not (N + 1) * 2 ' +
+          'at line %d col %d in %s',
+          [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+    end
     else
       Self.ParseConstArrayScalar(CD);
     if Check(tkComma) then

@@ -44,6 +44,13 @@ type
     procedure TestRun_FloatConstFold_Parens;
     procedure TestRun_FloatConstFold_NegativeMul;
     procedure TestRun_Float32Initialiser_StoredAsFloat32;
+    { BUG-20261224-array-constant-wide-literal: a literal that does not fit
+      the element type is cut to it, as in a single constant; it stopped the
+      assembler, and -$8000000000000000 the compiler }
+    procedure TestRun_ArrayConstant_LiteralsCutToElement;
+    { a cast puts any value into a subrange or an enumeration, in an array
+      constant as in a single one (ADR-0135) }
+    procedure TestRun_CastConstant_KeepsItsValue;
     { BUG-20261224-const-unit-qualifier: Unit.N in a constant expression is
       the constant of that unit, also when another unit's N is in scope }
     procedure TestRun_QualifiedConstant_IsThatUnits;
@@ -448,6 +455,58 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertTrue('compile', CompileAndRunWithUnits(One, Two, Src, Outp, Code));
   AssertEquals('1 11 -1 1.5 one!' + LE + '1 5 2' + LE, Outp);
+end;
+
+procedure TE2EVarInitTests.TestRun_CastConstant_KeepsItsValue;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA, eB, eC);
+      TS = eB..eC;
+      TSub = 1..5;
+    const
+      None: TE = TE(-1);
+      V: TE = TS(9);
+      A: array[0..2] of TE = (TE(-1), None, eB);
+      B: array[0..1] of TSub = (TSub(9), 5);
+    var
+      W: array[0..1] of TE = (TE(-1), eC);
+    begin
+      WriteLn(Ord(V), ' ', Ord(A[0]), ' ', Ord(A[1]), ' ', Ord(A[2]));
+      WriteLn(B[0], ' ', B[1], ' ', Ord(W[0]), ' ', Ord(W[1]));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '9 -1 -1 1' + LE +
+    '9 5 -1 2' + LE, 0);
+end;
+
+procedure TE2EVarInitTests.TestRun_ArrayConstant_LiteralsCutToElement;
+const
+  Src = '''
+    program P;
+    const
+      U: array[0..2] of UInt64 = (18446744073709551615, 9223372036854775808,
+        $FFFFFFFFFFFFFFFF);
+      B: array[0..2] of Byte = (300, -1, 300 + 0);
+      S: Byte = 300;
+      I: array[0..1] of Int64 = (-$8000000000000000, -9223372036854775808);
+      W: array[0..1] of Int16 = (40000, $FFFF);
+    begin
+      WriteLn(U[0], ' ', U[1], ' ', U[2]);
+      WriteLn(B[0], ' ', B[1], ' ', B[2], ' ', S);
+      WriteLn(I[0], ' ', I[1], ' ', W[0], ' ', W[1]);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '18446744073709551615 9223372036854775808 18446744073709551615' + LE +
+    '44 255 44 44' + LE +
+    '-9223372036854775808 -9223372036854775808 -25536 -1' + LE, 0);
 end;
 
 initialization
