@@ -3906,19 +3906,8 @@ end;
 
 function IsRtlUnit(const AUnitName: string): Boolean;
 begin
-  { System, the rtl.* platform units and the runtime.* units (the blaise_*
-    names they once had are still accepted).  No unit at all counts too:
-    a built-in has none. }
-  Result := True;
-  if AUnitName = '' then Exit;
-  if SameText(AUnitName, 'System') then Exit;
-  if (Length(AUnitName) >= 4)
-     and SameText(Copy(AUnitName, 0, 4), 'rtl.') then Exit;
-  if (Length(AUnitName) >= 8)
-     and SameText(Copy(AUnitName, 0, 8), 'runtime.') then Exit;
-  if (Length(AUnitName) >= 7)
-     and SameText(Copy(AUnitName, 0, 7), 'blaise_') then Exit;
-  Result := False;
+  { no unit at all counts too: a built-in has none }
+  Result := (AUnitName = '') or IsRtlUnitName(AUnitName);
 end;
 
 function MangleUnitPrefix(const AUnitName: string): string;
@@ -3949,8 +3938,11 @@ function UnitSymName(const AUnitName, AName: string): string;
 begin
   if IsRtlUnit(AUnitName) and IsReservedSymbol(AName) then
     Result := AName
+  else if IsRtlUnit(AUnitName) then
+    Result := MangleUnitPrefix(AUnitName) + AName
   else
-    Result := MangleUnitPrefix(AUnitName) + AName;
+    { unit `pthread` with a routine `join` }
+    Result := ProgramSymName(MangleUnitPrefix(AUnitName) + AName);
 end;
 
 end.

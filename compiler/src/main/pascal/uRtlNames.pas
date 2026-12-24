@@ -8,7 +8,7 @@
 
 { The names of the RTL's symbols that are written down somewhere.
 
-  A routine or variable of an RTL unit (runtime.*, rtl.*, blaise_*) takes
+  A routine or variable of an RTL unit (IsRtlUnitName) takes
   its unit's name as a prefix, as one of any other unit does -- except the
   ones below, which something reaches by their bare name: the code the
   backends emit, an `external name` clause, an asm block, the linker.
@@ -25,15 +25,36 @@ unit uRtlNames;
 interface
 
 uses
-  Classes;
+  Classes, Generics.Collections;
 
 { True for a name that keeps its bare symbol: one defined by the RTL for the
   callers above, or one a system library defines and the RTL or the standard
   library binds.  Exact case, as symbols are. }
 function IsReservedSymbol(const AName: string): Boolean;
 
+{ True for a label the compiler itself makes for a class or an interface
+  ('typeinfo_TFoo').  A Pascal identifier can spell one. }
+function IsCompilerLabel(const AName: string): Boolean;
+
 { The symbol of a routine or variable at program level. }
 function ProgramSymName(const AName: string): string;
+
+{ True for a unit of the RTL: System and those the compiler ships in its RTL
+  source directory.  Any other unit called runtime.* or rtl.* is an ordinary
+  one. }
+function IsRtlUnitName(const AName: string): Boolean;
+
+{ Appends the names of the RTL's units, but for System. }
+procedure AddRtlUnitNames(ANames: TStringList);
+
+{ The assembly text ACode with every reference to a symbol S that ANames holds
+  replaced by ProgramSymName(S): the program or unit has a routine or variable
+  of the name, so its own code means that one and not the RTL's or a system
+  library's.  ADarwin: the text spells symbols with a leading underscore.
+  Instructions, registers, comments, strings and labels that the text defines
+  itself are left alone. }
+function OwnSymbolsInAsm(const ACode: string; ANames: TSet<string>;
+  ADarwin: Boolean): string;
 
 { Appends the reserved names an RTL unit defines on some target: every list
   below but the system libraries' own. }
@@ -45,7 +66,7 @@ procedure AddReservedNames(ANames: TStringList);
 implementation
 
 uses
-  Generics.Collections;
+  SysUtils, StrUtils;
 
 const
   { called by the code the backends emit }
@@ -206,8 +227,34 @@ const
     'system', 'thr_exit', 'thr_new', 'thr_self', 'time', 'timegm', 'unlink',
     'unsetenv', 'wait4', 'waitpid', 'write');
 
+  { how the compiler's own labels start }
+  COMPILER_LABELS: array[0..11] of string = ('typeinfo_', 'vtable_', 'itab_',
+    'impllist_', '__cn_', '__mn_', '_FieldCleanup_', 'methods_',
+    'methattrs_', 'attrs_', '_tvn_', '_tvf_');
+
+  RTL_UNIT_NAMES: array[0..46] of string = (
+    'rtl.platform', 'rtl.platform.abi', 'rtl.platform.layout.darwin',
+    'rtl.platform.layout.freebsd', 'rtl.platform.layout.linux',
+    'rtl.platform.layout.windows', 'rtl.platform.posix',
+    'rtl.platform.watch.inotify', 'rtl.platform.watch.kqueue',
+    'rtl.platform.watch.windows', 'rtl.platform.windows', 'runtime.arc',
+    'runtime.atomic', 'runtime.civil', 'runtime.cstub', 'runtime.errno.darwin',
+    'runtime.errno.freebsd', 'runtime.errno.linux',
+    'runtime.errno.static.freebsd', 'runtime.errno.static.linux',
+    'runtime.errno.windows', 'runtime.exc', 'runtime.float',
+    'runtime.libc.freebsd', 'runtime.libc.linux', 'runtime.libc2.freebsd',
+    'runtime.libc2.linux', 'runtime.math', 'runtime.mem',
+    'runtime.net.windows', 'runtime.set', 'runtime.setjmp',
+    'runtime.start.freebsd', 'runtime.start.linux',
+    'runtime.start.static.freebsd', 'runtime.start.static.linux',
+    'runtime.start.windows', 'runtime.str', 'runtime.syscall.freebsd',
+    'runtime.syscall.linux', 'runtime.syscall.windows', 'runtime.thread',
+    'runtime.thread.static.freebsd', 'runtime.thread.static.linux',
+    'runtime.thread.windows', 'runtime.utf8', 'runtime.weak');
+
 var
   GReserved: TSet<string>;
+  GRtlUnits: TSet<string>;  { in lower case }
 
 procedure AddNames(const ANames: array of string);
 var
@@ -246,13 +293,181 @@ end;
 function ProgramSymName(const AName: string): string;
 begin
   { no Pascal identifier has a dot, and no unit is called `program` }
-  if IsReservedSymbol(AName) then
+  if IsReservedSymbol(AName) or IsCompilerLabel(AName) then
     Result := 'program.' + AName
   else
     Result := AName;
 end;
 
+function IsCompilerLabel(const AName: string): Boolean;
+var
+  I: Int;
+begin
+  for I := 0 to High(COMPILER_LABELS) do
+    if (Length(AName) > Length(COMPILER_LABELS[I])) and
+       (Copy(AName, 0, Length(COMPILER_LABELS[I])) = COMPILER_LABELS[I]) then
+      Exit(True);
+  Result := False;
+end;
+
+function IsRtlUnitName(const AName: string): Boolean;
+begin
+  Result := SameText(AName, 'System') or GRtlUnits.Contains(LowerCase(AName));
+end;
+
+procedure AddRtlUnitNames(ANames: TStringList);
+var
+  I: Int;
+begin
+  for I := 0 to High(RTL_UNIT_NAMES) do
+    ANames.Add(RTL_UNIT_NAMES[I]);
+end;
+
+{ True for a byte that can stand in a symbol. }
+function IsSymbolByte(AByte: Int): Boolean;
+begin
+  Result := ((AByte >= 97) and (AByte <= 122)) or
+    ((AByte >= 65) and (AByte <= 90)) or ((AByte >= 48) and (AByte <= 57)) or
+    (AByte = Ord('_')) or (AByte = Ord('.')) or (AByte = Ord('$'));
+end;
+
+type
+  { One walk over assembly text: OnWord sees each word with its place. }
+  TAsmWords = class
+    Code: string;
+    Names: TSet<string>;
+    Defined: TSet<string>;   { labels the text defines }
+    Darwin: Boolean;
+    Output: TStringBuilder;     { nil: only collect Defined }
+    procedure Word(AFrom, ATo: Int; AIsFirst: Boolean);
+    procedure Walk;
+  end;
+
+{ The word at AFrom up to ATo; AIsFirst: at the start of a statement. }
+procedure TAsmWords.Word(AFrom, ATo: Int; AIsFirst: Boolean);
+var
+  W, Name: string;
+  Label_, Register_: Boolean;
+begin
+  W := Copy(Code, AFrom, ATo - AFrom);
+  Name := W;
+  if Darwin then
+  begin
+    if (Length(W) < 2) or (W[0] <> Ord('_')) then
+      Name := ''
+    else
+      Name := Copy(W, 1, Length(W) - 1);
+  end;
+  Label_ := AIsFirst and (ATo < Length(Code)) and (Code[ATo] = Ord(':'));
+  if Output = nil then
+  begin
+    if Label_ and (Name <> '') then
+      Defined.Include(Name);
+    Exit;
+  end;
+  Register_ := (AFrom > 0) and (Code[AFrom - 1] = Ord('%'));
+  if (Name <> '') and not AIsFirst and not Register_ and
+     Names.Contains(Name) and not Defined.Contains(Name) then
+  begin
+    if Darwin then
+      Output.Append('_');
+    Output.Append(ProgramSymName(Name));
+  end
+  else
+    Output.Append(W);
+end;
+
+procedure TAsmWords.Walk;
+var
+  I, From, N: Int;
+  B, Next: Int;
+  First: Boolean;
+begin
+  I := 0;
+  N := Length(Code);
+  First := True;
+  while I < N do
+  begin
+    B := Code[I];
+    Next := 0;
+    if I + 1 < N then
+      Next := Code[I + 1];
+    From := I;
+    if (B = Ord('/')) and (Next = Ord('*')) then
+    begin
+      I := I + 2;
+      while (I < N) and
+            not ((Code[I - 1] = Ord('*')) and (Code[I] = Ord('/')) and (I > From + 2)) do
+        Inc(I);
+      Inc(I);
+    end
+    { '#' starts a comment on x86-64 and an immediate on arm64 }
+    else if ((B = Ord('/')) and (Next = Ord('/'))) or
+            ((B = Ord('#')) and not Darwin) then
+      while (I < N) and (Code[I] <> 10) do
+        Inc(I)
+    else if B = Ord('"') then
+    begin
+      Inc(I);
+      while (I < N) and (Code[I] <> Ord('"')) do
+      begin
+        if Code[I] = 92 then
+          Inc(I);
+        Inc(I);
+      end;
+      Inc(I);
+    end
+    { a '$' in front is AT&T's immediate mark }
+    else if IsSymbolByte(B) and (B <> Ord('$')) then
+    begin
+      while (I < N) and IsSymbolByte(Code[I]) do
+        Inc(I);
+      Self.Word(From, I, First);
+      { a label leaves the statement to come }
+      if not (First and (I < N) and (Code[I] = Ord(':'))) then
+        First := False;
+      Continue;
+    end
+    else
+    begin
+      if (B = 10) or (B = Ord(';')) then
+        First := True;
+      Inc(I);
+    end;
+    if I > N then
+      I := N;
+    if Output <> nil then
+      Output.Append(Copy(Code, From, I - From));
+  end;
+end;
+
+function OwnSymbolsInAsm(const ACode: string; ANames: TSet<string>;
+  ADarwin: Boolean): string;
+var
+  W: TAsmWords;
+begin
+  W := TAsmWords.Create();
+  W.Code := ACode;
+  W.Names := ANames;
+  W.Darwin := ADarwin;
+  W.Defined := TSet<string>.Create();
+  W.Walk();
+  W.Output := TStringBuilder.Create();
+  W.Walk();
+  Result := W.Output.ToString();
+end;
+
+procedure InitUnits;
+var
+  I: Int;
+begin
+  GRtlUnits := TSet<string>.Create();
+  for I := 0 to High(RTL_UNIT_NAMES) do
+    GRtlUnits.Include(RTL_UNIT_NAMES[I]);
+end;
+
 initialization
+  InitUnits();
   GReserved := TSet<string>.Create();
   AddNames(RTL_CALLED);
   AddNames(RTL_BOUND);

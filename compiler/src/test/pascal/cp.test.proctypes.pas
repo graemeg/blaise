@@ -868,7 +868,7 @@ const
 begin
   AssertEquals('the receiver is parked for the statement-end release', '',
     AsmMissing(Src,
-      #9'callq MkHold'#10#9'movq %rax, _pendrel_0(%rip)',
+      #9'callq MkHold'#10#9'movq %rax, _pendrel.0(%rip)',
       #9'bl _MkHold'#10#9'stur x0, [x29, #-'));
 end;
 

@@ -21,8 +21,8 @@ unit uSemantic;
 interface
 
 uses
-  SysUtils, Classes, contnrs, Generics.Collections, uAST, uSymbolTable, uStrCompat,
-  uUnitInterface, uLexer, uParser;
+  SysUtils, Classes, contnrs, Generics.Collections, StrUtils, uAST, uSymbolTable,
+  uStrCompat, uUnitInterface, uLexer, uParser;
 
 type
   ESemanticError = class(Exception);
@@ -265,6 +265,10 @@ type
     FXrefSuspended:        Int;
     FCurrentEnclosingDecl: TMethodDecl;  { the innermost standalone proc/func currently being analysed;
                                            nil at program level.  Used to set EnclosingDecl on nested procs. }
+    { the symbols OwnSymbol kept off the reserved names, as unit + #1 + the
+      symbol it would have had; and the asm blocks still to be resolved }
+    FOwnSymbols: TStringList;
+    FAsmStmts: TObjectList;
     FUnitIfaces:           TStringList;  { owned list (case-insensitive) — keys are unit
                                            names, Objects[I] is the TUnitInterface (NOT
                                            owned by the analyser; .bif ifaces are owned by
@@ -1796,6 +1800,13 @@ type
       ResolvedEmitName generation to prefix cross-unit symbol names. }
     function  CurrentUnitPrefix: string;
     function  RoutineEmitName(ADecl: TMethodDecl): string;
+    { The symbol of what this program or unit declares, from ASymbol, composed
+      of the names of its unit, class and routine: kept off the reserved names
+      (ProgramSymName).  Notes it for the unit's asm blocks. }
+    function  OwnSymbol(const ASymbol: string): string;
+    { Makes the asm blocks of the unit just analysed name the unit's own
+      symbols (OwnSymbolsInAsm). }
+    procedure ResolveAsmSymbols(ABlockA, ABlockB: TBlock);
     { Push an imported free routine into FProcIndex (the call-site
       lookup table used by AnalyseFuncCall et al.).  Used by
       uSemanticImport when materialising symbols from a .bif —
@@ -2440,6 +2451,8 @@ begin
   FUnitChains.CaseSensitive := False;
   FUnitChainLists       := TObjectList.Create(True);
   FGenericViews         := TObjectList.Create(True);
+  FOwnSymbols := TStringList.Create();
+  FAsmStmts := TObjectList.Create(False);
   FUnitIfaces           := TStringList.Create();
   FUnitIfaces.CaseSensitive := False;
   FUnitSymbols          := TStringList.Create();
@@ -2525,6 +2538,8 @@ begin
   FWarnings.Free();
   FSparseEnumWarned.Free();
   FUnitSymbols.Free();
+  FOwnSymbols.Free();
+  FAsmStmts.Free();
   FUnitIfaces.Free();
   FGenericViews.Free();
   FBoundStatics.Free();
@@ -4282,10 +4297,10 @@ begin
     Result := ADecl.Name
   else if ADecl.IsOverload then
     Result := CurrentUnitPrefix() + ADecl.Name + '$' + MangleParamSig(ADecl)
-  else if FProg <> nil then
-    Result := ProgramSymName(ADecl.Name)
+  else if (FProg = nil) and IsRtlUnit(FCurrentUnitName) then
+    Result := UnitSymName(FCurrentUnitName, ADecl.Name)
   else
-    Result := UnitSymName(FCurrentUnitName, ADecl.Name);
+    Result := OwnSymbol(CurrentUnitPrefix() + ADecl.Name);
 end;
 
 function TSemanticAnalyser.CurrentUnitPrefix: string;
@@ -4298,6 +4313,65 @@ begin
     Result := ''
   else
     Result := MangleUnitPrefix(FCurrentUnitName);
+end;
+
+function TSemanticAnalyser.OwnSymbol(const ASymbol: string): string;
+var
+  Mangled: string;
+begin
+  { an RTL unit defines the reserved names }
+  if (FProg = nil) and IsRtlUnit(FCurrentUnitName) then
+    Exit(ASymbol);
+  Mangled := CodegenMangle(ASymbol);
+  if ProgramSymName(Mangled) = Mangled then
+    Exit(ASymbol);
+  FOwnSymbols.Add(LowerCase(FCurrentUnitName) + #1 + Mangled);
+  { mangling leaves the prefix alone }
+  Result := StrHead(ProgramSymName(Mangled),
+    Length(ProgramSymName(Mangled)) - Length(Mangled)) + ASymbol;
+end;
+
+procedure TSemanticAnalyser.ResolveAsmSymbols(ABlockA, ABlockB: TBlock);
+var
+  Names: TSet<string>;
+  Prefix: string;
+  I, J, K: Int;
+  Block: TBlock;
+  Asm_: TAsmStmt;
+begin
+  if FAsmStmts.Count = 0 then
+    Exit;
+  Names := TSet<string>.Create();
+  Prefix := LowerCase(FCurrentUnitName) + #1;
+  for I := 0 to FOwnSymbols.Count - 1 do
+    if StartsStr(Prefix, FOwnSymbols.Strings[I]) then
+      Names.Include(StrCopyTail(FOwnSymbols.Strings[I], Length(Prefix)));
+  { a variable has the bare name on x86-64 only }
+  if GTarget.CPU = cpuX86_64 then
+    for I := 0 to 1 do
+    begin
+      if I = 0 then
+        Block := ABlockA
+      else
+        Block := ABlockB;
+      if Block = nil then
+        Continue;
+      for J := 0 to Block.Decls.Count - 1 do
+        for K := 0 to TVarDecl(Block.Decls.Items[J]).Names.Count - 1 do
+        begin
+          Prefix := CurrentUnitPrefix() +
+            TVarDecl(Block.Decls.Items[J]).Names.Strings[K];
+          if OwnSymbol(Prefix) <> Prefix then
+            Names.Include(Prefix);
+        end;
+    end;
+  if Names.Count > 0 then
+    for I := 0 to FAsmStmts.Count - 1 do
+    begin
+      Asm_ := TAsmStmt(FAsmStmts.Items[I]);
+      Asm_.Code := OwnSymbolsInAsm(Asm_.Code, Names, GTarget.OS = osMacOS);
+    end;
+  FAsmStmts.Clear();
 end;
 
 procedure TSemanticAnalyser.AddGroupEntry(AGroups: TStringList;
@@ -4569,6 +4643,7 @@ begin
       AProg.Line, AProg.Col);
   AnalyseBlock(AProg.Block, True);
   CheckNestedRoutineAddrs();
+  ResolveAsmSymbols(AProg.Block, nil);
   { Transfer symbol table ownership to the program so that TTypeDesc
     objects (referenced by ResolvedType pointers on AST nodes) outlive
     this analyser.  Analysis is over, so the table stops calling back into
@@ -5672,6 +5747,7 @@ begin
       ImplBlock.ProcDecls. }
     DrainPendingAnonDecls(AUnit.ImplBlock);
     CheckNestedRoutineAddrs();
+    ResolveAsmSymbols(AUnit.IntfBlock, AUnit.ImplBlock);
   finally
     FTable.PopScope();
   end;
@@ -8566,7 +8642,7 @@ begin
       { An overload carries its substituted parameter signature, as a
         non-generic overload does, so each one gets its own symbol. }
       MangledKey := InstanceMethodKey(ClonedCD.Methods, J);
-      NewMDecl.ResolvedEmitName := ATypeName + '_' + MangledKey;
+      NewMDecl.ResolvedEmitName := OwnSymbol(ATypeName + '_' + MangledKey);
       { Record the emitted symbol on the descriptor so a DESCENDANT instance
         that inherits a non-virtual interface method can resolve it: such a
         method has no vtable slot, and the descendant's own class def does not
@@ -8904,7 +8980,8 @@ begin
       AddGroupEntry(FMethodGroups, Key, NewMDecl);
       NewMDecl.OwningUnit      := Sym.OwningUnit;
       { Bare, like class instances — see InstantiateGeneric (BUG-004). }
-      NewMDecl.ResolvedEmitName := ATypeName + '_' + InstanceMethodKey(ClonedRD.Methods, J);
+      NewMDecl.ResolvedEmitName := OwnSymbol(ATypeName + '_' +
+        InstanceMethodKey(ClonedRD.Methods, J));
 
       for K := 0 to NewMDecl.Params.Count - 1 do
       begin
@@ -9312,6 +9389,9 @@ begin
 
     NewMDecl         := TMethodDecl.Create();
     NewMDecl.Name    := AInstName;
+    { emitted under its name, unless that spells a reserved one }
+    if OwnSymbol(AInstName) <> AInstName then
+      NewMDecl.ResolvedEmitName := OwnSymbol(AInstName);
     { Deep-clone the template body so each instance has its own analysed
       AST.  Sharing would leave Resolved* annotations from the last
       instance on the body, miscompiling earlier instances. }
@@ -9609,7 +9689,7 @@ begin
       of the owner's unit, not this one:
       monomorphised on demand by any consumer, deduped by weak linkage in
       per-unit mode — same rule as class instances (BUG-004). }
-    NewMDecl.ResolvedEmitName := OwnerKey + '_' + AInstName;
+    NewMDecl.ResolvedEmitName := OwnSymbol(OwnerKey + '_' + AInstName);
 
     if Templ.Body <> nil then
     begin
@@ -12841,6 +12921,9 @@ begin
      (FContestedGlobals.IndexOf(ASym.Name) < 0) then
     Exit;
   Result := UnitSymName(ASym.OwningUnit, ASym.Name);
+  { arm64 keeps variables apart from all other symbols itself }
+  if (GTarget.CPU = cpuArm64) and not IsRtlUnit(ASym.OwningUnit) then
+    Result := MangleUnitPrefix(ASym.OwningUnit) + ASym.Name;
   { an RTL variable the C startup code owns keeps its bare symbol }
   if Result = ASym.Name then
     Exit('');
@@ -14247,7 +14330,8 @@ begin
             (BUG-20260720-static-var-string-unsupported lifted the string/
             dynarray restriction — the store and read paths were already type-
             generic; native teardown already dispatched by type). }
-          ClassVarEmit := CurrentUnitPrefix() + TD.Name + '_' + FldName;
+          ClassVarEmit := OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
+            FldName);
           FTable.NoteClassVarEmit(ClassVarEmit);
           { Single source of truth for codegen: stash the mangled label on the
             field decl (used by both backends to emit the data slot, even for a
@@ -14313,7 +14397,8 @@ begin
         MangledKey := MDecl.Name;
         if MDecl.IsOverload then
           MangledKey := MangledKey + '$' + MangleParamSig(MDecl);
-        MDecl.ResolvedEmitName := CurrentUnitPrefix() + TD.Name + '_' + MangledKey;
+        MDecl.ResolvedEmitName := OwnSymbol(CurrentUnitPrefix() + TD.Name +
+          '_' + MangledKey);
         { Record it on the descriptor too.  A NON-VIRTUAL method has no vtable
           slot, so this is the only place the emitted symbol survives for a
           backend that later has to name it from a DESCENDANT's itab (the
@@ -14555,7 +14640,8 @@ begin
             mints it -- a BARE Arr[I] inside a method resolves to this symbol,
             and without the label codegen read through no symbol at all
             (x86-64 segfaulted, arm64 rejected it) }
-          CD.ResolvedEmitName := CurrentUnitPrefix() + TD.Name + '_' + CD.Name;
+          CD.ResolvedEmitName := OwnSymbol(CurrentUnitPrefix() + TD.Name +
+            '_' + CD.Name);
           Sym.ConstArrayLabel := CD.ResolvedEmitName;
           { for the unit's .bif, as for a unit-level array const }
           CD.ResolvedArrayType := ConstArrayTypeSpelling(ArrTD);
@@ -16846,7 +16932,7 @@ begin
       ADecl.ResolvedEmitName := ADecl.Name + '$' + MangleParamSig(ADecl)
     else if (FProg <> nil) and not ADecl.IsExternal and
             (FCurrentEnclosingDecl = nil) and (FCurrentMethodOwner = nil) then
-      ADecl.ResolvedEmitName := ProgramSymName(ADecl.Name)
+      ADecl.ResolvedEmitName := OwnSymbol(ADecl.Name)
     else
       ADecl.ResolvedEmitName := ADecl.Name;
     { A nested routine's symbol is its enclosing routine's plus its own name
@@ -16867,11 +16953,11 @@ begin
         NestedRoutineSym). }
       ADecl.EnclosingDecl := FCurrentEnclosingDecl;
       if FCurrentEnclosingDecl.ResolvedEmitName <> '' then
-        ADecl.ResolvedEmitName :=
-          FCurrentEnclosingDecl.ResolvedEmitName + '_' + ADecl.NestedEmitName
+        ADecl.ResolvedEmitName := OwnSymbol(
+          FCurrentEnclosingDecl.ResolvedEmitName + '_' + ADecl.NestedEmitName)
       else
-        ADecl.ResolvedEmitName :=
-          FCurrentEnclosingDecl.Name + '_' + ADecl.NestedEmitName;
+        ADecl.ResolvedEmitName := OwnSymbol(
+          FCurrentEnclosingDecl.Name + '_' + ADecl.NestedEmitName);
     end;
 
     { Index for call resolution — overloaded names appear multiple times.
@@ -19137,7 +19223,11 @@ begin
   { Inline-assembler block: opaque to the front end — its content is assembly,
     not Pascal, so no statement/type/ARC analysis runs over it. }
   if AStmt is TAsmStmt then
+  begin
+    { but for the names of this unit's own symbols (ResolveAsmSymbols) }
+    FAsmStmts.Add(AStmt);
     Exit;
+  end;
   if AStmt is TForStmt then
   begin
     ForS := TForStmt(AStmt);
@@ -21873,7 +21963,11 @@ begin
   Result := AName;
   Sym := FTable.Lookup(AName);
   if (Sym <> nil) and (Sym.AliasOwner <> '') then
+  begin
     Result := StrCopyTail(AName, Length(MangleUnitPrefix(Sym.AliasOwner)));
+    if StartsStr('program.', AName) then
+      Result := StrCopyTail(Result, Length('program.'));
+  end;
 end;
 
 procedure TSemanticAnalyser.RejectConstStorageWrite(const AName: string;

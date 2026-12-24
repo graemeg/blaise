@@ -57,6 +57,16 @@ type
     { private routines, variables, threadvars and classes of one name in two
       RTL units: each unit has its own }
     procedure TestRun_TwoRtlUnits_PrivatesOfOneName;
+    { names that only spell a system library's once composed: a unit pthread
+      with a routine join, a class pthread with a method join, a routine join
+      nested in pthread, a unit pthread_mutex with an initialization }
+    procedure TestRun_ComposedNames;
+    { user units that are called as the RTL's are }
+    procedure TestRun_UnitsNamedLikeTheRtl;
+    { the labels the compiler makes itself }
+    procedure TestRun_CompilerLabels;
+    { an asm block means the program's or the unit's own routine }
+    procedure TestRun_AsmCallsOwnRoutine;
     { an ordinary unit's `send` and the C function are two things, as are a
       program's }
     procedure TestRun_ProgramSend_SocketsStillSend;
@@ -523,8 +533,9 @@ begin
 end;
 
 const
+  { units of the RTL by name, which no link on this host has otherwise }
   OneRtlUnit = '''
-    unit rtl.testone;
+    unit runtime.net.windows;
     interface
     function OneTotal(N: Int64): Int64;
     function OneName: string;
@@ -558,7 +569,7 @@ const
     end.
     ''';
   TwoRtlUnit = '''
-    unit rtl.testtwo;
+    unit runtime.start.windows;
     interface
     function TwoTotal(const S: string): string;
     function TwoName: string;
@@ -603,9 +614,14 @@ begin
     Ignore('<toolchain not available>');
     Exit;
   end;
-  AssertTrue('compiles', CompileAndRunWithUnits(OneRtlUnit, TwoRtlUnit, '''
+  { the units here come before the shipped ones of their names }
+  SetLength(FCompilerArgs, 2);
+  FCompilerArgs[0] := '--rtl-src';
+  FCompilerArgs[1] := FRTLUnitPath;
+  FRTLUnitPath := FScratch;
+  CompileAndRunWithUnits(OneRtlUnit, TwoRtlUnit, '''
     program p;
-    uses rtl.testone, rtl.testtwo;
+    uses runtime.net.windows, runtime.start.windows;
     var
       Total: Int64;
       Calls: Int64;
@@ -613,7 +629,7 @@ begin
       WriteLn(OneTotal(2), ' ', TwoTotal('a'), ' ', OneTotal(3), ' ', TwoTotal('b'));
       WriteLn(OneName(), ' ', TwoName(), ' ', Total, Calls);
     end.
-    ''', Output, Code));
+    ''', Output, Code);
   AssertEquals('output', '21 a. 52 ab..' + #10 + 'one two 00' + #10, Output);
   AssertEquals('exit code', 0, Code);
 end;
@@ -649,6 +665,332 @@ begin
       WriteLn(Hits);
     end.
     ''', 'True True' + #10 + '00' + #10 + '3' + #10, 0);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_ComposedNames;
+begin
+  WriteScratchUnit('''
+    unit pthread;
+    interface
+    var
+      cond_wait: Int64;
+    procedure join;
+    procedure mutex_lock;
+    function Hits: Int64;
+    implementation
+    var
+      Count: Int64;
+    procedure join;
+    begin
+      Inc(Count);
+      cond_wait := Count;
+    end;
+    procedure mutex_lock;
+    begin
+      Inc(Count, 10);
+    end;
+    function Hits: Int64;
+    begin
+      Result := Count;
+    end;
+    end.
+    ''');
+  WriteScratchUnit('''
+    unit pthread_mutex;
+    interface
+    var
+      Started: Int64;
+    procedure trylock;
+    implementation
+    procedure trylock;
+    begin
+      Inc(Started, 100);
+    end;
+    initialization
+      Started := Started + 5;
+    end.
+    ''');
+  WriteScratchUnit('''
+    unit composed;
+    interface
+    type
+      pthread_mutex<T> = class
+        N: T;
+        procedure lock;
+      end;
+    function Hits: Int64;
+    implementation
+    type
+      epoll = class
+        static var ctl: Int64;
+        procedure wait; virtual;
+      end;
+      IWait = interface
+        procedure detach;
+      end;
+      pthread = class(TObject, IWait)
+        N: Int64;
+        function join: Int64;
+        procedure detach;
+        property Sum: Int64 read join;
+      end;
+    procedure epoll.wait;
+    begin
+      Inc(ctl);
+    end;
+    function pthread.join: Int64;
+    begin
+      Inc(N);
+      Result := N;
+    end;
+    procedure pthread.detach;
+    begin
+      Inc(N, 10);
+    end;
+    procedure pthread_mutex<T>.lock;
+    begin
+      Inc(N);
+    end;
+    function Hits: Int64;
+    var
+      E: epoll;
+      P: pthread;
+      I: IWait;
+      M: pthread_mutex<Int64>;
+    begin
+      E := epoll.Create();
+      E.wait();
+      P := pthread.Create();
+      Result := P.join() + P.Sum;
+      I := P;
+      I.detach();
+      M := pthread_mutex<Int64>.Create();
+      M.lock();
+      Result := Result * 10000 + epoll.ctl * 1000 + P.N * 10 + M.N;
+    end;
+    end.
+    ''');
+  AssertWorks('''
+    program p;
+    uses RtlWork, pthread, pthread_mutex, composed;
+    var
+      N: Int64;
+    procedure pthread_cond;
+      procedure broadcast;
+      begin
+        Inc(N);
+      end;
+      procedure init;
+      begin
+        broadcast();
+        Inc(N, 10);
+      end;
+    begin
+      init();
+      broadcast();
+    end;
+    type
+      pthread_attr = class
+        procedure init;
+        procedure setstacksize;
+      end;
+    procedure pthread_attr.init;
+    begin
+      Inc(N, 100);
+    end;
+    procedure pthread_attr.setstacksize;
+    begin
+      Inc(N, 1000);
+    end;
+    var
+      A: pthread_attr;
+      F: procedure;
+    begin
+      RunWork();
+      if (N <> 0) or (pthread.Hits() <> 0) or (Started <> 5) then
+        WriteLn('called');
+      pthread.join();
+      pthread.mutex_lock();
+      F := @pthread.mutex_lock;
+      F();
+      trylock();
+      pthread_cond();
+      A := pthread_attr.Create();
+      A.init();
+      A.setstacksize();
+      if (N <> 1112) or (pthread.Hits() <> 21) or (pthread.cond_wait <> 1) or
+         (Started <> 105) or (composed.Hits() <> 31121) then
+        WriteLn('lost ', N, ' ', pthread.Hits(), ' ', pthread.cond_wait, ' ',
+          Started, ' ', composed.Hits());
+      WriteLn('kept');
+    end.
+    ''', False);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_UnitsNamedLikeTheRtl;
+const
+  UnitSrc = '''
+    interface
+    function write(N: Int): Int;
+    function Sleep(N: Int): Int;
+    implementation
+    var
+      open: Int;
+    function write(N: Int): Int;
+    begin
+      Inc(open);
+      Result := N + open;
+    end;
+    function Sleep(N: Int): Int;
+    begin
+      Result := write(N) * 2;
+    end;
+    end.
+    ''';
+begin
+  WriteScratchUnit('unit blaise_utils;' + #10 + UnitSrc);
+  WriteScratchUnit('unit runtime.helper;' + #10 + UnitSrc);
+  WriteScratchUnit('unit rtl.mine;' + #10 + UnitSrc);
+  AssertWorks('''
+    program p;
+    uses RtlWork, blaise_utils, runtime.helper, rtl.mine;
+    begin
+      RunWork();
+      if blaise_utils.write(1) + blaise_utils.Sleep(2) +
+         runtime.helper.write(3) + rtl.mine.Sleep(4) = 24 then
+        WriteLn('kept');
+    end.
+    ''', False);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_CompilerLabels;
+const
+  Labels: array[0..11] of string = ('typeinfo_TObject', 'vtable_TObject',
+    '_FieldCleanup_TObject', '__cn_TObject', '_exc_frame_0', '_jset_scratch_0',
+    '_pendrel_0', 'typeinfo_TMine', 'vtable_TMine', '__cn_TMine',
+    '_FieldCleanup_TMine', 'itab_TMine_IMine');
+  Classes_ = '''
+    type
+      IMine = interface
+        procedure Hit;
+      end;
+      TMine = class(TObject, IMine)
+        S: string;
+        procedure Hit;
+      end;
+    procedure TMine.Hit;
+    begin
+      if S <> 'text' then WriteLn('S');
+    end;
+    function Make: TMine;
+    begin
+      Result := TMine.Create();
+      Result.S := 'text';
+    end;
+    procedure Work;
+    var
+      I: IMine;
+    begin
+      I := Make();
+      I.Hit();
+      Make().Hit();
+      try
+        Make().Hit();
+        raise TMine.Create();
+      except
+        on E: TMine do
+          if E.ClassName <> 'TMine' then WriteLn('class');
+      end;
+    end;
+    ''';
+var
+  V, R: TStringBuilder;
+  I: Int;
+begin
+  V := TStringBuilder.Create();
+  R := TStringBuilder.Create();
+  V.Append('program p;' + #10 + 'uses RtlWork;' + #10 + Classes_ + #10 +
+    'var' + #10);
+  R.Append('program p;' + #10 + 'uses RtlWork;' + #10 + 'var N: Int64;' + #10 +
+    Classes_ + #10);
+  for I := 0 to High(Labels) do
+  begin
+    V.Append('  ' + Labels[I] + ': Int64 = 77;' + #10);
+    R.Append('procedure ' + Labels[I] + '; begin Inc(N); end;' + #10);
+  end;
+  V.Append('begin' + #10 + '  RunWork();' + #10 + '  Work();' + #10 +
+    '  Make().Hit();' + #10 + '  try Make().Hit(); finally Work(); end;' + #10);
+  R.Append('begin' + #10 + '  RunWork();' + #10 + '  Work();' + #10);
+  for I := 0 to High(Labels) do
+  begin
+    V.Append('  if ' + Labels[I] + ' <> 77 then WriteLn(''' + Labels[I] +
+      ''');' + #10);
+    R.Append('  ' + Labels[I] + '();' + #10);
+  end;
+  V.Append('  WriteLn(''kept'');' + #10 + 'end.' + #10);
+  R.Append('  if N = 12 then WriteLn(''kept'') else WriteLn(N);' + #10 +
+    'end.' + #10);
+  AssertWorks(V.ToString(), False);
+  AssertWorks(R.ToString(), False);
+  { locals, which share the frame with the compiler's slots }
+  AssertWorks('''
+    program p;
+    uses RtlWork;
+    '''  + #10 + Classes_ + #10 + '''
+    procedure Locals;
+    var
+      _pendrel_0, _pendrel_1, _exc_frame_0, _jset_scratch_0: Int64;
+    begin
+      _pendrel_0 := 1;
+      _pendrel_1 := 2;
+      _exc_frame_0 := 3;
+      _jset_scratch_0 := 4;
+      Make().Hit();
+      try
+        Make().Hit();
+      finally
+        Work();
+      end;
+      if _pendrel_0 * 1000 + _pendrel_1 * 100 + _exc_frame_0 * 10 +
+         _jset_scratch_0 = 1234 then
+        WriteLn('kept');
+    end;
+    begin
+      RunWork();
+      Locals();
+    end.
+    ''', False);
+end;
+
+{ The body of an assembler routine that passes its parameter on to AName. }
+function AsmCall(const AName: string): string;
+begin
+  if E2ETargetDesc().CPU = cpuArm64 then
+    Result := 'asm' + #10 + '    stp x29, x30, [sp, #-16]!' + #10 +
+      '    bl _' + AName + #10 + '    ldp x29, x30, [sp], #16' + #10 +
+      '    ret' + #10 + 'end;' + #10
+  else
+    Result := 'asm' + #10 + '    subq $8, %rsp' + #10 + '    call ' + AName +
+      #10 + '    addq $8, %rsp' + #10 + '    ret' + #10 + 'end;' + #10;
+end;
+
+procedure TE2ERtlNamesTests.TestRun_AsmCallsOwnRoutine;
+begin
+  WriteScratchUnit('unit epoll;' + #10 + 'interface' + #10 +
+    'function wait(N: Int64): Int64;' + #10 +
+    'function Go(N: Int64): Int64;' + #10 + 'implementation' + #10 +
+    'function wait(N: Int64): Int64;' + #10 +
+    'begin if N > 1000 then WriteLn(N); Result := N + 2; end;' + #10 +
+    'function Go(N: Int64): Int64; assembler; nostackframe;' + #10 +
+    AsmCall('epoll_wait') + 'end.' + #10);
+  AssertWorks('program p;' + #10 + 'uses RtlWork, epoll;' + #10 +
+    'function Go1(N: Int64): Int64; assembler; nostackframe;' + #10 +
+    AsmCall('send') +
+    'function send(N: Int64): Int64;' + #10 +
+    'begin if N > 1000 then WriteLn(N); Result := N + 1; end;' + #10 +
+    'begin' + #10 + '  RunWork();' + #10 +
+    '  if (Go1(5) = 6) and (epoll.Go(5) = 7) then WriteLn(''kept'');' + #10 +
+    'end.' + #10, False);
 end;
 
 initialization

@@ -518,7 +518,7 @@ const
     ''';
 begin
   AssertEquals('the owned receiver is parked for release', '',
-    AsmMissing(Src, #9'movq %rax, _pendrel_0(%rip)',
+    AsmMissing(Src, #9'movq %rax, _pendrel.0(%rip)',
       #9'bl _MakeL' + #10 + #9'stur x0, [x29, #-'));
 end;
 
@@ -535,7 +535,7 @@ const
     ''';
 begin
   AssertEquals('the owned base is parked for the statement end', '',
-    AsmMissing(Src, #9'callq MakeObj' + #10 + #9'movq %rax, _pendrel_0(%rip)',
+    AsmMissing(Src, #9'callq MakeObj' + #10 + #9'movq %rax, _pendrel.0(%rip)',
       #9'bl _MakeObj' + #10 + #9'stur x0, [x29, #-'));
 end;
 
@@ -552,7 +552,7 @@ const
 begin
   AssertEquals('the owned receiver is parked for the statement end', '',
     AsmMissing(Src, #9'callq MakeObj' + #10 + #9'addq $8, %rsp' + #10 +
-        #9'movq %rax, _pendrel_0(%rip)',
+        #9'movq %rax, _pendrel.0(%rip)',
       #9'bl _MakeObj'));
 end;
 
@@ -655,7 +655,7 @@ begin
     AsmMissing(Src,
       { its release is registered before the walk, which may raise }
       #9'callq _StringAddRef' + #10 + #9'movq 8(%rsp), %rax' + #10 +
-        #9'movq %rax, _pendrel_0(%rip)',
+        #9'movq %rax, _pendrel.0(%rip)',
       #9'bl __StringAddRef' + #10 + #9'ldp x0, x1, [sp], #16'));
 end;
 
@@ -1097,7 +1097,7 @@ begin
   AssertEquals('GetP(0) = nil: sret call, obj deferred for release', '',
     AsmMissing(Src,
       #9'movq %rsp, %rdi'#10#9'callq TObj_GetP'#10#9'movq (%rsp), %rax'#10 +
-        #9'addq $16, %rsp'#10#9'movq %rax, _pendrel_1(%rip)',
+        #9'addq $16, %rsp'#10#9'movq %rax, _pendrel.1(%rip)',
       #9'bl _TObj_GetP'#10#9'sub x9, x29, #16'#10#9'ldp x0, x1, [x9]'#10 +
         #9'stur x0, [x29, #'));
 end;
@@ -1128,16 +1128,16 @@ begin
     in a slot until the result block is set up: what matters is that it is
     parked for release before the call and released after it }
   A := GenAsm(Src, TargetX86_64);
-  Parked := Pos(#9'callq MkObj'#10#9'movq %rax, _pendrel_0(%rip)', A);
+  Parked := Pos(#9'callq MkObj'#10#9'movq %rax, _pendrel.0(%rip)', A);
   Called := Pos(#9'callq TObj_GetP', A);
-  Released := Pos(#9'movq _pendrel_0(%rip), %rdi'#10#9'callq _ClassRelease', A);
+  Released := Pos(#9'movq _pendrel.0(%rip), %rdi'#10#9'callq _ClassRelease', A);
   AssertTrue('MkObj().GetP(0): receiver deferred for release (x86-64)',
     (Parked >= 0) and (Parked < Called) and (Called < Released));
   AssertTrue('MkObj().GetP(0): receiver deferred for release (arm64)',
     Pos(#9'bl _MkObj'#10#9'stur x0, [x29, #', GenAsm(Src, TargetArm64)) >= 0);
   AssertEquals('MkObj().FV: receiver deferred for release', '',
     AsmMissing(Src,
-      #9'movq %rax, _pendrel_0(%rip)'#10#9'addq $8, %rax',
+      #9'movq %rax, _pendrel.0(%rip)'#10#9'addq $8, %rax',
       #9'bl _MkObj'#10#9'stur x0, [x29, #'));
 end;
 
@@ -1164,8 +1164,8 @@ begin
     the ninth), and a STRING field read defers the instance's release too
     rather than releasing it under the borrowed value }
   A := GenAsm(Src, TargetX86_64);
-  AssertTrue('x86-64: a tenth slot', Pos('_pendrel_9(%rip)', A) >= 0);
-  AssertTrue('x86-64: no eleventh', Pos('_pendrel_10', A) < 0);
+  AssertTrue('x86-64: a tenth slot', Pos('_pendrel.9(%rip)', A) >= 0);
+  AssertTrue('x86-64: no eleventh', Pos('_pendrel.10', A) < 0);
   AssertTrue('arm64 lowers it', Pos(#9'bl _MkObj', GenAsm(Src, TargetArm64)) >= 0);
 end;
 

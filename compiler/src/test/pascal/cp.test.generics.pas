@@ -1132,7 +1132,7 @@ procedure TGenericsTests.TestCodegen_RtlUnitClass_WeakSymbols;
 const
   BareUnitSrc =
     '''
-    unit rtl.testplat;
+    unit rtl.platform.abi;
     interface
     type
       ITestPlat = interface
@@ -1151,7 +1151,7 @@ const
   ProgUsesBare =
     '''
     program UseBare;
-    uses rtl.testplat;
+    uses rtl.platform.abi;
     var P: TTestPlat;
     begin
       P := TTestPlat.Create();
@@ -1163,13 +1163,13 @@ var
   I: Int;
   Syms: array[0..6] of string;
 begin
-  Syms[0] := 'typeinfo_rtl.testplat.TTestPlat';
-  Syms[1] := 'vtable_rtl.testplat.TTestPlat';
-  Syms[2] := '_FieldCleanup_rtl.testplat.TTestPlat';
-  Syms[3] := 'itab_rtl.testplat.TTestPlat_';
-  Syms[4] := 'impllist_rtl.testplat.TTestPlat';
-  Syms[5] := 'typeinfo_rtl.testplat.ITestPlat';
-  Syms[6] := 'rtl.testplat.TTestPlat_Kind';
+  Syms[0] := 'typeinfo_rtl.platform.abi.TTestPlat';
+  Syms[1] := 'vtable_rtl.platform.abi.TTestPlat';
+  Syms[2] := '_FieldCleanup_rtl.platform.abi.TTestPlat';
+  Syms[3] := 'itab_rtl.platform.abi.TTestPlat_';
+  Syms[4] := 'impllist_rtl.platform.abi.TTestPlat';
+  Syms[5] := 'typeinfo_rtl.platform.abi.ITestPlat';
+  Syms[6] := 'rtl.platform.abi.TTestPlat_Kind';
   X86 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetX86_64);
   A64 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetArm64);
   { Every per-class symbol a referencing object re-defines is WEAK on both ISAs. }
@@ -1183,11 +1183,11 @@ begin
   { The published-methods table: weak on x86-64; arm64 keeps it local to the
     object (no .globl), which collapses duplicates just as well. }
   AssertTrue('x86-64: methods table weak',
-    Pos('.weak methods_rtl.testplat.TTestPlat', X86) >= 0);
+    Pos('.weak methods_rtl.platform.abi.TTestPlat', X86) >= 0);
   AssertTrue('arm64: methods table defined',
-    Pos(#10 + 'methods_rtl.testplat.TTestPlat:', A64) >= 0);
+    Pos(#10 + 'methods_rtl.platform.abi.TTestPlat:', A64) >= 0);
   AssertTrue('arm64: methods table not exported',
-    Pos('.globl methods_rtl.testplat.TTestPlat', A64) < 0);
+    Pos('.globl methods_rtl.platform.abi.TTestPlat', A64) < 0);
 end;
 
 { ------------------------------------------------------------------ }

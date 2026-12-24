@@ -1763,6 +1763,8 @@ function OperatorKindArity(AKind: TOperatorKind): Int;
 { A nested routine's own part of its symbol (TMethodDecl.NestedEmitName,
   or its Name when that is unset) }
 function NestedOwnEmitName(ADecl: TMethodDecl): string;
+{ The symbol of ANested, declared in the routine whose symbol is AOuter. }
+function NestedEmitName(const AOuter: string; ANested: TMethodDecl): string;
 function BinaryOpToOperatorKind(AOp: TBinaryOp): TOperatorKind;
 
 { Deep-clone helpers for generic-instance method body re-analysis.
@@ -1835,6 +1837,9 @@ function ConstElemCol(ACD: TConstDecl; AIndex: Int): Int;
 function SubrangeBaseName(ALow, AHigh: Int64): string;
 
 implementation
+
+uses
+  uRtlNames;
 
 function SubrangeBaseName(ALow, AHigh: Int64): string;
 begin
@@ -3852,6 +3857,12 @@ begin
     not ACall.IsIndirectCall and not ACall.IsProcFieldCall;
 end;
 
+
+function NestedEmitName(const AOuter: string; ANested: TMethodDecl): string;
+begin
+  { `join` in a procedure pthread }
+  Result := ProgramSymName(AOuter + '_' + NestedOwnEmitName(ANested));
+end;
 
 function NestedOwnEmitName(ADecl: TMethodDecl): string;
 begin

@@ -49,7 +49,7 @@ interface
 
 uses
   SysUtils, Classes, contnrs, Generics.Collections, uAST, uSymbolTable,
-  uStrCompat, blaise.codegen, blaise.codegen.native.backend, strutils,
+  uStrCompat, uRtlNames, blaise.codegen, blaise.codegen.native.backend, strutils,
   blaise.codegen.target, uDebugFacts, uUnwindFacts,
   blaise.codegen.native.arm64.promo, blaise.codegen.arcshapes;
 
@@ -135,7 +135,7 @@ type
     FUnwAggLbls: TStringList;
     { the open unwind range of each '__strtrans_<n>' park slot (-1: none) }
     FUnwTrans: TList<Int>;
-    { the open unwind range of each '_pendrel_<n>' slot (-1: none) }
+    { the open unwind range of each '_pendrel.<n>' slot (-1: none) }
     FUnwPend: TList<Int>;
     [Unretained] FDbgCur: TDbgFunc;   { facts entry for the routine being emitted }
     FDbgSeq: Int;                 { .Ldbg_N label counter }
@@ -274,14 +274,14 @@ type
                                receiver is held there }
     FPendingRelCount: Int;   { live statement-scoped deferred class
                                    releases (BUG-048/BUG-049) — also the next
-                                   free _pendrel_N slot index }
+                                   free _pendrel.N slot index }
     FPendingRelSyms: array of string;
     { non-nil: the slot holds the ADDRESS of an aggregate of this type (a
       static-array result scratch) whose managed content the flush releases }
     FPendingRelTypes: array of TTypeDesc;
-    FPendRelSlots: Int;      { _pendrel_N slots this frame has (grows) }
+    FPendRelSlots: Int;      { _pendrel.N slots this frame has (grows) }
                                  { the RTL release routine for each live
-                                   _pendrel_N slot (_ClassRelease or
+                                   _pendrel.N slot (_ClassRelease or
                                    _DynArrayRelease) }
     FPendRelUsed: Boolean;       { this frame deferred a release: its
                                    _pendrel slots are zeroed at entry }
@@ -342,7 +342,7 @@ type
       which EmitExprToX0 reads in its place.  Not owned. }
     FPreNodes: TObjectList;
     FPreNodeSlots: TStringList;
-    { an owned value parked in a '_pendrel_<n>' slot: cleared when read,
+    { an owned value parked in a '_pendrel.<n>' slot: cleared when read,
       which hands the reference to the code that reads it }
     FPreNodeHand: TList<Boolean>;
     FStrTransTop: Int;       { '__strtrans_<n>' park slots in use by the
@@ -1751,7 +1751,7 @@ end;
 procedure TArm64Backend.DbgRecordSlot(const AName: string; AOffset: Int);
 begin
   if FDbgCur = nil then Exit;
-  { Internal bookkeeping slots ('__sret', '__pptr_X', '__rtmp_N', '_pendrel_N',
+  { Internal bookkeeping slots ('__sret', '__pptr_X', '__rtmp_N', '_pendrel.N',
     open-array '_high' companions, ...) are not variables.  '_cap_' capture
     pointers are kept: DbgMarkParams presents each AS the outer variable.
     Types are filled in by DbgMarkParams -- AddLocal knows only a size. }
@@ -1999,7 +1999,7 @@ begin
       DeferNativeRelease('_ClassRelease')
     else
       DeferNativeRelease('_DynArrayRelease');
-    Slot := Format('_pendrel_%d', [FPendingRelCount - 1]);
+    Slot := Format('_pendrel.%d', [FPendingRelCount - 1]);
     FPreNodeHand.Add(True);
   end
   else
@@ -2134,7 +2134,7 @@ begin
     from RegisterFrameSlots and the _main/init/final frame setup so the
     deferred-release slots exist wherever a leaf statement might defer. }
   for I := 0 to PENDREL_SLOTS - 1 do
-    AddLocal(Format('_pendrel_%d', [I]), 8);
+    AddLocal(Format('_pendrel.%d', [I]), 8);
   FPendRelSlots := PENDREL_SLOTS;
   if Length(FPendingRelSyms) < PENDREL_SLOTS then
   begin
@@ -2510,7 +2510,7 @@ begin
     one sum used to be a NotYet). }
   if FPendingRelCount >= FPendRelSlots then
   begin
-    AddLocal(Format('_pendrel_%d', [FPendRelSlots]), 8);
+    AddLocal(Format('_pendrel.%d', [FPendRelSlots]), 8);
     FPendRelSlots := FPendRelSlots + 1;
   end;
   if FPendingRelCount >= Length(FPendingRelSyms) then
@@ -2518,7 +2518,7 @@ begin
     SetLength(FPendingRelSyms, FPendingRelCount + PENDREL_SLOTS);
     SetLength(FPendingRelTypes, FPendingRelCount + PENDREL_SLOTS);
   end;
-  EmitStoreSlot('x0', Format('_pendrel_%d', [FPendingRelCount]));
+  EmitStoreSlot('x0', Format('_pendrel.%d', [FPendingRelCount]));
   UnwPendOpen(FPendingRelCount);
   FPendingRelSyms[FPendingRelCount] := AReleaseSym;
   FPendingRelTypes[FPendingRelCount] := nil;
@@ -2552,14 +2552,14 @@ begin
   if not FPendRelUsed then
     Exit;
   for I := 0 to FPendRelSlots - 1 do
-    EmitStoreSlot('xzr', Format('_pendrel_%d', [I]));
+    EmitStoreSlot('xzr', Format('_pendrel.%d', [I]));
 end;
 
 procedure TArm64Backend.EmitPendingRelease(AIdx: Int; ALeaving: Boolean);
 var
   SkipLbl, Slot: string;
 begin
-  Slot := Format('_pendrel_%d', [AIdx]);
+  Slot := Format('_pendrel.%d', [AIdx]);
   EmitLoadSlot('x0', Slot);
   { on a way out the slot's unwind range stays open: a raise from the release
     must not find the pointer there }
@@ -17425,7 +17425,7 @@ begin
   FUnwTrans.SetItem(AIdx, -1);
 end;
 
-{ A deferred release just armed in '_pendrel_<AIdx>': the frame owns the
+{ A deferred release just armed in '_pendrel.<AIdx>': the frame owns the
   base until the statement-end flush.  Its kind is known at the flush. }
 procedure TArm64Backend.UnwPendOpen(AIdx: Int);
 var
@@ -17433,14 +17433,14 @@ var
   Lbl: string;
 begin
   if FUnw = nil then Exit;
-  if not FFrame.TryGetValue(Format('_pendrel_%d', [AIdx]), Off) then Exit;
+  if not FFrame.TryGetValue(Format('_pendrel.%d', [AIdx]), Off) then Exit;
   H := FUnw.OpenRange(0, -Off, 0, 0, False, Lbl);
   if Lbl <> '' then Self.Emit(Lbl + ':');
   while FUnwPend.Count <= AIdx do FUnwPend.Add(-1);
   FUnwPend.SetItem(AIdx, H);
 end;
 
-{ The flush is about to release '_pendrel_<AIdx>': the range ends here, with
+{ The flush is about to release '_pendrel.<AIdx>': the range ends here, with
   the kind of its release (an aggregate scratch: the slot holds its address). }
 procedure TArm64Backend.UnwPendClose(AIdx: Int);
 var
@@ -17586,12 +17586,12 @@ begin
         platform prefix is applied downstream at label emission. }
       if ADecl.ResolvedEmitName <> '' then
         TMethodDecl(ADecl.Body.ProcDecls.Items[I]).ResolvedEmitName :=
-          ADecl.ResolvedEmitName + '_' +
-          NestedOwnEmitName(TMethodDecl(ADecl.Body.ProcDecls.Items[I]))
+          NestedEmitName(ADecl.ResolvedEmitName,
+            TMethodDecl(ADecl.Body.ProcDecls.Items[I]))
       else
         TMethodDecl(ADecl.Body.ProcDecls.Items[I]).ResolvedEmitName :=
-          ADecl.Name + '_' +
-          NestedOwnEmitName(TMethodDecl(ADecl.Body.ProcDecls.Items[I]));
+          NestedEmitName(ADecl.Name,
+            TMethodDecl(ADecl.Body.ProcDecls.Items[I]));
       Self.EmitFunctionDef(
         TMethodDecl(ADecl.Body.ProcDecls.Items[I]), AWeakBind);
     end;
@@ -20144,8 +20144,10 @@ begin
   if (D <> nil) and (Pos('<', D.Name) < 0) and
      (ClassPrefixOwner(D.OwningUnit) <> '') then
     Pfx := MangleUnitPrefix(D.OwningUnit);
-  Result := DarwinSym(Pfx + CodegenMangle(AOwnerType) + '_' +
-    CodegenMangle(AMethod));
+  Result := Pfx + CodegenMangle(AOwnerType) + '_' + CodegenMangle(AMethod);
+  if (D <> nil) and (D.OwningUnit <> '') and not IsRtlUnit(D.OwningUnit) then
+    Result := ProgramSymName(Result);
+  Result := DarwinSym(Result);
 end;
 
 procedure TArm64Backend.EmitTypeinfoAddrDesc(const AReg: string;
@@ -23268,7 +23270,7 @@ end;
 procedure TArm64Backend.EmitUnitInit(AUnit: TUnit);
 begin
   EmitUnitSection(AUnit, AUnit.InitStmts,
-    DarwinSym(CodegenMangle(AUnit.Name) + '_init'), FUnitInits, nil);
+    DarwinSym(UnitInitSym(AUnit.Name)), FUnitInits, nil);
 end;
 
 procedure TArm64Backend.NoteDepInitUnit(const AUnitName: string;
@@ -23276,10 +23278,9 @@ procedure TArm64Backend.NoteDepInitUnit(const AUnitName: string;
 begin
   { Separate compilation: the dep's <Unit>_init lives in the dep's own object,
     so EmitUnit never ran here to register it.  Record the mangled name so
-    EmitProgram's _main still calls it — the mangling must match EmitUnitInit's
-    DarwinSym(CodegenMangle(AUnit.Name) + '_init') exactly. }
+    EmitProgram's _main still calls it. }
   if AHasInit then
-    FUnitInits.Add(DarwinSym(CodegenMangle(AUnitName) + '_init'));
+    FUnitInits.Add(DarwinSym(UnitInitSym(AUnitName)));
 end;
 
 procedure TArm64Backend.NoteDepFiniUnit(const AUnitName: string;

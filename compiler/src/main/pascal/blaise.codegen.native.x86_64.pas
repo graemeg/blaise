@@ -144,11 +144,11 @@ type
     { the argument each entry belongs to: the argument itself, or a var
       argument whose index or base it is (PreEvalVarParts) }
     FPreOwners: TObjectList;
-    { an owned value parked in a '_pendrel_<n>' slot (PreEvalNode): the
+    { an owned value parked in a '_pendrel.<n>' slot (PreEvalNode): the
       slot is cleared when it is read, which hands the reference to the
       code that reads it }
     FPreHand: TList<Boolean>;
-    { the open unwind range of each '_pendrel_<n>' frame slot (-1: none) }
+    { the open unwind range of each '_pendrel.<n>' frame slot (-1: none) }
     FUnwPend: TList<Int>;
     { --- Stage-1 register promotion (two-pass) -----------------------
       Hot, safe scalar locals/params live in callee-saved %r14/%r15 for
@@ -294,7 +294,7 @@ type
       that aliases INTO the base's object graph; the base's release frees it.
       To avoid both the use-after-free (release inline) and the leak (pin the
       field forever), the base pointer is SPILLED to one of a small fixed set of
-      reserved frame slots (_pendrel_0..N, dual .bss in $main)
+      reserved frame slots (_pendrel.0..N, dual .bss in $main)
       and its release DEFERRED to the end of the enclosing leaf statement, AFTER
       the field value has been stored.  FPendingRelCount is how many slots are
       live right now; a leaf statement captures it, emits, then releases the new
@@ -312,10 +312,10 @@ type
       static-array call result's scratch buffer) whose managed content the
       flush releases in place }
     FPendingRelTypes: array of TTypeDesc;
-    FPendRelSlots: Int;     { _pendrel_N slots the current frame has }
-    FProgPendRelSlots: Int; { _pendrel_N .bss slots $main needs }
+    FPendRelSlots: Int;     { _pendrel.N slots the current frame has }
+    FProgPendRelSlots: Int; { _pendrel.N .bss slots $main needs }
                                 { the RTL release routine for each live
-                                  _pendrel_N slot (_ClassRelease or
+                                  _pendrel.N slot (_ClassRelease or
                                   _DynArrayRelease) }
     FProgHasPendRel:  Boolean;  { $main used a pending-release slot -> emit .bss }
     FPendRelUsed:     Boolean;  { this function deferred a release: its frame
@@ -557,7 +557,7 @@ type
       plain module var owned by unit ua emits as 'ua_GVal'; a program var stays
       bare, and an RTL unit's is 'runtime.arc.GVal'.  Names that are NOT module vars in the symbol
       table (class-var ClassVarEmitName, which is already fully mangled, and
-      internal labels such as _exc_frame_) are returned verbatim
+      internal labels such as _exc_frame.) are returned verbatim
       so they are never double-prefixed.  This is the native counterpart to the
       QBE ResolvedOwnerUnit honouring — every module global is REGISTERED and
       REFERENCED under this canonical name, so definition and reference always
@@ -2959,7 +2959,7 @@ begin
         from within its own unit, so the emitting unit (FCurrentUnitName) IS the
         owner — but only names KNOWN to be module vars (registered in
         FModuleVarNames) may take this context prefix, so class-var
-        ClassVarEmitName and internal labels (.L*, _exc_frame_, __sN) are left
+        ClassVarEmitName and internal labels (.L*, _exc_frame., __sN) are left
         verbatim. }
   if FSymTable <> nil then
   begin
@@ -3324,7 +3324,7 @@ begin
   for I := 0 to FProgExcFrameCount - 1 do
   begin
     Self.Emit('.balign 16');
-    Self.Emit('_exc_frame_' + IntToStr(I) + ':');
+    Self.Emit('_exc_frame.' + IntToStr(I) + ':');
     Self.Emit(#9'.skip 512');
   end;
   { Deferred-release slots for the program-main body (BUG-003 native half):
@@ -3336,7 +3336,7 @@ begin
     for I := 0 to FProgPendRelSlots - 1 do
     begin
       Self.Emit('.balign 8');
-      Self.Emit(Format('_pendrel_%d:', [I]));
+      Self.Emit(Format('_pendrel.%d:', [I]));
       Self.Emit(#9'.skip 8');
     end;
   end;
@@ -8021,7 +8021,7 @@ begin
     frames live at static %rbp-relative addresses rather than being carved
     from %rsp inside a loop, which would grow the stack by 512 bytes per
     iteration and corrupt parent frame prev-pointers.
-    Each slot name is '_exc_frame_N'; VarOperand returns the low-address
+    Each slot name is '_exc_frame.N'; VarOperand returns the low-address
     operand (-N(%rbp)), which is what _PushExcFrame expects as the frame base. }
   if ADecl.Body <> nil then
   begin
@@ -8036,8 +8036,8 @@ begin
       Inc(Offset, 512);
       { Align to 16 bytes after the bump. }
       Offset := (Offset + 15) and (-16);
-      FFrame.Add('_exc_frame_' + IntToStr(K), -Offset);
-      FFrameTypes.Add('_exc_frame_' + IntToStr(K), nil);
+      FFrame.Add('_exc_frame.' + IntToStr(K), -Offset);
+      FFrameTypes.Add('_exc_frame.' + IntToStr(K), nil);
     end;
   end;
   if ADecl.Body <> nil then
@@ -8050,7 +8050,7 @@ begin
   end;
   { Except paths park the in-flight exception in %r15 across handler
     bodies; the function must preserve the caller's %r15 (see FTryR15Save). }
-  FTryR15Save := FFrame.ContainsKey('_exc_frame_0');
+  FTryR15Save := FFrame.ContainsKey('_exc_frame.0');
   if FTryR15Save then
     Self.AddSlot('_try_r15_save', nil, Offset);
   { Statement-scoped deferred-release slots (BUG-003 native half): one 8-byte
@@ -8061,8 +8061,8 @@ begin
   begin
     Inc(Offset, 8);
     Offset := (Offset + 7) and (-8);
-    FFrame.Add(Format('_pendrel_%d', [I]), -Offset);
-    FFrameTypes.Add(Format('_pendrel_%d', [I]), nil);
+    FFrame.Add(Format('_pendrel.%d', [I]), -Offset);
+    FFrameTypes.Add(Format('_pendrel.%d', [I]), nil);
   end;
   FPendRelSlots := PENDREL_SLOTS;
   FPendRelUsed := False;
@@ -9533,16 +9533,16 @@ function TX86_64Backend.DeferNativeRelease(const AReleaseSym: string): Boolean;
 begin
   { as DeferNativeClassRelease, for any owned transient whose release is a
     one-argument RTL call on the pointer in %rax.  A full pool grows: a framed
-    routine gets another _pendrel_N frame slot (the frame-reserve subq and the
+    routine gets another _pendrel.N frame slot (the frame-reserve subq and the
     entry zeroing are written after the body), $main another .bss slot. }
-  if Self.IsLocal('_pendrel_0') then
+  if Self.IsLocal('_pendrel.0') then
   begin
     if FPendingRelCount >= FPendRelSlots then
     begin
       Inc(FFrameBottom, 8);
       FFrameBottom := (FFrameBottom + 7) and (-8);
-      FFrame.Add(Format('_pendrel_%d', [FPendRelSlots]), -FFrameBottom);
-      FFrameTypes.Add(Format('_pendrel_%d', [FPendRelSlots]), nil);
+      FFrame.Add(Format('_pendrel.%d', [FPendRelSlots]), -FFrameBottom);
+      FFrameTypes.Add(Format('_pendrel.%d', [FPendRelSlots]), nil);
       FFrameSize := (FFrameBottom + 15) and (-16);
       FPendRelSlots := FPendRelSlots + 1;
     end;
@@ -9555,9 +9555,9 @@ begin
     SetLength(FPendingRelTypes, FPendingRelCount + PENDREL_SLOTS);
   end;
   Self.Emit(Format(#9'movq %%rax, %s',
-    [Self.VarOperand(Format('_pendrel_%d', [FPendingRelCount]))]));
+    [Self.VarOperand(Format('_pendrel.%d', [FPendingRelCount]))]));
   Self.UnwPendOpen(FPendingRelCount);
-  if not Self.IsLocal(Format('_pendrel_%d', [FPendingRelCount])) then
+  if not Self.IsLocal(Format('_pendrel.%d', [FPendingRelCount])) then
     FProgHasPendRel := True    { $main body uses a .bss pendrel slot }
   else
     FPendRelUsed := True;      { a frame slot: zeroed at function entry }
@@ -9571,7 +9571,7 @@ procedure TX86_64Backend.EmitPendingRelease(AIdx: Int; ALeaving: Boolean);
 var
   SkipLbl, Slot: string;
 begin
-  Slot := Self.VarOperand(Format('_pendrel_%d', [AIdx]));
+  Slot := Self.VarOperand(Format('_pendrel.%d', [AIdx]));
   if FPendingRelTypes[AIdx] <> nil then
   begin
     { an aggregate scratch: release its managed content in place (a nil
@@ -18643,7 +18643,7 @@ begin
     body consumes more frame slots than the source-level pre-counts provide.
     Grow lazily: for a framed function the prologue's frame-reserve subq is
     emitted after the body (EmitFunctionCore), and for a frameless context
-    (program main / unit init) the _exc_frame_N .bss labels are emitted in
+    (program main / unit init) the _exc_frame.N .bss labels are emitted in
     EmitDataSection after all code — both cover late slots. }
   if FFrame = nil then
   begin
@@ -18666,7 +18666,7 @@ var
 begin
   { Use the next pre-allocated 512-byte frame slot from BuildFrame, or grow
     the frame if the pre-count ran out (try inside a finally body). }
-  FrameSlot := '_exc_frame_' + IntToStr(FExcFrameNext);
+  FrameSlot := '_exc_frame.' + IntToStr(FExcFrameNext);
   Self.EnsureExcFrameSlot(FExcFrameNext, FrameSlot);
   Inc(FExcFrameNext);
 
@@ -25094,7 +25094,7 @@ begin
       Self.DeferNativeRelease('_ClassRelease')
     else
       Self.DeferNativeRelease('_DynArrayRelease');
-    Slot := Self.VarOperand(Format('_pendrel_%d', [FPendingRelCount - 1]));
+    Slot := Self.VarOperand(Format('_pendrel.%d', [FPendingRelCount - 1]));
     FPreHand.Add(True);
   end
   else
@@ -29342,11 +29342,10 @@ begin
         composes to 'L1_L2_L3'.  Un-mangled name-space; platform prefix added
         downstream. }
       if ADecl.ResolvedEmitName <> '' then
-        NestedDecl.ResolvedEmitName := ADecl.ResolvedEmitName + '_' +
-          NestedOwnEmitName(NestedDecl)
+        NestedDecl.ResolvedEmitName :=
+          NestedEmitName(ADecl.ResolvedEmitName, NestedDecl)
       else
-        NestedDecl.ResolvedEmitName := ADecl.Name + '_' +
-          NestedOwnEmitName(NestedDecl);
+        NestedDecl.ResolvedEmitName := NestedEmitName(ADecl.Name, NestedDecl);
       FDbgOuterDecl := ADecl;
       Self.EmitFunctionDef(NestedDecl, False);
     end;
@@ -29643,15 +29642,15 @@ var
   Off, H: Int;
   Lbl: string;
 begin
-  { a deferred release armed in '_pendrel_<AIdx>': a frame slot, or in main
+  { a deferred release armed in '_pendrel.<AIdx>': a frame slot, or in main
     (frameless) a .bss slot, described by its address (UNW_F_ABS) }
   if FUnw = nil then Exit;
   if FFrame = nil then
-    H := FUnw.OpenRange(0, FUnw.AddPtr(Format('_pendrel_%d', [AIdx])),
+    H := FUnw.OpenRange(0, FUnw.AddPtr(Format('_pendrel.%d', [AIdx])),
       UNW_F_ABS, 0, False, Lbl)
   else
   begin
-    if not FFrame.TryGetValue(Format('_pendrel_%d', [AIdx]), Off) then Exit;
+    if not FFrame.TryGetValue(Format('_pendrel.%d', [AIdx]), Off) then Exit;
     H := FUnw.OpenRange(0, Off, 0, 0, False, Lbl);
   end;
   if Lbl <> '' then Self.Emit(Lbl + ':');
@@ -30839,7 +30838,7 @@ begin
   if FPendRelUsed then
     for I := 0 to FPendRelSlots - 1 do
       Self.Emit(Format(#9'movq $0, %s',
-        [Self.VarOperand(Format('_pendrel_%d', [I]))]));
+        [Self.VarOperand(Format('_pendrel.%d', [I]))]));
   FAsm.Append(BodyBuf.ToString());
   BodyBuf.Free();
   Self.DbgEndFunc();
@@ -30947,7 +30946,7 @@ begin
   Self.EmitGenericFuncInstances(AProg.GenericFuncInstances);
 
   { Pre-count try stmts in the program body so VarOperand resolves
-    _exc_frame_N as globals (FFrame is nil in main, so the global path is
+    _exc_frame.N as globals (FFrame is nil in main, so the global path is
     taken).  The actual .bss labels are emitted in EmitDataSection. }
   FProgExcFrameCount := 0;
   for I := 0 to AProg.Block.Stmts.Count - 1 do
@@ -31005,7 +31004,7 @@ begin
   Self.Emit(#9'callq ' + PlatformLayoutInitSym(FTarget));
   { Call initialization sections of imported units in order. }
   for I := 0 to FUnitInitNames.Count - 1 do
-    Self.Emit(#9'callq ' + FUnitInitNames.Strings[I] + '_init');
+    Self.Emit(#9'callq ' + UnitInitSym(FUnitInitNames.Strings[I]));
   Self.EmitGenStaticRegistrations(AProg.GenericInstances,
     AProg.GenericRecordInstances);
   { every unit is initialised: hand the runtime the program's teardown, so
@@ -31240,8 +31239,8 @@ begin
   FFinallyStack := TList<TCompoundStmt>.Create();
   FHeldLoops.Clear();
     Self.Emit('.text');
-    Self.Emit('.globl ' + NativeMangle(AUnit.Name) + '_init');
-    Self.Emit(NativeMangle(AUnit.Name) + '_init:');
+    Self.Emit('.globl ' + UnitInitSym(AUnit.Name));
+    Self.Emit(UnitInitSym(AUnit.Name) + ':');
     Self.Emit(#9'pushq %rbp');
     Self.Emit(#9'movq %rsp, %rbp');
     Self.TvArmBegin(SavedArmNodes, SavedArmPos);

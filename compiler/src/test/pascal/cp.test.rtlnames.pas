@@ -37,6 +37,10 @@ type
   published
     procedure TestUnitSymName_RtlNameCarriesItsUnit;
     procedure TestProgramSymName_OnlyAReservedNameChanges;
+    { the units called the RTL's are the files in its source directory }
+    procedure TestRtlUnits_AreTheShippedOnes;
+    { a reference in an asm block, among registers, comments and labels }
+    procedure TestOwnSymbolsInAsm;
     { a private routine and variable of an RTL unit, called and read from the
       unit itself, on both ISAs }
     procedure TestCodegen_RtlPrivates_CarryTheirUnit;
@@ -47,6 +51,8 @@ type
     procedure TestSources_BoundNamesAreReserved;
     { a bare name has one body among the units linked together }
     procedure TestSources_BareNameHasOneBody;
+    { an RTL routine that a backend names in a string is listed }
+    procedure TestSources_NamesInTheBackendsAreReserved;
     { no list entry has outlived its routine }
     procedure TestSources_NoStaleEntries;
     procedure TestObjects_MacOS;
@@ -180,6 +186,10 @@ begin
     UnitSymName('runtime.str', '_StringConcat'));
   AssertEquals('an ordinary unit', 'Net_Tcp_write',
     UnitSymName('Net.Tcp', 'write'));
+  AssertEquals('a composed name', 'program.pthread_join',
+    UnitSymName('pthread', 'join'));
+  AssertEquals('a user unit called runtime.*', 'runtime_helper_Sleep',
+    UnitSymName('runtime.helper', 'Sleep'));
 end;
 
 procedure TRtlNamesTests.TestProgramSymName_OnlyAReservedNameChanges;
@@ -189,12 +199,95 @@ begin
   AssertEquals('Windows name', 'program.ReadFile', ProgramSymName('ReadFile'));
   AssertEquals('RTL name', 'program._IntToStr', ProgramSymName('_IntToStr'));
   AssertEquals('symbols have case', 'readfile', ProgramSymName('readfile'));
+  AssertEquals('label of a class', 'program.typeinfo_TObject',
+    ProgramSymName('typeinfo_TObject'));
+  AssertEquals('release routine', 'program._FieldCleanup_TFoo',
+    ProgramSymName('_FieldCleanup_TFoo'));
+end;
+
+procedure TRtlNamesTests.TestRtlUnits_AreTheShippedOnes;
+var
+  Files, Units: TStringList;
+  I: Int;
+  Name, Bad: string;
+begin
+  Units := TStringList.Create();
+  Units.CaseSensitive := False;
+  AddRtlUnitNames(Units);
+  Files := DirNames(ProjectRoot() + 'compiler/src/main/pascal/');
+  Bad := '';
+  for I := 0 to Files.Count - 1 do
+  begin
+    Name := ChangeFileExt(Files.Strings[I], '');
+    if (ExtractFileExt(Files.Strings[I]) = '.pas') and
+       ((Pos('rtl.', Name) = 0) or (Pos('runtime.', Name) = 0)) and
+       (Units.IndexOf(Name) < 0) then
+      Bad := Bad + ' ' + Name;
+  end;
+  AssertEquals('units not in uRtlNames', '', Bad);
+  for I := 0 to Units.Count - 1 do
+  begin
+    AssertTrue(Units.Strings[I] + ' has a source', FileExists(ProjectRoot() +
+      'compiler/src/main/pascal/' + Units.Strings[I] + '.pas'));
+    AssertTrue(Units.Strings[I], IsRtlUnit(Units.Strings[I]));
+  end;
+  AssertTrue('System', IsRtlUnit('System'));
+  AssertTrue('in any case', IsRtlUnit('Runtime.Str'));
+  AssertFalse('blaise_utils', IsRtlUnit('blaise_utils'));
+  AssertFalse('runtime.helper', IsRtlUnit('runtime.helper'));
+  AssertFalse('rtl.mine', IsRtlUnit('rtl.mine'));
+end;
+
+procedure TRtlNamesTests.TestOwnSymbolsInAsm;
+var
+  Names: TSet<string>;
+begin
+  Names := TSet<string>.Create();
+  Names.Include('send');
+  Names.Include('read');
+  Names.Include('pthread_join');
+  AssertEquals('x86-64', '''
+    # call send
+    read:  call program.send@PLT  # send
+      leaq program.send(%rip), %rax; jmp program.pthread_join
+      movq $program.send, %send
+      call resend
+      call Send
+      .ascii "send \" send"
+      jmp read
+      /* send */ call program.send // send
+    ''', OwnSymbolsInAsm('''
+    # call send
+    read:  call send@PLT  # send
+      leaq send(%rip), %rax; jmp pthread_join
+      movq $send, %send
+      call resend
+      call Send
+      .ascii "send \" send"
+      jmp read
+      /* send */ call send // send
+    ''', Names, False));
+  AssertEquals('arm64', '''
+      bl _program.send // _send
+      mov x0, #16
+      adrp x1, _program.send@PAGE
+      add x1, x1, _program.send@PAGEOFF
+      bl send
+      ret
+    ''', OwnSymbolsInAsm('''
+      bl _send // _send
+      mov x0, #16
+      adrp x1, _send@PAGE
+      add x1, x1, _send@PAGEOFF
+      bl send
+      ret
+    ''', Names, True));
 end;
 
 procedure TRtlNamesTests.TestCodegen_RtlPrivates_CarryTheirUnit;
 const
   Src = '''
-    unit rtl.testpriv;
+    unit runtime.civil;
     interface
     function _IntToStr(N: Int32): Pointer;
     implementation
@@ -223,17 +316,17 @@ var
 begin
   X86 := GenUnitAsm(Src, 'linux-x86_64');
   A64 := GenUnitAsm(Src, 'macos-arm64');
-  AssertTrue('x86-64 routine', Pos(#10 + 'rtl.testpriv.Helper:', X86) >= 0);
-  AssertTrue('x86-64 call', Pos('callq rtl.testpriv.Helper' + #10, X86) >= 0);
-  AssertTrue('x86-64 variable', Pos('rtl.testpriv.Locks(%rip)', X86) >= 0);
-  AssertTrue('x86-64 threadvar', Pos('rtl.testpriv.Depth', X86) >= 0);
+  AssertTrue('x86-64 routine', Pos(#10 + 'runtime.civil.Helper:', X86) >= 0);
+  AssertTrue('x86-64 call', Pos('callq runtime.civil.Helper' + #10, X86) >= 0);
+  AssertTrue('x86-64 variable', Pos('runtime.civil.Locks(%rip)', X86) >= 0);
+  AssertTrue('x86-64 threadvar', Pos('runtime.civil.Depth', X86) >= 0);
   AssertTrue('x86-64 no bare routine', Pos(#10 + 'Helper:', X86) < 0);
   AssertTrue('x86-64 no bare variable', Pos(#10 + 'Locks:', X86) < 0);
   AssertTrue('x86-64 listed name', Pos(#10 + '_IntToStr:', X86) >= 0);
-  AssertTrue('arm64 routine', Pos(#10 + '_rtl.testpriv.Helper:', A64) >= 0);
-  AssertTrue('arm64 call', Pos('bl _rtl.testpriv.Helper' + #10, A64) >= 0);
-  AssertTrue('arm64 variable', Pos('_g_rtl.testpriv.Locks', A64) >= 0);
-  AssertTrue('arm64 threadvar', Pos('rtl.testpriv.Depth', A64) >= 0);
+  AssertTrue('arm64 routine', Pos(#10 + '_runtime.civil.Helper:', A64) >= 0);
+  AssertTrue('arm64 call', Pos('bl _runtime.civil.Helper' + #10, A64) >= 0);
+  AssertTrue('arm64 variable', Pos('_g_runtime.civil.Locks', A64) >= 0);
+  AssertTrue('arm64 threadvar', Pos('runtime.civil.Depth', A64) >= 0);
   AssertTrue('arm64 no bare variable', Pos('_g_Locks', A64) < 0);
   AssertTrue('arm64 listed name', Pos(#10 + '__IntToStr:', A64) >= 0);
 end;
@@ -361,6 +454,90 @@ begin
       end;
     end;
   AssertEquals('bare names with two bodies', '', Bad);
+end;
+
+{ Adds the words of the string literals in source text ASrc to AWords.  Works
+  by lines: a literal does not cross one, but for the text blocks, which the
+  backends do not have. }
+procedure WordsInLiterals(const ASrc: string; AWords: TSet<string>);
+var
+  I, From: Int;
+  InLiteral, InComment: Boolean;
+  B: Int;
+begin
+  InLiteral := False;
+  InComment := False;
+  From := -1;
+  for I := 0 to Length(ASrc) - 1 do
+  begin
+    B := ASrc[I];
+    if InComment then
+    begin
+      InComment := B <> 125;
+      Continue;
+    end;
+    if (B = 123) and not InLiteral then
+      InComment := True;
+    if B = 10 then
+      InLiteral := False;
+    if InLiteral and (((B >= 97) and (B <= 122)) or ((B >= 65) and (B <= 90)) or
+       ((B >= 48) and (B <= 57)) or (B = 95) or (B = 46)) then
+    begin
+      if From < 0 then
+        From := I;
+      Continue;
+    end;
+    if From >= 0 then
+      AWords.Include(Copy(ASrc, From, I - From));
+    From := -1;
+    if B = 39 then
+      InLiteral := not InLiteral;
+  end;
+end;
+
+procedure TRtlNamesTests.TestSources_NamesInTheBackendsAreReserved;
+var
+  Dir, Bad, W: string;
+  Files: TStringList;
+  Words, Seen: TSet<string>;
+  U: TUnit;
+  D: TMethodDecl;
+  I, J, T, Found: Int;
+begin
+  Dir := ProjectRoot() + 'compiler/src/main/pascal/';
+  Files := DirNames(Dir);
+  Words := TSet<string>.Create();
+  for I := 0 to Files.Count - 1 do
+    if (Pos('blaise.codegen', Files.Strings[I]) = 0) and
+       (ExtractFileExt(Files.Strings[I]) = '.pas') then
+      WordsInLiterals(ReadFile(Dir + Files.Strings[I]), Words);
+  Seen := TSet<string>.Create();
+  Bad := '';
+  Found := 0;
+  for T := 0 to High(RTL_TARGETS) do
+    for I := 0 to Files.Count - 1 do
+    begin
+      if (ExtractFileExt(Files.Strings[I]) <> '.pas') or
+         not IsRtlUnit(ChangeFileExt(Files.Strings[I], '')) then
+        Continue;
+      U := ParseUnitFor(Dir + Files.Strings[I], TargetOf(RTL_TARGETS[T]));
+      for J := 0 to U.ImplBlock.ProcDecls.Count - 1 do
+      begin
+        D := TMethodDecl(U.ImplBlock.ProcDecls.Items[J]);
+        W := D.Name;
+        if D.IsExternal or (D.OwnerTypeName <> '') or Seen.Contains(W) then
+          Continue;
+        Seen.Include(W);
+        { on arm64 the names are written with the Darwin underscore too }
+        if not Words.Contains(W) and not Words.Contains('_' + W) then
+          Continue;
+        Inc(Found);
+        if not IsReservedSymbol(W) then
+          Bad := Bad + ' ' + W;
+      end;
+    end;
+  AssertTrue('names found', Found > 100);
+  AssertEquals('named by a backend but not in uRtlNames', '', Bad);
 end;
 
 procedure TRtlNamesTests.TestSources_NoStaleEntries;

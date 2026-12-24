@@ -1347,7 +1347,7 @@ const
 begin
   AssertEquals('the result scratch is the argument, released at statement end', '',
     AsmMissing(Src,
-      #9'movq %rax, _pendrel_0(%rip)'#10#9'movq %rax, %rdi'#10#9'callq Use',
+      #9'movq %rax, _pendrel.0(%rip)'#10#9'movq %rax, %rdi'#10#9'callq Use',
       #9'bl _Plain'#10#9'sub x0, x29, #'));
 end;
 

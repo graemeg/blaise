@@ -27,7 +27,7 @@ interface
 
 uses
   SysUtils, Classes, contnrs, uAST, uSymbolTable, uDebugFacts, blaise.codegen.target,
-  uStrCompat;
+  uStrCompat, uRtlNames;
 
 const
   { A buffer for the bitmap of a set too large for a register: 256 members,
@@ -462,6 +462,9 @@ function CompareNeeds64Bits(ALeft, ARight: TTypeDesc): Boolean;
   sigils '$' '@' '^' to '_D_' '_V_' '_P_'.  A clean name (no metacharacter) is
   returned unchanged via a fast pre-scan that avoids per-character concat. }
 function CodegenMangle(const AName: string): string;
+
+{ The symbol of unit AUnitName's initialisation routine. }
+function UnitInitSym(const AUnitName: string): string;
 
 { The interface name a typeinfo REFERENCE must be emitted under: the resolved
   descriptor's own name when the semantic pass supplied one, else the source
@@ -1457,6 +1460,12 @@ begin
     Exit(False);
   Result := ((ALeft.Kind = tyUInt32) and IsSignedOrdinal(ARight)) or
     ((ARight.Kind = tyUInt32) and IsSignedOrdinal(ALeft));
+end;
+
+function UnitInitSym(const AUnitName: string): string;
+begin
+  { unit `pthread_mutex` }
+  Result := ProgramSymName(CodegenMangle(AUnitName) + '_init');
 end;
 
 function CodegenMangle(const AName: string): string;

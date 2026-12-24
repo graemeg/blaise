@@ -680,17 +680,17 @@ end;
 
 procedure TMultifileTests.TestSemanticAnalyser_ExternalBindingToRealFuncTolerated;
 const
-  { An unmangled RTL-style unit (blaise_*) exports a real function whose link
-    symbol is its bare name; a second unit binds to it via `external name`.
+  { A unit of the RTL exports a real function whose link symbol is its bare
+    name; a second unit binds to it via `external name`.
     The flat-merge sees one real def + one external binding for the same link
     symbol — must not be a duplicate identifier nor an ambiguous overload. }
   MemSrc =
     '''
-        unit blaise_testmem;
+        unit runtime.mem;
         interface
-        function _TestGetMem(Size: Int): Pointer;
+        function _BlaiseGetMem(Size: Int): Pointer;
         implementation
-        function _TestGetMem(Size: Int): Pointer;
+        function _BlaiseGetMem(Size: Int): Pointer;
         begin
           Result := nil
         end;
@@ -702,17 +702,17 @@ const
         interface
         function GrabMem: Pointer;
         implementation
-        function _TestGetMem(Size: Int32): Pointer; external name '_TestGetMem';
+        function _BlaiseGetMem(Size: Int32): Pointer; external name '_BlaiseGetMem';
         function GrabMem: Pointer;
         begin
-          Result := _TestGetMem(8)
+          Result := _BlaiseGetMem(8)
         end;
         end.
         ''';
   ProgSrc =
     '''
         program TestP;
-        uses blaise_testmem, UserU;
+        uses runtime.mem, UserU;
         var p: Pointer;
         begin
           p := GrabMem()

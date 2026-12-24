@@ -156,7 +156,7 @@ epilogue leaves the slots not yet released to the unwind (see
   `FSPDepth` (Emit override, line 22223; `TrackRspAdjust`, line 22981), for
   call-site alignment.  arm64 has no equivalent.
 * On x86-64 the program main and unit initialisation sections keep their
-  `_pendrel_N` slots, scratch buffers and exception frames in `.bss`
+  `_pendrel.N` slots, scratch buffers and exception frames in `.bss`
   (commit `42ba621b`), not in the frame.
 
 === Temporaries (verified with `--emit-asm`, both ISAs)
@@ -173,7 +173,7 @@ epilogue leaves the slots not yet released to the unwind (see
   `FSPDepth`
 
 | Deferred release of an owned transient base (BUG-048/049)
-| fixed `_pendrel_N` slots, zeroed in the prologue when used
+| fixed `_pendrel.N` slots, zeroed in the prologue when used
   (`EmitPendRelSlotsZero`, line 1719), re-nil'd after each flush
   (`FlushNativePendingReleases`, line 1735); the release kind varies per use
 | same scheme; `.bss` in main and unit init
@@ -254,7 +254,7 @@ leakcheck test in the step that covers it.
   `_main`, which only a new compiler generates (<<discovery>>).
 . *Not every call temporary is below the frame.*  On arm64, owned string,
   class and interface call arguments are already parked in fixed x29-relative
-  `__strtrans_N` slots, and `_pendrel_N` slots are fixed and zero-tracked.
+  `__strtrans_N` slots, and `_pendrel.N` slots are fixed and zero-tracked.
   The sp-pushed temporaries are expression operands, constructor instances
   and sret areas.  On x86-64 the pushed temporaries are statically
   addressable through the existing `FSPDepth` tracker.
@@ -629,8 +629,8 @@ Location forms:
 [cols="1,3",options="header"]
 |===
 | Form | Computation
-| fixed slot | the slot's fp offset (arm64 `__strtrans_N`, `_pendrel_N`,
-  `__iret`, `__fret_N`, …; x86-64 `_pendrel_N`, `_sacall_N`)
+| fixed slot | the slot's fp offset (arm64 `__strtrans_N`, `_pendrel.N`,
+  `__iret`, `__fret_N`, …; x86-64 `_pendrel.N`, `_sacall_N`)
 | x86-64 stack depth | `-(FrameReserve + D)`, where `D` is `FSPDepth` just
   after the push or `subq` that created the location; `FrameReserve` is final
   when the table is written, because tables are emitted after the body
@@ -737,7 +737,7 @@ objects from compilers with different table formats.
 |===
 | Temporary | Location | Step
 | owned call arguments (string, class, interface object) | arm64 park slot; x86-64 stack depth | 8
-| deferred releases `_pendrel_N` (class, dynamic array, aggregate scratch) | fixed slot (INDIRECT for aggregates); x86-64 main/init absolute | 9
+| deferred releases `_pendrel.N` (class, dynamic array, aggregate scratch) | fixed slot (INDIRECT for aggregates); x86-64 main/init absolute | 9
 | result scratches `__iret`, `__fret_N`, `__jarg_N`, `__iarg_N`, `__rtmp_N`, `_sacall_N` | fixed slot | 11
 | operands across a call (`Mk() + G()`), sret argument areas, new instance across its constructor | arm64 park slot (step 10); x86-64 stack depth | 11
 | in-flight exception parked during a finally body or a variable-less handler body | stack depth | 12

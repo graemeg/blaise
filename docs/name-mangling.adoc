@@ -93,7 +93,7 @@ appear in.
 
 == Units of the RTL
 
-The RTL units (`runtime.*`, `rtl.*`, and the older family name `blaise_*`)
+The units of the RTL (`runtime.*` and `rtl.*`, as shipped with the compiler)
 are linked into every program, whether the program uses them or not, and
 their definitions are bound weak.  A symbol of theirs that a program could
 also define would therefore be replaced by the program's, silently.
@@ -109,8 +109,9 @@ A Pascal identifier has no dot in it, so no declaration in a program or in
 another unit can spell such a symbol, and two RTL units may each have a
 private helper of one name.
 
-`IsRtlUnit` in `uSymbolTable.pas` says which units these are, and
-`MangleUnitPrefix` returns the prefix of any unit.
+`IsRtlUnit` in `uSymbolTable.pas` says which units these are, from the list
+in `uRtlNames.pas`; any other unit called `runtime.*` or `rtl.*` is an ordinary
+one.  `MangleUnitPrefix` returns the prefix of any unit.
 
 === Names that stay bare
 
@@ -131,6 +132,26 @@ list is given the symbol `program.<name>` instead (`ProgramSymName`), so that
 a program may declare its own `write` or `_StringRelease`.  On arm64 a
 variable's symbol is `\_g_<name>`, apart from every routine, and needs no
 such care.
+
+The labels the compiler makes for a class or an interface (`typeinfo_TFoo`,
+`_FieldCleanup_TFoo`) can be spelled in Pascal as well, so a routine or
+variable of such a name has the prefix too.
+
+=== Composed names
+
+The rule holds for the finished symbol, not only for the declared name.  The
+routine `join` of a unit `pthread`, the method `join` of a class `pthread` and
+a routine `join` nested in a procedure `pthread` all compose to
+`pthread_join`; each becomes `program.pthread_join`.  So does the
+initialisation routine of a unit `pthread_mutex`.
+
+=== Assembler blocks
+
+An `asm` block names symbols as text.  Where the program or unit has given one
+of its own routines or variables a `program.` symbol, its `asm` blocks mean
+that one: `call send` becomes `call program.send` (`OwnSymbolsInAsm`).
+Instructions, registers, comments, strings and labels defined in the block
+itself are left as they are.
 
 === System
 
