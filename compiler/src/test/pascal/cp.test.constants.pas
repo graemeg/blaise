@@ -50,6 +50,10 @@ type
       untyped (High(UInt64), a cast) or typed, and still cannot pass to an
       Int64 or narrower one (BUG-20261215-uint64-const-arg). }
     procedure TestConstArg_UInt64AboveInt64_MatchesUInt64Param;
+    { an element of an array constant is checked as a constant of the element
+      type is: a real in an integer array was an internal assembler error
+      (BUG-20261224-array-constant-expressions) }
+    procedure TestArrayConst_ElementOfWrongKind_Rejected;
     { a constant's value and operands are checked as a variable's are: a
       string or real constant read as 0 in an integer, True as 1, and a
       value outside a subrange was taken
@@ -1491,6 +1495,29 @@ begin
   end;
   Err := SemanticError('program P; var B: Boolean = 4; begin end.');
   AssertTrue('variable: ' + Err, Pos(Kind, Err) >= 0);
+end;
+
+procedure TConstTests.TestArrayConst_ElementOfWrongKind_Rejected;
+const
+  Decls = 'program P; type TSub = 1..10; const N = 5; S = ''x''; T = True; ';
+  Kind = 'initialiser is incompatible with type';
+  Range = 'Constant 15 is out of range for ''TSub''';
+  Cases: array[0..7, 0..2] of string = (
+    ('Int', '2.5', Kind), ('Int', 'True', Kind), ('Int', 'not T', Kind),
+    ('string', '-N', Kind), ('Int', '-S', 'has no integer value'),
+    ('Int', '-T', 'must be numeric'), ('TSub', '15', Range),
+    ('TSub', 'N * 3', Range));
+var
+  I: Int;
+  Err: string;
+begin
+  for I := 0 to High(Cases) do
+  begin
+    Err := SemanticError(Decls + 'A: array[0..0] of ' + Cases[I, 0] + ' = (' +
+      Cases[I, 1] + '); begin end.');
+    AssertTrue(Cases[I, 1] + ' in ' + Cases[I, 0] + ': ' + Err,
+      Pos(Cases[I, 2], Err) >= 0);
+  end;
 end;
 
 initialization

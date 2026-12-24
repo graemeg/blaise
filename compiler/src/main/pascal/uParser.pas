@@ -189,18 +189,12 @@ type
     function  NegatedIntLiteral(const S: string): Int64;
     { The integer literal S, negated when ANegative }
     function  SignedIntLiteral(const S: string; ANegative: Boolean): Int64;
-    { The 64 bits of the integer literal S, an operand of a constant: as
-      SignedIntLiteral, but a literal above High(Int64) gives its bit
-      pattern, as it does for a scalar constant. }
-    function  ConstLiteralBits(const S: string; ANegative: Boolean): Int64;
-    function  TryParseConstIntTypecast(out AValue: Int64): Boolean;
     function  IsConstExprOp(AKind: TTokenKind): Boolean;
     function  ConstRhsStartsIntExpr: Boolean;
     function  IsConstIntTypecastName(const AName: string): Boolean;
-    function  CurrentIsConstBitOp: Boolean;
-    function  ConsumeConstBitOpName: string;
-    function  CollectConstBitOpExpr(const AFirstStr: string;
-                                    AFirstIsIdent: Boolean): TStringList;
+    { True when the array constant element at the current token is an
+      expression, not a lone literal or name. }
+    function  ArrayElementIsExpr: Boolean;
     { Refuse the member at the current token when the enumeration being parsed
       has it already, in any case. }
     procedure RejectDuplicateMember(AMembers: TStringList);
@@ -1888,81 +1882,6 @@ begin
   end;
 end;
 
-{ Recognise a TypeName(IntLit) or TypeName(-IntLit) cast in a const-init
-  position and yield the truncated integer value.  Returns False (without
-  consuming any tokens) when the current token is not a known integer
-  type name followed by '('.
-
-  The cast applies the type's bit-width as an unsigned truncation mask;
-  signed types then sign-extend back to Int64 so e.g. Integer(-11) round-
-  trips to -11 while LongWord(-11) yields $FFFFFFF5 (4294967285).  Const
-  init only — full-expression casts are handled by ParseFactor. }
-function TParser.TryParseConstIntTypecast(out AValue: Int64): Boolean;
-var
-  TypeName: string;
-  Width:    Int;  { bit-width of the target type; 64 = no truncation }
-  IsSigned: Boolean;
-  Negate:   Boolean;
-  Raw:      Int64;
-  Mask:     Int64;
-  SignBit:  Int64;
-begin
-  Result := False;
-  if not Check(tkIdent) then Exit;
-  if PeekKind() <> tkLParen then Exit;
-  if not Self.IsConstIntTypecastName(FCurrent.Value) then Exit;
-  TypeName := FCurrent.Value;
-  Width := 0; IsSigned := False;
-  if SameText(TypeName, 'Byte') or SameText(TypeName, 'UInt8') then
-    begin Width := 8;  IsSigned := False; end
-  else if SameText(TypeName, 'ShortInt') or SameText(TypeName, 'Int8') then
-    begin Width := 8;  IsSigned := True; end
-  else if SameText(TypeName, 'SmallInt') or SameText(TypeName, 'Int16') then
-    begin Width := 16; IsSigned := True; end
-  else if SameText(TypeName, 'Word') or SameText(TypeName, 'UInt16') then
-    begin Width := 16; IsSigned := False; end
-  else if SameText(TypeName, 'Integer') or SameText(TypeName, 'LongInt')
-       or SameText(TypeName, 'Int32') then
-    begin Width := 32; IsSigned := True; end
-  else if SameText(TypeName, 'Cardinal') or SameText(TypeName, 'LongWord')
-       or SameText(TypeName, 'UInt32') then
-    begin Width := 32; IsSigned := False; end
-  else if SameText(TypeName, 'Int64') or SameText(TypeName, 'Int') then
-    begin Width := 64; IsSigned := True; end
-  else if SameText(TypeName, 'UInt64') or SameText(TypeName, 'QWord')
-       or SameText(TypeName, 'PtrUInt') or SameText(TypeName, 'UInt') then
-    begin Width := 64; IsSigned := False; end
-  else
-    Exit;  { unknown / non-integer type name — not our cast }
-  Advance();          { consume type name }
-  Expect(tkLParen);
-  Negate := False;
-  if Check(tkMinus) then begin Negate := True; Advance(); end;
-  if not Check(tkIntLit) then
-    raise EParseError.Create(Format(
-      'Expected integer literal inside ''%s(...)'' const cast at line %d col %d in %s',
-      [TypeName, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-  Raw := Self.ConstLiteralBits(FCurrent.Value, Negate);
-  Advance();
-  Expect(tkRParen);
-  { No truncation for 64-bit targets: the bits are the value. }
-  if Width < 64 then
-  begin
-    Mask    := (Int64(1) shl Width) - 1;
-    SignBit := Int64(1) shl (Width - 1);
-    Raw     := Raw and Mask;
-    { Sign-extend by toggling the sign bit and subtracting it back. }
-    if IsSigned and ((Raw and SignBit) <> 0) then
-      Raw := Raw - (SignBit shl 1);
-  end;
-  AValue := Raw;
-  Result := True;
-end;
-
-{ True when FCurrent is one of the bitwise operators legal inside a
-  const initialiser: 'or', 'and', 'xor', 'shl', 'shr', 'sar'.  Used to detect
-  the start of a deferred bit-op expression chain after the first
-  operand has been parsed. }
 { True when the const RHS is a multi-token integer expression that must be
   parsed with full operator precedence (via ParseExpr) rather than the
   single-literal / single-precedence bit-op fast paths.  Recognises:
@@ -1979,8 +1898,7 @@ begin
          or (AKind = tkShl)  or (AKind = tkShr)   or (AKind = tkSar);
 end;
 
-{ True when AName is an integer type a constant may be cast to (the names
-  TryParseConstIntTypecast knows). }
+{ True when AName is an integer type a constant may be cast to. }
 function TParser.IsConstIntTypecastName(const AName: string): Boolean;
 const
   Names: array[0..19] of string = ('Byte', 'UInt8', 'ShortInt', 'Int8',
@@ -2009,8 +1927,10 @@ begin
     Result := True
   else if Check(tkFloatLit) and Self.IsConstExprOp(PeekKind()) then
     Result := True
-  { -N, -Ord('a'), -(A + B), -(-3): anything but a literal after the sign }
-  else if Check(tkMinus) and (PeekKind() in [tkIdent, tkLParen, tkMinus]) then
+  { -N, -Ord('a'), -(A + B), -(-3), -not N: anything but a literal after the
+    sign }
+  else if Check(tkMinus) and
+          (PeekKind() in [tkIdent, tkLParen, tkMinus, tkNot]) then
     Result := True
   else if Check(tkMinus) and (PeekKind() = tkIntLit)
        and Self.IsConstExprOp(PeekKind2()) then
@@ -2041,91 +1961,21 @@ begin
     Result := True;
 end;
 
-function TParser.CurrentIsConstBitOp: Boolean;
-begin
-  Result := Check(tkOr)  or Check(tkAnd) or Check(tkXor)
-         or Check(tkShl) or Check(tkShr) or Check(tkSar);
-end;
-
-{ Map current bit-op token to its lowercase name, then advance past it.
-  Caller has already verified CurrentIsConstBitOp. }
-function TParser.ConsumeConstBitOpName: string;
-begin
-  case FCurrent.Kind of
-    tkOr:  Result := 'or';
-    tkAnd: Result := 'and';
-    tkXor: Result := 'xor';
-    tkShl: Result := 'shl';
-    tkShr: Result := 'shr';
-    tkSar: Result := 'sar';
-  else
-    Result := '';  { unreachable — caller gated }
-  end;
-  Advance();
-end;
-
-{ Build a deferred bit-op expression token list, seeded with the first
-  operand which has already been parsed by the caller.  Operands and
-  operators alternate; operand entries are tagged on Objects[]:
-
-    Objects[i] = nil          → integer literal (the string is the int)
-    Objects[i] = TObject(1)   → ident reference
-    Objects[i] = TObject(2)   → operator name
-
-  Each new operand may be an optionally-signed int literal, a
-  TypeName(IntLit) cast, or a bare ident; trailing typecasts apply the
-  same truncation rules as TryParseConstIntTypecast. }
-function TParser.CollectConstBitOpExpr(const AFirstStr: string;
-                                       AFirstIsIdent: Boolean): TStringList;
+function TParser.ArrayElementIsExpr: Boolean;
 var
-  OpName:    string;
-  Sign:      Int;
-  Raw:       Int64;
-  CastVal:   Int64;
+  N: Int;
 begin
-  Result := TStringList.Create();
-  try
-    if AFirstIsIdent then
-      Result.AddObject(AFirstStr, TObject(1))
-    else
-      Result.AddObject(AFirstStr, nil);
-    while CurrentIsConstBitOp() do
-    begin
-      OpName := ConsumeConstBitOpName();
-      Result.AddObject(OpName, TObject(2));
-      Sign := 1;
-      if Check(tkMinus) then begin Advance(); Sign := -1; end;
-      if Check(tkIdent) and (PeekKind() = tkLParen)
-         and TryParseConstIntTypecast(CastVal) then
-      begin
-        if Sign < 0 then CastVal := -CastVal;
-        Result.AddObject(IntToStr(CastVal), nil);
-      end
-      else if Check(tkIntLit) then
-      begin
-        Raw := Self.ConstLiteralBits(FCurrent.Value, Sign < 0);
-        Result.AddObject(IntToStr(Raw), nil);
-        Advance();
-      end
-      else if Check(tkIdent) then
-      begin
-        if Sign < 0 then
-          raise EParseError.Create(Format(
-            'Unary minus on named constant operand is not supported '+
-            'in const bit-op expression at line %d col %d in %s',
-            [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-        Result.AddObject(Self.ReadQualifiedName(), TObject(1));
-      end
-      else
-        raise EParseError.Create(Format(
-          'Expected operand after ''%s'' in const bit-op expression '+
-          'at line %d col %d in %s',
-          [OpName, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-    end;
-  except
-    Result.Free();
-    raise;
-  end;
+  if Check(tkMinus) and (PeekKind() in [tkIntLit, tkFloatLit]) then
+    Exit(Self.IsConstExprOp(PeekKind2()));
+  if Check(tkIntLit) or Check(tkFloatLit) or Check(tkStringLit) then
+    Exit(Self.IsConstExprOp(PeekKind()));
+  if not Check(tkIdent) then
+    Exit(Check(tkMinus) or Check(tkNot));
+  { a name may be qualified: N, Unit.N, TType.N }
+  N := 1;
+  while (PeekKindAt(N) = tkDot) and (PeekKindAt(N + 1) = tkIdent) do
+    N := N + 2;
+  Result := (PeekKindAt(N) = tkLParen) or Self.IsConstExprOp(PeekKindAt(N));
 end;
 
 procedure TParser.StampConstVisibility(AList: TObjectList; AFromIdx: Int;
@@ -2450,88 +2300,51 @@ end;
   terminating ';') into CD.  CD.IsArrayConst / CD.TypeName must already be set
   by the caller when they were declared.  Shared by const declarations and
   initialised variable declarations (var G: T = value). }
-{ Parse a single scalar element (string/int/float/typecast/named const, with
-  an optional leading minus and an optional integer bit-op chain) and append it
-  to CD.ArrayElements in row-major order.  Shared by the flat and nested
+{ Parse one element that is not a nested group and append it to
+  CD.ArrayElements in row-major order: a literal, with an optional minus, or
+  a name as its text, and any other constant expression as a placeholder with
+  its expression in CD.ArrayElementExprs.  Shared by the flat and nested
   (multi-dimensional) array-const value forms. }
 procedure TParser.ParseConstArrayScalar(CD: TConstDecl);
 var
-  CastVal:      Int64;
-  FirstOperand: string;
-  FirstIsIdent: Boolean;
+  Expr: TASTExpr;
+  Sign: string;
 begin
-  FirstOperand := '';
-  FirstIsIdent := False;
-  if Check(tkMinus) then
+  Expr := nil;
+  if Self.ArrayElementIsExpr() then
   begin
-    Advance();
-    if Check(tkFloatLit) then
-    begin
-      CD.ArrayElements.Add('-' + FCurrent.Value);
-      Advance();
-    end
-    else if Check(tkIntLit) then
-    begin
-      FirstOperand := '-' + FCurrent.Value;
-      Advance();
-      CD.ArrayElements.Add(FirstOperand);
-    end
-    else
-      raise EParseError.Create(Format(
-        'Expected numeric literal after minus in array const at line %d col %d in %s',
-        [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-  end
-  else if Check(tkStringLit) then
-  begin
-    CD.ArrayElements.Add(FCurrent.Value);
-    Advance();
-  end
-  else if Check(tkIntLit) then
-  begin
-    FirstOperand := FCurrent.Value;
-    CD.ArrayElements.Add(FirstOperand);
-    Advance();
-  end
-  else if Check(tkFloatLit) then
-  begin
-    CD.ArrayElements.Add(FCurrent.Value);
-    Advance();
-  end
-  else if Check(tkIdent) and (PeekKind() = tkLParen)
-       and TryParseConstIntTypecast(CastVal) then
-  begin
-    { TypeName(IntLit) typecast — store the truncated value }
-    FirstOperand := IntToStr(CastVal);
-    CD.ArrayElements.Add(FirstOperand);
+    Expr := Self.ParseExpr();
+    CD.ArrayElements.Add('0');
   end
   else if Check(tkIdent) then
-  begin
     { named constant or boolean literal; marked, so a string element type
       can tell it from a string literal of the same spelling }
-    FirstOperand := Self.ReadQualifiedName();
-    FirstIsIdent := True;
-    CD.ArrayElements.AddObject(FirstOperand, TObject(1));
-  end
+    CD.ArrayElements.AddObject(Self.ReadQualifiedName(), TObject(1))
   else
-    raise EParseError.Create(Format(
-      'Expected constant value in array const at line %d col %d in %s',
-      [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-  { Bit-op continuation — only applies when the element started as an
-    integer operand (FirstOperand was set), not strings/floats. }
-  if (FirstOperand <> '') and CurrentIsConstBitOp() then
   begin
-    if CD.ArrayElementParts = nil then
+    Sign := '';
+    if Check(tkMinus) then
     begin
-      CD.ArrayElementParts := TObjectList.Create(True);
-      { Pad with nils for prior elements that were not expressions. }
-      while CD.ArrayElementParts.Count < CD.ArrayElements.Count - 1 do
-        CD.ArrayElementParts.Add(nil);
+      Sign := '-';
+      Advance();
     end;
-    CD.ArrayElementParts.Add(
-      CollectConstBitOpExpr(FirstOperand, FirstIsIdent));
-  end
-  else if CD.ArrayElementParts <> nil then
-    CD.ArrayElementParts.Add(nil);
+    if not (FCurrent.Kind in [tkStringLit, tkIntLit, tkFloatLit]) then
+      raise EParseError.Create(Format(
+        'Expected constant value in array const at line %d col %d in %s',
+        [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+    if (Sign <> '') and Check(tkIntLit) then
+      Self.NegatedIntLiteral(FCurrent.Value);   { below Low(Int64): an error }
+    CD.ArrayElements.Add(Sign + FCurrent.Value);
+    Advance();
+  end;
+  if (Expr <> nil) and (CD.ArrayElementExprs = nil) then
+  begin
+    CD.ArrayElementExprs := TObjectList.Create(True);
+    while CD.ArrayElementExprs.Count < CD.ArrayElements.Count - 1 do
+      CD.ArrayElementExprs.Add(nil);
+  end;
+  if CD.ArrayElementExprs <> nil then
+    CD.ArrayElementExprs.Add(Expr);
 end;
 
 { Parse a parenthesised group of comma-separated items.  Each item is either a
@@ -2605,25 +2418,9 @@ begin
   end;
 end;
 
-function TParser.ConstLiteralBits(const S: string; ANegative: Boolean): Int64;
-var
-  IsU: Boolean;
-begin
-  if ANegative then
-    Exit(Self.NegatedIntLiteral(S));
-  try
-    ParseIntOrUInt64Literal(S, Result, IsU);
-  except
-    on E: EConvertError do
-      raise EParseError.Create(Format('%s at line %d col %d in %s',
-        [E.Message, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-  end;
-end;
-
 procedure TParser.ParseConstValue(CD: TConstDecl);
 var
-  FirstOperand: string;
-  ElemStr:      string;
+  ElemStr: string;
 begin
     { Array const value list: flat (e, e, ...) or nested ((..),(..)). }
     if CD.IsArrayConst then
@@ -2691,11 +2488,6 @@ begin
         CD.IntVal   := Self.NegatedIntLiteral(FCurrent.Value);
         CD.IsString := False;
         Advance();
-        if CurrentIsConstBitOp() then
-        begin
-          CD.IntExprTokens := CollectConstBitOpExpr(IntToStr(CD.IntVal), False);
-          CD.IntVal := 0;
-        end;
       end;
     end
     else if Check(tkFloatLit) then
@@ -2713,25 +2505,10 @@ begin
       ParseIntOrUInt64Literal(FCurrent.Value, CD.IntVal, CD.IsUInt64);
       CD.IsString := False;
       Advance();
-      if CurrentIsConstBitOp() then
-      begin
-        CD.IntExprTokens := CollectConstBitOpExpr(IntToStr(CD.IntVal), False);
-        CD.IntVal := 0;
-        CD.IsUInt64 := False;
-      end;
-    end
-    else if Check(tkIdent)
-         and (PeekKind() in [tkOr, tkAnd, tkXor, tkShl, tkShr, tkSar]) then
-    begin
-      { Bit-op chain whose first operand is a named constant. }
-      FirstOperand := FCurrent.Value;
-      Advance();
-      CD.IntExprTokens := CollectConstBitOpExpr(FirstOperand, True);
-      CD.IsString := False;
     end
     else if Check(tkIdent)
          and (SameText(FCurrent.Value, 'True') or SameText(FCurrent.Value, 'False'))
-         and not (PeekKind() in [tkPlus, tkOr, tkAnd, tkXor, tkShl, tkShr, tkSar]) then
+         and (PeekKind() <> tkPlus) then
     begin
       { Boolean literal constant: const Enabled = True.  TypeName is set to
         Boolean so the debug emitter can type it (renders True/False, not

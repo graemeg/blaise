@@ -64,6 +64,11 @@ type
       call or brackets, in constants of a program, a routine and a type;
       only a literal could follow it }
     procedure TestRun_NegatedConstantExpressions;
+    { BUG-20261224-array-constant-expressions: an element of an array
+      constant is any constant expression, with operator precedence; only a
+      literal, a name and a chain of bit operators, folded from left to
+      right, were read.  -not N is a constant too }
+    procedure TestRun_ArrayConstantElementExpressions;
     { BUG-20261224-constant-value-kinds: a typed constant holds what a
       variable of its type would, cut to its width; and an integer part of a
       real constant expression is computed as an integer }
@@ -1833,6 +1838,76 @@ begin
     '44 45 44 -56 65535 1' + LE +
     'True False True False True' + LE +
     '3.5 1.5 5 True' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_ArrayConstantElementExpressions;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA, eB, eC);
+      TR = record
+        const K = 4;
+        const A: array[0..1] of Int = (-K, TR.K + 1);
+      end;
+      TRef = reference to function: Int;
+    const
+      N = 2;
+      F = 2.5;
+      T = True;
+      S = 'x';
+      A: array[0..5] of Int = (-N, N + 1, not N, N or 1 shl 3, -N * 3, -not N);
+      B: array[0..3] of Boolean = (not T, T, True, not False);
+      D: array[0..3] of Float64 = (-F, F, -N, F * 2);
+      G: array[0..2] of string = (S + 'y', 'S', S);
+      H: array[0..1, 0..1] of Int = ((-N, Ord('a')), (3, Ord(eC) + 1));
+      Y: array[0..2] of Byte = (not 1, Byte(300), -1 and 255);
+      U: array[0..1] of UInt64 = (UInt64(-1), not 0);
+      R: array[0..2] of Int = (-TR.K, TR.K shl 1, TR.K);
+      X = -not N;
+    var
+      V: array[0..1] of Int = (-N, N * 5);
+      C: TRef;
+      I: Int;
+    procedure Local();
+    const
+      M = 3;
+      L: array[0..1] of Int = (-M, M + N);
+    var
+      F2: TRef;
+    begin
+      F2 := function: Int
+        begin
+          Result := L[0] * 10 + L[1];
+        end;
+      WriteLn(L[0], ' ', L[1], ' ', F2());
+    end;
+    begin
+      for I := 0 to High(A) do
+        Write(A[I], ' ');
+      WriteLn(X, ' ', -not N);
+      WriteLn(B[0], ' ', B[1], ' ', B[2], ' ', B[3]);
+      WriteLn(D[0], ' ', D[1], ' ', D[2], ' ', D[3]);
+      WriteLn(G[0], ' ', G[1], ' ', G[2]);
+      WriteLn(H[0, 0], ' ', H[0, 1], ' ', H[1, 0], ' ', H[1, 1]);
+      WriteLn(Y[0], ' ', Y[1], ' ', Y[2], ' ', U[0] = U[1], ' ', U[0]);
+      WriteLn(TR.A[0], ' ', TR.A[1], ' ', R[0], ' ', R[1], ' ', R[2]);
+      WriteLn(V[0], ' ', V[1]);
+      Local();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '-2 3 -3 10 -6 3 3 3' + LE +
+    'False True True True' + LE +
+    '-2.5 2.5 -2 5' + LE +
+    'xy S x' + LE +
+    '-2 97 3 3' + LE +
+    '254 44 255 True 18446744073709551615' + LE +
+    '-4 5 -4 8 4' + LE +
+    '-2 10' + LE +
+    '-3 5 -25' + LE, 0);
 end;
 
 initialization

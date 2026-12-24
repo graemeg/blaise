@@ -902,30 +902,17 @@ type
       single-dimension — ArrayLowBound/ArrayHighBound are authoritative. }
     ArrayDimLows:   TStringList;
     ArrayDimHighs:  TStringList;
-    { Integer bit-op expression in the value position — non-nil when the
-      RHS was a chain like 'FG_BLUE or 8' that couldn't be folded at
-      parse time (because it references named constants).  Tokens are
-      stored alternating operand/operator: tokens[0,2,4,...] are operands
-      (Objects[i] = nil → integer literal, the string is the int;
-      Objects[i] <> nil → ident reference); tokens[1,3,5,...] are
-      operator names (one of 'or'/'and'/'xor'/'shl'/'shr'/'sar').  Semantic
-      resolves idents and folds to CD.IntVal. }
-    IntExprTokens:  TStringList;
     { Integer constant expression in the value position — non-nil when the RHS
       is a compile-time arithmetic/bitwise expression with operator precedence
       and/or parentheses (e.g. '2 + 3 * 4', '(1 shl 8) or 7', 'BASE * 2').
       Stored as a normal expression AST so precedence and grouping are encoded
       structurally; the semantic pass folds it to CD.IntVal via EvalConstIntExpr
-      (resolving any named-constant references after all consts are declared).
-      Supersedes the flat IntExprTokens form for newly-parsed expressions; the
-      token form is retained only for the legacy single-precedence bit-op path. }
+      (resolving any named-constant references after all consts are declared). }
     IntValueExpr:   TASTExpr;
-    { Parallel to ArrayElements — each non-nil entry is an IntExprTokens-
-      shaped TStringList describing the bit-op expression for that
-      element.  Semantic folds it and overwrites ArrayElements[i] with
-      the resolved integer.  Nil indicates the matching ArrayElements[i]
-      is already a final scalar (literal, typecast, or ident). }
-    ArrayElementParts: TObjectList;
+    { nil, or parallel to ArrayElements: the expression of an element that is
+      not a lone literal or name.  Semantic folds it into ArrayElements[i] and
+      then drops the list. }
+    ArrayElementExprs: TObjectList;
     { Member visibility, for a const declared inside a class or record body.
       Set by the parser from the enclosing visibility section; mvPublic for a
       unit- or block-level const (which has no owning type and is therefore
@@ -3375,12 +3362,12 @@ begin
       Result.ArrayElements.AddObject(ASrc.ArrayElements.Strings[I],
         ASrc.ArrayElements.Objects[I]);
   end;
-  if ASrc.IntExprTokens <> nil then
+  if ASrc.ArrayElementExprs <> nil then
   begin
-    Result.IntExprTokens := TStringList.Create();
-    for I := 0 to ASrc.IntExprTokens.Count - 1 do
-      Result.IntExprTokens.AddObject(
-        ASrc.IntExprTokens.Strings[I], ASrc.IntExprTokens.Objects[I]);
+    Result.ArrayElementExprs := TObjectList.Create(True);
+    for I := 0 to ASrc.ArrayElementExprs.Count - 1 do
+      Result.ArrayElementExprs.Add(
+        CloneExpr(TASTExpr(ASrc.ArrayElementExprs.Items[I])));
   end;
   if ASrc.IntValueExpr <> nil then
     Result.IntValueExpr := CloneExpr(ASrc.IntValueExpr);

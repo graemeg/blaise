@@ -524,8 +524,6 @@ type
       AIsInterface: Boolean = False): string;
     { Truncate a folded constant to an ordinal type's width (GH #195). }
     function  TruncConstToOrdinal(AValue: Int64; ATypeDesc: TTypeDesc): Int64;
-    function  FoldConstBitOpExpr(ATokens: TStringList;
-                                 ALine, ACol: Int): Int64;
     { Fold a compile-time integer constant expression AST (literals, named
       constants, and the integer binary/unary operators with the precedence
       already encoded in the tree shape) to its Int64 value.  Named-constant
@@ -688,6 +686,9 @@ type
       scalar element type is AElemType, to the values the data section
       takes. }
     procedure FoldConstArrayElements(ACD: TConstDecl; AElemType: TTypeDesc);
+    { Fold the elements that are expressions, each as a constant of type
+      AElemType, into their text. }
+    procedure FoldArrayElementExprs(ACD: TConstDecl; AElemType: TTypeDesc);
     { The constant AName names, when the text is qualified (TEnum.Member,
       TFoo.Max, Unit.K): a constant identifier or member access, analysed.
       nil for an unqualified name; an error when it names no constant.  The
@@ -9623,73 +9624,8 @@ begin
   end;
 end;
 
-{ Fold a deferred const bit-op expression to an Int64.  ATokens is the
-  alternating operand/operator list built by the parser:
-
-    Tokens[0,2,4,...]  operands; Objects[i] = nil → literal,
-                                 Objects[i] <> nil → ident reference
-    Tokens[1,3,5,...]  operator names: 'or'/'and'/'xor'/'shl'/'shr'/'sar'
-
-  Idents must resolve to integer-typed constants in the current scope.
-  Left-to-right associativity (no precedence between bit ops). }
-function TSemanticAnalyser.FoldConstBitOpExpr(ATokens: TStringList;
-                                              ALine, ACol: Int): Int64;
-var
-  I:       Int;
-  Op:      string;
-  Operand: Int64;
-  RefSym:  TSymbol;
-  Ref:     TASTExpr;
-begin
-  Result := 0;
-  if (ATokens = nil) or (ATokens.Count = 0) then Exit;
-  I := 0;
-  while I < ATokens.Count do
-  begin
-    Ref := nil;
-    if ATokens.Objects[I] = TObject(1) then
-      Ref := Self.QualifiedConstRef(ATokens.Get(I), ALine, ACol);
-    if Ref <> nil then
-    begin
-      Operand := ConstRefInt(Ref);
-      Ref.Free();
-    end
-    else if ATokens.Objects[I] = TObject(1) then
-    begin
-      RefSym := Self.LookupConstSym(ATokens.Get(I));
-      if (RefSym = nil) or (RefSym.Kind <> skConstant) then
-      begin
-        SemanticError(Format('Undeclared constant ''%s''', [ATokens.Get(I)]),
-                      ALine, ACol);
-        Exit;
-      end;
-      CheckHasIntValue(RefSym.TypeDesc, ATokens.Get(I), ALine, ACol);
-      Operand := RefSym.ConstValue;
-    end
-    else
-      Operand := StrToInt64(ATokens.Get(I));
-    if I = 0 then
-      Result := Operand
-    else
-    begin
-      Op := ATokens.Get(I - 1);
-      if      Op = 'or'  then Result := Result or  Operand
-      else if Op = 'and' then Result := Result and Operand
-      else if Op = 'xor' then Result := Result xor Operand
-      else if Op = 'shl' then Result := Result shl Operand
-      else if Op = 'shr' then Result := Result shr Operand
-      else if Op = 'sar' then Result := Result sar Operand
-      else
-        SemanticError(Format('Unsupported const bit-op ''%s''', [Op]),
-                      ALine, ACol);
-    end;
-    Inc(I, 2);
-  end;
-end;
-
 { Truncate a folded constant to ATypeDesc's ordinal width, sign-extending a
-  signed target.  Mirrors uParser.TryParseConstIntTypecast's mask/sign-extend
-  so a cast folds to the same value whichever path evaluates it (GH #195). }
+  signed target (GH #195). }
 function TSemanticAnalyser.TruncConstToOrdinal(AValue: Int64;
                                                ATypeDesc: TTypeDesc): Int64;
 var
@@ -9953,10 +9889,7 @@ begin
     the cast folded fine (GH #195).
 
     The cast TRUNCATES to the target width and sign-extends, matching FPC:
-    `Byte(300)` is 44, not 300.  The parser already does this for the literal
-    form it handles (uParser.pas TryParseConstIntTypecast), but a parenthesised
-    or float-embedded cast routes here instead — so without the same masking,
-    `Byte(300) shl 1` and `(Byte(300)) shl 1` would disagree (88 vs 600). }
+    `Byte(300)` is 44, not 300. }
   if AExpr is TFuncCallExpr then
   begin
     FC := TFuncCallExpr(AExpr);
@@ -11238,8 +11171,6 @@ begin
         Result := Int(EvalConstIntExpr(Expr, Line, Col));
         AEnum := IndexEnumOf(Self.ConstExprOrdinalType(Expr));
       end
-      else if CD.IntExprTokens <> nil then
-        Result := Int(FoldConstBitOpExpr(CD.IntExprTokens, Line, Col))
       else
         raise ESemanticError.Create(
           Format('Cannot resolve array bound ''%s''', [ABoundText]));
@@ -11331,6 +11262,38 @@ begin
     end;
 end;
 
+procedure TSemanticAnalyser.FoldArrayElementExprs(ACD: TConstDecl;
+  AElemType: TTypeDesc);
+var
+  J: Int;
+  Item: TConstDecl;
+begin
+  if (ACD.ArrayElementExprs = nil) or (AElemType = nil) then
+    Exit;
+  Item := TConstDecl.Create();
+  try
+    Item.Line := ACD.Line;
+    Item.Col := ACD.Col;
+    for J := 0 to ACD.ArrayElementExprs.Count - 1 do
+    begin
+      Item.IntValueExpr := TASTExpr(ACD.ArrayElementExprs.Items[J]);
+      if Item.IntValueExpr = nil then
+        Continue;
+      Item.IsString := False;
+      Item.IsFloat := False;
+      Self.FoldScalarInit(Item, AElemType, AElemType.Name, False);
+      if Item.IsString or Item.IsFloat then
+        ACD.ArrayElements.Put(J, Item.StrVal)
+      else
+        ACD.ArrayElements.Put(J, IntToStr(Item.IntVal));
+    end;
+  finally
+    Item.IntValueExpr := nil;
+    Item.Free();
+  end;
+  ACD.ArrayElementExprs := nil;
+end;
+
 procedure TSemanticAnalyser.FoldConstArrayElements(ACD: TConstDecl;
   AElemType: TTypeDesc);
 var
@@ -11348,13 +11311,7 @@ begin
       SemanticError(Format('An array of type ''%s'' is written (v, v, ...)',
         [AElemType.Name]), ACD.Line, ACD.Col);
   end;
-  { deferred bit-op expressions }
-  if ACD.ArrayElementParts <> nil then
-    for J := 0 to ACD.ArrayElementParts.Count - 1 do
-      if (ACD.ArrayElementParts.Items[J] <> nil) and
-         (J < ACD.ArrayElements.Count) then
-        ACD.ArrayElements.Put(J, IntToStr(FoldConstBitOpExpr(
-          TStringList(ACD.ArrayElementParts.Items[J]), ACD.Line, ACD.Col)));
+  Self.FoldArrayElementExprs(ACD, AElemType);
   { names: the parser stores them verbatim, not knowing the element type }
   if (AElemType <> nil) and
      ((AElemType.Kind = tyBoolean) or AElemType.IsNumeric()) then
@@ -11496,10 +11453,26 @@ begin
   if (Length(AElem) > 1) and (AElem[0] = '-') and
      ((AElem[1] = '$') or (AElem[1] = '%') or (AElem[1] = '&')) then
     Exit(IntToStr(-ParseIntLiteral(StrCopyTail(AElem, 1))));
-  { Already a numeric literal (int, negative int, or float) — leave as is. }
-  if IsPlainInt(AElem) then Exit;
-  if (AElem[0] >= '0') and (AElem[0] <= '9') then Exit;
-  if (AElem[0] = '-') or (AElem[0] = '+') or (AElem[0] = '.') then Exit;
+  { Already a numeric literal (int, negative int, or float): its text is the
+    value, if the element type can hold it. }
+  if IsPlainInt(AElem) then
+  begin
+    if AElemType.IsSubrange or (AElemType.Kind = tyEnum) then
+      Self.CheckConstIntInRange(AElemType, StrToInt64(AElem), ALine, ACol);
+    Exit;
+  end;
+  if ((AElem[0] >= '0') and (AElem[0] <= '9')) or (AElem[0] = '-') or
+     (AElem[0] = '+') or (AElem[0] = '.') then
+  begin
+    if not AElemType.IsFloat() then
+      SemanticError(Format('Real initialiser is incompatible with type ''%s''',
+        [AElemType.Name]), ALine, ACol);
+    Exit;
+  end;
+  if (AElemType.Kind <> tyBoolean) and
+     (SameText(AElem, 'True') or SameText(AElem, 'False')) then
+    SemanticError(Format('Boolean initialiser is incompatible with type ''%s''',
+      [AElemType.Name]), ALine, ACol);
   { Boolean literals. }
   if SameText(AElem, 'True') then Exit('1');
   if SameText(AElem, 'False') then Exit('0');
@@ -11825,10 +11798,6 @@ begin
     set constant is resolved later (AnalyseArrayConstDecls): nil. }
   Result := nil;
   Self.FoldStringParts(CD);
-  { Deferred bit-op expression: fold now using the already-defined
-    named-constant values in scope. }
-  if CD.IntExprTokens <> nil then
-    CD.IntVal := FoldConstBitOpExpr(CD.IntExprTokens, CD.Line, CD.Col);
   OrdType := nil;
   if CD.TypeName <> '' then
     Self.HintConstMember(CD.IntValueExpr, LookupDeclaredType(CD.TypeName));
@@ -17313,8 +17282,6 @@ begin
 
   { Scalar / string initialiser. }
   Self.FoldStringParts(CD);
-  if CD.IntExprTokens <> nil then
-    CD.IntVal := FoldConstBitOpExpr(CD.IntExprTokens, CD.Line, CD.Col);
   Self.HintConstMember(CD.IntValueExpr, Typ);
   if (CD.IntValueExpr <> nil) and Self.IsStringConstExpr(CD.IntValueExpr) then
   begin
@@ -30022,7 +29989,6 @@ begin
             if Sym.TypeDesc.IsString() then
             begin
               Copy_.ConstParts := nil;
-              Copy_.IntExprTokens := nil;
               Copy_.IntValueExpr := nil;
               Copy_.IsString := True;
               Copy_.IsFloat := False;
@@ -30031,7 +29997,6 @@ begin
             else if Sym.TypeDesc.Kind in [tyInteger, tyInt64] then
             begin
               Copy_.ConstParts := nil;
-              Copy_.IntExprTokens := nil;
               Copy_.IntValueExpr := nil;
               Copy_.IsString := False;
               Copy_.IsFloat := False;

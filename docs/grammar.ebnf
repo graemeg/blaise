@@ -865,11 +865,14 @@ ConstArrayValue
              { COMMA ( ConstArrayValue | ConstExpr ) } RPAREN
     ;
 
+(* An element that opens with LPAREN is a nested list, not a parenthesised
+ * expression.  Every other element is a constant of the element type. *)
+
 (* A constant value position.  A scalar const may be a string/float literal, a
  * compile-time integer expression, or a compile-time float expression.
  *
  * INTEGER expressions: integer literals, named integer-constant references,
- * binary operators ( + - * div mod and or xor shl shr sar ), unary minus, and
+ * binary operators ( + - * div mod and or xor shl shr sar ), unary minus and not, and
  * parentheses, with the usual operator precedence.
  *
  * FLOAT expressions: any expression that contains at least one float literal,
@@ -931,6 +934,8 @@ ConstArithFactor
                                    (* Ord('a'): the code of the string's first
                                       character, 0 when it is empty *)
     | MINUS ConstArithFactor       (* unary minus *)
+    | NOT ConstArithFactor         (* of the operand's type; logical for a
+                                      Boolean *)
     | LPAREN ConstArithExpr RPAREN
     ;
 
