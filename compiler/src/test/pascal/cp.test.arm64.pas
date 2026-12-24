@@ -6892,7 +6892,7 @@ begin
   AssertTrue('F is defined', P >= 0);
   AssertTrue('F is 16 bytes', Pos(#9'.zero 16', Copy(AsmT, P, 40)) >= 0);
   AssertTrue('the literal is written into F itself',
-    Pos('_g_F@PAGE', Copy(AsmT, 0, Pos('___closure_1@PAGE', AsmT))) >= 0);
+    Pos('_g_F@PAGE', Copy(AsmT, 0, Pos('___closure.1@PAGE', AsmT))) >= 0);
 end;
 
 procedure TArm64BackendTests.TestJumboSet_OpInLoopDoesNotGrowStack;
@@ -7357,9 +7357,9 @@ begin
     end.
     ''', TargetArm64);
   { the anon thunk body is emitted }
-  AssertTrue('closure thunk emitted', Pos('__closure_1:', AsmT) >= 0);
+  AssertTrue('closure thunk emitted', Pos('__closure.1:', AsmT) >= 0);
   { the literal materialises Code (&thunk) and a nil Env }
-  AssertTrue('Code = &thunk', Pos('__closure_1@PAGE', AsmT) >= 0);
+  AssertTrue('Code = &thunk', Pos('__closure.1@PAGE', AsmT) >= 0);
   AssertTrue('capture-free Env is nil', Pos(#9'str xzr, [x9, #8]', AsmT) >= 0);
   { the callee copies the 16-byte fat value in via ldp/stp }
   AssertTrue('param fat-value copy', Pos(#9'ldp x9, x10, [x1]', AsmT) >= 0);

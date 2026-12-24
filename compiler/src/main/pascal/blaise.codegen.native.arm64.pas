@@ -133,7 +133,7 @@ type
     { aggregate types the unwind tables release, each through one hook }
     FUnwAggTypes: TList<TTypeDesc>;
     FUnwAggLbls: TStringList;
-    { the open unwind range of each '__strtrans_<n>' park slot (-1: none) }
+    { the open unwind range of each '__strtrans.<n>' park slot (-1: none) }
     FUnwTrans: TList<Int>;
     { the open unwind range of each '_pendrel.<n>' slot (-1: none) }
     FUnwPend: TList<Int>;
@@ -256,9 +256,9 @@ type
       pass marks EVERY record param IsVarParam=True ("records pass by reference
       at the ABI level"), so codegen needs its own record of which of those are
       really by-value in THIS backend's frame.  A >16B (shape 0) param is by
-      pointer and gets a '__pptr_' slot; a shape 1/2/HFA param arrives in
-      registers and is spilled INLINE with no '__pptr_' — inferring by-value
-      from '__pptr_' presence therefore misclassified every small record param
+      pointer and gets a '__pptr.' slot; a shape 1/2/HFA param arrives in
+      registers and is spilled INLINE with no '__pptr.' — inferring by-value
+      from '__pptr.' presence therefore misclassified every small record param
       as var/out and dereferenced its value (macOS arm64 on-device crash,
       2026-07-23).  Membership here is the explicit answer. }
     FByValRecParams: TStringList;
@@ -300,7 +300,7 @@ type
     FCtorAllocLine: Int;
     FCtorAllocSlot: string;
     FSetSlotsUsed: Int;      { the large-set slots in use (NewSetSlot) }
-    FJArgN: Int;             { counter for '__jarg_<n>' jumbo-set
+    FJArgN: Int;             { counter for '__jarg.<n>' jumbo-set
                                    argument snapshots }
     { Rec.Arr[I] := V on a dynamic-array field: the statement whose index
       was evaluated and range-checked BEFORE its value, and the slot holding
@@ -333,7 +333,7 @@ type
       (V may resize or replace the array), and the slot holding its index }
     [Unretained] FElemRefresh: TStaticSubscriptAssign;
     FElemRefreshIdx: string;
-    { '__opnd_<n>' park slots in use by the string operators being emitted
+    { '__opnd.<n>' park slots in use by the string operators being emitted
       (unwind design D4: an operand held across a later call lives at a
       fixed x29 offset the unwind tables can name, not in an sp push) }
     FOpndTop: Int;
@@ -345,11 +345,11 @@ type
     { an owned value parked in a '_pendrel.<n>' slot: cleared when read,
       which hands the reference to the code that reads it }
     FPreNodeHand: TList<Boolean>;
-    FStrTransTop: Int;       { '__strtrans_<n>' park slots in use by the
+    FStrTransTop: Int;       { '__strtrans.<n>' park slots in use by the
                                    calls currently being emitted -- a call
                                    nested in an argument parks ABOVE its
                                    enclosing call's slots }
-    FFretN: Int;             { counter for '__fret_<n>' closure-result
+    FFretN: Int;             { counter for '__fret.<n>' closure-result
                                    scratch slots (one per call site) }
     FCurEnvCaptured: TStringList; { borrowed: the current routine's
                                    EnvCaptured -- names living in a PACKED env
@@ -375,7 +375,7 @@ type
                                    (their slot holds the caller's address) }
     FCapVarParams: TStringList;  { names, among the current routine's
                                    captures, that are TRUE var/out params of
-                                   the routine that owns them: their '_cap_'
+                                   the routine that owns them: their '_cap.'
                                    slot holds the address of a slot that holds
                                    the CALLER's address (one deref further).
                                    A by-value record param is inline in its
@@ -385,7 +385,7 @@ type
     FCapturedVars: TStringList;  { names captured from an enclosing routine
                                    while emitting a nested routine (leg 17).
                                    Each captured var V has a hidden leading
-                                   pointer param spilled to a '_cap_V' frame
+                                   pointer param spilled to a '_cap.V' frame
                                    slot holding &V; reads/writes/address-of of
                                    V redirect through that slot.  Nil outside a
                                    capturing nested routine.  Mirrors the x86-64
@@ -393,7 +393,7 @@ type
 
     function  NewLabel(const APrefix: string): string;
     { True when AName is captured from an enclosing routine in the current
-      nested routine (accessed via its hidden '_cap_<Name>' pointer slot). }
+      nested routine (accessed via its hidden '_cap.<Name>' pointer slot). }
     function  IsCaptured(const AName: string): Boolean;
     function  IsCapturedVarParam(const AName: string): Boolean;
     function  UsesCapSlot(const AName: string): Boolean;
@@ -415,7 +415,7 @@ type
       AName, given its resolved IsVarParam flag.  A TRUE var/out record param's
       slot holds the caller's address (one deref → EmitLoadSlot); a by-value
       record param and a local/global record hold the value inline (address is
-      EmitSlotAddr).  Centralises the '__pptr_' discriminator so every
+      EmitSlotAddr).  Centralises the '__pptr.' discriminator so every
       field-store/read arm agrees. }
     procedure EmitRecordBaseAddr(const AReg, AName: string; AIsVarParam: Boolean);
     { True when a string ARG expression is a BORROWED aliasable source — a
@@ -536,14 +536,14 @@ type
     procedure EmitLeavePendingReleases(AMark: Int);
     procedure EmitPendRelSlotsZero;
     { Load a captured var's field-access base / method receiver through its
-      hidden '_cap_' slot (leg 19).  Returns True when AName was captured. }
+      hidden '_cap.' slot (leg 19).  Returns True when AName was captured. }
     function  EmitCapturedBase(const AReg, AName: string;
       AWantValue, AIsVarParam: Boolean): Boolean;
     { Load/store x-register <-> local slot / global (int-family only). }
     procedure EmitLoadSlot(const AReg, AName: string);
     procedure EmitStoreSlot(const AReg, AName: string);
     { An exception handler's variable into x0, and AReg (not x9) into it:
-      through its '_cap_' pointer when a closure captured it }
+      through its '_cap.' pointer when a closure captured it }
     procedure EmitLoadHandlerVar(const AName: string);
     procedure EmitStoreHandlerVar(const AReg, AName: string);
     { Store AValReg through the ADDRESS in AAddrReg using the exact width of
@@ -1154,7 +1154,7 @@ type
       AValueExpr: TASTExpr; const AInstSlot: string; AInstVarParam: Boolean;
       ABaseInfo: TFieldInfo = nil);
     { Load the instance-pointer base for a field store into AReg — captured
-      (via '_cap_') or a plain slot ('Self' / a class var).  leg 19. }
+      (via '_cap.') or a plain slot ('Self' / a class var).  leg 19. }
     procedure EmitInstBase(const AReg, AInstSlot: string;
       AInstVarParam: Boolean; ABaseInfo: TFieldInfo = nil);
     procedure EmitImplicitSelfStore(AAsgn: TAssignment);
@@ -1583,7 +1583,7 @@ end;
 
 function TArm64Backend.UsesCapSlot(const AName: string): Boolean;
 begin
-  { a captured name is reached through its '_cap_' slot -- in a nested
+  { a captured name is reached through its '_cap.' slot -- in a nested
     routine AND in the declaring routine, whose own slot of that name is idle
     once the variable is hoisted into the closure env (the env copy is the
     one every closure shares).  The one exception is a record method's Self,
@@ -1603,7 +1603,7 @@ procedure TArm64Backend.EmitLoadHandlerVar(const AName: string);
 begin
   if UsesCapSlot(AName) then
   begin
-    EmitLoadSlot('x9', '_cap_' + AName);
+    EmitLoadSlot('x9', '_cap.' + AName);
     Self.Emit(#9'ldr x0, [x9]');
   end
   else
@@ -1614,7 +1614,7 @@ procedure TArm64Backend.EmitStoreHandlerVar(const AReg, AName: string);
 begin
   if UsesCapSlot(AName) then
   begin
-    EmitLoadSlot('x9', '_cap_' + AName);
+    EmitLoadSlot('x9', '_cap.' + AName);
     Self.Emit(Format(#9'str %s, [x9]', [AReg]));
   end
   else
@@ -1623,7 +1623,7 @@ end;
 
 procedure TArm64Backend.EmitProcVarAddr(const AReg, AName: string);
 begin
-  { a captured name goes through '_cap_' even when the declaring frame also
+  { a captured name goes through '_cap.' even when the declaring frame also
     keeps a slot of that name: an env-hoisted local lives in the env, and
     calling through the idle slot read a closure the capture never wrote
     (F := Cap(X) inside a closure, then F() outside it).  The IsLocal
@@ -1631,7 +1631,7 @@ begin
     is never a procedural variable. }
   if IsCaptured(AName) then
   begin
-    EmitLoadSlot(AReg, '_cap_' + AName);
+    EmitLoadSlot(AReg, '_cap.' + AName);
     if IsCapturedVarParam(AName) then
       Self.Emit(Format(#9'ldr %s, [%s]', [AReg, AReg]));
   end
@@ -1643,7 +1643,7 @@ end;
 
 { True when AName lives in a closure env record: this routine's own env, or
   -- in a nested routine -- an enclosing routine's (EmitFunctionDef adds those
-  from FParentPacked).  Unlike a plain nested-routine capture, whose '_cap_'
+  from FParentPacked).  Unlike a plain nested-routine capture, whose '_cap.'
   points at an 8-byte frame slot, an env field is packed at its declared
   width, so a store into it must be width-exact (an 8-byte store into a
   4-byte Integer field overwrote the next field). }
@@ -1657,13 +1657,13 @@ procedure TArm64Backend.EmitCapturedLoad(AIdent: TIdentExpr);
 var
   T: TTypeDesc;
 begin
-  { '_cap_<Name>' holds &<Name>; a captured var-param's storage holds the
+  { '_cap.<Name>' holds &<Name>; a captured var-param's storage holds the
     caller's address, so it takes one more deref to reach the value.  The
     value itself is loaded at its DECLARED width: an env field is packed, so
     a 64-bit load of a 4-byte Integer dragged the neighbouring field into
     the upper half (A + K returned 10*2^32 + 115).  For an 8-byte frame slot
     the width-exact load reads the same canonical low bytes. }
-  EmitLoadSlot('x0', '_cap_' + AIdent.Name);
+  EmitLoadSlot('x0', '_cap.' + AIdent.Name);
   if AIdent.ParamMode = pmVar then
     Self.Emit(#9'ldr x0, [x0]');
   T := AIdent.ResolvedType;
@@ -1710,9 +1710,9 @@ begin
   { an interface variable's (obj, itab) halves are ONE 16-byte block, obj at
     the lower address, so the pair has an address of its own: a var/out
     interface parameter receives it, and the callee reads/writes both halves
-    at [addr] / [addr + 8].  The '_itab' name aliases the upper eightbyte. }
+    at [addr] / [addr + 8].  The '.itab' name aliases the upper eightbyte. }
   AddLocal(AName, 16);
-  FFrame.Add(AName + '_itab', FFrameSize - 8);
+  FFrame.Add(AName + '.itab', FFrameSize - 8);
 end;
 
 procedure TArm64Backend.AddLocal(const AName: string; ASize: Int);
@@ -1753,13 +1753,12 @@ end;
 procedure TArm64Backend.DbgRecordSlot(const AName: string; AOffset: Int);
 begin
   if FDbgCur = nil then Exit;
-  { Internal bookkeeping slots ('__sret', '__pptr_X', '__rtmp_N', '_pendrel.N',
-    open-array '_high' companions, ...) are not variables.  '_cap_' capture
+  { Internal bookkeeping slots ('__sret.', '__pptr.X', '__rtmp.N', '_pendrel.N',
+    open-array '.high' companions, ...) are not variables.  '_cap.' capture
     pointers are kept: DbgMarkParams presents each AS the outer variable.
     Types are filled in by DbgMarkParams -- AddLocal knows only a size. }
   if AName = '' then Exit;
-  if (AName[0] = '_') and (Copy(AName, 0, 5) <> '_cap_') then Exit;
-  if (Length(AName) > 5) and (Copy(AName, Length(AName) - 5, 5) = '_high') then Exit;
+  if (Pos('.', AName) >= 0) and (Copy(AName, 0, 5) <> '_cap.') then Exit;
   FDbgCur.AddVar(AName, nil, AOffset);
 end;
 
@@ -1767,7 +1766,7 @@ end;
   TX86_64Backend.DbgMarkParams.  On arm64 every parameter -- register- or
   stack-passed -- is copied into its own x29-relative slot in the prologue,
   and a by-value record keeps its inline copy in the parameter's own slot,
-  so no '_data' shadow is needed. }
+  so no '.data' shadow is needed. }
 procedure TArm64Backend.DbgMarkParams(ADecl: TMethodDecl);
 var
   I, J, Off: Int;
@@ -1827,9 +1826,9 @@ begin
     if P.IsOpenArray then
     begin
       { the slot holds the data pointer; the element count is High+1, with
-        High in the '<name>_high' companion slot }
+        High in the '<name>.high' companion slot }
       V.IsOpenArray := True;
-      if FFrame.TryGetValue(P.ParamName + '_high', Off) then
+      if FFrame.TryGetValue(P.ParamName + '.high', Off) then
         V.HighRbpOffset := -Off
       else
         V.HighRbpOffset := 0;
@@ -1838,14 +1837,14 @@ begin
       { var/out: the slot holds the ADDRESS of the caller's variable }
       V.Indirect := True;
   end;
-  { Captured outer locals: each '_cap_<Name>' slot holds a pointer to the
+  { Captured outer locals: each '_cap.<Name>' slot holds a pointer to the
     outer variable -- present it as the variable via the indirect location.
     A captured method Self has a REAL 'Self' slot (typed above), so its raw
     capture pointer is dropped. }
   if ADecl.CapturedVars <> nil then
     for I := 0 to ADecl.CapturedVars.Count - 1 do
     begin
-      V := FDbgCur.FindVar('_cap_' + ADecl.CapturedVars.Strings[I]);
+      V := FDbgCur.FindVar('_cap.' + ADecl.CapturedVars.Strings[I]);
       if V = nil then Continue;
       if (ADecl.CapturedVars.Strings[I] = 'Self') or
          (FDbgCur.FindVar(ADecl.CapturedVars.Strings[I]) <> nil) then
@@ -1859,12 +1858,12 @@ begin
       V.TypeDesc := Self.DbgOuterVarType(ADecl.CapturedVars.Strings[I]);
     end;
   { Env-promoted captures (anonymous methods): the promoted local's ordinary
-    slot is DEAD -- every access goes through '_cap_<Name>', which holds the
+    slot is DEAD -- every access goes through '_cap.<Name>', which holds the
     heap env field's address.  Show the live env-backed value. }
   if ADecl.EnvCaptured <> nil then
     for I := 0 to ADecl.EnvCaptured.Count - 1 do
     begin
-      V := FDbgCur.FindVar('_cap_' + ADecl.EnvCaptured.Strings[I]);
+      V := FDbgCur.FindVar('_cap.' + ADecl.EnvCaptured.Strings[I]);
       if V = nil then Continue;
       if FDbgCur.FindVar(ADecl.EnvCaptured.Strings[I]) <> nil then
         FDbgCur.Vars.Delete(
@@ -1881,7 +1880,7 @@ begin
     (block-env captures): leave it out rather than show a raw pointer }
   for I := FDbgCur.Vars.Count - 1 downto 0 do
     if (TDbgVar(FDbgCur.Vars.Items[I]).TypeDesc = nil) and
-       (Copy(TDbgVar(FDbgCur.Vars.Items[I]).Name, 0, 5) = '_cap_') then
+       (Copy(TDbgVar(FDbgCur.Vars.Items[I]).Name, 0, 5) = '_cap.') then
       FDbgCur.Vars.Delete(I);
 end;
 
@@ -1953,11 +1952,11 @@ begin
   { A by-value record param's ParamName slot holds the record INLINE, so its
     address is EmitSlotAddr; a true var/out param's slot holds the caller's
     address (EmitLoadSlot).  Every shape ends up inline: a shape-0 param
-    arrives by pointer (parked in '__pptr_') and the prologue's pass-2 memcpy
+    arrives by pointer (parked in '__pptr.') and the prologue's pass-2 memcpy
     copies the bytes INTO the ParamName slot, while a shape 1/2/HFA param is
     spilled inline straight from its registers.
 
-    This used to test IsLocal('__pptr_' + AName), but that slot only ever
+    This used to test IsLocal('__pptr.' + AName), but that slot only ever
     exists for shape 0 — so every small (<=16B) record param was misread as a
     true var/out and its VALUE was dereferenced as a pointer (the macOS arm64
     TargetName(const ATarget: TTargetDesc) crash, 2026-07-23).  The frame setup
@@ -2006,7 +2005,7 @@ begin
   end
   else
   begin
-    Slot := '__pvar_' + IntToStr(FJArgN);
+    Slot := '__pvar.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(Slot) then
       AddLocal(Slot, 8);
@@ -2113,11 +2112,11 @@ procedure TArm64Backend.EmitRecordBaseAddr(const AReg, AName: string;
   AIsVarParam: Boolean);
 begin
   { a captured record (in a nested routine, or env-hoisted in the declaring
-    one): '_cap_' holds the address of its storage, which for a true var/out
+    one): '_cap.' holds the address of its storage, which for a true var/out
     param is the slot holding the caller's address (UsesCapSlot) }
   if UsesCapSlot(AName) then
   begin
-    EmitLoadSlot(AReg, '_cap_' + AName);
+    EmitLoadSlot(AReg, '_cap.' + AName);
     if IsCapturedVarParam(AName) then
       Self.Emit(Format(#9'ldr %s, [%s]', [AReg, AReg]));
     Exit;
@@ -2159,7 +2158,7 @@ begin
     A fixed x29-relative pool sidesteps all sp arithmetic.  These are the
     common case; StrTransSlot adds further slots on demand. }
   for I := 0 to STRTRANS_SLOTS - 1 do
-    AddLocal(Format('__strtrans_%d', [I]), 8);
+    AddLocal(Format('__strtrans.%d', [I]), 8);
 end;
 
 function TArm64Backend.IsOwnedClassOperand(AExpr: TASTExpr): Boolean;
@@ -2200,7 +2199,7 @@ end;
 
 function TArm64Backend.OpndSlot(AIdx: Int): string;
 begin
-  Result := '__opnd_' + IntToStr(AIdx);
+  Result := '__opnd.' + IntToStr(AIdx);
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 8);
 end;
@@ -2491,7 +2490,7 @@ begin
   { the AIdx'th owned-transient park slot of this frame.  The first
     STRTRANS_SLOTS are reserved up front; a call with more owned transient
     arguments, or calls nested deeper, get theirs added to the frame here. }
-  Result := '__strtrans_' + IntToStr(AIdx);
+  Result := '__strtrans.' + IntToStr(AIdx);
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 8);
 end;
@@ -2659,21 +2658,21 @@ function TArm64Backend.EmitCapturedBase(const AReg, AName: string;
   AWantValue, AIsVarParam: Boolean): Boolean;
 { leg 19: when AName is a variable CAPTURED from an enclosing routine and used
   as a field-access base / method-call receiver, load it through its hidden
-  '_cap_<Name>' pointer slot instead of the (non-existent) bare frame slot.
-  The '_cap_' slot holds &<Name>.
+  '_cap.<Name>' pointer slot instead of the (non-existent) bare frame slot.
+  The '_cap.' slot holds &<Name>.
     AWantValue=True  -> AReg receives the VALUE stored in <Name> (one deref) —
                         e.g. a class instance pointer held by a class-typed
                         capture.  A captured var-param needs a further deref
                         (its storage holds the caller's address).
     AWantValue=False -> AReg receives the ADDRESS of <Name>'s storage (the
-                        '_cap_' value itself) — e.g. a captured RECORD base;
+                        '_cap.' value itself) — e.g. a captured RECORD base;
                         a captured var-param derefs once to the caller's addr.
   Returns True when it handled the load (AName was captured), False otherwise
   so the caller runs its normal bare path.  Mirrors x86-64 EmitVarBaseToReg. }
 begin
   Result := False;
   if not IsCaptured(AName) then Exit;
-  EmitLoadSlot(AReg, '_cap_' + AName);
+  EmitLoadSlot(AReg, '_cap.' + AName);
   if AWantValue then
   begin
     Self.Emit(Format(#9'ldr %s, [%s]', [AReg, AReg]));
@@ -2721,7 +2720,7 @@ begin
     Exit;
   end;
   InternalError('load of ''' + AName + ''', which is neither a frame slot ' +
-    'nor a global (a captured name is reached through its ''_cap_'' slot)',
+    'nor a global (a captured name is reached through its ''_cap.'' slot)',
     nil);
 end;
 
@@ -2757,7 +2756,7 @@ end;
   variable SLOT holding a sub-64-bit integer — the only shape that needs
   re-widening after the callee's narrow store.  The three excluded forms are the
   ones EmitRecIdentAddr routes away from EmitSlotAddr: a var-param forward (the
-  slot holds the caller's ADDRESS), a captured variable (reached via '_cap_'),
+  slot holds the caller's ADDRESS), a captured variable (reached via '_cap.'),
   and an implicit-Self field (no slot exists for it).  The captured case is
   screened in EmitNormaliseNarrowSlot, which can reach IsCaptured. }
 function IsRewidenableVarSlot(AExpr: TASTExpr): Boolean;
@@ -2793,7 +2792,7 @@ begin
   if AType = nil then Exit;
   W := AType.RawSize();
   if W >= 8 then Exit;
-  { a captured variable has no bare frame slot — it is reached through '_cap_',
+  { a captured variable has no bare frame slot — it is reached through '_cap.',
     and EmitSlotAddr would mistake the name for a global }
   if IsCaptured(AName) then Exit;
   EmitSlotAddr('x9', AName);
@@ -2870,7 +2869,7 @@ begin
     Exit;
   end;
   InternalError('store to ''' + AName + ''', which is neither a frame slot ' +
-    'nor a global (a captured name is reached through its ''_cap_'' slot)',
+    'nor a global (a captured name is reached through its ''_cap.'' slot)',
     nil);
 end;
 
@@ -2910,14 +2909,14 @@ begin
 end;
 
 { Saves (AStore True) or restores the pool registers the routine uses, in
-  the '__promo_save' frame slots. }
+  the '__promo.save' frame slots. }
 procedure TArm64Backend.EmitPromoSaveRestore(AStore: Boolean);
 var
   I, Base, Off: Int;
   Op: string;
 begin
   if (FPromo = nil) or (FPromo.PromotedNames().Count = 0) then Exit;
-  if not FFrame.TryGetValue('__promo_save', Base) then
+  if not FFrame.TryGetValue('__promo.save', Base) then
     InternalError('promoted routine without a __promo_save slot', nil);
   if AStore then Op := 'stur' else Op := 'ldur';
   for I := 0 to FPromo.PromotedNames().Count - 1 do
@@ -3143,13 +3142,13 @@ begin
     Exit;
   end;
   InternalError('address of ''' + AName + ''', which is neither a frame ' +
-    'slot nor a global (a captured name is reached through its ''_cap_'' ' +
+    'slot nor a global (a captured name is reached through its ''_cap.'' ' +
     'slot)', nil);
 end;
 
 procedure TArm64Backend.EmitRecIdentAddr(const AReg: string; AE: TIdentExpr);
 begin
-  { address of a record-valued identifier: a captured outer var's '_cap_'
+  { address of a record-valued identifier: a captured outer var's '_cap.'
     slot IS its address (leg 17); an implicit-Self FIELD lives at Self +
     field offset (no frame slot exists for it); a var param's slot holds the
     caller's address; everything else is a frame slot }
@@ -3167,7 +3166,7 @@ begin
   end;
   if IsCaptured(AE.Name) then
   begin
-    EmitLoadSlot(AReg, '_cap_' + AE.Name);
+    EmitLoadSlot(AReg, '_cap.' + AE.Name);
     if AE.ParamMode = pmVar then
       Self.Emit(Format(#9'ldr %s, [%s]', [AReg, AReg]));
     Exit;
@@ -3296,7 +3295,7 @@ begin
     { TRUE var/out record: slot holds the CALLER's record ADDRESS — deref it
       (leg 27), then add the field offset.  A BY-VALUE record param also has
       IsVarParam=True (records pass by reference in the ABI) but its inline copy
-      lives in the ParamName slot — the '__pptr_' discriminator in
+      lives in the ParamName slot — the '__pptr.' discriminator in
       EmitRecordBaseAddr keeps the two apart (was a double-deref). }
     EmitRecordBaseAddr('x0', AFA.RecordName, AFA.IsVarParam);
   { Step across the intermediate field for a nested Self.FIntermediate.SubField
@@ -3313,7 +3312,7 @@ procedure TArm64Backend.EmitInstBase(const AReg, AInstSlot: string;
 begin
   { the instance pointer for a field store lives in AInstSlot ('Self' or a
     class var).  When that var is CAPTURED from an enclosing routine (leg 19),
-    it has no bare frame slot — go through '_cap_' and deref to the pointer.
+    it has no bare frame slot — go through '_cap.' and deref to the pointer.
     A captured VAR-PARAM class base needs a further deref (its storage holds
     the caller's address), so AInstVarParam is threaded into the capture path.
     A plain var-param class base (procedure P(var T: TThing); T.V := 7) holds
@@ -3890,7 +3889,7 @@ begin
     end;
   if Result = '' then
   begin
-    Result := '__rtmp_' + IntToStr(FJArgN);
+    Result := '__rtmp.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     AddLocal(Result, ASize);
   end;
@@ -3958,7 +3957,7 @@ begin
     Self.EmitExprToX0(AStmt.ObjExpr);
     Exit;
   end;
-  { a captured receiver is reached through its '_cap_' slot }
+  { a captured receiver is reached through its '_cap.' slot }
   if EmitCapturedBase('x0', AStmt.RecordName, True, AStmt.IsVarParam) then
     Exit;
   EmitLoadSlot('x0', AStmt.RecordName);
@@ -4004,7 +4003,7 @@ begin
     if MD.EnvSlotName <> '' then
       EmitLoadSlot('x0', MD.EnvSlotName)
     else
-      EmitLoadSlot('x0', '__envp');
+      EmitLoadSlot('x0', '__envp.');
     Self.Emit(#9'ldr x9, [sp, #8]');
     Self.Emit(#9'str x0, [x9, #8]');          { Env at +8 }
     EmitCallSym('_ClassAddRef');
@@ -4036,13 +4035,13 @@ end;
 procedure TArm64Backend.EmitFatTargetAddr(const AReg: string;
   AAsgn: TAssignment);
 begin
-  { the named target's storage: through '_cap_' when captured (one deref
+  { the named target's storage: through '_cap.' when captured (one deref
     further for a captured var param), the caller's address a var param's
     slot holds, else the slot.  Never Self, so a captured name always
-    goes through '_cap_' -- see EmitProcVarAddr }
+    goes through '_cap.' -- see EmitProcVarAddr }
   if IsCaptured(AAsgn.Name) then
   begin
-    EmitLoadSlot(AReg, '_cap_' + AAsgn.Name);
+    EmitLoadSlot(AReg, '_cap.' + AAsgn.Name);
     if IsCapturedVarParam(AAsgn.Name) then
       Self.Emit(Format(#9'ldr %s, [%s]', [AReg, AReg]));
   end
@@ -4402,7 +4401,7 @@ begin
     MD := TMethodDecl(TFuncCallExpr(AExpr).ResolvedDecl);
     EmitLoadSlot('x0', 'Self');
     EmitPushX0();
-    ATmp := '__fret_' + IntToStr(FFretN);
+    ATmp := '__fret.' + IntToStr(FFretN);
     FFretN := FFretN + 1;
     if not FFrame.ContainsKey(ATmp) then
       AddLocal(ATmp, 16);
@@ -4417,7 +4416,7 @@ begin
        TFuncCallExpr(AExpr).ResolvedProcType).ReturnType) then
   begin
     { P(X)() with P a procedural variable whose result is a closure }
-    ATmp := '__fret_' + IntToStr(FFretN);
+    ATmp := '__fret.' + IntToStr(FFretN);
     FFretN := FFretN + 1;
     if not FFrame.ContainsKey(ATmp) then
       AddLocal(ATmp, 16);
@@ -4524,7 +4523,7 @@ begin
       { MkOb().Mk(): the receiver is a +1 transient -- parked in a frame
         slot across the call and released after it (a closure that keeps
         Self holds its own reference through the env) }
-      OwnSlot := '__ownrecv_' + IntToStr(FFretN);
+      OwnSlot := '__ownrecv.' + IntToStr(FFretN);
       if not FFrame.ContainsKey(OwnSlot) then
         AddLocal(OwnSlot, 8);
       EmitStoreSlot('x0', OwnSlot);
@@ -4545,7 +4544,7 @@ begin
     EmitHoldNamedRecv(MD, MC.ResolvedClassType, MC.ObjectName, MC.IsVarParam);
   end;
   EmitPushX0();
-  ATmp := '__fret_' + IntToStr(FFretN);
+  ATmp := '__fret.' + IntToStr(FFretN);
   FFretN := FFretN + 1;
   if not FFrame.ContainsKey(ATmp) then
     AddLocal(ATmp, 16);
@@ -4594,7 +4593,7 @@ function TArm64Backend.NewFretSlot: string;
 begin
   { a fresh 16-byte frame scratch for a closure / method-pointer call
     result (the frame grows lazily -- the body is buffered) }
-  Result := '__fret_' + IntToStr(FFretN);
+  Result := '__fret.' + IntToStr(FFretN);
   FFretN := FFretN + 1;
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 16);
@@ -4607,7 +4606,7 @@ begin
     16-byte frame scratch (the frame grows lazily -- the body is buffered,
     as for NewExcFrameSlot) and return the scratch's slot name.  The scratch
     then holds the callee's +1 on the Env. }
-  Result := '__fret_' + IntToStr(FFretN);
+  Result := '__fret.' + IntToStr(FFretN);
   FFretN := FFretN + 1;
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 16);
@@ -4616,7 +4615,7 @@ end;
 
 { Block-scoped `var` statement (Phase 4), mirroring x86-64: (1) at the
   env-allocation site the previous execution's block env is released and a
-  fresh one allocated, refilling the group's '_cap_' pointer slots -- so a
+  fresh one allocated, refilling the group's '_cap.' pointer slots -- so a
   closure made in one iteration keeps that iteration's variables; (2) a
   non-captured name re-zeroes its frame slot, releasing a managed old value;
   (3) the optional initialiser runs as an ordinary (redirect-aware)
@@ -4649,7 +4648,7 @@ begin
       EmitLoadSlot('x0', AStmt.EnvSlotName);
       if F.Offset <> 0 then
         EmitAddSubImm('add', 'x0', 'x0', F.Offset);
-      EmitStoreSlot('x0', '_cap_' + F.Name);
+      EmitStoreSlot('x0', '_cap.' + F.Name);
     end;
   end;
   Name := AStmt.Decl.Names.Strings[0];
@@ -4702,15 +4701,15 @@ begin
   { Anonymous-method capture: the enclosing frame heap-allocates the env
     (_ClassAlloc zeroes it, so promoted locals start zero-initialised) and
     takes its own strong reference; a thunk receives the env through its
-    hidden '__env' first parameter and BORROWS it.  Either way each
-    '_cap_<Name>' slot gets the address of its env field, so every
+    hidden '__env.' first parameter and BORROWS it.  Either way each
+    '_cap.<Name>' slot gets the address of its env field, so every
     IsCaptured access path redirects unchanged.  Mirrors x86-64
     EmitEnvPrologue. }
   Env := TRecordTypeDesc(ADecl.EnvType);
   if Env = nil then
     InternalError('closure env without an env record (set with EnvCaptured)', ADecl);
   if ADecl.IsAnonThunk then
-    EmitLoadSlot('x0', '__env')
+    EmitLoadSlot('x0', '__env.')
   else
   begin
     EmitIntLiteral('x0', Env.TotalSize());
@@ -4719,9 +4718,9 @@ begin
     Self.Emit(Format(#9'add x1, x1, %s@PAGEOFF',
       [FieldCleanupSym(CodegenMangle(Env.Name))]));
     EmitCallSym('_ClassAlloc');
-    EmitStoreSlot('x0', '__envp');
+    EmitStoreSlot('x0', '__envp.');
     EmitCallSym('_ClassAddRef');
-    EmitLoadSlot('x0', '__envp');
+    EmitLoadSlot('x0', '__envp.');
   end;
   for I := 0 to ADecl.EnvCaptured.Count - 1 do
   begin
@@ -4730,7 +4729,7 @@ begin
     if F = nil then
       InternalError('captured name without an env field (every EnvCaptured name has one)', ADecl);
     EmitAddSubImm('add', 'x1', 'x0', F.Offset);
-    EmitStoreSlot('x1', '_cap_' + Name);
+    EmitStoreSlot('x1', '_cap.' + Name);
   end;
   if ADecl.IsAnonThunk then
   begin
@@ -4740,13 +4739,13 @@ begin
     begin
       { [Weak Self]: the receiver, or nil once it is gone, held for the
         call -- the epilogue releases it (FrameSlotInventory) }
-      EmitLoadSlot('x0', '_cap_Self');
+      EmitLoadSlot('x0', '_cap.Self');
       EmitCallSym('_WeakLoad');
       EmitStoreSlot('x0', 'Self');
     end
     else if ADecl.EnvCaptured.IndexOf('Self') >= 0 then
     begin
-      EmitLoadSlot('x9', '_cap_Self');
+      EmitLoadSlot('x9', '_cap.Self');
       Self.Emit(#9'ldr x0, [x9]');
       EmitStoreSlot('x0', 'Self');
     end;
@@ -4761,14 +4760,14 @@ begin
       { [Weak Self]: the env field is a weak reference: the receiver is not
         held, and reads nil once it dies (the env cleanup drops it);
         x86-64 parity }
-      EmitLoadSlot('x0', '_cap_Self');
+      EmitLoadSlot('x0', '_cap.Self');
       EmitLoadSlot('x1', 'Self');
       EmitCallSym('_WeakAssign');
     end
     else
     begin
       EmitLoadSlot('x0', 'Self');
-      EmitLoadSlot('x9', '_cap_Self');
+      EmitLoadSlot('x9', '_cap.Self');
       Self.Emit(#9'str x0, [x9]');
       { an unretained Self (no literal in the frame uses it --
         ReleaseUnusedSelfCaptures) takes no reference: the env cleanup
@@ -4794,18 +4793,18 @@ begin
         closure's Env, a record's or array's managed content) -- the env
         owns its copy independently of the param, which the exit pass
         releases }
-      EmitLoadSlot('x0', '_cap_' + P.ParamName);
+      EmitLoadSlot('x0', '_cap.' + P.ParamName);
       EmitSlotAddr('x1', P.ParamName);
       EmitIntLiteral('x2', F.TypeDesc.RawSize());
       EmitCallSym('memcpy');
       Self.Emit(#9'str x19, [sp, #-16]!');
-      EmitLoadSlot('x19', '_cap_' + P.ParamName);
+      EmitLoadSlot('x19', '_cap.' + P.ParamName);
       Self.EmitManagedAddRefAt(F.TypeDesc, 'x19');
       Self.Emit(#9'ldr x19, [sp], #16');
       Continue;
     end;
     EmitLoadSlot('x0', P.ParamName);
-    EmitLoadSlot('x9', '_cap_' + P.ParamName);
+    EmitLoadSlot('x9', '_cap.' + P.ParamName);
     EmitStoreByWidth('x0', 'x9', F.TypeDesc);
     case F.TypeDesc.Kind of
       tyString:   EmitCallSym('_StringAddRef');
@@ -5234,7 +5233,7 @@ begin
   begin
     if IsCaptured(AObjectName) then
     begin
-      EmitLoadSlot('x0', '_cap_' + AObjectName);
+      EmitLoadSlot('x0', '_cap.' + AObjectName);
       if AIsVarParam then
         Self.Emit(#9'ldr x0, [x0]');
     end
@@ -5390,7 +5389,7 @@ begin
     end;
     Exit;
   end;
-  Slot := '__icv_' + IntToStr(FJArgN);
+  Slot := '__icv.' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(Slot) then
     AddLocal(Slot, 8);
@@ -5423,7 +5422,7 @@ begin
     (pushed, ASelfPushed), and VIRT_INDIRECT makes EmitCall branch through the
     code word instead of a symbol.  The value's address is parked in a
     per-site frame slot, because the arguments may themselves call. }
-  Slot := '__icall_' + IntToStr(FJArgN);
+  Slot := '__icall.' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(Slot) then
     AddLocal(Slot, 8);
@@ -5473,7 +5472,7 @@ begin
         ((RT.Kind = tyRecord) and
          (RecReturnShape(TRecordTypeDesc(RT)) = 0))) then
     begin
-      Scratch := '__dret_' + IntToStr(FJArgN);
+      Scratch := '__dret.' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Scratch) then
         AddLocal(Scratch, RT.RawSize());
@@ -6100,7 +6099,7 @@ begin
       EmitPopTo('x0');
     end;
     DeferNativeClassRelease();
-    FFieldRecvSlot := '__frecv_' + IntToStr(FJArgN);
+    FFieldRecvSlot := '__frecv.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(FFieldRecvSlot) then
       AddLocal(FFieldRecvSlot, 8);
@@ -6113,7 +6112,7 @@ begin
      not ((AStmt.ObjExpr <> nil) and ExprMayCall(AStmt.ObjExpr) and
           (AStmt <> FFieldRecvStmt)) then
   begin
-    FFieldIdxSlot := '__fidx_' + IntToStr(FJArgN);
+    FFieldIdxSlot := '__fidx.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(FFieldIdxSlot) then
       AddLocal(FFieldIdxSlot, 8);
@@ -6134,7 +6133,7 @@ begin
   begin
     { a static-array field: its index is evaluated before the value too
       (left to right), and parked for EmitFieldElemAddrToX0 }
-    FFieldIdxSlot := '__fidx_' + IntToStr(FJArgN);
+    FFieldIdxSlot := '__fidx.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(FFieldIdxSlot) then
       AddLocal(FFieldIdxSlot, 8);
@@ -6493,7 +6492,7 @@ begin
   end
   else if AStmt.IsClassAccess then
   begin
-    { class inst: slot holds pointer (captured -> through '_cap_') }
+    { class inst: slot holds pointer (captured -> through '_cap.') }
     if not EmitCapturedBase('x0', AStmt.RecordName, True,
       AStmt.IsVarParam) then
     begin
@@ -7186,7 +7185,7 @@ begin
       itab dispatch with the per-site buffer behind x8.  Interface calls
       have no ResolvedMethod, so the arm below skipped them and the callee
       wrote its result through whatever x8 held (S.Pair(1, 2) crashed). }
-    JTmp := '__jret_' + IntToStr(FJArgN);
+    JTmp := '__jret.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(JTmp) then
       AddLocal(JTmp, AExpr.ResolvedType.RawSize());
@@ -7226,7 +7225,7 @@ begin
       more than 8 bytes, which a C routine returns through x8 too (AAPCS64,
       composites over 16 bytes) -- x86-64 parity, where it is the %rdi
       buffer. }
-    JTmp := '__jret_' + IntToStr(FJArgN);
+    JTmp := '__jret.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(JTmp) then
       AddLocal(JTmp, AExpr.ResolvedType.RawSize());
@@ -7248,7 +7247,7 @@ begin
       getter's result copy wrote through it. }
     if IsFoldedPropSubscript(AExpr) then
       AExpr := TStringSubscriptExpr(AExpr).StrExpr;
-    JTmp := '__jret_' + IntToStr(FJArgN);
+    JTmp := '__jret.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(JTmp) then
       AddLocal(JTmp, AExpr.ResolvedType.RawSize());
@@ -7412,7 +7411,7 @@ begin
         were a pointer, so `E in J` on a jumbo VARIABLE read garbage. }
       if IsCaptured(TIdentExpr(AExpr).Name) then
       begin
-        EmitLoadSlot('x0', '_cap_' + TIdentExpr(AExpr).Name);
+        EmitLoadSlot('x0', '_cap.' + TIdentExpr(AExpr).Name);
         if TIdentExpr(AExpr).ParamMode = pmVar then
           Self.Emit(#9'ldr x0, [x0]');
       end
@@ -7424,7 +7423,7 @@ begin
     end;
     if IsCaptured(TIdentExpr(AExpr).Name) then
     begin
-      { captured outer var (leg 17): '_cap_<Name>' holds &<Name>, so deref
+      { captured outer var (leg 17): '_cap.<Name>' holds &<Name>, so deref
         once for the value.  A captured var-param's outer storage itself
         holds the caller's address, so a var-param capture needs a second
         deref — matching the direct-var path below. }
@@ -7480,7 +7479,7 @@ begin
     begin
       EmitLoadSlot('x0',
         TIdentExpr(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])).Name
-        + '_high');
+        + '.high');
       if IsBuiltinCall(TFuncCallExpr(AExpr), 'Length') then
         Self.Emit(#9'add x0, x0, #1');
     end;
@@ -9389,10 +9388,10 @@ begin
           TFieldInfo(TIdentExpr(TAddrOfExpr(AExpr).Expr).ImplicitFieldInfo).Offset);
         Exit;
       end;
-      { a captured variable: '_cap_<Name>' already holds its address }
+      { a captured variable: '_cap.<Name>' already holds its address }
       if IsCaptured(TIdentExpr(TAddrOfExpr(AExpr).Expr).Name) then
       begin
-        EmitLoadSlot('x0', '_cap_' + TIdentExpr(TAddrOfExpr(AExpr).Expr).Name);
+        EmitLoadSlot('x0', '_cap.' + TIdentExpr(TAddrOfExpr(AExpr).Expr).Name);
         Exit;
       end;
       EmitSlotAddr('x0', TIdentExpr(TAddrOfExpr(AExpr).Expr).Name);
@@ -9478,7 +9477,7 @@ begin
     begin
       if IsCaptured(TIdentExpr(TAddrOfExpr(AExpr).Expr).Name) then
       begin
-        EmitLoadSlot('x0', '_cap_' + TIdentExpr(TAddrOfExpr(AExpr).Expr).Name);
+        EmitLoadSlot('x0', '_cap.' + TIdentExpr(TAddrOfExpr(AExpr).Expr).Name);
         Self.Emit(#9'ldr x0, [x0]');
       end
       else
@@ -9525,7 +9524,7 @@ begin
     Lit := NewLabel('supend');
     Self.Emit(Format(#9'cbz x0, %s', [CondName]));
     EmitPopTo('x0');
-    EmitStoreSlot('x0', TSupportsExpr(AExpr).OutVarName + '_itab');
+    EmitStoreSlot('x0', TSupportsExpr(AExpr).OutVarName + '.itab');
     if not Owned then
     begin
       Self.Emit(#9'ldr x0, [sp]');
@@ -9732,7 +9731,7 @@ begin
     if not IsScalarFieldValue(TFieldAccessExpr(AExpr).FieldInfo.TypeDesc) then
       InternalError('read of an aggregate field as a scalar value', AExpr);
     { TRUE var/out record → one deref; by-value record param / local / global
-      → EmitSlotAddr; a captured record through its '_cap_' slot.  A by-value
+      → EmitSlotAddr; a captured record through its '_cap.' slot.  A by-value
       record param is IsVarParam=True too (records pass by reference), so
       EmitRecordBaseAddr keeps them apart -- IsVarParam alone dereferenced a
       captured by-value record's first word as its address (a segfault). }
@@ -10011,7 +10010,7 @@ begin
      IsCaptured(TIdentExpr(AExpr).Name) then
   begin
     { a float captured from an enclosing routine: the bit pattern through
-      its _cap_ pointer (one deref further for a captured var param),
+      its _cap. pointer (one deref further for a captured var param),
       loaded at the declared width }
     EmitCapturedLoad(TIdentExpr(AExpr));
     if (AExpr.ResolvedType <> nil) and
@@ -10206,7 +10205,7 @@ begin
     if IsMethodPtrType(TTypeDesc(TFuncCallExpr(AExpr).ResolvedProcType)) then
     begin
       { EmitProcVarAddr reaches a captured closure variable through its
-        _cap_ slot (a nested routine's or an anonymous method's) }
+        _cap. slot (a nested routine's or an anonymous method's) }
       EmitProcVarAddr('x9', TFuncCallExpr(AExpr).Name);
       EmitFatPtrCall('x9',
         TProceduralTypeDesc(TFuncCallExpr(AExpr).ResolvedProcType),
@@ -10883,7 +10882,7 @@ begin
     AFld.IsVarParam) then
   begin
     { (a CAPTURED receiver lives in the closure env and is reached through
-      its '_cap_' slot -- EmitCapturedBase above, in the declaring routine
+      its '_cap.' slot -- EmitCapturedBase above, in the declaring routine
       and in the closure alike: BUG-20261106-captured-property-getter) }
     EmitLoadSlot('x0', AFld.RecordName);
     { a TRUE var/out record slot holds the caller's ADDRESS — deref to the
@@ -11021,7 +11020,7 @@ begin
       EmitAssignment.) }
     Owned := EmitIntfPairToX0X1(AAsgn.Expr, AAsgn.ResolvedLhsType);
     Self.Emit(#9'stp x0, x1, [sp, #-16]!');      { [obj, itab] }
-    EmitStoreSlot('x1', AAsgn.Name + '_itab');
+    EmitStoreSlot('x1', AAsgn.Name + '.itab');
     Self.Emit(#9'ldr x0, [sp]');
     EmitStoreSlot('x0', AAsgn.Name);
     Self.Emit(#9'ldp x0, x1, [sp], #16');
@@ -11066,7 +11065,7 @@ begin
   Self.Emit(#9'ldr x0, [sp, #16]');
   EmitStoreSlot('x0', AAsgn.Name);
   Self.Emit(#9'ldr x1, [sp, #24]');
-  EmitStoreSlot('x1', AAsgn.Name + '_itab');
+  EmitStoreSlot('x1', AAsgn.Name + '.itab');
   EmitPopTo('x0');
   EmitCallSym('_ClassRelease');
   Self.Emit(#9'ldp x0, x1, [sp], #16');
@@ -11147,9 +11146,9 @@ begin
     IE := TIdentExpr(AExpr);
     if UsesCapSlot(IE.Name) then
     begin
-      { an interface of the enclosing routine: its pair through '_cap_' (one
+      { an interface of the enclosing routine: its pair through '_cap.' (one
         deref further for a captured var parameter) }
-      EmitLoadSlot('x9', '_cap_' + IE.Name);
+      EmitLoadSlot('x9', '_cap.' + IE.Name);
       if IE.ParamMode = pmVar then
         Self.Emit(#9'ldr x9, [x9]');
       Self.Emit(#9'ldp x0, x1, [x9]');
@@ -11165,7 +11164,7 @@ begin
       Exit;
     end;
     { itab first: a threadvar's TLV thunk returns through x0 }
-    EmitLoadSlot('x1', IE.Name + '_itab');
+    EmitLoadSlot('x1', IE.Name + '.itab');
     EmitLoadSlot('x0', IE.Name);
     Exit;
   end;
@@ -11183,22 +11182,22 @@ begin
     begin
       { TFoo.StaticVar: a shared global, its two halves in separate slots
         like any interface global -- a borrow }
-      EmitLoadSlot('x1', FA.ClassVarEmitName + '_itab');
+      EmitLoadSlot('x1', FA.ClassVarEmitName + '.itab');
       EmitLoadSlot('x0', FA.ClassVarEmitName);
       Exit;
     end;
     if FA.IsStaticPropGet then
     begin
-      { TFoo.StaticProp: the static getter fills the __iret scratch through
+      { TFoo.StaticProp: the static getter fills the __iret. scratch through
         x8 and hands over an OWNED obj half }
       EmptyArgs := TObjectList.Create(False);
       try
         EmitCall(TMethodDecl(FA.ResolvedMethod),
-          TMethodDecl(FA.ResolvedMethod).Name, EmptyArgs, '__iret');
+          TMethodDecl(FA.ResolvedMethod).Name, EmptyArgs, '__iret.');
       finally
         EmptyArgs.Free();
       end;
-      EmitSlotAddr('x9', '__iret');
+      EmitSlotAddr('x9', '__iret.');
       Self.Emit(#9'ldp x0, x1, [x9]');
       Result := True;
       Exit;
@@ -11207,8 +11206,8 @@ begin
     begin
       { Obj.Prop / Prop inside a method, read through its getter: the same
         x8 scratch and OWNED obj half as any interface-returning call }
-      EmitPropReadCall(FA, '__iret');
-      EmitSlotAddr('x9', '__iret');
+      EmitPropReadCall(FA, '__iret.');
+      EmitSlotAddr('x9', '__iret.');
       Self.Emit(#9'ldp x0, x1, [x9]');
       Result := True;
       Exit;
@@ -11249,8 +11248,8 @@ begin
   begin
     { inherited F(..): a static call to the parent's body with the current
       Self, through the same x8 scratch -- an OWNED obj half }
-    EmitRecCallDispatch(AExpr, '__iret');
-    EmitSlotAddr('x9', '__iret');
+    EmitRecCallDispatch(AExpr, '__iret.');
+    EmitSlotAddr('x9', '__iret.');
     Self.Emit(#9'ldp x0, x1, [x9]');
     Result := True;
     Exit;
@@ -11259,8 +11258,8 @@ begin
   begin
     { GetFn()(): an interface returned through the procedural value an
       expression yields -- the same x8 scratch, an OWNED obj half }
-    EmitIndirectFuncCallExpr(TIndirectFuncCallExpr(AExpr), '__iret');
-    EmitSlotAddr('x9', '__iret');
+    EmitIndirectFuncCallExpr(TIndirectFuncCallExpr(AExpr), '__iret.');
+    EmitSlotAddr('x9', '__iret.');
     Self.Emit(#9'ldp x0, x1, [x9]');
     Result := True;
     Exit;
@@ -11269,8 +11268,8 @@ begin
   begin
     { Obj.Handler() / Handler(): an interface returned through a procedural
       field -- the same x8 scratch, an OWNED obj half }
-    EmitProcFieldCallExpr(AExpr, '__iret');
-    EmitSlotAddr('x9', '__iret');
+    EmitProcFieldCallExpr(AExpr, '__iret.');
+    EmitSlotAddr('x9', '__iret.');
     Self.Emit(#9'ldp x0, x1, [x9]');
     Result := True;
     Exit;
@@ -11285,8 +11284,8 @@ begin
       TProceduralTypeDesc(TFuncCallExpr(AExpr).ResolvedProcType),
       TFuncCallExpr(AExpr).Args,
       IsMethodPtrType(TTypeDesc(TFuncCallExpr(AExpr).ResolvedProcType)),
-      '__iret');
-    EmitSlotAddr('x9', '__iret');
+      '__iret.');
+    EmitSlotAddr('x9', '__iret.');
     Self.Emit(#9'ldp x0, x1, [x9]');
     Result := True;
     Exit;
@@ -11302,11 +11301,11 @@ begin
       { a bare method name inside a method (f := MakeFoo()): Self is the
         receiver and a virtual method dispatches through ITS vtable --
         EmitRecCallDispatch does both, as for a record return }
-      EmitRecCallDispatch(AExpr, '__iret')
+      EmitRecCallDispatch(AExpr, '__iret.')
     else
       EmitCall(TMethodDecl(TFuncCallExpr(AExpr).ResolvedDecl),
-        TFuncCallExpr(AExpr).Name, TFuncCallExpr(AExpr).Args, '__iret');
-    EmitSlotAddr('x9', '__iret');
+        TFuncCallExpr(AExpr).Name, TFuncCallExpr(AExpr).Args, '__iret.');
+    EmitSlotAddr('x9', '__iret.');
     Self.Emit(#9'ldp x0, x1, [x9]');
     Result := True;
     Exit;
@@ -11321,17 +11320,17 @@ begin
         TInterfaceTypeDesc(ME.ResolvedClassType),
         TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name),
         AExpr.ResolvedType,
-        ME.Args, ME.ObjExpr, ME.IsVarParam, nil, '__iret')
+        ME.Args, ME.ObjExpr, ME.IsVarParam, nil, '__iret.')
     else if (ME.ResolvedMethod <> nil) and not ME.IsConstructorCall and
             not ME.IsProcFieldCall then
       { class-receiver method returning an interface: EmitRecCallDispatch
         handles the receiver forms and virtual dispatch }
-      EmitRecCallDispatch(AExpr, '__iret')
+      EmitRecCallDispatch(AExpr, '__iret.')
     else
       InternalError('interface value from a method call with no method ' +
         '(a constructor yields a class value; a procedural field is ' +
         'lowered above)', AExpr);
-    EmitSlotAddr('x9', '__iret');
+    EmitSlotAddr('x9', '__iret.');
     Self.Emit(#9'ldp x0, x1, [x9]');
     Result := True;
     Exit;
@@ -11419,9 +11418,9 @@ begin
   end;
   if UsesCapSlot(AObjName) then
   begin
-    { a captured interface receiver: the pair through '_cap_' (it read the
-      nested frame's nonexistent '<Name>_itab' slot) }
-    EmitLoadSlot('x9', '_cap_' + AObjName);
+    { a captured interface receiver: the pair through '_cap.' (it read the
+      nested frame's nonexistent '<Name>.itab' slot) }
+    EmitLoadSlot('x9', '_cap.' + AObjName);
     if AVarParam or IsCapturedVarParam(AObjName) then
       Self.Emit(#9'ldr x9, [x9]');
     Self.Emit(#9'ldp x0, x1, [x9]');
@@ -11433,7 +11432,7 @@ begin
     Self.Emit(#9'ldp x0, x1, [x9]');
     Exit;
   end;
-  EmitLoadSlot('x1', AObjName + '_itab');   { itab first: see above }
+  EmitLoadSlot('x1', AObjName + '.itab');   { itab first: see above }
   EmitLoadSlot('x0', AObjName);
 end;
 
@@ -11480,7 +11479,7 @@ begin
     end
     else if IsCaptured(AAsgn.Name) then
     begin
-      EmitLoadSlot('x0', '_cap_' + AAsgn.Name);
+      EmitLoadSlot('x0', '_cap.' + AAsgn.Name);
       if AAsgn.IsVarParam then
         Self.Emit(#9'ldr x0, [x0]');
     end
@@ -11505,7 +11504,7 @@ begin
     EmitCallSym('memcpy');
     Exit;
   end;
-  { Captured managed writes (leg 17).  '_cap_<Name>' holds &<Name>, so the ARC
+  { Captured managed writes (leg 17).  '_cap.<Name>' holds &<Name>, so the ARC
     store runs retain-new / release-old THROUGH that address — the same
     discipline as a var-param managed target, but the address is the capture
     pointer (one indirection to the outer storage).  String and class are
@@ -11522,12 +11521,12 @@ begin
       EmitPopTo('x0');
     end;
     EmitPushX0();                       { [newval] }
-    EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
+    EmitLoadSlot('x9', '_cap.' + AAsgn.Name);
     if AAsgn.IsVarParam then
       Self.Emit(#9'ldr x9, [x9]');      { captured var-param: extra deref }
     Self.Emit(#9'ldr x0, [x9]');        { old string }
     EmitCallSym('_StringRelease');
-    EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
+    EmitLoadSlot('x9', '_cap.' + AAsgn.Name);
     if AAsgn.IsVarParam then
       Self.Emit(#9'ldr x9, [x9]');
     EmitPopTo('x0');                    { newval }
@@ -11546,7 +11545,7 @@ begin
       EmitPopTo('x0');
     end;
     EmitPushX0();
-    EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
+    EmitLoadSlot('x9', '_cap.' + AAsgn.Name);
     if AAsgn.IsVarParam then
       Self.Emit(#9'ldr x9, [x9]');
     EmitArcSwapAt('x9', '_ClassRelease');
@@ -11724,8 +11723,8 @@ begin
       if IsCaptured(AAsgn.Name) then
       begin
         { a captured weak variable (a nested routine's or a closure's): the
-          slot is behind the '_cap_' address }
-        EmitLoadSlot('x0', '_cap_' + AAsgn.Name);
+          slot is behind the '_cap.' address }
+        EmitLoadSlot('x0', '_cap.' + AAsgn.Name);
         if AAsgn.IsVarParam then
           Self.Emit(#9'ldr x0, [x0]');
       end
@@ -11748,7 +11747,7 @@ begin
       EmitPushX0();
       if IsCaptured(AAsgn.Name) then
       begin
-        EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
+        EmitLoadSlot('x9', '_cap.' + AAsgn.Name);
         if AAsgn.IsVarParam then
           Self.Emit(#9'ldr x9, [x9]');
         Self.Emit(#9'ldr x0, [sp]');
@@ -11867,13 +11866,13 @@ begin
   begin
     if AAsgn.ResolvedLhsType.Kind = tySingle then
     begin
-      { the target's address: through '_cap_' when captured, the caller's
+      { the target's address: through '_cap.' when captured, the caller's
         address a var param's slot holds, else the slot itself -- the
         same three cases as the Double store below }
       Self.EmitExprToS0(AAsgn.Expr);
       if IsCaptured(AAsgn.Name) then
       begin
-        EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
+        EmitLoadSlot('x9', '_cap.' + AAsgn.Name);
         if AAsgn.IsVarParam then
           Self.Emit(#9'ldr x9, [x9]');
       end
@@ -11888,7 +11887,7 @@ begin
     Self.Emit(#9'fmov x0, d0');
     if IsCaptured(AAsgn.Name) then
     begin
-      EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
+      EmitLoadSlot('x9', '_cap.' + AAsgn.Name);
       if AAsgn.IsVarParam then
         Self.Emit(#9'ldr x9, [x9]');
       Self.Emit(#9'str x0, [x9]');
@@ -11943,10 +11942,10 @@ begin
   EmitNarrowX0(AAsgn.ResolvedLhsType);
   if IsCaptured(AAsgn.Name) then
   begin
-    { captured scalar (leg 17): '_cap_' holds &<Name> — store through it.
+    { captured scalar (leg 17): '_cap.' holds &<Name> — store through it.
       A captured var-param needs a further deref to the caller's storage. }
     EmitPushX0();
-    EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
+    EmitLoadSlot('x9', '_cap.' + AAsgn.Name);
     if AAsgn.IsVarParam then
       Self.Emit(#9'ldr x9, [x9]');
     EmitPopTo('x0');
@@ -11955,7 +11954,7 @@ begin
         store its exact width }
       EmitStoreByWidth('x0', 'x9', AAsgn.ResolvedLhsType)
     else
-      { '_cap_' points at our own 8-byte frame slot, which is read back
+      { '_cap.' points at our own 8-byte frame slot, which is read back
         64-bit wide, so the full-width store is the correct one here. }
       Self.Emit(#9'str x0, [x9]');
   end
@@ -12351,7 +12350,7 @@ begin
     if IsCaptured(TIdentExpr(TASTExpr(ACall.Args.Items[0])).Name) then
     begin
       { captured variable: the promoted local's own slot is dead -- adjust
-        the storage '_cap_' points at (env field or outer frame slot) }
+        the storage '_cap.' points at (env field or outer frame slot) }
       Self.Emit(#9'str x2, [sp, #-16]!');
       EmitCapturedLoad(TIdentExpr(TASTExpr(ACall.Args.Items[0])));
       Self.Emit(#9'ldr x2, [sp], #16');
@@ -12359,7 +12358,7 @@ begin
         Self.Emit(#9'add x0, x0, x2')
       else
         Self.Emit(#9'sub x0, x0, x2');
-      EmitLoadSlot('x9', '_cap_' + TIdentExpr(TASTExpr(ACall.Args.Items[0])).Name);
+      EmitLoadSlot('x9', '_cap.' + TIdentExpr(TASTExpr(ACall.Args.Items[0])).Name);
       if TIdentExpr(TASTExpr(ACall.Args.Items[0])).ParamMode = pmVar then
         Self.Emit(#9'ldr x9, [x9]');
       if IsEnvCaptured(TIdentExpr(TASTExpr(ACall.Args.Items[0])).Name) or
@@ -12691,8 +12690,8 @@ begin
   { one static 512-byte, 16-aligned frame slot per emitted try — the body
     is buffered, so lazily growing the frame here is exact (BUG-045). }
   if (FFrameSize and 15) <> 0 then
-    AddLocal('__excpad_' + IntToStr(FExcSlotN), 8);
-  Result := '__excf_' + IntToStr(FExcSlotN);
+    AddLocal('__excpad.' + IntToStr(FExcSlotN), 8);
+  Result := '__excf.' + IntToStr(FExcSlotN);
   FExcSlotN := FExcSlotN + 1;
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 512);
@@ -13389,7 +13388,7 @@ begin
     else if EmitCapturedBase('x19', AStmt.ArrayName, False,
               AStmt.IsVarParam) then
     begin
-      { a captured string: '_cap_' holds the variable's address (a captured
+      { a captured string: '_cap.' holds the variable's address (a captured
         var param's storage holds the caller's) -- x19 = &slot }
     end
     else
@@ -13618,7 +13617,7 @@ begin
       level of indirection), so the slot value IS the base }
     if IsCaptured(AStmt.ArrayName) then
     begin
-      EmitLoadSlot('x0', '_cap_' + AStmt.ArrayName);
+      EmitLoadSlot('x0', '_cap.' + AStmt.ArrayName);
       Self.Emit(#9'ldr x0, [x0]');
     end
     else
@@ -13626,10 +13625,10 @@ begin
   end
   else if IsCaptured(AStmt.ArrayName) then
   begin
-    { captured: '_cap_' holds the storage address (a var param's storage
+    { captured: '_cap.' holds the storage address (a var param's storage
       holds the caller's address, one more deref).  A dyn array's data
       pointer is the value stored there; a static array IS that storage. }
-    EmitLoadSlot('x0', '_cap_' + AStmt.ArrayName);
+    EmitLoadSlot('x0', '_cap.' + AStmt.ArrayName);
     if AStmt.IsVarParam then
       Self.Emit(#9'ldr x0, [x0]');
     if AStmt.ResolvedArrayType.Kind = tyDynArray then
@@ -13663,7 +13662,7 @@ begin
       (AStmt.BaseExpr <> nil) and not ExprMayCall(AStmt.BaseExpr) and
       ExprMayCall(AStmt.ValueExpr)) then
   begin
-    RefSlot := '__eidx_' + IntToStr(FJArgN);
+    RefSlot := '__eidx.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(RefSlot) then
       AddLocal(RefSlot, 8);
@@ -13703,7 +13702,7 @@ begin
   end
   else if IsCaptured(AStmt.ArrayName) then
   begin
-    EmitLoadSlot('x0', '_cap_' + AStmt.ArrayName);
+    EmitLoadSlot('x0', '_cap.' + AStmt.ArrayName);
     if AStmt.IsVarParam then
       Self.Emit(#9'ldr x0, [x0]');
     Self.Emit(#9'ldr x0, [x0]');
@@ -13745,7 +13744,7 @@ begin
     FRngFailReg := SReg;
     FRngFailSym := SSym;
     FRngFailRec := SRec;
-    FRngFailSlot := '__rngv_' + IntToStr(FJArgN);
+    FRngFailSlot := '__rngv.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(FRngFailSlot) then
       AddLocal(FRngFailSlot, 8);
@@ -13797,7 +13796,7 @@ begin
       try/except in the handler body had handled its own exception, a bare
       `raise;` re-raised the inner one -- already released -- and the
       program aborted.  Every handler has a variable (the semantic pass
-      gives a variable-less one a hidden __excv_<n>).  One the body set to
+      gives a variable-less one a hidden __excv.<n>).  One the body set to
       nil falls back to the current exception. }
     if (FHandlerVars.Count > 0) and
        (FHandlerVars[FHandlerVars.Count - 1] <> '') and
@@ -14041,14 +14040,14 @@ var
   end;
 
   { the counter is a plain slot, unless a closure or nested routine captured
-    it: then it lives behind its '_cap_' pointer (in a packed env, at its
+    it: then it lives behind its '_cap.' pointer (in a packed env, at its
     declared width) and the loop must read and write THAT storage so the
     loop and the closures agree on one variable }
   procedure LoadCounter;
   begin
     if IsCaptured(AStmt.VarName) and (AStmt.VarType <> nil) then
     begin
-      EmitLoadSlot('x0', '_cap_' + AStmt.VarName);
+      EmitLoadSlot('x0', '_cap.' + AStmt.VarName);
       EmitElemLoad(AStmt.VarType);
     end
     else
@@ -14059,7 +14058,7 @@ var
   begin
     if IsCaptured(AStmt.VarName) and (AStmt.VarType <> nil) then
     begin
-      EmitLoadSlot('x9', '_cap_' + AStmt.VarName);
+      EmitLoadSlot('x9', '_cap.' + AStmt.VarName);
       case AStmt.VarType.RawSize() of
         1: Self.Emit(#9'strb w0, [x9]');
         2: Self.Emit(#9'strh w0, [x9]');
@@ -14146,7 +14145,7 @@ var
 begin
   { the pre-pass registered one hidden end slot per for statement, consumed
     here in the same walk order }
-  EndSlot := '__for_end_' + IntToStr(FForN);
+  EndSlot := '__for_end.' + IntToStr(FForN);
   FForN := FForN + 1;
   TopL  := NewLabel('for');
   EndL  := NewLabel('fend');
@@ -14297,11 +14296,11 @@ end;
 procedure TArm64Backend.EmitForInVarAddr(const AReg: string;
   AStmt: TForInStmt);
 begin
-  { the loop variable's storage: its slot, or through '_cap_' when it is a
+  { the loop variable's storage: its slot, or through '_cap.' when it is a
     variable of the enclosing routine }
   if UsesCapSlot(AStmt.VarName) then
   begin
-    EmitLoadSlot(AReg, '_cap_' + AStmt.VarName);
+    EmitLoadSlot(AReg, '_cap.' + AStmt.VarName);
     if IsCapturedVarParam(AStmt.VarName) then
       Self.Emit(Format(#9'ldr %s, [%s]', [AReg, AReg]));
   end
@@ -14422,7 +14421,7 @@ begin
       once into a slot: an owned dyn array is released after the loop. }
     if AStmt.IsOpenArrayIter and
        not ((AStmt.CollExpr is TIdentExpr) and
-            IsLocal(TIdentExpr(AStmt.CollExpr).Name + '_high')) then
+            IsLocal(TIdentExpr(AStmt.CollExpr).Name + '.high')) then
       InternalError('for-in over an open array without a local high slot ' +
         '(a captured one is copied into the nested frame)', AStmt);
     if AStmt.IsArrayIter then
@@ -14448,7 +14447,7 @@ begin
       { (a field or element reached THROUGH a call -- F(3).A, O.R.D with a
         getter, Arr[G()] -- is evaluated once too: re-deriving it every pass
         ran the call once per element) }
-      Tmp := '__fiarr_' + IntToStr(FJArgN);
+      Tmp := '__fiarr.' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, 8);
@@ -14490,7 +14489,7 @@ begin
     begin
       { inclusive bound from the companion slot; an empty open array
         carries High = -1, so the first test already exits }
-      EmitLoadSlot('x1', TIdentExpr(AStmt.CollExpr).Name + '_high');
+      EmitLoadSlot('x1', TIdentExpr(AStmt.CollExpr).Name + '.high');
       EmitLoadSlot('x0', AStmt.IdxVarName);
       Self.Emit(#9'cmp x0, x1');
       Self.Emit(Format(#9'b.gt %s', [EndL]));
@@ -14566,7 +14565,7 @@ begin
       Tmp := AStmt.CollVarName
     else
     begin
-      Tmp := '__fistr_' + IntToStr(FJArgN);
+      Tmp := '__fistr.' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, 8);
@@ -14664,7 +14663,7 @@ begin
     begin
       { a jumbo set: copy its bitmap ONCE into a frame slot, then test
         each member with _SetIn }
-      Tmp := '__fijs_' + IntToStr(FJArgN);
+      Tmp := '__fijs.' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, AStmt.CollExpr.ResolvedType.RawSize());
@@ -14770,7 +14769,7 @@ begin
       end
       else
       begin
-        CollTmp := '__ficolltmp_' + IntToStr(FJArgN);
+        CollTmp := '__ficolltmp.' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(CollTmp) then
           AddLocal(CollTmp, 8);
@@ -14795,7 +14794,7 @@ begin
         through x8 like a function result of its type: the scalar call
         below passed no buffer, and the getter wrote through a stale x8
         (for P in TList<TProc> crashed). }
-      Tmp := '__ficur_' + IntToStr(FJArgN);
+      Tmp := '__ficur.' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, AStmt.ResolvedVarType.RawSize());
@@ -14976,7 +14975,7 @@ begin
         the bytes -- and with them the +1 field references, which the
         argument cleanup releases after the outer call.  The dispatch leaves
         sp balanced, so sp + ASretSpOff is still the buffer. }
-      RecvTmp := '__iarg_' + IntToStr(FJArgN);
+      RecvTmp := '__iarg.' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(RecvTmp) then
         AddLocal(RecvTmp, AExpr.ResolvedType.RawSize());
@@ -15053,7 +15052,7 @@ begin
       begin
         { MakeL().Next(): the receiver is an owned +1 transient.  Park it in
           a frame slot for the call and release it afterwards. }
-        OwnedRecv := '__rrecv_' + IntToStr(FJArgN);
+        OwnedRecv := '__rrecv.' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(OwnedRecv) then
           AddLocal(OwnedRecv, 8);
@@ -15068,7 +15067,7 @@ begin
     begin
       if not EmitCapturedBase('x0', ME.ObjectName, True, ME.IsVarParam) then
       begin
-        { (a captured receiver is reached through its '_cap_' slot: loading
+        { (a captured receiver is reached through its '_cap.' slot: loading
           the name inside a closure failed, "neither a frame slot nor a
           global", as AOnDone(True, D.Colour()) did) }
         EmitLoadSlot('x0', ME.ObjectName);
@@ -15160,14 +15159,14 @@ begin
   begin
     { the _high companion must be a slot of the CURRENT frame; a captured
       array-of-const param does not forward it (parity with x86-64) }
-    if not IsLocal(TIdentExpr(AArgs.Items[1]).Name + '_high') then
+    if not IsLocal(TIdentExpr(AArgs.Items[1]).Name + '.high') then
       InternalError('Format over an array-of-const parameter without its _high slot (a nested routine materialises it; a closure cannot capture an open array)',
         TASTExpr(AArgs.Items[1]));
     Self.EmitExprToX0(TASTExpr(AArgs.Items[0]));   { fmt }
     EmitPushX0();                                   { [fmt] }
     Self.EmitExprToX0(TASTExpr(AArgs.Items[1]));   { data ptr }
     Self.Emit(#9'mov x1, x0');
-    EmitLoadSlot('x2', TIdentExpr(AArgs.Items[1]).Name + '_high');
+    EmitLoadSlot('x2', TIdentExpr(AArgs.Items[1]).Name + '.high');
     Self.Emit(#9'add x2, x2, #1');                  { count = high + 1 }
     EmitPopTo('x0');                                { fmt }
     EmitCallSym('_StringFormatVarRecs');
@@ -15764,11 +15763,11 @@ end;
 
 function TArm64Backend.ItabBaseName(const AName: string): string;
 begin
-  { an interface variable's itab half ('X_itab') is no symbol of its own:
+  { an interface variable's itab half ('X.itab') is no symbol of its own:
     it belongs to -- and resolves through -- the variable X }
   Result := AName;
   if (Length(AName) > 5) and
-     (Copy(AName, Length(AName) - 5, 5) = '_itab') then
+     (Copy(AName, Length(AName) - 5, 5) = '.itab') then
     Result := Copy(AName, 0, Length(AName) - 5);
 end;
 
@@ -16222,7 +16221,7 @@ end;
 
 function TArm64Backend.NewSetSlot: string;
 begin
-  Result := '_jset_' + IntToStr(FSetSlotsUsed);
+  Result := '_jset.' + IntToStr(FSetSlotsUsed);
   Inc(FSetSlotsUsed);
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, SET_SLOT_BYTES);
@@ -16300,7 +16299,7 @@ begin
   else
     { a frame / global array, a static-array FIELD of Self (inline at
       Self+offset, no deref -- leg 16), or one captured from an enclosing
-      routine (through '_cap_') }
+      routine (through '_cap.') }
     EmitRecIdentAddr('x0', TIdentExpr(ASub.StrExpr));
   EmitPopTo('x1');
   EmitIntLiteral('x2', ESz);
@@ -16452,10 +16451,10 @@ begin
   end
   else if IsCaptured(TIdentExpr(ASub.StrExpr).Name) then
   begin
-    { captured: '_cap_' holds the storage address (a var param's storage
+    { captured: '_cap.' holds the storage address (a var param's storage
       holds the caller's address, one more deref); the data pointer is the
       value stored there }
-    EmitLoadSlot('x0', '_cap_' + TIdentExpr(ASub.StrExpr).Name);
+    EmitLoadSlot('x0', '_cap.' + TIdentExpr(ASub.StrExpr).Name);
     if (TIdentExpr(ASub.StrExpr).ParamMode = pmVar) and
        (ASub.StrExpr.ResolvedType.Kind <> tyOpenArray) then
       Self.Emit(#9'ldr x0, [x0]');
@@ -16564,7 +16563,7 @@ begin
   end
   else if AFAE.IsClassAccess then
   begin
-    { the instance POINTER lives in the field's owner slot (captured -> _cap_,
+    { the instance POINTER lives in the field's owner slot (captured -> _cap.,
       var-param -> extra deref); EmitCapturedBase handles both, else bare load }
     if not EmitCapturedBase('x0', AFAE.RecordName, True, AFAE.IsVarParam) then
     begin
@@ -16575,7 +16574,7 @@ begin
   end
   else
     { TRUE var record → deref slot to caller addr; by-value/local/global record
-      → EmitSlotAddr (the '__pptr_' discriminator keeps a by-value param off the
+      → EmitSlotAddr (the '__pptr.' discriminator keeps a by-value param off the
       double-deref path). }
     EmitRecordBaseAddr('x0', AFAE.RecordName, AFAE.IsVarParam);
   { --- add field offset --- }
@@ -16890,7 +16889,7 @@ begin
   if AStmt is TForStmt then
   begin
     if not FForCountOnly then
-      AddLocal('__for_end_' + IntToStr(FForN), 8);
+      AddLocal('__for_end.' + IntToStr(FForN), 8);
     FForN := FForN + 1;
     RegisterForSlots(TForStmt(AStmt).Body);
     Exit;
@@ -16979,17 +16978,17 @@ begin
   FRefLocals.Clear();
   if ADecl <> nil then
   begin
-    { Captured outer-scope vars (leg 17): each gets a pointer-size '_cap_<Name>'
+    { Captured outer-scope vars (leg 17): each gets a pointer-size '_cap.<Name>'
       slot holding &<Name>, filled from a hidden leading register param in the
       prologue.  A nested routine that captured the enclosing METHOD's Self also
       gets a REAL 'Self' slot (BUG-008 parity), filled by loading through
-      _cap_Self, so every hardcoded implicit-Self path works unchanged.
+      _cap.Self, so every hardcoded implicit-Self path works unchanged.
       Mirrors x86-64 BuildFrame (:5502-5516). }
     if (ADecl.CapturedVars <> nil) and (ADecl.CapturedVars.Count > 0) then
     begin
       for I := 0 to ADecl.CapturedVars.Count - 1 do
       begin
-        AddLocal('_cap_' + ADecl.CapturedVars.Strings[I], 8);
+        AddLocal('_cap.' + ADecl.CapturedVars.Strings[I], 8);
         if (ADecl.CapturedParam(ADecl.CapturedVars.Strings[I]) <> nil) and
            ADecl.CapturedParam(ADecl.CapturedVars.Strings[I]).IsVarParam then
           FCapVarParams.Add(ADecl.CapturedVars.Strings[I]);
@@ -16998,45 +16997,45 @@ begin
          (ADecl.CapturedVars.IndexOf('Self') >= 0) then
         AddLocal('Self', 8);
       { a captured OPEN-ARRAY parameter gets real (data, high) slots, filled
-        through its two '_cap_' pointers in the prologue -- the pair never
+        through its two '_cap.' pointers in the prologue -- the pair never
         changes, so every open-array path reads it as in the owner }
       for I := 0 to ADecl.CapturedVars.Count - 1 do
         if ADecl.CapturesOpenArray(ADecl.CapturedVars.Strings[I]) then
         begin
           AddLocal(ADecl.CapturedVars.Strings[I], 8);
-          AddLocal(ADecl.CapturedVars.Strings[I] + '_high', 8);
+          AddLocal(ADecl.CapturedVars.Strings[I] + '.high', 8);
         end;
     end;
     if (ADecl.OwnerTypeName <> '') and not ADecl.IsStatic then
       AddLocal('Self', 8);
     { Anonymous-method capture (Phase 2/3): the env base slot plus one
-      '_cap_<Name>' pointer slot per name promoted into the env record --
+      '_cap.<Name>' pointer slot per name promoted into the env record --
       EmitEnvPrologue fills them.  The promoted locals keep their ordinary,
       now dead, slots (zero-init and the scope-exit release see nil there);
       every real access redirects through IsCaptured.  A thunk lifted from a
       method gets a REAL Self slot, filled from the env.  Mirrors x86-64. }
     if ADecl.EnvCaptured <> nil then
     begin
-      AddLocal('__envp', 8);
+      AddLocal('__envp.', 8);
       for I := 0 to ADecl.EnvCaptured.Count - 1 do
-        if not IsLocal('_cap_' + ADecl.EnvCaptured.Strings[I]) then
-          AddLocal('_cap_' + ADecl.EnvCaptured.Strings[I], 8);
+        if not IsLocal('_cap.' + ADecl.EnvCaptured.Strings[I]) then
+          AddLocal('_cap.' + ADecl.EnvCaptured.Strings[I], 8);
       if ADecl.IsAnonThunk and (ADecl.EnvCaptured.IndexOf('Self') >= 0) and
          not IsLocal('Self') then
         AddLocal('Self', 8);
     end;
     { Block-scoped captures (Phase 4): one tracking slot per block env (the
-      env of the block's CURRENT execution) and a '_cap_' pointer slot per
+      env of the block's CURRENT execution) and a '_cap.' pointer slot per
       captured block var, refilled each time the block's env is allocated
       (EmitVarDeclStmt).  Mirrors x86-64. }
     if ADecl.BlockEnvTypes <> nil then
       for I := 0 to ADecl.BlockEnvTypes.Count - 1 do
-        if not IsLocal('__envp_b' + IntToStr(I)) then
-          AddLocal('__envp_b' + IntToStr(I), 8);
+        if not IsLocal('__envp.b' + IntToStr(I)) then
+          AddLocal('__envp.b' + IntToStr(I), 8);
     if ADecl.BlockEnvCaptured <> nil then
       for I := 0 to ADecl.BlockEnvCaptured.Count - 1 do
-        if not IsLocal('_cap_' + ADecl.BlockEnvCaptured.Strings[I]) then
-          AddLocal('_cap_' + ADecl.BlockEnvCaptured.Strings[I], 8);
+        if not IsLocal('_cap.' + ADecl.BlockEnvCaptured.Strings[I]) then
+          AddLocal('_cap.' + ADecl.BlockEnvCaptured.Strings[I], 8);
     for I := 0 to ADecl.Params.Count - 1 do
     begin
       Par := TMethodParam(ADecl.Params.Items[I]);
@@ -17049,7 +17048,7 @@ begin
           16-byte stride, which the subscript path derives from the record
           type, so no const-specific param setup is needed. }
         AddLocal(Par.ParamName, 8);
-        AddLocal(Par.ParamName + '_high', 8);
+        AddLocal(Par.ParamName + '.high', 8);
         Continue;
       end;
       if Par.IsVarParam then
@@ -17096,24 +17095,24 @@ begin
         { A true var/out param already Continue'd above, so every record param
           reaching here is BY VALUE — record that explicitly.  The semantic pass
           marks them all IsVarParam=True, and only a shape-0 param gets the
-          '__pptr_' slot, so this list is what tells a field read/write that the
+          '__pptr.' slot, so this list is what tells a field read/write that the
           slot holds the value inline rather than the caller's address. }
         FByValRecParams.Add(Par.ParamName);
         if RecReturnShape(TRecordTypeDesc(Par.ResolvedType)) = 0 then
           { >16B records arrive as a pointer; park it until the
             prologue memcpy pass copies the bytes into our own slot }
-          AddLocal('__pptr_' + Par.ParamName, 8);
+          AddLocal('__pptr.' + Par.ParamName, 8);
       end
       else if IsMethodPtrType(Par.ResolvedType) then
       begin
         { closure / method-pointer param: a 16-byte fat value (Code, Env/Self).
           It arrives as a POINTER to the caller's fat value in ONE integer
           register (the jumbo-set / record-by-pointer convention); the prologue
-          memcpy pass copies the 16 bytes into our own slot via the '__pptr_'
+          memcpy pass copies the 16 bytes into our own slot via the '__pptr.'
           companion.  BORROW — a by-value closure param does not retain the env
           (matches x86-64/QBE), so it is NOT registered in FRefLocals. }
         AddLocal(Par.ParamName, 16);
-        AddLocal('__pptr_' + Par.ParamName, 8);
+        AddLocal('__pptr.' + Par.ParamName, 8);
       end
       else if IsInlineBytesAgg(Par.ResolvedType) then
       begin
@@ -17122,7 +17121,7 @@ begin
           closure (the caller snapshots it) and copied into our own slot by
           the prologue's pass 2, so writes in the callee stay local }
         AddLocal(Par.ParamName, Par.ResolvedType.RawSize());
-        AddLocal('__pptr_' + Par.ParamName, 8);
+        AddLocal('__pptr.' + Par.ParamName, 8);
         { a managed static array: the callee's copy co-owns its elements
           (retained in prologue pass 3, released at exit); a const param
           borrows them, as a const record param does }
@@ -17180,7 +17179,7 @@ begin
           Result deliberately stays out of the FRecLocals release walk }
         AddLocal('Result', ADecl.ResolvedReturnType.RawSize());
         if RecReturnShape(TRecordTypeDesc(ADecl.ResolvedReturnType)) = 0 then
-          AddLocal('__sret', 8);   { the incoming x8 destination pointer }
+          AddLocal('__sret.', 8);   { the incoming x8 destination pointer }
       end
       else if IsMethodPtrType(ADecl.ResolvedReturnType) then
       begin
@@ -17189,14 +17188,14 @@ begin
           the ref-local release walk: its Env reference TRANSFERS to the
           caller, exactly as an interface result's obj half does. }
         AddLocal('Result', 16);
-        AddLocal('__sret', 8);
+        AddLocal('__sret.', 8);
       end
       else if ADecl.ResolvedReturnType.Kind = tyInterface then
       begin
         { fat-pointer result: written to the caller's 16-byte x8 buffer
           at return; the +1 on the obj half transfers to the caller }
         AddIntfLocal('Result');
-        AddLocal('__sret', 8);
+        AddLocal('__sret.', 8);
       end
       else if IsInlineBytesAgg(ADecl.ResolvedReturnType) then
       begin
@@ -17204,7 +17203,7 @@ begin
           Result, copied to the caller's x8 buffer at return (the large-record
           sret convention) }
         AddLocal('Result', ADecl.ResolvedReturnType.RawSize());
-        AddLocal('__sret', 8);
+        AddLocal('__sret.', 8);
       end
       else if not (IsIntFam(ADecl.ResolvedReturnType) or
                    (ADecl.ResolvedReturnType.Kind in [tyDouble, tySingle]) or
@@ -17292,7 +17291,7 @@ begin
   end;
   { 16-byte scratch for interface-returning calls (sret target).  Always
     reserved — cheap, and avoids a body pre-scan. }
-  AddLocal('__iret', 16);
+  AddLocal('__iret.', 16);
   ReservePendRelSlots();   { BUG-048: statement-scoped deferred class releases }
   for I := 0 to ABody.Stmts.Count - 1 do
     RegisterForSlots(TASTStmt(ABody.Stmts.Items[I]));
@@ -17328,12 +17327,12 @@ begin
     if an escaped closure holds it) }
   if ADecl.BlockEnvTypes <> nil then
     for I := 0 to ADecl.BlockEnvTypes.Count - 1 do
-      Result.Add(TUnwSlot.Create('__envp_b' + IntToStr(I), uskClass));
+      Result.Add(TUnwSlot.Create('__envp.b' + IntToStr(I), uskClass));
   { the enclosing frame's strong reference to the closure env; the env lives
     on iff an escaped closure still holds it.  A thunk BORROWS its env from
     the fat value it was called through. }
   if (ADecl.EnvCaptured <> nil) and not ADecl.IsAnonThunk then
-    Result.Add(TUnwSlot.Create('__envp', uskClass));
+    Result.Add(TUnwSlot.Create('__envp.', uskClass));
   { a [Weak Self] thunk holds the receiver it loaded for the call }
   if ThunkHoldsWeakSelf(ADecl) then
     Result.Add(TUnwSlot.Create('Self', uskClass));
@@ -17393,7 +17392,7 @@ begin
   end;
 end;
 
-{ An owned call-argument temporary parked in '__strtrans_<AIdx>' (just
+{ An owned call-argument temporary parked in '__strtrans.<AIdx>' (just
   stored): the frame owns it from here until its release after the call.
   Its kind is known at the release (UnwParkClose). }
 procedure TArm64Backend.UnwParkOpen(AIdx: Int);
@@ -17726,10 +17725,10 @@ begin
     FDbgCur := SavedDbgCur;
     Exit;
   end;
-  { The captures this routine reaches through '_cap_' that live in a PACKED
+  { The captures this routine reaches through '_cap.' that live in a PACKED
     closure env of an enclosing routine: a variable both a closure and a
     nested routine capture is hoisted into the env, so the nested routine's
-    '_cap_' points at a field as wide as the variable's type, not at an
+    '_cap.' points at a field as wide as the variable's type, not at an
     8-byte frame slot.  An enclosing routine's own variable of the same name
     is not among its captures, so a shadowing declaration drops out here. }
   { a routine's handlers are its own: one emitted while an enclosing
@@ -17746,7 +17745,7 @@ begin
   if (ADecl.EnvCaptured <> nil) or (ADecl.BlockEnvCaptured <> nil) then
   begin
     { the routine's own nested-routine captures plus its env and block-env
-      captures: all redirect through '_cap_<Name>'; the env ones are PACKED
+      captures: all redirect through '_cap.<Name>'; the env ones are PACKED
       (width-exact access) }
     FEnvCaps.Clear();
     FEnvPacked.Clear();
@@ -17828,7 +17827,7 @@ begin
     for I := 0 to Request.Count - 1 do
       FPromo.Assign(Request.Strings[I], PromoPoolReg(I));
     { the frame slots the pool registers are saved in }
-    AddLocal('__promo_save', 8 * FPromo.PromotedNames().Count);
+    AddLocal('__promo.save', 8 * FPromo.PromotedNames().Count);
   end;
   TvArmBegin(SavedArmNodes, SavedArmPos);
   FExcDepth := 0;
@@ -17845,8 +17844,8 @@ begin
   FIdx := 0;   { float register index }
   SPOff := 0;  { caller outgoing-area offset for stack params }
   { Captured-var pointer params arrive FIRST in x0.. (leg 17): spill each into
-    its '_cap_<Name>' slot, then a captured method Self is loaded through
-    _cap_Self into the real 'Self' slot.  Captures precede sret/Self/normal
+    its '_cap.<Name>' slot, then a captured method Self is loaded through
+    _cap.Self into the real 'Self' slot.  Captures precede sret/Self/normal
     params, shifting them right — mirrors x86-64 EmitFunctionCore (:21005-21025).
     Past x7 they come from the caller's outgoing area like any parameter. }
   if (ADecl.CapturedVars <> nil) and (ADecl.CapturedVars.Count > 0) then
@@ -17858,33 +17857,33 @@ begin
           of every normal parameter }
         SPOff := AlignTo(SPOff, 8);
         Self.Emit(Format(#9'ldr x9, [x29, #%d]', [16 + SPOff]));
-        EmitStoreSlot('x9', '_cap_' + ADecl.CapturedVars.Strings[I]);
+        EmitStoreSlot('x9', '_cap.' + ADecl.CapturedVars.Strings[I]);
         SPOff := SPOff + 8;
       end
       else
       begin
         EmitStoreSlot('x' + IntToStr(J),
-          '_cap_' + ADecl.CapturedVars.Strings[I]);
+          '_cap.' + ADecl.CapturedVars.Strings[I]);
         Inc(J);
       end;
     if (ADecl.OwnerTypeName = '') and
        (ADecl.CapturedVars.IndexOf('Self') >= 0) then
     begin
-      { _cap_Self holds &(enclosing method's Self slot) — deref to the
+      { _cap.Self holds &(enclosing method's Self slot) — deref to the
         receiver and store into this frame's real Self slot }
-      EmitLoadSlot('x9', '_cap_Self');
+      EmitLoadSlot('x9', '_cap.Self');
       Self.Emit(#9'ldr x0, [x9]');
       EmitStoreSlot('x0', 'Self');
     end;
     for I := 0 to ADecl.CapturedVars.Count - 1 do
       if ADecl.CapturesOpenArray(ADecl.CapturedVars.Strings[I]) then
       begin
-        EmitLoadSlot('x9', '_cap_' + ADecl.CapturedVars.Strings[I]);
+        EmitLoadSlot('x9', '_cap.' + ADecl.CapturedVars.Strings[I]);
         Self.Emit(#9'ldr x0, [x9]');
         EmitStoreSlot('x0', ADecl.CapturedVars.Strings[I]);
-        EmitLoadSlot('x9', '_cap_' + ADecl.CapturedVars.Strings[I] + '_high');
+        EmitLoadSlot('x9', '_cap.' + ADecl.CapturedVars.Strings[I] + '.high');
         Self.Emit(#9'ldr x0, [x9]');
-        EmitStoreSlot('x0', ADecl.CapturedVars.Strings[I] + '_high');
+        EmitStoreSlot('x0', ADecl.CapturedVars.Strings[I] + '.high');
       end;
   end;
   if (ADecl.OwnerTypeName <> '') and not ADecl.IsStatic then
@@ -17910,7 +17909,7 @@ begin
           if K = 0 then
             EmitStoreSlot('x9', Par.ParamName)
           else
-            EmitStoreSlot('x9', Par.ParamName + '_high');
+            EmitStoreSlot('x9', Par.ParamName + '.high');
           SPOff := SPOff + 8;
         end
         else
@@ -17918,7 +17917,7 @@ begin
           if K = 0 then
             EmitStoreSlot('x' + IntToStr(J), Par.ParamName)
           else
-            EmitStoreSlot('x' + IntToStr(J), Par.ParamName + '_high');
+            EmitStoreSlot('x' + IntToStr(J), Par.ParamName + '.high');
           J := J + 1;
         end;
       end;
@@ -17948,17 +17947,17 @@ begin
           { >16B: pointer in one x reg — park it, copy bytes in pass 2.  When
             the int bank is full the caller passed the pointer on the stack
             (leg 29); read it from the outgoing area.  Pass 2 is unchanged: it
-            memcpys from '__pptr_' regardless of how the pointer arrived. }
+            memcpys from '__pptr.' regardless of how the pointer arrived. }
           if J >= 8 then
           begin
             SPOff := AlignTo(SPOff, 8);
             Self.Emit(Format(#9'ldr x9, [x29, #%d]', [16 + SPOff]));
-            EmitStoreSlot('x9', '__pptr_' + Par.ParamName);
+            EmitStoreSlot('x9', '__pptr.' + Par.ParamName);
             SPOff := SPOff + 8;
           end
           else
           begin
-            EmitStoreSlot('x' + IntToStr(J), '__pptr_' + Par.ParamName);
+            EmitStoreSlot('x' + IntToStr(J), '__pptr.' + Par.ParamName);
             J := J + 1;
           end;
         end;
@@ -18044,13 +18043,13 @@ begin
         Self.Emit(Format(#9'ldr x9, [x29, #%d]', [16 + SPOff]));
         EmitStoreSlot('x9', Par.ParamName);
         Self.Emit(Format(#9'ldr x9, [x29, #%d]', [16 + SPOff + 8]));
-        EmitStoreSlot('x9', Par.ParamName + '_itab');
+        EmitStoreSlot('x9', Par.ParamName + '.itab');
         SPOff := SPOff + 16;
       end
       else
       begin
         EmitStoreSlot('x' + IntToStr(J), Par.ParamName);
-        EmitStoreSlot('x' + IntToStr(J + 1), Par.ParamName + '_itab');
+        EmitStoreSlot('x' + IntToStr(J + 1), Par.ParamName + '.itab');
         J := J + 2;
       end;
     end
@@ -18102,18 +18101,18 @@ begin
     begin
       { closure / method-pointer param: a POINTER to the caller's 16-byte fat
         value arrives in one x reg (or on the stack when the int bank is full);
-        park it in '__pptr_' — pass 2 memcpys the 16 bytes into our slot.
+        park it in '__pptr.' — pass 2 memcpys the 16 bytes into our slot.
         A by-value jumbo set arrives the same way (its whole bitmap). }
       if J >= 8 then
       begin
         SPOff := AlignTo(SPOff, 8);
         Self.Emit(Format(#9'ldr x9, [x29, #%d]', [16 + SPOff]));
-        EmitStoreSlot('x9', '__pptr_' + Par.ParamName);
+        EmitStoreSlot('x9', '__pptr.' + Par.ParamName);
         SPOff := SPOff + 8;
       end
       else
       begin
-        EmitStoreSlot('x' + IntToStr(J), '__pptr_' + Par.ParamName);
+        EmitStoreSlot('x' + IntToStr(J), '__pptr.' + Par.ParamName);
         J := J + 1;
       end;
     end
@@ -18141,7 +18140,7 @@ begin
   end;
   { sret: park the incoming x8 destination pointer in its hidden slot }
   if RecShape = 0 then
-    EmitStoreSlot('x8', '__sret');
+    EmitStoreSlot('x8', '__sret.');
   { BY-VALUE string params: retain the callee's copy (the caller keeps its
     own reference).  Runs after every register is parked — _StringAddRef
     clobbers the caller-saved argument registers.
@@ -18199,17 +18198,17 @@ begin
   begin
     Par := TMethodParam(ADecl.Params.Items[I]);
     { A VAR/OUT record param is NOT copied — the caller keeps ownership and
-      only its ADDRESS is passed (spilled to Par.ParamName, no __pptr_ slot).
+      only its ADDRESS is passed (spilled to Par.ParamName, no __pptr. slot).
       The register loop's IsVarParam arm registers just the address slot, so a
       var-param record must be skipped here too, else this loads a
-      never-registered '__pptr_<Name>' (BUG-20260720-arm64-managed-record-param
+      never-registered '__pptr.<Name>' (BUG-20260720-arm64-managed-record-param
       for the var-param form). }
     if (Par.ResolvedType <> nil) and (Par.ResolvedType.Kind = tyRecord) and
        (not Par.IsVarParam) and
        (RecReturnShape(TRecordTypeDesc(Par.ResolvedType)) = 0) then
     begin
       EmitSlotAddr('x0', Par.ParamName);
-      EmitLoadSlot('x1', '__pptr_' + Par.ParamName);
+      EmitLoadSlot('x1', '__pptr.' + Par.ParamName);
       EmitIntLiteral('x2', Par.ResolvedType.RawSize());
       EmitCallSym('memcpy');
     end
@@ -18219,15 +18218,15 @@ begin
       { by-value jumbo set / static array: copy the caller's bytes into our
         own slot }
       EmitSlotAddr('x0', Par.ParamName);
-      EmitLoadSlot('x1', '__pptr_' + Par.ParamName);
+      EmitLoadSlot('x1', '__pptr.' + Par.ParamName);
       EmitIntLiteral('x2', Par.ResolvedType.RawSize());
       EmitCallSym('memcpy');
     end
     else if IsMethodPtrType(Par.ResolvedType) and (not Par.IsVarParam) then
     begin
       { closure / method-pointer param: copy the 16-byte fat value from the
-        caller's block (address parked in '__pptr_') into our own slot. }
-      EmitLoadSlot('x1', '__pptr_' + Par.ParamName);
+        caller's block (address parked in '__pptr.') into our own slot. }
+      EmitLoadSlot('x1', '__pptr.' + Par.ParamName);
       Self.Emit(#9'ldp x9, x10, [x1]');
       EmitSlotAddr('x0', Par.ParamName);
       Self.Emit(#9'stp x9, x10, [x0]');
@@ -18276,7 +18275,7 @@ begin
   if FIsFunction and (ADecl.ResolvedReturnType.Kind = tyInterface) then
   begin
     EmitStoreSlot('xzr', 'Result');
-    EmitStoreSlot('xzr', 'Result_itab');
+    EmitStoreSlot('xzr', 'Result.itab');
   end
   else if FIsFunction and IsMethodPtrType(ADecl.ResolvedReturnType) then
   begin
@@ -18330,7 +18329,7 @@ begin
   { block envs start empty: the first execution of each block allocates }
   if ADecl.BlockEnvTypes <> nil then
     for I := 0 to ADecl.BlockEnvTypes.Count - 1 do
-      EmitStoreSlot('xzr', '__envp_b' + IntToStr(I));
+      EmitStoreSlot('xzr', '__envp.b' + IntToStr(I));
 
   TvArmMark();   { arm managed threadvars here, after the spills }
   { unwind coverage starts here: every managed slot has been zeroed }
@@ -18360,7 +18359,7 @@ begin
       0:
       begin
         { sret: copy Result into the caller's x8 buffer }
-        EmitLoadSlot('x0', '__sret');
+        EmitLoadSlot('x0', '__sret.');
         EmitPushX0();
         EmitSlotAddr('x0', 'Result');
         Self.Emit(#9'mov x1, x0');
@@ -18392,7 +18391,7 @@ begin
   else if FIsFunction and IsInlineBytesAgg(ADecl.ResolvedReturnType) then
   begin
     { the whole bitmap / array to the caller's buffer }
-    EmitLoadSlot('x0', '__sret');
+    EmitLoadSlot('x0', '__sret.');
     EmitPushX0();
     EmitSlotAddr('x1', 'Result');
     EmitPopTo('x0');
@@ -18402,7 +18401,7 @@ begin
   else if FIsFunction and IsMethodPtrType(ADecl.ResolvedReturnType) then
   begin
     { both words to the caller's buffer; the Env reference moves with them }
-    EmitLoadSlot('x9', '__sret');
+    EmitLoadSlot('x9', '__sret.');
     EmitSlotAddr('x1', 'Result');
     Self.Emit(#9'ldp x10, x11, [x1]');
     Self.Emit(#9'stp x10, x11, [x9]');
@@ -18410,10 +18409,10 @@ begin
   else if FIsFunction and
           (ADecl.ResolvedReturnType.Kind = tyInterface) then
   begin
-    EmitLoadSlot('x9', '__sret');
+    EmitLoadSlot('x9', '__sret.');
     EmitLoadSlot('x0', 'Result');
     Self.Emit(#9'str x0, [x9]');
-    EmitLoadSlot('x0', 'Result_itab');
+    EmitLoadSlot('x0', 'Result.itab');
     Self.Emit(#9'str x0, [x9, #8]');
   end
   else if FIsFunction and FResultSingle then
@@ -18923,7 +18922,7 @@ begin
     { Nested-routine capture args (leg 17): prepend one pointer arg per var the
       callee captures, BEFORE the normal args, so they occupy the leading
       integer registers (x0..).  For each captured name — if it is itself
-      captured in THIS (caller) frame, forward the caller's '_cap_' pointer;
+      captured in THIS (caller) frame, forward the caller's '_cap.' pointer;
       else if a caller local, take its slot address; else a global address.
       A captured method Self forwards the caller's Self address.  Mirrors x86-64
       EmitCall (:18243-18264). }
@@ -18934,7 +18933,7 @@ begin
       for I := 0 to ADecl.CapturedVars.Count - 1 do
       begin
         if IsCaptured(ADecl.CapturedVars.Strings[I]) then
-          EmitLoadSlot('x0', '_cap_' + ADecl.CapturedVars.Strings[I])
+          EmitLoadSlot('x0', '_cap.' + ADecl.CapturedVars.Strings[I])
         else if SameText(ADecl.CapturedVars.Strings[I], 'Self') then
           EmitSlotAddr('x0', 'Self')
         else
@@ -19111,7 +19110,7 @@ begin
           EmitLoadSlot('x0', TIdentExpr(Arg).Name);
           EmitPushX0();
           PopRegs.Add(Self.NextIntArgDest(NInt, StackOff));
-          EmitLoadSlot('x0', TIdentExpr(Arg).Name + '_high');
+          EmitLoadSlot('x0', TIdentExpr(Arg).Name + '.high');
           EmitPushX0();
           PopRegs.Add(Self.NextIntArgDest(NInt, StackOff));
         end
@@ -19594,7 +19593,7 @@ begin
           register; the callee copies it (prologue pass 2).  The value is
           snapshotted into a per-site frame slot first: a later argument may
           change the variable it comes from. }
-        JTmp := '__jarg_' + IntToStr(FJArgN);
+        JTmp := '__jarg.' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(JTmp) then
           AddLocal(JTmp, Arg.ResolvedType.RawSize());
@@ -19839,7 +19838,7 @@ begin
     upper bytes are now stale.  Same family as the external-result narrowing just
     above: a value that is correct at its own width but wrong when widened.
     Only a plain slot needs it: a var-param forward holds an ADDRESS, a captured
-    var lives behind '_cap_', and an implicit-Self field is not a slot at all —
+    var lives behind '_cap.', and an implicit-Self field is not a slot at all —
     those three are exactly the cases EmitRecIdentAddr routes away from
     EmitSlotAddr (BUG-20260726-arm64-varparam-slot-not-rewidened). }
   NarrowFix := False;
@@ -20039,7 +20038,7 @@ begin
       { an interface global's itab half is emitted INSIDE its 16-byte pair
         block, right after the obj half (below), never on its own }
       if (I > 0) and
-         (FGlobalNames.Strings[I] = FGlobalNames.Strings[I - 1] + '_itab') then
+         (FGlobalNames.Strings[I] = FGlobalNames.Strings[I - 1] + '.itab') then
         Continue;
       Self.Emit('.balign 8');
       if FGlobalWeak.IndexOf(FGlobalNames.Strings[I]) >= 0 then
@@ -20052,7 +20051,7 @@ begin
       else
         Self.Emit(#9'.zero 8');
       if (I + 1 < FGlobalNames.Count) and
-         (FGlobalNames.Strings[I + 1] = FGlobalNames.Strings[I] + '_itab') then
+         (FGlobalNames.Strings[I + 1] = FGlobalNames.Strings[I] + '.itab') then
       begin
         { the (obj, itab) pair is ONE contiguous 16-byte block, so &G is the
           address of the whole fat value -- what a var interface parameter
@@ -20976,7 +20975,7 @@ begin
     interface local or by-value parameter of this frame is exempt }
   if not Owned and not FNoRecvHold and
      not ((AObjExpr = nil) and (AImplicitBase = nil) and not AVarParam and
-          ((Pos('__forin_', AVarName) = 0) or
+          ((Pos('__forin.', AVarName) = 0) or
            (not IsCaptured(AVarName) and IsLocal(AVarName) and
             (FIntfLocals.IndexOf(AVarName) >= 0)))) then
   begin
@@ -20985,7 +20984,7 @@ begin
     Self.Emit(#9'ldp x0, x1, [sp], #16');
     DeferNativeClassRelease();
   end;
-  Slot := '__icall_' + IntToStr(FJArgN);
+  Slot := '__icall.' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(Slot) then
     AddLocal(Slot, 8);
@@ -20997,7 +20996,7 @@ begin
   begin
     { an owned receiver (a call result) outlives the call in its own slot
       and is released once afterwards }
-    RecvSlot := '__irecv_' + IntToStr(FJArgN);
+    RecvSlot := '__irecv.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(RecvSlot) then
       AddLocal(RecvSlot, 8);
@@ -21396,7 +21395,7 @@ begin
       ((RT.Kind = tyRecord) and
        (RecReturnShape(TRecordTypeDesc(RT)) = 0))) then
   begin
-    Tmp := '__dret_' + IntToStr(FJArgN);
+    Tmp := '__dret.' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(Tmp) then
       AddLocal(Tmp, RT.RawSize());
@@ -21444,7 +21443,7 @@ begin
   if not NeedsResultBuffer(ART) then
     InternalError('discarded method call routed to the aggregate path ' +
       'without an aggregate result', ANode);
-  Tmp := '__dret_' + IntToStr(FJArgN);
+  Tmp := '__dret.' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(Tmp) then
     AddLocal(Tmp, ART.RawSize());
@@ -21603,10 +21602,10 @@ function TArm64Backend.RecvNameIsHeld(const AName: string;
   AIsVarParam: Boolean): Boolean;
 begin
   Result := False;
-  { a for-in loop's hidden enumerator variable ('__forin_<n>', a global at
+  { a for-in loop's hidden enumerator variable ('__forin.<n>', a global at
     program level) is the loop's own reference and nothing else can assign
     it }
-  if Pos('__forin_', AName) = 0 then
+  if Pos('__forin.', AName) = 0 then
     Exit(True);
   if AIsVarParam or IsCaptured(AName) or not IsLocal(AName) then Exit;
   Result := SameText(AName, 'Self') or SameText(AName, 'Result') or
@@ -21847,7 +21846,7 @@ begin
         { a discarded RECORD result: an sret callee still needs a real
           buffer behind x8, and the fields it hands over are released (the
           class-method twin is EmitDiscardedRecMethodCall) }
-        Tmp := '__dret_' + IntToStr(FJArgN);
+        Tmp := '__dret.' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(Tmp) then
           AddLocal(Tmp, AStmt.ResolvedReturnTypeDesc.RawSize());
@@ -21899,7 +21898,7 @@ begin
         { a discarded jumbo-set / static-array result: the callee still
           writes through x8, so it needs a real buffer; a managed static
           array's elements are released at the statement end }
-        Tmp := '__jret_' + IntToStr(FJArgN);
+        Tmp := '__jret.' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(Tmp) then
           AddLocal(Tmp, AStmt.ResolvedReturnTypeDesc.RawSize());
@@ -21922,8 +21921,8 @@ begin
         TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
         AStmt.ResolvedReturnTypeDesc,
         AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
-        '__iret');
-      EmitLoadSlot('x0', '__iret');
+        '__iret.');
+      EmitLoadSlot('x0', '__iret.');
       EmitCallSym('_ClassRelease');
       Exit;
     end;
@@ -22067,7 +22066,7 @@ begin
     if EmitCapturedBase('x0', AStmt.ObjectName, False, AStmt.IsVarParam) then
     begin
       { a variable captured from the enclosing routine has no frame slot of
-        its own here: free through its storage address (the _cap_ pointer)
+        its own here: free through its storage address (the _cap. pointer)
         and nil it there, in the enclosing routine's frame or env }
       Self.Emit(#9'mov x9, x0');
       EmitArcClearAt('x9', '_ClassRelease');
@@ -22268,7 +22267,7 @@ begin
   SrcOff := AOff;
   if (not AOwnedRec) and ArcTypeIsRefClosure(AElem) then
     SrcOff := AOff + 8;                         { the Env half }
-  FRngFailSlot := '__rngv_' + IntToStr(FJArgN);
+  FRngFailSlot := '__rngv.' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(FRngFailSlot) then
     AddLocal(FRngFailSlot, 8);
@@ -22605,8 +22604,8 @@ begin
         FRefGlobals.Add(VD.Names.Strings[J]);
       if VD.ResolvedType.Kind = tyInterface then
       begin
-        FGlobalNames.Add(VD.Names.Strings[J] + '_itab');
-        FGlobalSize.Add(VD.Names.Strings[J] + '_itab', 8);
+        FGlobalNames.Add(VD.Names.Strings[J] + '.itab');
+        FGlobalSize.Add(VD.Names.Strings[J] + '.itab', 8);
         if not (VD.IsWeak or VD.IsUnretained) then
           FIntfGlobals.Add(VD.Names.Strings[J]);
       end;
@@ -22775,7 +22774,7 @@ begin
   FFrameSize := 0;
   FForN := 0;
   Self.DbgBeginFunc('_main');   { the label emitted below }
-  AddLocal('__iret', 16);   { interface-returning call scratch }
+  AddLocal('__iret.', 16);   { interface-returning call scratch }
   ReservePendRelSlots();   { BUG-048: statement-scoped deferred class releases }
   for I := 0 to AProg.Block.Stmts.Count - 1 do
     RegisterForSlots(TASTStmt(AProg.Block.Stmts.Items[I]));
@@ -23321,7 +23320,7 @@ begin
   FWeakLocals.Clear();
   FIntfLocals.Clear();
   FForN := 0;
-  AddLocal('__iret', 16);
+  AddLocal('__iret.', 16);
   ReservePendRelSlots();   { BUG-048: statement-scoped deferred class releases }
   if AStmts <> nil then
     for I := 0 to AStmts.Count - 1 do
@@ -23510,8 +23509,8 @@ begin
         FRefGlobals.Add(N);
       if T.Kind = tyInterface then
       begin
-        FGlobalNames.Add(N + '_itab');
-        FGlobalSize.Items[N + '_itab'] := 8;
+        FGlobalNames.Add(N + '.itab');
+        FGlobalSize.Items[N + '.itab'] := 8;
         if not (FDecl.IsWeak or FDecl.IsUnretained) then
           FIntfGlobals.Add(N);
       end;
@@ -23558,9 +23557,9 @@ begin
     FGlobalWeak.Add(N);
     if T.Kind = tyInterface then
     begin
-      FGlobalNames.Add(N + '_itab');
-      FGlobalWeak.Add(N + '_itab');
-      FGlobalSize.Items[N + '_itab'] := 8;
+      FGlobalNames.Add(N + '.itab');
+      FGlobalWeak.Add(N + '.itab');
+      FGlobalSize.Items[N + '.itab'] := 8;
     end;
     if T.Kind in [tyRecord, tyStaticArray] then
       FGlobalSize.Items[N] := T.RawSize()
@@ -23779,7 +23778,7 @@ begin
     end;
     if T.Kind = tyInterface then
     begin
-      EmitSlotAddr('x9', N + '_itab');
+      EmitSlotAddr('x9', N + '.itab');
       Self.Emit(#9'str xzr, [x9]');
     end;
     Self.Emit(#9'ldp x29, x30, [sp], #16');
@@ -23841,8 +23840,8 @@ begin
         FDynGlobals.Add(N);
       if VD.ResolvedType.Kind = tyInterface then
       begin
-        FGlobalNames.Add(N + '_itab');
-        FGlobalSize.Add(N + '_itab', 8);
+        FGlobalNames.Add(N + '.itab');
+        FGlobalSize.Add(N + '.itab', 8);
         if not (VD.IsWeak or VD.IsUnretained) then
           FIntfGlobals.Add(N);
       end;

@@ -70,6 +70,12 @@ type
     { an ordinary unit's `send` and the C function are two things, as are a
       program's }
     procedure TestRun_ProgramSend_SocketsStillSend;
+    { BUG-20261224-hidden-slot-names: variables named like the compiler's
+      hidden frame slots, companions of parameters and halves of interface
+      variables; arm64 wrote the hidden slot and crashed or returned the
+      wrong record }
+    procedure TestRun_VariablesNamedLikeHiddenSlots;
+    procedure TestRun_VariablesNamedLikeCompanions;
   end;
 
 implementation
@@ -991,6 +997,60 @@ begin
     'begin' + #10 + '  RunWork();' + #10 +
     '  if (Go1(5) = 6) and (epoll.Go(5) = 7) then WriteLn(''kept'');' + #10 +
     'end.' + #10, False);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_VariablesNamedLikeHiddenSlots;
+const
+  Src = '''
+    program P;
+    type TR = record A, B, C: Int64; end;
+    function G(): TR; begin Result.A := 1; Result.B := 2; Result.C := 3 end;
+    function F(): TR;
+    var __sret, __rtmp_0, __rtmp_1, __fret_0, __strtrans_0, __promo_save: Int64;
+    begin
+      __sret := 11; __rtmp_0 := 12; __rtmp_1 := 13; __fret_0 := 14; __strtrans_0 := 15; __promo_save := 16;
+      Result := G();
+      WriteLn(G().B + G().C, ' ', 'a' + IntToStr(3) + 'b');
+      Result.A := __sret + __rtmp_0 + __rtmp_1 + __fret_0 + __strtrans_0 + __promo_save;
+    end;
+    var R: TR;
+    begin R := F(); WriteLn(R.A, ' ', R.B, ' ', R.C) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '5 a3b' + #10 + '81 2 3' + #10, 0);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_VariablesNamedLikeCompanions;
+const
+  Src = '''
+    program P;
+    type
+      IFoo = interface procedure Say(); end;
+      TFoo = class(IFoo) procedure Say(); begin WriteLn('foo') end; end;
+      TR = record A, B, C: Int64; end;
+    var
+      G: IFoo; G_obj, G_itab: Int;
+    function Sum(A: array of Int; R: TR): Int;
+    var A_high, R_data, __pptr_R, __for_end_0, _for_end_0, _inl_s0, _promo_save_0: Int; I: Int; L: IFoo; L_itab, L_obj: Int;
+      procedure Nest(); var _cap_I, _cap_Result: Int; begin _cap_I := 5; _cap_Result := 6; Result := Result + I + _cap_I + _cap_Result end;
+    begin
+      A_high := 100; R_data := 200; __pptr_R := 300; __for_end_0 := 0; _for_end_0 := 0; _inl_s0 := 400; _promo_save_0 := 500;
+      L := TFoo.Create(); L_itab := 1; L_obj := 2; L.Say();
+      Result := 0;
+      for I := 0 to High(A) do Result := Result + A[I];
+      I := 7; Nest();
+      Result := Result + R.A + R.B + R.C + A_high + R_data + __pptr_R + __for_end_0 + _for_end_0 + _inl_s0 + _promo_save_0 + L_itab + L_obj;
+    end;
+    var R: TR;
+    begin
+      G := TFoo.Create(); G_obj := 11; G_itab := 12; G.Say(); WriteLn(G_obj + G_itab);
+      R.A := 1; R.B := 2; R.C := 3; WriteLn(Sum([1, 2, 3], R));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, 'foo' + #10 + '23' + #10 + 'foo' + #10 + '1533' + #10, 0);
 end;
 
 initialization

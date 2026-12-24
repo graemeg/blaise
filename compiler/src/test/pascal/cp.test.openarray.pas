@@ -574,7 +574,7 @@ begin
     Inner := TMethodDecl(Outer.Body.ProcDecls.Items[0]);
     AssertNotNull('Inner captured something', Inner.CapturedVars);
     AssertTrue('data slot captured', Inner.CapturedVars.IndexOf('A') >= 0);
-    AssertTrue('high slot captured', Inner.CapturedVars.IndexOf('A_high') >= 0);
+    AssertTrue('high slot captured', Inner.CapturedVars.IndexOf('A.high') >= 0);
     AssertTrue('recognised as an open-array capture',
       Inner.CapturesOpenArray('A'));
   finally
@@ -588,7 +588,7 @@ var
 begin
   { arm64 raised NotYet while generating; x86-64 named a global }
   X86 := GenAsm(SrcNestedOpenArray, TargetX86_64);
-  AssertTrue('x86-64: no global A_high reference', Pos('A_high(%rip)', X86) < 0);
+  AssertTrue('x86-64: no global A.high reference', Pos('A.high(%rip)', X86) < 0);
   AssertTrue('arm64: generates', GenAsm(SrcNestedOpenArray, TargetArm64) <> '');
 end;
 

@@ -793,10 +793,10 @@ end;
   A unit's module variable carries its owner's prefix on both CPUs
   (MangleUnitPrefix: empty for the program).
   x86-64: the prefixed name (TX86_64Backend.GlobalSymName); an interface
-  global's object half is <sym>_obj.  arm64: '_g_' + the prefixed name on
+  global's object half is <sym>.obj.  arm64: '_g_' + the prefixed name on
   every OS (TArm64Backend.GlobalSym and EmitGlobalsSection) -- never
   DarwinSym'd; an interface global's object half is the '_g_' symbol itself,
-  its itab half '<sym>_itab' follows it. }
+  its itab half '<sym>.itab' follows it. }
 function TOPDFEmitter.GlobalVarSym(const AVarName: string; AType: TTypeDesc;
   AIsClassVar: Boolean): string;
 var
@@ -817,10 +817,10 @@ begin
     Result := '__pv_' + AVarName
   else
     Result := ProgramSymName(AVarName);
-  { Interface globals are two labels, <sym>_obj + <sym>_itab -- there is
+  { Interface globals are two labels, <sym>.obj + <sym>.itab -- there is
     no bare symbol.  Point the record at the object-pointer half. }
   if (AType <> nil) and (AType.Kind = tyInterface) then
-    Result := Result + '_obj';
+    Result := Result + '.obj';
 end;
 
 procedure TOPDFEmitter.EmitGlobalVar(const AVarName: string; AType: TTypeDesc;
@@ -1719,7 +1719,7 @@ begin
   CName := Self.SlotTypeName(AVar.TypeDesc, AVar.IsWeak);
   RecSize := 17 + Length(AVar.Name);
   { Open-array locals carry an extra trailing 4-byte field: the companion
-    '_high' slot offset.  Account for it in the record size. }
+    '.high' slot offset.  Account for it in the record size. }
   if AVar.IsOpenArray then
     RecSize := RecSize + 4;
   L('');

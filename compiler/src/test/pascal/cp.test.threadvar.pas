@@ -332,7 +332,7 @@ begin
   Asm_ := GenAsm(SrcThreadVarShapes, TargetX86_64);
   AssertTrue('no leaq through the %fs segment', Pos('leaq %fs:', Asm_) < 0);
   AssertTrue('the interface pair''s address is thread pointer + offset',
-    Pos('leaq G_obj@tpoff(', Asm_) >= 0);
+    Pos('leaq G.obj@tpoff(', Asm_) >= 0);
   AssertTrue('the closure''s address is thread pointer + offset',
     Pos('leaq F@tpoff(', Asm_) >= 0);
 end;
@@ -343,7 +343,7 @@ var
 begin
   Asm_ := GenAsm(SrcThreadVarShapes, TargetX86_64);
   AssertTrue('interface threadvar: obj+itab pair',
-    Pos('G_obj:'#10#9'.skip 8'#10'G_itab:'#10#9'.skip 8', Asm_) >= 0);
+    Pos('G.obj:'#10#9'.skip 8'#10'G.itab:'#10#9'.skip 8', Asm_) >= 0);
   AssertTrue('closure threadvar: 16-byte Code+Env pair',
     Pos('F:'#10#9'.skip 16', Asm_) >= 0);
 end;
@@ -384,7 +384,7 @@ begin
   AssertTrue('the itab half is 8 bytes into the TLV',
     Pos('_tv_G@PAGEOFF'#10#9'ldr x9, [x0]'#10#9'blr x9'#10#9'add x0, x0, #8',
       Asm_) >= 0);
-  AssertTrue('no separate itab global', Pos('_g_G_itab', Asm_) < 0);
+  AssertTrue('no separate itab global', Pos('_g_G.itab', Asm_) < 0);
 end;
 
 procedure TThreadVarTests.TestCodegen_InitialisedThreadVar_InTlsImage;

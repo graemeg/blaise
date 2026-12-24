@@ -421,8 +421,8 @@ type
     [Unretained] ResolvedVarType:      TTypeDesc;  { element type }
     { Class-enumerator path (IsArrayIter = False) }
     IsArrayIter:          Boolean;    { True when collection is a static array }
-    EnumVarName:          string;     { synthetic enumerator slot, e.g. __forin_0 }
-    { synthetic managed slot (e.g. __ficoll_1) holding a collection the
+    EnumVarName:          string;     { synthetic enumerator slot, e.g. __forin.0 }
+    { synthetic managed slot (e.g. __ficoll.1) holding a collection the
       loop owns (for X in MakeList() do) until the loop ends; being a
       local of the collection's class type, the routine's scope-exit
       release covers Exit and Exit(X) from inside the loop.  '' when no
@@ -1313,7 +1313,7 @@ type
       On the ENCLOSING routine: EnvCaptured is the union of names its
       literals capture — the fields of the env record the frame allocates.
       On a lifted THUNK (IsAnonThunk): EnvCaptured is the names the body
-      reads through the hidden '__env' first parameter. }
+      reads through the hidden '__env.' first parameter. }
     EnvCaptured: TStringList;      { owned; nil = no env involvement }
     { On a lifted THUNK: the counters of the counted for loops enclosing
       the literal, which its body may not write either.  Owned; nil = none. }
@@ -1331,7 +1331,7 @@ type
     ConstParamNames: TStringList;
     [Unretained] EnvType: TObject; { TRecordTypeDesc — synthetic env record,
                                      table-owned; nil when EnvCaptured = nil }
-    IsAnonThunk: Boolean;          { set by uSemantic — lifted '__closure_<n>'
+    IsAnonThunk: Boolean;          { set by uSemantic — lifted '__closure.<n>'
                                      thunk; env arrives as hidden first param }
     WantsWeakSelf: Boolean;        { set by uSemantic on the THUNK — the
                                      literal carried a '[Weak Self]' capture
@@ -1384,7 +1384,7 @@ type
     EnvSlotName: string;           { set by uSemantic on the THUNK — where the
                                      creation site finds the env base in the
                                      ENCLOSING frame: '' = the frame env
-                                     ('__envp'); '__envp_b<i>' = a block-scoped
+                                     ('__envp.'); '__envp_b<i>' = a block-scoped
                                      env (Phase 4) }
     BlockEnvCaptured: TStringList; { owned; nil = none — on the ENCLOSING
                                      routine: names captured from block-scoped
@@ -1412,7 +1412,7 @@ type
     destructor Destroy; override;
     { True when this nested routine captured AName as an enclosing routine's
       OPEN-ARRAY parameter: the semantic pass then also captures its
-      companion '<AName>_high' slot, and codegen copies the (data, high) pair
+      companion '<AName>.high' slot, and codegen copies the (data, high) pair
       into real local slots at entry so every open-array path reads them
       unchanged.  The nearest enclosing declaration of AName decides. }
     function CapturesOpenArray(const AName: string): Boolean;
@@ -1429,7 +1429,7 @@ type
     (docs/anonymous-methods-design.adoc).  The literal produces a
     'reference to' fat value (Code, Env).  Phase 1 supports CAPTURE-FREE
     literals: uSemantic lifts Decl into the enclosing module's ProcDecls as
-    a hidden thunk '__closure_<n>' with a hidden 'AEnv: Pointer' first
+    a hidden thunk '__closure.<n>' with a hidden 'AEnv: Pointer' first
     parameter, and the creation site materialises (Code = @thunk,
     Env = nil).  Capture analysis / environment records are Phase 2. }
   TAnonMethodExpr = class(TASTExpr)
@@ -2417,7 +2417,7 @@ end;
 function TMethodDecl.CapturesOpenArray(const AName: string): Boolean;
 begin
   Result := (CapturedVars <> nil) and
-            (CapturedVars.IndexOf(AName + '_high') >= 0) and
+            (CapturedVars.IndexOf(AName + '.high') >= 0) and
             (CapturedParam(AName) <> nil) and
             CapturedParam(AName).IsOpenArray;
 end;

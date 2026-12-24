@@ -207,7 +207,7 @@ type
     FInlineTypes: TDictionary<string, TTypeDesc>; { callee name → type }
     FInlineEndLbl: string;
     FInlinePendMark: Int;     { FPendingRelCount where the inlined body starts }
-    FInlineSlotCount: Int;  { _inl_s slots reserved this function }
+    FInlineSlotCount: Int;  { _inl.s slots reserved this function }
     FInlineCount: Int;      { sites inlined so far (bisection aid) }
     FInlineLimit: Int;      { BLAISE_INLINE_LIMIT (-1 = unlimited) }
     FInlineLog: Boolean;        { BLAISE_INLINE_LOG }
@@ -370,12 +370,12 @@ type
       Nil when not inside a nested function. }
     FCapturedVars: TStringList;
     { Phase-2 anonymous-method capture: names promoted into the current
-      function's heap environment record.  Each gets a '_cap_<Name>' pointer
+      function's heap environment record.  Each gets a '_cap.<Name>' pointer
       slot filled by EmitEnvPrologue (env base + field offset), so every
       IsCaptured access path redirects through it unchanged. }
     FEnvVarNames: TStringList;
     { Phase-4 block-scoped envs: names captured from block-scoped 'var'
-      declarations in the CURRENT function (redirected via _cap_ slots
+      declarations in the CURRENT function (redirected via _cap. slots
       refilled at the declaring statement, per block execution). }
     FBlockEnvVarNames: TStringList;
     { Locals of the current function that may not be borrowed as const-string
@@ -675,7 +675,7 @@ type
                                              ARecordInstances: TObjectList);
     procedure EmitEnvCleanupDefsForMethod(AMD: TMethodDecl);
     { Materialise an anonymous-method literal's 16-byte (Code, Env) fat value
-      into its hidden '__anonv_*' frame slot (uSemantic reserves one per
+      into its hidden '__anonv.*' frame slot (uSemantic reserves one per
       literal) and leave the slot's ADDRESS in %rax.  Used when the literal is
       consumed in VALUE position (argument passing).  The slot owns one env
       reference, balanced by the reference-local scope-exit release; the old
@@ -765,7 +765,7 @@ type
     function IsCaptured(const AName: string): Boolean;
     { The operand of an exception handler's variable.  When a closure in
       the handler captured it, it lives in the closure environment: this
-      EMITS the load of its '_cap_' pointer into %r11 and returns '(%r11)',
+      EMITS the load of its '_cap.' pointer into %r11 and returns '(%r11)',
       so call it again after any call. }
     function HandlerVarOperand(const AName: string): string;
     function IsByValAggParam(const AName: string): Boolean;
@@ -810,7 +810,7 @@ type
     procedure EmitVarAddr(const AName: string; const ADstReg: string);
     { Operands for the two halves of an interface fat pointer.  Locals occupy
       a contiguous 16-byte slot (obj at the slot base, itab 8 bytes above);
-      globals are two separate .data labels, AName + '_obj'/'_itab'. }
+      globals are two separate .data labels, AName + '.obj'/'.itab'. }
     function IntfObjOperand(const AName: string; AIsGlobal: Boolean): string;
     function IntfItabOperand(const AName: string; AIsGlobal: Boolean): string;
     { Push the (itab, obj) pair of a named interface ident source — itab
@@ -2401,10 +2401,10 @@ begin
   end
   else if Self.IsCaptured(SSA.ArrayName) then
   begin
-    { a dyn array captured from the enclosing routine: '_cap_' holds
+    { a dyn array captured from the enclosing routine: '_cap.' holds
       the address of its slot (one load gives the data pointer); the
       global fallback below named a symbol that does not exist }
-    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + SSA.ArrayName)]));
+    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + SSA.ArrayName)]));
     Self.Emit(#9'movq (%rcx), %rcx');
   end
   else if Self.IsLocal(SSA.ArrayName) then
@@ -2660,7 +2660,7 @@ procedure TX86_64Backend.EmitGenStaticRegistrations(AInstances,
       if not GenericStaticNeedsRelease(F) then Continue;
       Slot := F.ClassVarEmitName;
       if F.ResolvedType.Kind = tyInterface then
-        Slot := Slot + '_obj';
+        Slot := Slot + '.obj';
       Self.Emit(Format(#9'leaq %s(%%rip), %%rdi', [Slot]));
       Self.Emit(Format(#9'leaq %s_release(%%rip), %%rsi',
         [F.ClassVarEmitName]));
@@ -2706,8 +2706,8 @@ begin
     Self.EmitGlobalReleaseOne(N, T);
     if T.Kind = tyInterface then
     begin
-      Self.Emit(Format(#9'movq $0, %s_obj(%%rip)', [N]));
-      Self.Emit(Format(#9'movq $0, %s_itab(%%rip)', [N]));
+      Self.Emit(Format(#9'movq $0, %s.obj(%%rip)', [N]));
+      Self.Emit(Format(#9'movq $0, %s.itab(%%rip)', [N]));
     end
     else
     begin
@@ -3263,12 +3263,12 @@ begin
       Self.Emit('.balign 8');
       if Copy(Name, 0, 2) <> '.L' then
       begin
-        Self.Emit(Self.GlobalBindDir(Name) + Name + '_obj');
-        Self.Emit(Self.GlobalBindDir(Name) + Name + '_itab');
+        Self.Emit(Self.GlobalBindDir(Name) + Name + '.obj');
+        Self.Emit(Self.GlobalBindDir(Name) + Name + '.itab');
       end;
-      Self.Emit(Name + '_obj:');
+      Self.Emit(Name + '.obj:');
       Self.Emit(#9'.quad 0');
-      Self.Emit(Name + '_itab:');
+      Self.Emit(Name + '.itab:');
       Self.Emit(#9'.quad 0');
       Continue;
     end;
@@ -3390,7 +3390,7 @@ end;
   _tvn_<Name> -- Next, Fini, Registered: runtime.mem's TThreadVarNode -- that
   every routine touching the variable arms on entry.  [Weak] slots are
   cleared through _WeakClear; an [Unretained] one owns nothing and is
-  only nilled.  An interface's storage starts at its <Name>_obj label, with
+  only nilled.  An interface's storage starts at its <Name>.obj label, with
   the itab 8 bytes in. }
 procedure TX86_64Backend.EmitThreadVarFini(const AName: string);
 var
@@ -3401,7 +3401,7 @@ begin
   Ty := Self.GlobalType(AName);
   Lbl := AName;
   if Ty.Kind = tyInterface then
-    Lbl := AName + '_obj';
+    Lbl := AName + '.obj';
   Self.Emit('.text');
   Self.Emit('_tvf_' + AName + ':');
   Self.Emit(#9'pushq %rbp');
@@ -3487,11 +3487,11 @@ begin
   if (AType <> nil) and (AType.Kind = tyInterface) then
   begin
     Self.Emit('.balign 8');
-    Self.Emit(Self.GlobalBindDir(AName) + AName + '_obj');
-    Self.Emit(Self.GlobalBindDir(AName) + AName + '_itab');
-    Self.Emit(AName + '_obj:');
+    Self.Emit(Self.GlobalBindDir(AName) + AName + '.obj');
+    Self.Emit(Self.GlobalBindDir(AName) + AName + '.itab');
+    Self.Emit(AName + '.obj:');
     Self.Emit(#9'.skip 8');
-    Self.Emit(AName + '_itab:');
+    Self.Emit(AName + '.itab:');
     Self.Emit(#9'.skip 8');
     Exit;
   end;
@@ -3872,12 +3872,12 @@ begin
         begin
           if Self.IsWeakGlobal(AName) then
           begin
-            Self.Emit(Format(#9'leaq %s_obj(%%rip), %%rdi', [AName]));
+            Self.Emit(Format(#9'leaq %s.obj(%%rip), %%rdi', [AName]));
             Self.Emit(#9'callq _WeakClear');
           end
           else
           begin
-            Self.Emit(Format(#9'movq %s_obj(%%rip), %%rdi', [AName]));
+            Self.Emit(Format(#9'movq %s.obj(%%rip), %%rdi', [AName]));
             Self.Emit(#9'callq _ClassRelease');
           end;
         end;
@@ -4527,7 +4527,7 @@ end;
 procedure TX86_64Backend.EmitVarDeclStmt(AStmt: TVarDeclStmt);
 { Block-scoped 'var' declaration statement (Phase 4) — native mirror of the
   QBE emitter: (1) env-alloc site drops the previous execution's env and
-  allocates a fresh one, refilling the group's '_cap_' pointer slots;
+  allocates a fresh one, refilling the group's '_cap.' pointer slots;
   (2) a non-captured name re-zeroes its frame slot (releasing a managed old
   value); (3) the optional initialiser runs as a redirect-aware assignment. }
 var
@@ -4552,7 +4552,7 @@ begin
     begin
       F := TFieldInfo(Env.Fields.Items[I]);
       Self.Emit(Format(#9'leaq %d(%%rax), %%rcx', [F.Offset]));
-      Self.Emit(Format(#9'movq %%rcx, %s', [Self.VarOperand('_cap_' + F.Name)]));
+      Self.Emit(Format(#9'movq %%rcx, %s', [Self.VarOperand('_cap.' + F.Name)]));
     end;
   end;
   Name := AStmt.Decl.Names.Strings[0];
@@ -4603,8 +4603,8 @@ procedure TX86_64Backend.EmitEnvPrologue(ADecl: TMethodDecl);
   parameters from their spilled slots into the env fields (managed values
   take an extra retain — the env owns its copy independently of the param
   slot, which the param-exit pass releases separately).  Thunk: the env
-  arrives through the hidden '__env' first parameter and is BORROWED.
-  Either way, each promoted name's '_cap_<Name>' slot receives the field's
+  arrives through the hidden '__env.' first parameter and is BORROWED.
+  Either way, each promoted name's '_cap.<Name>' slot receives the field's
   heap address so every IsCaptured access path redirects unchanged. }
 var
   Env:  TRecordTypeDesc;
@@ -4615,24 +4615,24 @@ var
 begin
   Env := TRecordTypeDesc(ADecl.EnvType);
   if ADecl.IsAnonThunk then
-    Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('__env')]))
+    Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('__env.')]))
   else
   begin
     Self.Emit(Format(#9'movq $%d, %%rdi', [Env.TotalSize()]));
     Self.Emit(Format(#9'leaq _FieldCleanup_%s(%%rip), %%rsi',
       [NativeMangle(Env.Name)]));
     Self.Emit(#9'callq _ClassAlloc');
-    Self.Emit(Format(#9'movq %%rax, %s', [Self.VarOperand('__envp')]));
+    Self.Emit(Format(#9'movq %%rax, %s', [Self.VarOperand('__envp.')]));
     Self.Emit(#9'movq %rax, %rdi');
     Self.Emit(#9'callq _ClassAddRef');
-    Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('__envp')]));
+    Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('__envp.')]));
   end;
   for I := 0 to ADecl.EnvCaptured.Count - 1 do
   begin
     Name := ADecl.EnvCaptured.Strings[I];
     F := Env.FindField(Name);
     Self.Emit(Format(#9'leaq %d(%%rax), %%rcx', [F.Offset]));
-    Self.Emit(Format(#9'movq %%rcx, %s', [Self.VarOperand('_cap_' + Name)]));
+    Self.Emit(Format(#9'movq %%rcx, %s', [Self.VarOperand('_cap.' + Name)]));
   end;
   if ADecl.IsAnonThunk then
   begin
@@ -4642,13 +4642,13 @@ begin
     begin
       { [Weak Self]: the receiver, or nil once it is gone, held for the
         call -- the epilogue releases it (FrameSlotInventory) }
-      Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand('_cap_Self')]));
+      Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand('_cap.Self')]));
       Self.Emit(#9'callq _WeakLoad');
       Self.Emit(Format(#9'movq %%rax, %s', [Self.VarOperand('Self')]));
     end
     else if ADecl.EnvCaptured.IndexOf('Self') >= 0 then
     begin
-      Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_Self')]));
+      Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.Self')]));
       Self.Emit(#9'movq (%rcx), %rcx');
       Self.Emit(Format(#9'movq %%rcx, %s', [Self.VarOperand('Self')]));
     end;
@@ -4662,14 +4662,14 @@ begin
   begin
     if (Env.FindField('Self') <> nil) and Env.FindField('Self').IsWeak then
     begin
-      Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand('_cap_Self')]));
+      Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand('_cap.Self')]));
       Self.Emit(Format(#9'movq %s, %%rsi', [Self.VarOperand('Self')]));
       Self.Emit(#9'callq _WeakAssign');
     end
     else
     begin
       Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('Self')]));
-      Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_Self')]));
+      Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.Self')]));
       Self.Emit(#9'movq %rax, (%rcx)');
       { an unretained Self (no literal in the frame uses it --
         ReleaseUnusedSelfCaptures) takes no reference: the env cleanup
@@ -4693,12 +4693,12 @@ begin
         per-managed-field retain (env owns its copy). }
       Self.Emit(Format(#9'movq %s, %%rsi', [Self.VarOperand(P.ParamName)]));
       Self.Emit(Format(#9'movq %s, %%rdi',
-        [Self.VarOperand('_cap_' + P.ParamName)]));
+        [Self.VarOperand('_cap.' + P.ParamName)]));
       Self.Emit(Format(#9'movq $%d, %%rdx', [F.TypeDesc.RawSize()]));
       Self.Emit(#9'callq memcpy');
       Self.Emit(#9'pushq %rbx');
       Self.Emit(Format(#9'movq %s, %%rbx',
-        [Self.VarOperand('_cap_' + P.ParamName)]));
+        [Self.VarOperand('_cap.' + P.ParamName)]));
       Self.EmitRecordFieldRetains(TRecordTypeDesc(F.TypeDesc), '%rbx');
       Self.Emit(#9'popq %rbx');
       Self.EmitRepointParamAtEnv(P.ParamName);
@@ -4706,7 +4706,7 @@ begin
     else if IsFloatFamily(F.TypeDesc) then
     begin
       Self.Emit(Format(#9'movq %s, %%rcx',
-        [Self.VarOperand('_cap_' + P.ParamName)]));
+        [Self.VarOperand('_cap.' + P.ParamName)]));
       if F.TypeDesc.Kind = tySingle then
       begin
         Self.Emit(Format(#9'movss %s, %%xmm0', [Self.VarOperand(P.ParamName)]));
@@ -4732,12 +4732,12 @@ begin
       else
         Self.Emit(Format(#9'leaq %s, %%rsi', [Self.VarOperand(P.ParamName)]));
       Self.Emit(Format(#9'movq %s, %%rdi',
-        [Self.VarOperand('_cap_' + P.ParamName)]));
+        [Self.VarOperand('_cap.' + P.ParamName)]));
       Self.Emit(Format(#9'movq $%d, %%rdx', [F.TypeDesc.RawSize()]));
       Self.Emit(#9'callq memcpy');
       Self.Emit(#9'pushq %rbx');
       Self.Emit(Format(#9'movq %s, %%rbx',
-        [Self.VarOperand('_cap_' + P.ParamName)]));
+        [Self.VarOperand('_cap.' + P.ParamName)]));
       Self.EmitManagedAddRefAt(F.TypeDesc, '%rbx');
       Self.Emit(#9'popq %rbx');
       if (F.TypeDesc.Kind = tyStaticArray) or IsJumboSet(F.TypeDesc) then
@@ -4748,14 +4748,14 @@ begin
     begin
       Self.Emit(Format(#9'movl %s, %%eax', [Self.VarOperand(P.ParamName)]));
       Self.Emit(Format(#9'movq %s, %%rcx',
-        [Self.VarOperand('_cap_' + P.ParamName)]));
+        [Self.VarOperand('_cap.' + P.ParamName)]));
       Self.Emit(#9'movl %eax, (%rcx)');
     end
     else
     begin
       Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand(P.ParamName)]));
       Self.Emit(Format(#9'movq %s, %%rcx',
-        [Self.VarOperand('_cap_' + P.ParamName)]));
+        [Self.VarOperand('_cap.' + P.ParamName)]));
       Self.Emit(#9'movq %rax, (%rcx)');
       if F.TypeDesc.IsString() then
       begin
@@ -4779,9 +4779,9 @@ end;
 procedure TX86_64Backend.EmitRepointParamAtEnv(const AName: string);
 begin
   { the parameter's slot now addresses the env copy the closures share, so
-    reads and writes in this routine see theirs; the frame's own '_data'
+    reads and writes in this routine see theirs; the frame's own '.data'
     copy is left for the scope-exit release (BuildUnwindSlots) }
-  Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('_cap_' + AName)]));
+  Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('_cap.' + AName)]));
   Self.Emit(Format(#9'movq %%rax, %s', [Self.VarOperand(AName)]));
 end;
 
@@ -4865,7 +4865,7 @@ begin
     if MD.EnvSlotName <> '' then
       Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand(MD.EnvSlotName)]))
     else
-      Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('__envp')]));
+      Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('__envp.')]));
     Self.Emit(#9'movq %rax, 8(%rcx)');
     Self.Emit(#9'movq %rax, %rdi');
     Self.Emit(#9'pushq %rcx');
@@ -5648,7 +5648,7 @@ begin
     { Captured interface local (BUG-038): the capture slot holds the ADDRESS
       of the enclosing routine's contiguous fat pointer — obj at +0, itab at
       +8 (the same shape as a var/out interface param). }
-    Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand('_cap_' + AObjName)]));
+    Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand('_cap.' + AObjName)]));
     Self.Emit(#9'movq 8(%r10), %rax');
     Self.Emit(#9'movq (%r10), %r10');
   end
@@ -6373,7 +6373,7 @@ var
 begin
   Intf := TInterfaceTypeDesc(AAsgn.ResolvedLhsType);
   { A captured interface or a var interface parameter: the pair lives behind
-    a pointer -- '_cap_' or the param slot -- not in a named slot of this
+    a pointer -- '_cap.' or the param slot -- not in a named slot of this
     frame, so the named-operand arms below stored into a slot that is not the
     variable (an assignment with no effect).  That holds in the DECLARING
     routine too: once a closure captures the variable it lives in the env,
@@ -6387,7 +6387,7 @@ begin
     Self.Emit(#9'pushq %rbx');
     Self.Emit(#9'pushq %rbx');                 { keeps %rsp 16-aligned }
     if Self.IsCaptured(AAsgn.Name) then
-      Self.Emit(Format(#9'movq %s, %%rbx', [Self.VarOperand('_cap_' + AAsgn.Name)]))
+      Self.Emit(Format(#9'movq %s, %%rbx', [Self.VarOperand('_cap.' + AAsgn.Name)]))
     else
       Self.Emit(Format(#9'movq %s, %%rbx', [Self.VarOperand(AAsgn.Name)]));
     Self.EmitInterfaceToFieldSlotsAt(AAsgn.Expr, '%rbx', 0,
@@ -6724,7 +6724,7 @@ begin
   end
   else if AFA.IsClassAccess then
   begin
-    { the object, through '_cap_' when the variable is an enclosing
+    { the object, through '_cap.' when the variable is an enclosing
       routine's (VarOperand alone named an undefined global) }
     Self.EmitVarBaseToReg(AFA.RecordName, False, ADstReg);
     if AFA.IsVarParam then
@@ -7017,7 +7017,7 @@ var
   IsFat, ByAddr: Boolean;
 begin
   IsFat := (AProcType <> nil) and (AProcType.IsMethodPtr or AProcType.IsReference);
-  { a captured name goes through _cap_ even when the declaring frame also
+  { a captured name goes through _cap. even when the declaring frame also
     keeps a slot of that name: an env-hoisted local lives in the env, and
     calling through the idle frame slot read a closure the capture never
     wrote (F := Cap(X) inside a closure, then F() outside it) }
@@ -7037,7 +7037,7 @@ begin
   Self.Emit(#9'pushq %rbx');
   Self.Emit(#9'subq $8, %rsp');
   if Self.IsCaptured(AName) then
-    Self.Emit(Format(#9'movq %s, %%rbx', [Self.VarOperand('_cap_' + AName)]))
+    Self.Emit(Format(#9'movq %s, %%rbx', [Self.VarOperand('_cap.' + AName)]))
   else
     Self.Emit(Format(#9'movq %s, %%rbx', [Self.VarOperand(AName)]));
   if IsFat then
@@ -7075,7 +7075,7 @@ begin
   Self.Emit(#9'subq $32, %rsp');
   Self.Emit(#9'movq %rax, 16(%rsp)');
   if Self.IsCaptured(AName) then
-    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + AName)]))
+    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + AName)]))
   else
     Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand(AName)]));
   Self.Emit(#9'movq (%rcx), %rax');
@@ -7104,7 +7104,7 @@ function TX86_64Backend.IsCaptured(const AName: string): Boolean;
 begin
   { An inline candidate captures nothing; without this, a callee ident
     sharing a name with one of the CALLER's captured vars would be
-    misrouted through the caller's _cap_ pointer. }
+    misrouted through the caller's _cap. pointer. }
   if FInlineActive then Exit(False);
   if (FMaterialisedCaps <> nil) and (FMaterialisedCaps.IndexOf(AName) >= 0) then
     Exit(False);
@@ -7120,7 +7120,7 @@ function TX86_64Backend.HandlerVarOperand(const AName: string): string;
 begin
   if Self.IsCaptured(AName) then
   begin
-    Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap_' + AName)]));
+    Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap.' + AName)]));
     Result := '(%r11)';
   end
   else
@@ -7164,7 +7164,7 @@ procedure TX86_64Backend.EmitVarBaseToReg(const AName: string;
                           (one dereference; e.g. the pointer held by a
                           var-param or class slot).
 
-  A captured variable is reached through its hidden `_cap_<Name>` pointer slot,
+  A captured variable is reached through its hidden `_cap.<Name>` pointer slot,
   which holds the ADDRESS of the enclosing variable's storage — exactly the
   AWantAddress=True result.  For AWantAddress=False one further load yields the
   stored value, mirroring the local case. }
@@ -7172,7 +7172,7 @@ begin
   if Self.IsCaptured(AName) then
   begin
     Self.Emit(Format(#9'movq %s, %s',
-      [Self.VarOperand('_cap_' + AName), ADstReg]));
+      [Self.VarOperand('_cap.' + AName), ADstReg]));
     if not AWantAddress then
       Self.Emit(Format(#9'movq (%s), %s', [ADstReg, ADstReg]));
   end
@@ -7228,9 +7228,9 @@ begin
   if FInlineActive then
   begin
     if FInlineMap.TryGetValue(AName, Off) then
-      { Map value is a scratch-slot INDEX: resolve the _inl_s name so a
+      { Map value is a scratch-slot INDEX: resolve the _inl.s name so a
         PROMOTED slot answers its register. }
-      Exit(Self.VarOperand('_inl_s' + IntToStr(Off)));
+      Exit(Self.VarOperand('_inl.s' + IntToStr(Off)));
     if (Length(AName) = 0) or (StrAt(AName, 0) <> 95) then    { '_' }
     begin
       if Self.IsThreadVarGlobal(AName) then
@@ -7283,12 +7283,12 @@ end;
 procedure TX86_64Backend.EmitVarAddr(const AName: string; const ADstReg: string);
 begin
   { a variable captured from an enclosing routine (nested routine or
-    closure env): its '_cap_' slot holds the variable's ADDRESS.  Without
+    closure env): its '_cap.' slot holds the variable's ADDRESS.  Without
     this arm the name fell to the global arm -- `leaq V(%rip)`, an undefined
     symbol -- e.g. for a record method called on a captured record. }
   if Self.IsCaptured(AName) then
   begin
-    Self.Emit(Format(#9'movq %s, %s', [Self.VarOperand('_cap_' + AName), ADstReg]));
+    Self.Emit(Format(#9'movq %s, %s', [Self.VarOperand('_cap.' + AName), ADstReg]));
     Exit;
   end;
   if Self.IsLocal(AName) then
@@ -7313,7 +7313,7 @@ end;
 
 { The obj half of an interface fat pointer.  Locals: the 16-byte slot base
   (VarOperand returns the low address = obj).  Globals: a dedicated label
-  AName + '_obj', registered for emission in EmitDataSection. }
+  AName + '.obj', registered for emission in EmitDataSection. }
 function TX86_64Backend.IntfObjOperand(const AName: string; AIsGlobal: Boolean): string;
 begin
   if (not AIsGlobal) and Self.IsLocal(AName) then
@@ -7321,32 +7321,32 @@ begin
   else if Self.IsThreadVarGlobal(AName) then
   begin
     Self.NoteThreadVarTouch(AName);
-    Result := Self.Tls().DirectOperand(Self.GlobalSymName(AName) + '_obj')
+    Result := Self.Tls().DirectOperand(Self.GlobalSymName(AName) + '.obj')
   end
   else
-    { Owner-prefixed label matching EmitDataSection's <Name>_obj definition. }
-    Result := Self.GlobalSymName(AName) + '_obj(%rip)';
+    { Owner-prefixed label matching EmitDataSection's <Name>.obj definition. }
+    Result := Self.GlobalSymName(AName) + '.obj(%rip)';
 end;
 
 procedure TX86_64Backend.EmitLeaqIntfGlobal(const AName: string;
   const ADstReg: string);
 begin
   { Address of a global interface's 16-byte pair, which starts at its
-    <Name>_obj label -- in the thread's TLS block for a threadvar. }
+    <Name>.obj label -- in the thread's TLS block for a threadvar. }
   if Self.IsThreadVarGlobal(AName) then
   begin
     Self.NoteThreadVarTouch(AName);
-    Self.Tls().EmitAddress(Self.GlobalSymName(AName) + '_obj', ADstReg,
+    Self.Tls().EmitAddress(Self.GlobalSymName(AName) + '.obj', ADstReg,
       @Self.Emit);
   end
   else
-    Self.Emit(Format(#9'leaq %s_obj(%%rip), %s',
+    Self.Emit(Format(#9'leaq %s.obj(%%rip), %s',
       [Self.GlobalSymName(AName), ADstReg]));
 end;
 
 { The itab half of an interface fat pointer.  Locals: 8 bytes above the obj
   slot (the slot base address is the obj operand, so add 8 to its rbp offset).
-  Globals: a dedicated label AName + '_itab'. }
+  Globals: a dedicated label AName + '.itab'. }
 function TX86_64Backend.IntfItabOperand(const AName: string; AIsGlobal: Boolean): string;
 var
   Off: Int;
@@ -7360,10 +7360,10 @@ begin
   else if Self.IsThreadVarGlobal(AName) then
   begin
     Self.NoteThreadVarTouch(AName);
-    Result := Self.Tls().DirectOperand(Self.GlobalSymName(AName) + '_itab')
+    Result := Self.Tls().DirectOperand(Self.GlobalSymName(AName) + '.itab')
   end
   else
-    Result := Self.GlobalSymName(AName) + '_itab(%rip)';
+    Result := Self.GlobalSymName(AName) + '.itab(%rip)';
 end;
 
 procedure TX86_64Backend.LoadIntfIdentPair(AIdent: TIdentExpr;
@@ -7373,12 +7373,12 @@ begin
     parameter's slot holds the address of the caller's pair (reading the
     slot as an inline pair passed the ADDRESS as the obj and the next slot
     as the itab -- a crash), an sret Result's slot the buffer's address, a
-    capture's '_cap_' slot the owner's pair address. }
+    capture's '_cap.' slot the owner's pair address. }
   if (FSretFunc and SameText(AIdent.Name, 'Result')) or
      (AIdent.ParamMode = pmVar) then
     Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand(AIdent.Name)]))
   else if Self.IsCaptured(AIdent.Name) then
-    Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap_' + AIdent.Name)]))
+    Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap.' + AIdent.Name)]))
   else if AIdent.IsImplicitSelf and (AIdent.ImplicitFieldInfo <> nil) then
   begin
     Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('Self')]));
@@ -7415,7 +7415,7 @@ begin
     { Captured interface local (BUG-038): the capture slot holds the address
       of the enclosing routine's contiguous fat pointer. }
     Self.Emit(Format(#9'movq %s, %%rax',
-      [Self.VarOperand('_cap_' + AIdent.Name)]));
+      [Self.VarOperand('_cap.' + AIdent.Name)]));
     Self.Emit(#9'movq 8(%rax), %rcx');
     Self.Emit(#9'pushq %rcx');
     Self.Emit(#9'movq (%rax), %rax');
@@ -7426,7 +7426,7 @@ begin
     { Interface-typed FIELD of Self referenced by bare name inside a method:
       the contiguous fat pointer lives at Self + field offset (obj at +0,
       itab at +8).  Without this branch the fallthrough would build bogus
-      <Name>_obj / <Name>_itab global labels from the field name. }
+      <Name>.obj / <Name>_itab global labels from the field name. }
     Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('Self')]));
     if TFieldInfo(AIdent.ImplicitFieldInfo).Offset > 0 then
       Self.Emit(Format(#9'addq $%d, %%rax',
@@ -7745,7 +7745,7 @@ begin
 
   { Captured outer-scope variables are prepended as implicit leading pointer
     params before Self and normal params.  Each captured var gets a pointer-size
-    slot named '_cap_<VarName>' in the frame. }
+    slot named '_cap.<VarName>' in the frame. }
   if (ADecl.CapturedVars <> nil) and (ADecl.CapturedVars.Count > 0) then
   begin
     { the first six take the integer registers and are spilled to a local
@@ -7754,12 +7754,12 @@ begin
       slot IS that incoming location }
     for I := 0 to ADecl.CapturedVars.Count - 1 do
       if I < 6 then
-        Self.AddSlot('_cap_' + ADecl.CapturedVars.Strings[I], nil, Offset)
+        Self.AddSlot('_cap.' + ADecl.CapturedVars.Strings[I], nil, Offset)
       else
       begin
-        FFrame.Add('_cap_' + ADecl.CapturedVars.Strings[I], StackOff);
-        FFrameTypes.Add('_cap_' + ADecl.CapturedVars.Strings[I], nil);
-        Self.DbgRecordSlot('_cap_' + ADecl.CapturedVars.Strings[I], nil,
+        FFrame.Add('_cap.' + ADecl.CapturedVars.Strings[I], StackOff);
+        FFrameTypes.Add('_cap.' + ADecl.CapturedVars.Strings[I], nil);
+        Self.DbgRecordSlot('_cap.' + ADecl.CapturedVars.Strings[I], nil,
           StackOff);
         Inc(StackOff, 8);
       end;
@@ -7772,20 +7772,20 @@ begin
     end;
     { A nested routine that captured the enclosing METHOD's Self (BUG-008)
       also gets a REAL 'Self' slot, filled in the prologue by loading through
-      _cap_Self, so every hardcoded implicit-Self path works exactly as
+      _cap.Self, so every hardcoded implicit-Self path works exactly as
       inside the method (mirrors the anon-thunk Self slot below). }
     if (ADecl.OwnerTypeName = '') and
        (ADecl.CapturedVars.IndexOf('Self') >= 0) then
       Self.AddSlot('Self', nil, Offset);
     { A captured OPEN-ARRAY parameter likewise gets real (data, high)
-      slots, filled through its two '_cap_' pointers in the prologue: the
+      slots, filled through its two '_cap.' pointers in the prologue: the
       pair never changes, so every open-array path reads it as in the
-      owner (otherwise '<Name>_high' resolved to an undefined global). }
+      owner (otherwise '<Name>.high' resolved to an undefined global). }
     for I := 0 to ADecl.CapturedVars.Count - 1 do
       if ADecl.CapturesOpenArray(ADecl.CapturedVars.Strings[I]) then
       begin
         Self.AddSlot(ADecl.CapturedVars.Strings[I], nil, Offset);
-        Self.AddSlot(ADecl.CapturedVars.Strings[I] + '_high', nil, Offset);
+        Self.AddSlot(ADecl.CapturedVars.Strings[I] + '.high', nil, Offset);
       end
       { A captured BY-REFERENCE parameter (var / out, or a by-value record,
         static array or jumbo set, which also arrive by pointer) gets a real
@@ -7805,7 +7805,7 @@ begin
   end;
 
   { Phase-2 anonymous-method capture: the env base slot plus one
-    '_cap_<Name>' pointer slot per promoted name.  These are NOT hidden
+    '_cap.<Name>' pointer slot per promoted name.  These are NOT hidden
     params (no IntIdx2 accounting) — EmitEnvPrologue fills them from the
     env record.  The promoted locals keep their ordinary (now dead) slots:
     zero-init writes them harmlessly and the scope-exit ARC pass releases
@@ -7813,9 +7813,9 @@ begin
     redirect through IsCaptured. }
   if ADecl.EnvCaptured <> nil then
   begin
-    Self.AddSlot('__envp', nil, Offset);
+    Self.AddSlot('__envp.', nil, Offset);
     for I := 0 to ADecl.EnvCaptured.Count - 1 do
-      Self.AddSlot('_cap_' + ADecl.EnvCaptured.Strings[I], nil, Offset);
+      Self.AddSlot('_cap.' + ADecl.EnvCaptured.Strings[I], nil, Offset);
     { Thunk lifted from a method body (Phase 3): a REAL 'Self' slot, filled
       from the env field by EmitEnvPrologue, so every hardcoded
       implicit-Self path works exactly as inside the method. }
@@ -7830,7 +7830,7 @@ begin
       its own slot, repointed at the env copy by EmitEnvPrologue, so the
       by-reference parameter paths (which test IsVarParam before IsCaptured
       and read the slot as the value's address) reach the shared copy.
-      Redirecting it through '_cap_' as well loaded the copy's first word
+      Redirecting it through '_cap.' as well loaded the copy's first word
       as that address. }
     for I := 0 to ADecl.Params.Count - 1 do
       if IsEnvHeldByRefParam(ADecl, TMethodParam(ADecl.Params.Items[I])) then
@@ -7838,13 +7838,13 @@ begin
   end;
 
   { Phase-4 block-scoped envs: one tracking slot per block env, plus the
-    per-name '_cap_' pointer slots refilled at each block execution. }
+    per-name '_cap.' pointer slots refilled at each block execution. }
   if ADecl.BlockEnvTypes <> nil then
     for I := 0 to ADecl.BlockEnvTypes.Count - 1 do
-      Self.AddSlot('__envp_b' + IntToStr(I), nil, Offset);
+      Self.AddSlot('__envp.b' + IntToStr(I), nil, Offset);
   if ADecl.BlockEnvCaptured <> nil then
     for I := 0 to ADecl.BlockEnvCaptured.Count - 1 do
-      Self.AddSlot('_cap_' + ADecl.BlockEnvCaptured.Strings[I], nil, Offset);
+      Self.AddSlot('_cap.' + ADecl.BlockEnvCaptured.Strings[I], nil, Offset);
 
   { For class methods, Self is the implicit first integer param (%rdi).
     Allocate a pointer-size slot for it; normal params start at IntIdx=1.
@@ -7892,11 +7892,11 @@ begin
         end;
         Inc(IntIdx2);
         if IntIdx2 < 6 then
-          Self.AddSlot(P.ParamName + '_high', nil, Offset)
+          Self.AddSlot(P.ParamName + '.high', nil, Offset)
         else
         begin
-          FFrame.Add(P.ParamName + '_high', StackOff);
-          FFrameTypes.Add(P.ParamName + '_high', nil);
+          FFrame.Add(P.ParamName + '.high', StackOff);
+          FFrameTypes.Add(P.ParamName + '.high', nil);
           Inc(StackOff, 8);
         end;
         Inc(IntIdx2);
@@ -7946,7 +7946,7 @@ begin
         if IntIdx2 < 6 then
         begin
           Self.AddSlot(P.ParamName, nil, Offset);
-          Self.AddSlot(P.ParamName + '_data', P.ResolvedType, Offset);
+          Self.AddSlot(P.ParamName + '.data', P.ResolvedType, Offset);
         end
         else
         begin
@@ -7954,7 +7954,7 @@ begin
           FFrameTypes.Add(P.ParamName, nil);
           Self.DbgRecordSlot(P.ParamName, nil, StackOff);
           Inc(StackOff, 8);
-          Self.AddSlot(P.ParamName + '_data', P.ResolvedType, Offset);
+          Self.AddSlot(P.ParamName + '.data', P.ResolvedType, Offset);
         end;
         Inc(IntIdx2);
       end
@@ -8060,13 +8060,13 @@ begin
     for K := 0 to ADecl.Body.Stmts.Count - 1 do
       TryCount := TryCount + Self.CountForStmts(TASTStmt(ADecl.Body.Stmts.Items[K]));
     for K := 0 to TryCount - 1 do
-      Self.AddSlot('_for_end_' + IntToStr(K), nil, Offset);
+      Self.AddSlot('_for_end.' + IntToStr(K), nil, Offset);
   end;
   { Except paths park the in-flight exception in %r15 across handler
     bodies; the function must preserve the caller's %r15 (see FTryR15Save). }
   FTryR15Save := FFrame.ContainsKey('_exc_frame.0');
   if FTryR15Save then
-    Self.AddSlot('_try_r15_save', nil, Offset);
+    Self.AddSlot('_try_r15.save', nil, Offset);
   { Statement-scoped deferred-release slots (BUG-003 native half): one 8-byte
     slot per PENDREL_SLOTS, holding a spilled owned-transient base pointer until
     its enclosing leaf statement flushes the release.  Always reserved (cheap:
@@ -8086,13 +8086,13 @@ begin
   begin
     for K := 0 to 3 do
       if FPromoVars[K] <> '' then
-        Self.AddSlot('_promo_save_' + IntToStr(K), nil, Offset);
+        Self.AddSlot('_promo_save.' + IntToStr(K), nil, Offset);
     if FPromoPinOk then
-      Self.AddSlot('_promo_save_pin', nil, Offset);
+      Self.AddSlot('_promo_save.pin', nil, Offset);
   end;
   { Inline scratch slots: the largest qualifying call site's need, found
     by an optimistic pre-scan (emission re-validates per site).  Each
-    8-byte slot is an individually NAMED frame slot (_inl_s0..) so the
+    8-byte slot is an individually NAMED frame slot (_inl.s0..) so the
     register-promotion ranking can see and promote the hot ones — this
     is what extends register residency INTO inlined bodies. }
   FInlineSlotCount := 0;
@@ -8104,7 +8104,7 @@ begin
         IntIdx2 := InlineNeedStmtD(TASTStmt(ADecl.Body.Stmts.Items[K]), 0);
     FInlineSlotCount := IntIdx2 div 8;
     for K := 0 to FInlineSlotCount - 1 do
-      Self.AddSlot('_inl_s' + IntToStr(K), nil, Offset);
+      Self.AddSlot('_inl.s' + IntToStr(K), nil, Offset);
   end;
   { Round the reserved size up to a 16-byte multiple (SysV alignment).
     -16 is the bitmask not(15) in two's complement (Blaise `not` is Boolean). }
@@ -8344,7 +8344,7 @@ begin
     end
     else if Self.IsCaptured(IE.Name) then
       { a variable of the enclosing routine (SetLength(L, 3) in a nested
-        routine): its address through '_cap_' }
+        routine): its address through '_cap.' }
       Self.EmitCapturedVarAddr(IE, '%rdx')
     else if IE.ParamMode <> pmNone then
       Self.Emit(Format(#9'movq %s, %%rdx', [Self.VarOperand(IE.Name)]))
@@ -8400,7 +8400,7 @@ begin
     else
       { Plain value record: take the address of its storage.  For an ordinary
         local the slot IS the record; for the sret Result the slot holds the
-        buffer POINTER; for a nested-captured record the _cap_ slot holds the
+        buffer POINTER; for a nested-captured record the _cap. slot holds the
         record's address — EmitVarBaseToReg(AWantAddress=True) handles all
         three.  Without this, SetLength(Result.DynField, N) and other l-value
         field slots in an sret function added the field offset to the address
@@ -8466,13 +8466,15 @@ procedure TX86_64Backend.DbgRecordSlot(const AName: string; AType: TTypeDesc;
   AOffset: Int);
 begin
   if FDbgCur = nil then Exit;
-  { Skip internal bookkeeping slots (exception frames, open-array highs).
-    '_data' record-param shadows and '_cap_' capture pointers are kept —
+  { Skip internal bookkeeping slots (exception frames, open-array highs):
+    they have a dot in their names, which no variable has.
+    '.data' record-param shadows and '_cap.' capture pointers are kept —
     DbgMarkParams presents the shadow AS the parameter and a capture slot
     AS the outer variable (indirect location). }
   if AName = '' then Exit;
-  if (AName[0] = '_') and (Copy(AName, 0, 5) <> '_cap_') then Exit;
-  if (Length(AName) > 5) and (Copy(AName, Length(AName) - 5, 5) = '_high') then Exit;
+  if (Pos('.', AName) >= 0) and (Copy(AName, 0, 5) <> '_cap.') and
+     (Copy(AName, Length(AName) - 5, 5) <> '.data') then
+    Exit;
   FDbgCur.AddVar(AName, AType, AOffset);
 end;
 
@@ -8523,10 +8525,10 @@ begin
     V.IsVarParam := P.IsVarParam;
     V.IsConstParam := P.IsConstParam;
     { Value record/static-array params: the named slot holds an ABI pointer;
-      the callee's inline copy lives in the '_data' shadow slot.  Present
+      the callee's inline copy lives in the '.data' shadow slot.  Present
       the shadow AS the parameter — its fields are inline at known offsets,
       which is what field drilldown needs. }
-    DV := FDbgCur.FindVar(P.ParamName + '_data');
+    DV := FDbgCur.FindVar(P.ParamName + '.data');
     if DV <> nil then
     begin
       FDbgCur.Vars.Delete(FDbgCur.Vars.IndexOf(V));   { drop the raw pointer slot }
@@ -8539,11 +8541,11 @@ begin
     begin
       { Open-array parameter: the named slot holds the data pointer; the
         element count is High+1, where High lives in the companion
-        '<name>_high' slot.  Record the companion offset so the OPDF
+        '<name>.high' slot.  Record the companion offset so the OPDF
         emitter can locate the length — the debugger has no heap header
         to read it from. }
       V.IsOpenArray := True;
-      if not FFrame.TryGetValue(P.ParamName + '_high', V.HighRbpOffset) then
+      if not FFrame.TryGetValue(P.ParamName + '.high', V.HighRbpOffset) then
         V.HighRbpOffset := 0;
       if (V.TypeDesc = nil) and (P.ResolvedType <> nil) then
         V.TypeDesc := P.ResolvedType;
@@ -8559,7 +8561,7 @@ begin
     else if (V.TypeDesc = nil) and (P.ResolvedType <> nil) then
       V.TypeDesc := P.ResolvedType;
   end;
-  { Captured outer locals: each '_cap_<Name>' slot holds a pointer to the
+  { Captured outer locals: each '_cap.<Name>' slot holds a pointer to the
     outer variable.  Present it as the variable itself via the indirect
     location, typed from the enclosing function's var/param declarations
     (FDbgOuterDecl — set while nested procs are emitted). }
@@ -8569,10 +8571,10 @@ begin
       if ADecl.CapturedVars.Strings[I] = 'Self' then
       begin
         { Captured METHOD Self (BUG-008): the routine has a REAL 'Self' slot,
-          filled in the prologue by loading through _cap_Self.  Present that
+          filled in the prologue by loading through _cap.Self.  Present that
           direct slot as Self, typed as the enclosing method's class, and
           drop the raw capture pointer. }
-        V := FDbgCur.FindVar('_cap_Self');
+        V := FDbgCur.FindVar('_cap.Self');
         if V <> nil then
           FDbgCur.Vars.Delete(FDbgCur.Vars.IndexOf(V));
         V := FDbgCur.FindVar('Self');
@@ -8590,14 +8592,14 @@ begin
         end;
         Continue;
       end;
-      V := FDbgCur.FindVar('_cap_' + ADecl.CapturedVars.Strings[I]);
+      V := FDbgCur.FindVar('_cap.' + ADecl.CapturedVars.Strings[I]);
       if V = nil then Continue;
       V.Name := ADecl.CapturedVars.Strings[I];
       V.Indirect := True;
       if V.TypeDesc = nil then
         V.TypeDesc := Self.OuterVarType(ADecl.CapturedVars.Strings[I]);
     end;
-  { Env-promoted captures (anonymous methods, Phase 2): each '_cap_<Name>'
+  { Env-promoted captures (anonymous methods, Phase 2): each '_cap.<Name>'
     slot holds the heap env field's ADDRESS — present it as the variable
     itself via the indirect location, typed from the env record field.  In
     the enclosing routine the promoted local's ordinary slot is DEAD (all
@@ -8609,7 +8611,7 @@ begin
       V := FDbgCur.FindVar(ADecl.EnvCaptured.Strings[I]);
       if V <> nil then
         FDbgCur.Vars.Delete(FDbgCur.Vars.IndexOf(V));
-      V := FDbgCur.FindVar('_cap_' + ADecl.EnvCaptured.Strings[I]);
+      V := FDbgCur.FindVar('_cap.' + ADecl.EnvCaptured.Strings[I]);
       if V = nil then Continue;
       V.Name := ADecl.EnvCaptured.Strings[I];
       V.Indirect := True;
@@ -10094,12 +10096,12 @@ begin
     begin
       { CAPTURED first: a captured var-param is BOTH captured and ParamMode<>
         pmNone; the var-param arm below would wrongly use VarOperand(Name) =
-        Name(%rip).  The _cap_ slot holds the enclosing var's address; a
+        Name(%rip).  The _cap. slot holds the enclosing var's address; a
         captured VAR/OUT param's enclosing slot in turn holds the caller's
         address, so deref once more before loading the float value
         (BUG-20260720-capture-varparam — the float arms mirror the integer ones). }
       Self.Emit(Format(#9'movq %s, %%rcx',
-        [Self.VarOperand('_cap_' + TIdentExpr(AExpr).Name)]));
+        [Self.VarOperand('_cap.' + TIdentExpr(AExpr).Name)]));
       if TIdentExpr(AExpr).ParamMode <> pmNone then
         Self.Emit(#9'movq (%rcx), %rcx');
       Self.EmitLoadFloat('(%rcx)', Ty);
@@ -10801,7 +10803,7 @@ begin
       if FSretFunc and (TIdentExpr(AExpr).Name = 'Result') then
         Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('Result')]))
       else if Self.IsCaptured(TIdentExpr(AExpr).Name) then
-        { Captured outer record/static-array: the _cap_ slot holds the address
+        { Captured outer record/static-array: the _cap. slot holds the address
           of the enclosing variable's storage.  For a captured plain local that
           IS the aggregate address (AWantAddress=True); for a captured var/out
           param the enclosing slot holds the caller's pointer, so one extra
@@ -10840,7 +10842,7 @@ begin
         address, so deref once more before loading the value
         (BUG-20260720-capture-varparam). }
       Self.Emit(Format(#9'movq %s, %%rcx',
-        [Self.VarOperand('_cap_' + TIdentExpr(AExpr).Name)]));
+        [Self.VarOperand('_cap.' + TIdentExpr(AExpr).Name)]));
       if TIdentExpr(AExpr).ParamMode <> pmNone then
         Self.Emit(#9'movq (%rcx), %rcx');
       Self.EmitLoadVar('(%rcx)', Self.IntExprType(AExpr));
@@ -10984,7 +10986,7 @@ begin
         begin
           { Load the _high slot for this open-array param. }
           Self.Emit(Format(#9'movq %s, %%rax',
-            [Self.VarOperand(TIdentExpr(FC.Args.Items[0]).Name + '_high')]));
+            [Self.VarOperand(TIdentExpr(FC.Args.Items[0]).Name + '.high')]));
         end;
         tyDynArray:
         begin
@@ -11080,7 +11082,7 @@ begin
         begin
           { Length = High + 1: load _high slot and add 1. }
           Self.Emit(Format(#9'movq %s, %%rax',
-            [Self.VarOperand(TIdentExpr(FC.Args.Items[0]).Name + '_high')]));
+            [Self.VarOperand(TIdentExpr(FC.Args.Items[0]).Name + '.high')]));
           Self.Emit(#9'incq %rax');
         end;
         tyDynArray:
@@ -11819,7 +11821,7 @@ begin
         { Interface ident operand — five slot layouts, mirroring
           PushIntfIdentPair (BUG-20260722-native-downcast-intf-nonslot-shapes):
           sret Result (slot holds the caller-buffer ADDRESS), captured local
-          (the _cap_ slot holds the fat pair's address), implicit-Self FIELD
+          (the _cap. slot holds the fat pair's address), implicit-Self FIELD
           (contiguous fat pair at Self+offset — the plain-ident load would
           reference a nonexistent <name>_obj global), var/out param (the slot
           holds the ADDRESS of the caller's fat pair), and the plain
@@ -11832,7 +11834,7 @@ begin
         else if Self.IsCaptured(TIdentExpr(CastArg).Name) then
         begin
           Self.Emit(Format(#9'movq %s, %%rax',
-            [Self.VarOperand('_cap_' + TIdentExpr(CastArg).Name)]));
+            [Self.VarOperand('_cap.' + TIdentExpr(CastArg).Name)]));
           Self.Emit(#9'movq (%rax), %rax');
         end
         else if TIdentExpr(CastArg).IsImplicitSelf and
@@ -13495,7 +13497,7 @@ begin
     { @IntfVar — an interface variable's storage is a 16-byte fat pointer, but
       the native backend addresses it by NAMED SLOT: a local occupies its frame
       slot (obj) plus the 8 bytes above it (itab), and a global emits adjacent
-      <Name>_obj / <Name>_itab labels.  There is no symbol under the bare name,
+      <Name>.obj / <Name>_itab labels.  There is no symbol under the bare name,
       so EmitVarAddr below would emit `leaq Slot(%rip)` against an UNDEFINED
       symbol — the linker bound it to a garbage address and `Fill(@Slot)`
       segfaulted.  Take the address of the obj slot, which is the base of the
@@ -13554,7 +13556,7 @@ begin
       end
       else if FAE.IsVarParam then
         { var / by-value record param: the slot holds the record's address
-          (through '_cap_' when captured -- VarOperand named a slot that
+          (through '_cap.' when captured -- VarOperand named a slot that
           does not exist in a nested routine's frame) }
         Self.EmitVarBaseToReg(FAE.RecordName, False, '%rcx')
       else
@@ -13632,7 +13634,7 @@ begin
       end
       else if FAE.IsVarParam then
         { var / by-value record param: the slot holds the record's address
-          (through '_cap_' when captured -- VarOperand named a slot that
+          (through '_cap.' when captured -- VarOperand named a slot that
           does not exist in a nested routine's frame) }
         Self.EmitVarBaseToReg(FAE.RecordName, False, '%rcx')
       else
@@ -14255,7 +14257,7 @@ begin
       end
       else
         { a local, a global, or a class local captured from an enclosing
-          routine (through its '_cap_' slot; loading the name bound a
+          routine (through its '_cap.' slot; loading the name bound a
           global symbol that does not exist, 2026-07-12) }
         Self.EmitVarBaseToReg(ACall.ObjectName, False, '%r10');
     end
@@ -14337,7 +14339,7 @@ begin
       end
       else
         { as in the register path: a captured class local is reached through
-          its '_cap_' slot, not loaded by name as a global
+          its '_cap.' slot, not loaded by name as a global
           (BUG-20261119-x86-stackargs-captured-receiver) }
         Self.EmitVarBaseToReg(ACall.ObjectName, False, '%rax');
     end
@@ -14448,13 +14450,13 @@ procedure TX86_64Backend.EmitCapturedVarAddr(AIdent: TIdentExpr;
   const ADstReg: string);
 begin
   { The address of a variable captured from an enclosing routine: its
-    '_cap_' slot holds the address of the owner's storage.  A by-reference
+    '_cap.' slot holds the address of the owner's storage.  A by-reference
     parameter's storage (var / out, or a by-value record, static array or
     jumbo set, which also arrive by pointer) holds the data's address, so it
     takes one load further -- the same rule as the uncaptured
     `ParamMode <> pmNone` arms. }
   Self.Emit(Format(#9'movq %s, %s',
-    [Self.VarOperand('_cap_' + AIdent.Name), ADstReg]));
+    [Self.VarOperand('_cap.' + AIdent.Name), ADstReg]));
   if AIdent.ParamMode <> pmNone then
     Self.Emit(Format(#9'movq (%s), %s', [ADstReg, ADstReg]));
 end;
@@ -14559,7 +14561,7 @@ begin
   if Self.IsCaptured(AAsgn.Name) then
   begin
     Self.Emit(Format(#9'movq %s, %s',
-      [Self.VarOperand('_cap_' + AAsgn.Name), ADstReg]));
+      [Self.VarOperand('_cap.' + AAsgn.Name), ADstReg]));
     if AAsgn.IsVarParam then
       Self.Emit(Format(#9'movq (%s), %s', [ADstReg, ADstReg]));
   end
@@ -15096,11 +15098,11 @@ begin
     Self.EmitExprToEax(AArg)
   else if (AArg is TIdentExpr) and Self.IsCaptured(TIdentExpr(AArg).Name) then
   begin
-    { captured from the enclosing routine: _cap_ holds the address of the
+    { captured from the enclosing routine: _cap. holds the address of the
       outer variable -- for an outer PARAMETER that is its slot, which in
       turn holds the array's address }
     Self.Emit(Format(#9'movq %s, %%rax',
-      [Self.VarOperand('_cap_' + TIdentExpr(AArg).Name)]));
+      [Self.VarOperand('_cap.' + TIdentExpr(AArg).Name)]));
     if TIdentExpr(AArg).ParamMode <> pmNone then
       Self.Emit(#9'movq (%rax), %rax');
   end
@@ -15135,7 +15137,7 @@ begin
       FProgSetSlots.Add(Self.NewScratchOperand(SET_SLOT_BYTES));
     Exit(FProgSetSlots.Strings[Idx]);
   end;
-  Name := '_jset_' + IntToStr(Idx);
+  Name := '_jset.' + IntToStr(Idx);
   if not FFrame.ContainsKey(Name) then
   begin
     { the frame-reserve subq is written after the body }
@@ -15171,7 +15173,7 @@ begin
   { a fresh ASize-byte buffer for this call site.  A framed routine grows its
     frame (the frame-reserve subq is written after the body, as for
     EnsureExcFrameSlot); a frameless body gets a static buffer. }
-  Name := '_sacall_' + IntToStr(FScratchN);
+  Name := '_sacall.' + IntToStr(FScratchN);
   Inc(FScratchN);
   Sz := (ASize + 15) and (-16);
   if Sz = 0 then
@@ -15413,7 +15415,7 @@ begin
       [Self.VarOperand(TIdentExpr(AArg).Name)]));
     Self.Emit(#9'pushq %rax');
     Self.Emit(Format(#9'movq %s, %%rax',
-      [Self.VarOperand(TIdentExpr(AArg).Name + '_high')]));
+      [Self.VarOperand(TIdentExpr(AArg).Name + '.high')]));
     Self.Emit(#9'pushq %rax');
   end;
 end;
@@ -15897,7 +15899,7 @@ begin
       [Self.VarOperand(TIdentExpr(AArg).Name)]));
     Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [ADataOff]));
     Self.Emit(Format(#9'movq %s, %%rax',
-      [Self.VarOperand(TIdentExpr(AArg).Name + '_high')]));
+      [Self.VarOperand(TIdentExpr(AArg).Name + '.high')]));
     Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [AHighOff]));
   end;
 end;
@@ -16398,7 +16400,7 @@ begin
       { Captured class local: release the object through the capture
         pointer and nil the OUTER slot (mirrors the var-param shape). }
       Self.Emit(Format(#9'movq %s, %%rax',
-        [Self.VarOperand('_cap_' + ACall.ObjectName)]));
+        [Self.VarOperand('_cap.' + ACall.ObjectName)]));
       Self.EmitArcClearOp('(%rax)', '_ClassRelease');
     end
     else
@@ -16680,7 +16682,7 @@ begin
       Self.Emit(#9'movq (%rax), %rax');
     end
     else if ACall.ObjectName <> '' then
-      { a captured class local through its '_cap_' slot, as in the register
+      { a captured class local through its '_cap.' slot, as in the register
         path (BUG-20261119-x86-stackargs-captured-receiver) }
       Self.EmitVarBaseToReg(ACall.ObjectName, False, '%rax')
     else if RecvSave <> '' then
@@ -17325,14 +17327,14 @@ begin
   end;
 end;
 
-{ the for counter into %rax: through its '_cap_' pointer when a closure or
+{ the for counter into %rax: through its '_cap.' pointer when a closure or
   nested routine captured it, else from its own slot }
 procedure TX86_64Backend.EmitCounterLoad(AFor: TForStmt; const AVarOp: string;
   AVarType: TTypeDesc);
 begin
   if Self.IsCaptured(AFor.VarName) then
   begin
-    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + AFor.VarName)]));
+    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + AFor.VarName)]));
     Self.EmitLoadVar('(%rcx)', AVarType);
   end
   else
@@ -17349,7 +17351,7 @@ begin
     Self.Emit(#9'addq $1, %rax');
   if Self.IsCaptured(AFor.VarName) then
   begin
-    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + AFor.VarName)]));
+    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + AFor.VarName)]));
     Self.EmitStoreVar('(%rcx)', AVarType);
   end
   else
@@ -17386,9 +17388,9 @@ begin
     Self.AddGlobal(AFor.VarName, VarType);
   end;
   VarOp   := Self.VarOperand(AFor.VarName);
-  if (FFrame <> nil) and FFrame.ContainsKey('_for_end_' + IntToStr(FForEndNext)) then
+  if (FFrame <> nil) and FFrame.ContainsKey('_for_end.' + IntToStr(FForEndNext)) then
   begin
-    EndSlot := Self.VarOperand('_for_end_' + IntToStr(FForEndNext));
+    EndSlot := Self.VarOperand('_for_end.' + IntToStr(FForEndNext));
     Inc(FForEndNext);
   end
   else
@@ -17403,7 +17405,7 @@ begin
   LEnd  := Self.NewLabel('fend');
 
   { A captured loop counter (nested-proc or anonymous-method env) lives
-    behind its '_cap_' pointer slot — route every counter access through it
+    behind its '_cap.' pointer slot — route every counter access through it
     so closures and the loop agree on ONE storage location. }
   FForBoundMark := FPendingRelCount;
   Tested := ForBoundToTest(AFor, VarType);
@@ -17412,7 +17414,7 @@ begin
     KeepTested();
   if Self.IsCaptured(AFor.VarName) then
   begin
-    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + AFor.VarName)]));
+    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + AFor.VarName)]));
     Self.EmitStoreVar('(%rcx)', VarType);
   end
   else
@@ -17502,7 +17504,7 @@ var
   Cap:   Boolean;
 begin
   { A captured for-in variable (nested-proc or anonymous-method env) lives
-    behind its '_cap_' pointer slot.  %r11 (caller-saved, non-arg) carries
+    behind its '_cap.' pointer slot.  %r11 (caller-saved, non-arg) carries
     the storage address and is RELOADED after every runtime call below. }
   Cap := (not AStmt.VarIsGlobal) and Self.IsCaptured(AStmt.VarName);
   if AStmt.VarIsGlobal then
@@ -17527,14 +17529,14 @@ begin
       Self.Emit(#9'callq _' + Kind + 'AddRef');
     end;
     if Cap then
-      Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap_' + AStmt.VarName)]));
+      Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap.' + AStmt.VarName)]));
     { the new value is stored before the old one is released }
     Self.EmitArcSwapOp(VarOp, '_' + Kind + 'Release');
   end
   else
   begin
     if Cap then
-      Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap_' + AStmt.VarName)]));
+      Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('_cap.' + AStmt.VarName)]));
     Self.EmitStoreVar(VarOp, AStmt.ResolvedVarType);
   end;
 end;
@@ -17551,13 +17553,13 @@ begin
   Self.Emit(#9'pushq %rbx');
   Self.Emit(#9'movq %rax, %rbx');            { src = element address }
   { dst = loop-var address.  A GLOBAL interface variable has no symbol
-    under its bare name -- its pair starts at the <Name>_obj label (the
+    under its bare name -- its pair starts at the <Name>.obj label (the
     bare leaqs bound to garbage and the loop crashed) }
   if Self.IsCaptured(AStmt.VarName) then
-    { a loop variable of the enclosing routine: its '_cap_' slot holds the
+    { a loop variable of the enclosing routine: its '_cap.' slot holds the
       variable's address (the frame-slot leaq named a slot that is not
       there) }
-    Self.Emit(Format(#9'movq %s, %%r15', [Self.VarOperand('_cap_' + AStmt.VarName)]))
+    Self.Emit(Format(#9'movq %s, %%r15', [Self.VarOperand('_cap.' + AStmt.VarName)]))
   else if (AElemType.Kind = tyInterface) and not Self.IsLocal(AStmt.VarName) then
   begin
     Self.AddGlobal(AStmt.VarName, AElemType);
@@ -17711,7 +17713,7 @@ begin
     begin
       ElemT := TOpenArrayTypeDesc(AStmt.CollExpr.ResolvedType).ElementType;
       { the (data, high) pair must be this frame's own slots }
-      if not Self.IsLocal(TIdentExpr(AStmt.CollExpr).Name + '_high') then
+      if not Self.IsLocal(TIdentExpr(AStmt.CollExpr).Name + '.high') then
         raise Exception.Create(
           'native backend: for-in over a captured open array not yet supported');
     end
@@ -17758,7 +17760,7 @@ begin
     begin
       { inclusive bound; an empty open array carries High = -1 }
       Self.Emit(Format(#9'movq %s, %%rcx',
-        [Self.VarOperand(TIdentExpr(AStmt.CollExpr).Name + '_high')]));
+        [Self.VarOperand(TIdentExpr(AStmt.CollExpr).Name + '.high')]));
       Self.Emit(Format(#9'movq %s, %%rax', [IdxOp]));
       Self.Emit(#9'cmpq %rcx, %rax');
       Self.Emit(#9'jle ' + LBody);
@@ -17838,7 +17840,7 @@ begin
     { ---- String codepoint-iteration ----
       Calls _Utf8DecodeAt(strptr, byteIdx) which returns packed Int64:
         low 32 bits = codepoint, high 32 bits = byte advance (1-4).
-      Advance is stored in a synthetic __adv_N slot to survive the body. }
+      Advance is stored in a synthetic __adv.N slot to survive the body. }
     IdxOp := Self.VarOperand(AStmt.IdxVarName);
     LCond := Self.NewLabel('ficond');
     LBody := Self.NewLabel('fibody');
@@ -18201,7 +18203,7 @@ begin
       if Self.IsCaptured(AStmt.VarName) then
       begin
         Self.Emit(Format(#9'movq %s, %%rcx',
-          [Self.VarOperand('_cap_' + AStmt.VarName)]));
+          [Self.VarOperand('_cap.' + AStmt.VarName)]));
         Self.EmitStoreFloat('(%rcx)', AStmt.ResolvedVarType);
       end
       else
@@ -18936,7 +18938,7 @@ begin
       try/except in the handler body had handled its own exception, a bare
       `raise;` re-raised the inner one -- already released -- and the
       program aborted.  Every handler has a variable (the semantic pass
-      gives a variable-less one a hidden __excv_<n>).  One the body set to
+      gives a variable-less one a hidden __excv.<n>).  One the body set to
       nil falls back to the current exception. }
     if (FHandlerVars.Count > 0) and
        (FHandlerVars[FHandlerVars.Count - 1] <> '') and
@@ -19424,7 +19426,7 @@ begin
             Self.Emit(Format(#9'movq %s, %%rax',
               [Self.VarOperand(MD.EnvSlotName)]))
           else
-            Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('__envp')]));
+            Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand('__envp.')]));
           Self.Emit(#9'movq %rax, 8(%rcx)');
           Self.Emit(#9'movq %rax, %rdi');
           Self.Emit(#9'callq _ClassAddRef');
@@ -19614,7 +19616,7 @@ begin
     end;
     { sret assignment into a CAPTURED variable (a closure's or nested
       routine's, read or written from the declaring routine or from inside
-      the closure): its home is the environment the '_cap_' slot points at.
+      the closure): its home is the environment the '_cap.' slot points at.
       The arms below pick the destination by IsLocal first, so they handed
       the call the variable's dead frame slot -- or, inside the closure, an
       unbound global -- and the variable kept zeros
@@ -20014,11 +20016,11 @@ begin
         (cvtss2sd). }
       Self.EmitExprToXmm0As(Asgn.Expr, Asgn.ResolvedLhsType.Kind = tySingle);
       { CAPTURED first (see the float read + integer arms): a captured var-param
-        float must go through _cap_ with an extra deref, not the var-param arm's
+        float must go through _cap. with an extra deref, not the var-param arm's
         bogus Name(%rip) (BUG-20260720-capture-varparam). }
       if Self.IsCaptured(Asgn.Name) then
       begin
-        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + Asgn.Name)]));
+        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + Asgn.Name)]));
         if Asgn.IsVarParam then
           Self.Emit(#9'movq (%rcx), %rcx');
         Self.EmitStoreFloat('(%rcx)', Asgn.ResolvedLhsType);
@@ -20072,8 +20074,8 @@ begin
       end
       else if Self.IsCaptured(Asgn.Name) then
       begin
-        { Captured outer local: the _cap_ slot holds the var's address. }
-        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + Asgn.Name)]));
+        { Captured outer local: the _cap. slot holds the var's address. }
+        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + Asgn.Name)]));
         Self.EmitArcSwapOp('(%rcx)', '_StringRelease');
       end
       else
@@ -20103,8 +20105,8 @@ begin
       end
       else if Self.IsCaptured(Asgn.Name) then
       begin
-        { Captured outer local: the _cap_ slot holds the var's address. }
-        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + Asgn.Name)]));
+        { Captured outer local: the _cap. slot holds the var's address. }
+        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + Asgn.Name)]));
         Self.EmitArcSwapOp('(%rcx)', '_DynArrayRelease');
       end
       else
@@ -20134,7 +20136,7 @@ begin
       if Self.IsCaptured(Asgn.Name) then
       begin
         Self.Emit(Format(#9'movq %s, %%rcx',
-          [Self.VarOperand('_cap_' + Asgn.Name)]));
+          [Self.VarOperand('_cap.' + Asgn.Name)]));
         if Asgn.IsVarParam then
           Self.Emit(#9'movq (%rcx), %rcx');
         Self.Emit(#9'movq %rax, (%rcx)');
@@ -20171,9 +20173,9 @@ begin
       if Self.IsCaptured(Asgn.Name) then
       begin
         { a captured weak variable (a nested routine's or a closure's): the
-          slot is behind the '_cap_' address }
+          slot is behind the '_cap.' address }
         Self.Emit(Format(#9'movq %s, %%rdi',
-          [Self.VarOperand('_cap_' + Asgn.Name)]));
+          [Self.VarOperand('_cap.' + Asgn.Name)]));
         if Asgn.IsVarParam then
           Self.Emit(#9'movq (%rdi), %rdi');
       end
@@ -20201,8 +20203,8 @@ begin
       end
       else if Self.IsCaptured(Asgn.Name) then
       begin
-        { Captured outer local: the _cap_ slot holds the var's address. }
-        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + Asgn.Name)]));
+        { Captured outer local: the _cap. slot holds the var's address. }
+        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + Asgn.Name)]));
         Self.EmitArcClearOp('(%rcx)', '_ClassRelease');
       end
       else
@@ -20238,8 +20240,8 @@ begin
       end
       else if Self.IsCaptured(Asgn.Name) then
       begin
-        { Captured outer local: the _cap_ slot holds the var's address. }
-        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + Asgn.Name)]));
+        { Captured outer local: the _cap. slot holds the var's address. }
+        Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + Asgn.Name)]));
         Self.EmitArcSwapOp('(%rcx)', '_ClassRelease');
       end
       else
@@ -20263,7 +20265,7 @@ begin
           copy (A := B into a by-value array param copied over the frame) }
         Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand(Asgn.Name)]))
       else if Self.IsCaptured(Asgn.Name) then
-        Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand('_cap_' + Asgn.Name)]))
+        Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand('_cap.' + Asgn.Name)]))
       else if FSretFunc and SameText(Asgn.Name, 'Result') then
         Self.Emit(Format(#9'movq %s, %%rdi', [Self.VarOperand('Result')]))
       else if Self.IsLocal(Asgn.Name) then
@@ -20326,7 +20328,7 @@ begin
       if Self.IsCaptured(Asgn.Name) then
       begin
         Self.Emit(Format(#9'movq %s, %%rcx',
-          [Self.VarOperand('_cap_' + Asgn.Name)]));
+          [Self.VarOperand('_cap.' + Asgn.Name)]));
         if Asgn.IsVarParam then
           Self.Emit(#9'movq (%rcx), %rcx');
         Self.EmitStoreVar('(%rcx)', Asgn.ResolvedLhsType);
@@ -22778,10 +22780,10 @@ begin
         end
         else if Self.IsCaptured(SSA.ArrayName) then
         begin
-          { a dyn array captured from the enclosing routine: '_cap_' holds
+          { a dyn array captured from the enclosing routine: '_cap.' holds
             the address of its slot (one load gives the data pointer); the
             global fallback below named a symbol that does not exist }
-          Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + SSA.ArrayName)]));
+          Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap.' + SSA.ArrayName)]));
           Self.Emit(#9'movq (%rcx), %rcx');
         end
         else if Self.IsLocal(SSA.ArrayName) then
@@ -22828,10 +22830,10 @@ begin
         end
         else if Self.IsCaptured(SSA.ArrayName) then
         begin
-          { a dyn array captured from the enclosing routine: '_cap_' holds
+          { a dyn array captured from the enclosing routine: '_cap.' holds
             the address of its slot (one load gives the data pointer); the
             global fallback below named a symbol that does not exist }
-          Self.Emit(Format(#9'movq %s, %%r14', [Self.VarOperand('_cap_' + SSA.ArrayName)]));
+          Self.Emit(Format(#9'movq %s, %%r14', [Self.VarOperand('_cap.' + SSA.ArrayName)]));
           Self.Emit(#9'movq (%r14), %r14');
         end
         else if Self.IsLocal(SSA.ArrayName) then
@@ -23050,7 +23052,7 @@ begin
       end
       else if SSA.IsVarParam or Self.IsByValAggParam(SSA.ArrayName) then
         { var-param array: the slot holds the array POINTER (AWantAddress=False).
-          For a captured var-param the _cap_ slot holds the address of that
+          For a captured var-param the _cap. slot holds the address of that
           pointer slot, so EmitVarBaseToReg(False) loads it and derefs once.
           A by-value array param's slot holds its own copy's address too --
           taking the slot's address wrote the pair over the frame. }
@@ -24548,11 +24550,11 @@ var
   SlotOp: string;
   N, SlotOff: Int;
 begin
-  { _inl_s scratch slots are plain 8-byte scalar slots by construction
+  { _inl.s scratch slots are plain 8-byte scalar slots by construction
     (inline params/Result are primitive-only); they carry no static type
     (widths come from each site's FInlineTypes at emission). }
   if not Self.PromoEligibleType(ATy) then
-    if not ((Length(AName) > 6) and (StrCopyFrom(AName, 0, 6) = '_inl_s')) then
+    if not ((Length(AName) > 6) and (StrCopyFrom(AName, 0, 6) = '_inl.s')) then
       Exit;
   if AName = 'Self' then Exit;                         { hardcoded paths }
   { Address-taken (@ / var-out arg) or captured by a nested proc: the
@@ -24631,7 +24633,7 @@ begin
     { Inline scratch slots: promoting the hot ones extends register
       residency INTO inlined bodies. }
     for I := 0 to FInlineSlotCount - 1 do
-      Self.ConsiderPromo('_inl_s' + IntToStr(I), nil, AMark,
+      Self.ConsiderPromo('_inl.s' + IntToStr(I), nil, AMark,
         CandNames, CandCounts);
     { Assign the highest-traffic candidates (stable on ties) to the
       AVAILABLE pool registers, best first. }
@@ -24677,7 +24679,7 @@ end;
   nested routines — teach-then-use). }
 function InlSlotName(AIdx: Int): string;
 begin
-  Result := '_inl_s' + IntToStr(AIdx);
+  Result := '_inl.s' + IntToStr(AIdx);
 end;
 
 function TX86_64Backend.TryEmitInlineCall(ADecl: TObject; AArgs: TObjectList;
@@ -25985,7 +25987,7 @@ begin
       begin
         if Self.IsCaptured(ADecl.CapturedVars.Strings[I]) then
           Self.Emit(Format(#9'pushq %s',
-            [Self.VarOperand('_cap_' + ADecl.CapturedVars.Strings[I])]))
+            [Self.VarOperand('_cap.' + ADecl.CapturedVars.Strings[I])]))
         else
         begin
           Self.EmitVarAddr(ADecl.CapturedVars.Strings[I], '%rax');
@@ -26082,7 +26084,7 @@ begin
             [Self.VarOperand(TIdentExpr(Arg).Name)]));
           Self.Emit(#9'pushq %rax');
           Self.Emit(Format(#9'movq %s, %%rax',
-            [Self.VarOperand(TIdentExpr(Arg).Name + '_high')]));
+            [Self.VarOperand(TIdentExpr(Arg).Name + '.high')]));
           Self.Emit(#9'pushq %rax');
         end;
       end
@@ -26139,7 +26141,7 @@ begin
       begin
         if Self.IsCaptured(ADecl.CapturedVars.Strings[I]) then
           Self.Emit(Format(#9'movq %s, %%rax',
-            [Self.VarOperand('_cap_' + ADecl.CapturedVars.Strings[I])]))
+            [Self.VarOperand('_cap.' + ADecl.CapturedVars.Strings[I])]))
         else
           Self.EmitVarAddr(ADecl.CapturedVars.Strings[I], '%rax');
         Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [SlotOff]));
@@ -26253,7 +26255,7 @@ begin
           Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [SlotOff]));
           Inc(SlotOff, 8);
           Self.Emit(Format(#9'movq %s, %%rax',
-            [Self.VarOperand(TIdentExpr(Arg).Name + '_high')]));
+            [Self.VarOperand(TIdentExpr(Arg).Name + '.high')]));
           Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [SlotOff]));
           Inc(SlotOff, 8);
         end;
@@ -28137,11 +28139,11 @@ var
   P: TMethodParam;
 begin
   Result := False;
-  { a for-in loop's hidden enumerator variable ('__forin_<n>', a global at
+  { a for-in loop's hidden enumerator variable ('__forin.<n>', a global at
     program level) is the loop's own reference and nothing else can assign
     it.  Its MoveNext / Current calls run once per iteration, outside any
     statement's flush, so a hold there would also never be released. }
-  if Pos('__forin_', AName) = 0 then
+  if Pos('__forin.', AName) = 0 then
     Exit(True);
   if AIsVarParam or FInlineActive or (FRecvDecl = nil) or
      Self.IsCaptured(AName) or not Self.IsLocal(AName) then
@@ -28309,7 +28311,7 @@ begin
   if (ACall.ObjectName <> '') and Self.IsCaptured(ACall.ObjectName) then
   begin
     { a receiver captured by a closure or nested routine: through its
-      '_cap_' slot (the record's address, or the object reference one load
+      '_cap.' slot (the record's address, or the object reference one load
       further; a var parameter's slot holds the caller's pointer).  Loading
       the name read a global that does not exist -- D.Colour() inside a
       closure crashed }
@@ -29182,7 +29184,7 @@ begin
       array-of-const param (referenced from a nested routine) does not forward
       its _high companion, and VarOperand would silently fall back to a
       module-global operand — a wrong count read.  Keep it honest. }
-    if not Self.IsLocal(TIdentExpr(AArgs.Items[1]).Name + '_high') then
+    if not Self.IsLocal(TIdentExpr(AArgs.Items[1]).Name + '.high') then
       raise ENativeCodeGenError.Create(
         'native backend: Format over a captured array-of-const parameter ' +
         'not supported at line ' + IntToStr(TASTExpr(AArgs.Items[1]).Line));
@@ -29191,7 +29193,7 @@ begin
     Self.EmitExprToEax(TASTExpr(AArgs.Items[1]));   { %rsi = data ptr }
     Self.Emit(#9'movq %rax, %rsi');
     Self.Emit(Format(#9'movq %s, %%rdx',
-      [Self.VarOperand(TIdentExpr(AArgs.Items[1]).Name + '_high')]));
+      [Self.VarOperand(TIdentExpr(AArgs.Items[1]).Name + '.high')]));
     Self.Emit(#9'incl %edx');                        { count = high + 1 }
     Self.Emit(#9'popq %rdi');
     Self.Emit(#9'callq _StringFormatVarRecs');
@@ -29469,7 +29471,7 @@ begin
     FPromoVars[I] := '';
   { every capture list ends with its function: a name the PREVIOUS routine's
     closures shared through their env stayed "captured" into the next one
-    (the main program's own V then went through an undefined _cap_V) }
+    (the main program's own V then went through an undefined _cap.V) }
   FCapturedVars := nil;
   FEnvVarNames  := nil;
   FBlockEnvVarNames := nil;
@@ -29500,13 +29502,13 @@ var
 begin
   Result := TList<TUnwSlot>.Create();
   if (ADecl.EnvCaptured <> nil) and (not ADecl.IsAnonThunk) then
-    Result.Add(TUnwSlot.Create('__envp', uskClass));
+    Result.Add(TUnwSlot.Create('__envp.', uskClass));
   { a [Weak Self] thunk holds the receiver it loaded for the call }
   if ThunkHoldsWeakSelf(ADecl) then
     Result.Add(TUnwSlot.Create('Self', uskClass));
   if ADecl.BlockEnvTypes <> nil then
     for I := 0 to ADecl.BlockEnvTypes.Count - 1 do
-      Result.Add(TUnwSlot.Create('__envp_b' + IntToStr(I), uskClass));
+      Result.Add(TUnwSlot.Create('__envp.b' + IntToStr(I), uskClass));
   if ADecl.Body <> nil then
     for I := 0 to ADecl.Body.Decls.Count - 1 do
     begin
@@ -29572,7 +29574,7 @@ begin
           once a closure env holds the parameter, of the env's copy, which
           the env releases: the frame's copy is then named directly }
         if IsEnvHeldByRefParam(ADecl, P) then
-          S := TUnwSlot.Create(P.ParamName + '_data', uskAgg)
+          S := TUnwSlot.Create(P.ParamName + '.data', uskAgg)
         else
         begin
           S := TUnwSlot.Create(P.ParamName, uskAgg);
@@ -29586,7 +29588,7 @@ begin
         if ArcTypeHasManagedContent(P.ResolvedType) then
         begin
           if IsEnvHeldByRefParam(ADecl, P) then
-            S := TUnwSlot.Create(P.ParamName + '_data', uskAgg)
+            S := TUnwSlot.Create(P.ParamName + '.data', uskAgg)
           else
           begin
             S := TUnwSlot.Create(P.ParamName, uskAgg);
@@ -30334,15 +30336,15 @@ begin
     for I := 0 to 3 do
       if FPromoVars[I] <> '' then
         Self.Emit(Format(#9'movq %s, %s',
-          [PROMO_REGS[I], Self.VarOperand('_promo_save_' + IntToStr(I))]));
+          [PROMO_REGS[I], Self.VarOperand('_promo_save.' + IntToStr(I))]));
     for I := 0 to 3 do
       if FPromoVars[I] <> '' then
         Self.PromoInitStackParam(FPromoVars[I], PROMO_REGS[I]);
     if FPromoPinOk then
-      Self.Emit(Format(#9'movq %%r13, %s', [Self.VarOperand('_promo_save_pin')]));
+      Self.Emit(Format(#9'movq %%r13, %s', [Self.VarOperand('_promo_save.pin')]));
   end;
   if FTryR15Save then
-    Self.Emit(Format(#9'movq %%r15, %s', [Self.VarOperand('_try_r15_save')]));
+    Self.Emit(Format(#9'movq %%r15, %s', [Self.VarOperand('_try_r15.save')]));
   { Spill incoming argument registers into param slots.  SysV AMD64 passes
     integer args in %rdi/%rsi/... and float args in %xmm0/%xmm1/... independently.
     Track separate counters: IntIdx for integer params, XmmIdx for float params.
@@ -30351,7 +30353,7 @@ begin
     the normal params starting at IntIdx=1. }
   IntIdx := 0;
   XmmIdx := 0;
-  { Spill captured-var pointer params into their _cap_ slots. }
+  { Spill captured-var pointer params into their _cap. slots. }
   if (ADecl.CapturedVars <> nil) and (ADecl.CapturedVars.Count > 0) then
   begin
     for I := 0 to ADecl.CapturedVars.Count - 1 do
@@ -30360,17 +30362,17 @@ begin
       if IntIdx < 6 then
         Self.Emit(Format(#9'movq %s, %s',
           [SysVArg64(IntIdx),
-           Self.VarOperand('_cap_' + ADecl.CapturedVars.Strings[I])]));
+           Self.VarOperand('_cap.' + ADecl.CapturedVars.Strings[I])]));
       Inc(IntIdx);
     end;
-    { Captured METHOD Self (BUG-008): _cap_Self holds the address of the
+    { Captured METHOD Self (BUG-008): _cap.Self holds the address of the
       enclosing method's Self slot — load the receiver through it into this
       frame's real 'Self' slot so hardcoded implicit-Self paths work. }
     if (ADecl.OwnerTypeName = '') and
        (ADecl.CapturedVars.IndexOf('Self') >= 0) then
     begin
       Self.Emit(Format(#9'movq %s, %%rax',
-        [Self.VarOperand('_cap_Self')]));
+        [Self.VarOperand('_cap.Self')]));
       Self.Emit(#9'movq (%rax), %rax');
       Self.Emit(Format(#9'movq %%rax, %s', [Self.VarOperand('Self')]));
     end;
@@ -30378,20 +30380,20 @@ begin
       if ADecl.CapturesOpenArray(ADecl.CapturedVars.Strings[I]) then
       begin
         Self.Emit(Format(#9'movq %s, %%rax',
-          [Self.VarOperand('_cap_' + ADecl.CapturedVars.Strings[I])]));
+          [Self.VarOperand('_cap.' + ADecl.CapturedVars.Strings[I])]));
         Self.Emit(#9'movq (%rax), %rax');
         Self.Emit(Format(#9'movq %%rax, %s',
           [Self.VarOperand(ADecl.CapturedVars.Strings[I])]));
         Self.Emit(Format(#9'movq %s, %%rax',
-          [Self.VarOperand('_cap_' + ADecl.CapturedVars.Strings[I] + '_high')]));
+          [Self.VarOperand('_cap.' + ADecl.CapturedVars.Strings[I] + '.high')]));
         Self.Emit(#9'movq (%rax), %rax');
         Self.Emit(Format(#9'movq %%rax, %s',
-          [Self.VarOperand(ADecl.CapturedVars.Strings[I] + '_high')]));
+          [Self.VarOperand(ADecl.CapturedVars.Strings[I] + '.high')]));
       end
       else if IsCapturedByRefParam(ADecl, ADecl.CapturedVars.Strings[I]) then
       begin
         Self.Emit(Format(#9'movq %s, %%rax',
-          [Self.VarOperand('_cap_' + ADecl.CapturedVars.Strings[I])]));
+          [Self.VarOperand('_cap.' + ADecl.CapturedVars.Strings[I])]));
         Self.Emit(#9'movq (%rax), %rax');
         Self.Emit(Format(#9'movq %%rax, %s',
           [Self.VarOperand(ADecl.CapturedVars.Strings[I])]));
@@ -30437,7 +30439,7 @@ begin
       if IntIdx < 6 then
       begin
         Self.Emit(Format(#9'movq %s, %s',
-          [SysVArg64(IntIdx), Self.VarOperand(P.ParamName + '_high')]));
+          [SysVArg64(IntIdx), Self.VarOperand(P.ParamName + '.high')]));
         Inc(IntIdx);
       end;
     end
@@ -30529,11 +30531,11 @@ begin
             IsJumboSet(P.ResolvedType)) then Continue;
     Self.Emit(Format(#9'movq %s, %%rsi', [Self.VarOperand(P.ParamName)]));
     Self.Emit(Format(#9'leaq %s, %%rdi',
-      [Self.VarOperand(P.ParamName + '_data')]));
+      [Self.VarOperand(P.ParamName + '.data')]));
     Self.Emit(Format(#9'movq $%d, %%rdx', [P.ResolvedType.RawSize()]));
     Self.Emit(#9'callq memcpy');
     Self.Emit(Format(#9'leaq %s, %%rax',
-      [Self.VarOperand(P.ParamName + '_data')]));
+      [Self.VarOperand(P.ParamName + '.data')]));
     Self.Emit(Format(#9'movq %%rax, %s',
       [Self.VarOperand(P.ParamName)]));
   end;
@@ -30764,7 +30766,7 @@ begin
   end;
   { Body.  FExitLabel directs Exit statements to the epilogue. }
   { Phase-2 anonymous-method capture: allocate/receive the env record and
-    fill the '_cap_' pointer slots before any user statement runs. }
+    fill the '_cap.' pointer slots before any user statement runs. }
   if ADecl.EnvCaptured <> nil then
     Self.EmitEnvPrologue(ADecl);
   { Phase-4 block envs: zero the tracking slots (the declaring statement
@@ -30772,7 +30774,7 @@ begin
   if ADecl.BlockEnvTypes <> nil then
     for I := 0 to ADecl.BlockEnvTypes.Count - 1 do
       Self.Emit(Format(#9'movq $0, %s',
-        [Self.VarOperand('__envp_b' + IntToStr(I))]));
+        [Self.VarOperand('__envp.b' + IntToStr(I))]));
   FExitLabel := Self.NewLabel('exit');
   Self.TvArmMark();   { arm managed threadvars here, after the spills }
   { unwind coverage starts here: every managed slot has been zeroed }
@@ -30826,12 +30828,12 @@ begin
     for I := 0 to 3 do
       if FPromoVars[I] <> '' then
         Self.Emit(Format(#9'movq %s, %s',
-          [Self.VarOperand('_promo_save_' + IntToStr(I)), PROMO_REGS[I]]));
+          [Self.VarOperand('_promo_save.' + IntToStr(I)), PROMO_REGS[I]]));
     if FPromoPinOk then
-      Self.Emit(Format(#9'movq %s, %%r13', [Self.VarOperand('_promo_save_pin')]));
+      Self.Emit(Format(#9'movq %s, %%r13', [Self.VarOperand('_promo_save.pin')]));
   end;
   if FTryR15Save then
-    Self.Emit(Format(#9'movq %s, %%r15', [Self.VarOperand('_try_r15_save')]));
+    Self.Emit(Format(#9'movq %s, %%r15', [Self.VarOperand('_try_r15.save')]));
   Self.Emit(#9'movq %rbp, %rsp');
     Self.Emit(#9'popq %rbp');
     Self.Emit(#9'ret');
@@ -30907,7 +30909,7 @@ begin
     kinds the unit registration below takes.  An interface global missing from
     this list was only DEFINED when some assignment happened to register it, so
     one reached first through a var argument linked against an undefined
-    <Name>_obj. }
+    <Name>.obj. }
   for I := 0 to AProg.Block.Decls.Count - 1 do
   begin
     VD := TVarDecl(AProg.Block.Decls.Items[I]);

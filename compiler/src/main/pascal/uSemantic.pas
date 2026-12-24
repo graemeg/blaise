@@ -103,7 +103,7 @@ type
       innermost last: the instances it finds or creates become its Deps. }
     FInstDeps: TObjectList;
     FGenericFuncTemplates: TStringList;  { base name → TMethodDecl template (not owned) }
-    FHiddenExcVarCount:   Int;       { names __excv_<n> -- see
+    FHiddenExcVarCount:   Int;       { names __excv.<n> -- see
                                            BindHandlersToHiddenVars }
     FAnonNestedRoutines:  TObjectList;   { owned TAnonNestedRoutines: per lifted
                                            thunk, the nested routines in scope
@@ -132,9 +132,9 @@ type
                                            CheckNestedRoutineAddrs once all
                                            capture lists are final (BUG-032) }
     FEnvTypeCount:        Int;       { per-compilation counter for
-                                            synthetic '__env_<n>' records }
+                                            synthetic '__env.<n>' records }
     FAnonMethodCount:     Int;       { per-compilation counter for
-                                           '__closure_<n>' thunk names }
+                                           '__closure.<n>' thunk names }
     FArrowTrialDepth:     Int;       { > 0 while ArrowBodyFits type-checks
                                            a '->' body against one overload }
     FLoopDepth:            Int;      { depth of enclosing while/for — Break only legal if > 0 }
@@ -247,7 +247,7 @@ type
     FCurrentLocalBlock:    TBlock;       { block currently being stmt-analysed; for-in injects synthetic TVarDecl here }
     { analysing the 'X := nil' an X.Free() stands for (AnalyseSlotClear) }
     FClearingSlot:         Boolean;
-    FForInCounter:         Int;      { counter for generating unique __forin_N variable names }
+    FForInCounter:         Int;      { counter for generating unique __forin.N variable names }
     FArrayConstCounter:    Int;      { counter for generating unique array-const data labels }
     FAnonEnumCounter:      Int;      { counter for unique anonymous-enum type names (inline 'set of (a,b,c)') }
     FCurrentUnitName:      string;       { name of the unit/program currently being analysed }
@@ -17076,7 +17076,7 @@ begin
     end;
 
     { Anonymous-method thunk (Phase 2): the captured enclosing names live in
-      the heap env record reached through the hidden '__env' parameter.
+      the heap env record reached through the hidden '__env.' parameter.
       Define each as an ordinary local symbol typed from its env field so the
       module-scope body analysis resolves it; codegen redirects the accesses
       through __env by name (TMethodDecl.EnvCaptured). }
@@ -17255,7 +17255,7 @@ end;
   BEFORE it is analysed, so its calls have no ResolvedDecl yet: resolve the
   name among the nested routines in scope where the literal was written. }
 { True when AName is a slot of ADecl's OWN frame: a parameter (or an open
-  array's companion '<Name>_high'), a local, its own Result, or Self. }
+  array's companion '<Name>.high'), a local, its own Result, or Self. }
 function TSemanticAnalyser.FrameOwnsName(ADecl: TMethodDecl;
   const AName: string): Boolean;
 var
@@ -17268,7 +17268,7 @@ begin
   for I := 0 to ADecl.Params.Count - 1 do
   begin
     PName := TMethodParam(ADecl.Params.Items[I]).ParamName;
-    if SameText(PName, AName) or SameText(PName + '_high', AName) then Exit;
+    if SameText(PName, AName) or SameText(PName + '.high', AName) then Exit;
   end;
   if ADecl.Body <> nil then
     for I := 0 to ADecl.Body.Decls.Count - 1 do
@@ -17366,11 +17366,11 @@ begin
         begin
           OuterVars.Add(VName);
           { an open-array parameter is a (data, high) slot pair: the
-            companion '<Name>_high' slot is capturable alongside it }
+            companion '<Name>.high' slot is capturable alongside it }
           if TMethodParam(ChainDecl.Params.Items[I]).IsOpenArray then
           begin
             OpenArrs.Add(VName);
-            OuterVars.Add(VName + '_high');
+            OuterVars.Add(VName + '.high');
           end;
         end;
       end;
@@ -17422,7 +17422,7 @@ begin
           VName := VDecl.Names.Strings[J];
           for K := OuterVars.Count - 1 downto 0 do
             if SameText(OuterVars.Strings[K], VName) or
-               SameText(OuterVars.Strings[K], VName + '_high') then
+               SameText(OuterVars.Strings[K], VName + '.high') then
               OuterVars.Delete(K);
         end;
       end;
@@ -17431,7 +17431,7 @@ begin
       VName := TMethodParam(ADecl.Params.Items[I]).ParamName;
       for K := OuterVars.Count - 1 downto 0 do
         if SameText(OuterVars.Strings[K], VName) or
-           SameText(OuterVars.Strings[K], VName + '_high') then
+           SameText(OuterVars.Strings[K], VName + '.high') then
           OuterVars.Delete(K);
     end;
     { a nested FUNCTION's Result is its own }
@@ -17739,13 +17739,13 @@ begin
       end;
     end;
     { A captured open-array parameter brings its high slot with it: every
-      High / Length / for-in / forwarding path reads '<Name>_high', which a
+      High / Length / for-in / forwarding path reads '<Name>.high', which a
       nested routine otherwise had no way to reach (x86-64 linked it against
       an undefined global, arm64 rejected it). }
     for I := 0 to OpenArrs.Count - 1 do
       if (ADecl.CapturedVars <> nil) and
          (ADecl.CapturedVars.IndexOf(OpenArrs.Strings[I]) >= 0) then
-        MaybeCaptureName(ADecl, OuterVars, OpenArrs.Strings[I] + '_high');
+        MaybeCaptureName(ADecl, OuterVars, OpenArrs.Strings[I] + '.high');
   finally
     OpenArrs.Free();
     OuterVars.Free();
@@ -18898,7 +18898,7 @@ begin
   { The enumerator lives in a synthetic variable: a global at program level
     (as the class-enumerator path's slot is), a local otherwise.  Its scope
     exit releases it, or its managed fields for a record enumerator. }
-  EnumName := '__forin_' + IntToStr(FForInCounter);
+  EnumName := '__forin.' + IntToStr(FForInCounter);
   Inc(FForInCounter);
   SynthDecl := TVarDecl.Create();
   SynthDecl.Line := AStmt.Line;
@@ -18999,7 +18999,7 @@ begin
   Decl := TVarDecl.Create();
   Decl.Line := AStmt.Line;
   Decl.Col := AStmt.Col;
-  Decl.Names.Add('__forin_' + IntToStr(FForInCounter));
+  Decl.Names.Add('__forin.' + IntToStr(FForInCounter));
   Inc(FForInCounter);
   Decl.TypeName := VarSym.TypeDesc.Name;
   Decl.ResolvedType := VarSym.TypeDesc;
@@ -19331,8 +19331,8 @@ begin
       ForInS.ArrayLow  := TStaticArrayTypeDesc(CollType).LowBound;
       ForInS.ArrayHigh := TStaticArrayTypeDesc(CollType).HighBound;
 
-      { Inject synthetic index slot __idx_N (Integer) }
-      ForInS.IdxVarName := '__idx_' + IntToStr(FForInCounter);
+      { Inject synthetic index slot __idx.N (Integer) }
+      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -19423,7 +19423,7 @@ begin
       ForInS.MoveNextDecl         := MNDecl;
       ForInS.CurrentDecl          := CurDecl;
 
-      ForInS.EnumVarName := '__forin_' + IntToStr(FForInCounter);
+      ForInS.EnumVarName := '__forin.' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -19438,7 +19438,7 @@ begin
           a local of the collection's type, so Exit and Exit(X) release it
           with the routine's other locals.  A raw scratch released at the
           loop's end leaked it (and all it held) on both paths. }
-        ForInS.CollVarName := '__ficoll_' + IntToStr(FForInCounter);
+        ForInS.CollVarName := '__ficoll.' + IntToStr(FForInCounter);
         Inc(FForInCounter);
         SynthDecl := TVarDecl.Create();
         SynthDecl.Names.Add(ForInS.CollVarName);
@@ -19480,7 +19480,7 @@ begin
         ForInS.ResolvedVarType := FTable.TypeInteger;
       end;
 
-      ForInS.IdxVarName := '__idx_' + IntToStr(FForInCounter);
+      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -19497,7 +19497,7 @@ begin
           frees it underneath the loop (a body appending to S never
           ended), and Exit or a raise from inside the loop releases it
           with the routine's other locals }
-        ForInS.CollVarName := '__ficoll_' + IntToStr(FForInCounter);
+        ForInS.CollVarName := '__ficoll.' + IntToStr(FForInCounter);
         Inc(FForInCounter);
         SynthDecl := TVarDecl.Create();
         SynthDecl.Names.Add(ForInS.CollVarName);
@@ -19510,7 +19510,7 @@ begin
         ForInS.CollVarName := '';
       if ForInS.IsCodePointIter then
       begin
-        ForInS.AdvVarName := '__adv_' + IntToStr(FForInCounter - 1);
+        ForInS.AdvVarName := '__adv.' + IntToStr(FForInCounter - 1);
         if FCurrentLocalBlock <> nil then
         begin
           SynthDecl := TVarDecl.Create();
@@ -19552,9 +19552,9 @@ begin
       ForInS.SetIsJumbo     := TSetTypeDesc(CollType).IsJumbo();
 
       { Inject synthetic mask slot for the evaluated set value }
-      ForInS.SetMaskVarName := '__setmask_' + IntToStr(FForInCounter);
+      ForInS.SetMaskVarName := '__setmask.' + IntToStr(FForInCounter);
       { Inject synthetic index slot (Integer) for the bit position }
-      ForInS.IdxVarName := '__idx_' + IntToStr(FForInCounter);
+      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -19609,8 +19609,8 @@ begin
       ForInS.IsDynArrayIter := True;
       ForInS.ResolvedVarType := ElemType;
 
-      { Inject synthetic index slot __idx_N (Int64) }
-      ForInS.IdxVarName := '__idx_' + IntToStr(FForInCounter);
+      { Inject synthetic index slot __idx.N (Int64) }
+      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -19649,7 +19649,7 @@ begin
       ForInS.IsOpenArrayIter := True;
       ForInS.ResolvedVarType := ElemType;
 
-      ForInS.IdxVarName := '__idx_' + IntToStr(FForInCounter);
+      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -31149,7 +31149,7 @@ function TSemanticAnalyser.AnalyseAnonMethodExpr(AExpr: TAnonMethodExpr): TTypeD
      named 'reference to' type via IsCompatibleWith — no target-typing needed
      because the literal is fully typed by the grammar.
 
-  2. The lifted thunk: a hidden module-level routine '__closure_<n>' with the
+  2. The lifted thunk: a hidden module-level routine '__closure.<n>' with the
      uniform closure ABI — the environment pointer arrives as a hidden
      '__env: Pointer' FIRST parameter (unused by capture-free bodies; the
      call site always passes the fat value's Env half).  The thunk shares
@@ -31216,10 +31216,10 @@ begin
     MD := TMethodDecl.Create();
     MD.Line := AExpr.Line;
     MD.Col  := AExpr.Col;
-    MD.Name := '__closure_' + IntToStr(FAnonMethodCount);
+    MD.Name := '__closure.' + IntToStr(FAnonMethodCount);
     MD.ReturnTypeName := AExpr.Decl.ReturnTypeName;
     EnvPar := TMethodParam.Create();
-    EnvPar.ParamName := '__env';
+    EnvPar.ParamName := '__env.';
     EnvPar.TypeName  := 'Pointer';
     MD.Params.Add(EnvPar);
     for I := 0 to AExpr.Decl.Params.Count - 1 do
@@ -31249,7 +31249,7 @@ begin
       as a call argument; the slot participates in the ordinary zero-init
       and reference-local scope-exit release passes, so its env reference
       is balanced without a bespoke cleanup path. }
-    AExpr.ValueSlotName := '__anonv_' + IntToStr(FAnonMethodCount);
+    AExpr.ValueSlotName := '__anonv.' + IntToStr(FAnonMethodCount);
     ValVD := TVarDecl.Create();
     ValVD.Names.Add(AExpr.ValueSlotName);
     ValVD.TypeName := '';
@@ -31452,14 +31452,14 @@ end;
 procedure TSemanticAnalyser.PromoteAnonCaptures(AThunk: TMethodDecl);
 { Phase 2 of docs/anonymous-methods-design.adoc: determine which enclosing
   locals/params the literal's body references, promote them into ONE shared
-  heap environment record per enclosing frame (TRecordTypeDesc '__env_<n>'
+  heap environment record per enclosing frame (TRecordTypeDesc '__env.<n>'
   — field offsets, alignment and ARC cleanup come free from the record
   machinery), and record the capture facts on both decls:
 
     enclosing.EnvCaptured / EnvType — fields of the env the frame allocates
-    thunk.EnvCaptured / EnvType     — names the body reads via '__env'
+    thunk.EnvCaptured / EnvType     — names the body reads via '__env.'
 
-  Codegen redirects accesses by name (the '_cap_' mechanism generalised);
+  Codegen redirects accesses by name (the '_cap.' mechanism generalised);
   no AST rewriting.  Reuses the nested-proc capture walker CollectCaptures,
   which deposits into CapturedVars — the result is MOVED to EnvCaptured so
   the hidden-var-param nested-proc codegen path never sees it. }
@@ -31623,10 +31623,10 @@ begin
     if (AThunk.CapturedVars <> nil) and (AThunk.CapturedVars.Count > 0) then
     begin
       { The value is built in the enclosing thunk's frame from its hidden
-        '__env' parameter, the environment it was called with. }
+        '__env.' parameter, the environment it was called with. }
       AThunk.EnvCaptured := AThunk.CapturedVars;
       AThunk.EnvType := Encl.EnvType;
-      AThunk.EnvSlotName := '__env';
+      AThunk.EnvSlotName := '__env.';
     end
     else if AThunk.CapturedVars <> nil then
       AThunk.CapturedVars.Free();
@@ -31668,11 +31668,11 @@ begin
     begin
       FEnvTypeCount := FEnvTypeCount + 1;
       Site.EnvType := FTable.NewRecordType(
-        CurrentUnitPrefix() + '__env_' + IntToStr(FEnvTypeCount));
+        CurrentUnitPrefix() + '__env.' + IntToStr(FEnvTypeCount));
       Site.IsEnvAllocSite := True;
       if Encl.BlockEnvTypes = nil then
         Encl.BlockEnvTypes := TObjectList.Create(False);
-      Site.EnvSlotName := '__envp_b' + IntToStr(Encl.BlockEnvTypes.Count);
+      Site.EnvSlotName := '__envp.b' + IntToStr(Encl.BlockEnvTypes.Count);
       Encl.BlockEnvTypes.Add(Site.EnvType);
     end;
     Env := TRecordTypeDesc(Site.EnvType);
@@ -31752,7 +31752,7 @@ begin
     Encl.EnvCaptured := TStringList.Create();
     FEnvTypeCount := FEnvTypeCount + 1;
     Encl.EnvType := FTable.NewRecordType(
-      CurrentUnitPrefix() + '__env_' + IntToStr(FEnvTypeCount));
+      CurrentUnitPrefix() + '__env.' + IntToStr(FEnvTypeCount));
   end;
   Env := TRecordTypeDesc(Encl.EnvType);
 
@@ -32130,8 +32130,8 @@ end;
   (BUG-20260721-novar-handler-nonlocal-exit-leak):
 
   - A handler that names no variable -- `on T do`, a bare `except ... end`,
-    the `else` branch -- gets a hidden one of its own: `on __excv_<n>: T do`
-    (the catch-alls as `on __excv_<n>: TObject do`).  One per handler, so a
+    the `else` branch -- gets a hidden one of its own: `on __excv.<n>: T do`
+    (the catch-alls as `on __excv.<n>: TObject do`).  One per handler, so a
     handler nested in another's body cannot release the outer exception by
     rebinding a shared slot.
   - Every handler body becomes `try <body> finally <var> := nil end`, so
@@ -32190,7 +32190,7 @@ begin
     if H.VarName = '' then
     begin
       FHiddenExcVarCount := FHiddenExcVarCount + 1;
-      H.VarName := '__excv_' + IntToStr(FHiddenExcVarCount);
+      H.VarName := '__excv.' + IntToStr(FHiddenExcVarCount);
     end
     else if H.SourceName = '' then
     begin
@@ -32209,7 +32209,7 @@ begin
       begin
         FHiddenExcVarCount := FHiddenExcVarCount + 1;
         H.SourceName := H.VarName;
-        H.VarName := '__excv_' + IntToStr(FHiddenExcVarCount);
+        H.VarName := '__excv.' + IntToStr(FHiddenExcVarCount);
       end;
     end;
     if (H.Body = nil) or Self.HandlerBodyReleasesVar(H) then

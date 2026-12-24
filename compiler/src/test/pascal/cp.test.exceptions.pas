@@ -743,8 +743,8 @@ begin
     handler-nonlocal-exit-leak), so it re-raises the same way. }
   AssertEquals('no-variable handler: its hidden variable is re-raised', '',
     AsmMissing(SrcNoVar,
-      #9'movq __excv_1(%rip), %rax' + #10 + #9'testq %rax, %rax',
-      #9'ldr x0, [x9, _g___excv_1@PAGEOFF]' + #10 + #9'cbnz x0, Lrrvar'));
+      #9'movq __excv.1(%rip), %rax' + #10 + #9'testq %rax, %rax',
+      #9'ldr x0, [x9, _g___excv.1@PAGEOFF]' + #10 + #9'cbnz x0, Lrrvar'));
 end;
 
 { BUG-20260721-novar-handler-nonlocal-exit-leak: every way of handling an
@@ -775,14 +775,14 @@ begin
     AssertTrue('bare except is now a handler', TES.ExceptBody = nil);
     AssertEquals('one catch-all handler', 1, TES.Handlers.Count);
     AssertEquals('catches TObject', 'TObject', H(0).TypeName);
-    AssertEquals('hidden variable', '__excv_1', H(0).VarName);
+    AssertEquals('hidden variable', '__excv.1', H(0).VarName);
     TES := TTryExceptStmt(Prog.Block.Stmts[1]);
     AssertTrue('else is now a handler', TES.ElseBody = nil);
     AssertEquals('three handlers', 3, TES.Handlers.Count);
-    AssertEquals('on E1 do: hidden variable', '__excv_2', H(0).VarName);
+    AssertEquals('on E1 do: hidden variable', '__excv.2', H(0).VarName);
     AssertEquals('a named variable is kept', 'X', H(1).VarName);
     AssertEquals('else: a TObject catch-all, last', 'TObject', H(2).TypeName);
-    AssertEquals('else: hidden variable', '__excv_3', H(2).VarName);
+    AssertEquals('else: hidden variable', '__excv.3', H(2).VarName);
     { each body releases its variable on every way out }
     AssertTrue('named handler body wrapped in try/finally',
       (H(1).Body.Stmts.Count = 1) and (H(1).Body.Stmts[0] is TTryFinallyStmt));

@@ -497,7 +497,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure_1' then Thunk := MD;
+      if MD.Name = '__closure.1' then Thunk := MD;
     end;
     AssertNotNull('lifted thunk registered', Thunk);
     AssertNotNull('thunk records env captures', Thunk.EnvCaptured);
@@ -552,7 +552,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure_1' then Thunk := MD;
+      if MD.Name = '__closure.1' then Thunk := MD;
       if MD.Name = 'Run' then Outer := MD;
     end;
     AssertNotNull('lifted thunk registered', Thunk);
@@ -664,7 +664,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure_1' then Thunk := MD;
+      if MD.Name = '__closure.1' then Thunk := MD;
     end;
     AssertNotNull('lifted thunk registered', Thunk);
     AssertNotNull('thunk records env captures', Thunk.EnvCaptured);
@@ -755,7 +755,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure_1' then Thunk := MD;
+      if MD.Name = '__closure.1' then Thunk := MD;
     end;
     AssertNotNull('lifted thunk registered', Thunk);
     AssertNotNull('thunk records env captures', Thunk.EnvCaptured);
@@ -1757,7 +1757,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure_1' then Thunk := MD;
+      if MD.Name = '__closure.1' then Thunk := MD;
     end;
     AssertNotNull('adapter thunk lifted', Thunk);
     AssertTrue('the adapter is marked', Thunk.IsRoutineAdapter);
@@ -2100,7 +2100,7 @@ begin
     end.
     ''');
   AssertTrue('names E: ' + Msg, Pos('Capturing ''E''', Msg) >= 0);
-  AssertTrue('no hidden name: ' + Msg, Pos('__excv', Msg) < 0);
+  AssertTrue('no hidden name: ' + Msg, Pos('__excv.', Msg) < 0);
 end;
 
 procedure TAnonMethodTests.TestSemantic_RecordMethodClosure_SelfUseRejected;

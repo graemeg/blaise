@@ -56,7 +56,7 @@ type
     procedure TestReturnAbi_Over16Bytes_HiddenResultPointer;
     { A discarded record-returning call on an interface FIELD of Self
       (FS.MakeRect(5); inside a method) must dispatch through the field, not
-      through a global FS_obj/FS_itab pair that does not exist (x86-64). }
+      through a global FS.obj/FS.itab pair that does not exist (x86-64). }
     procedure TestDiscardedIntfRecordCall_ImplicitSelfField_UsesTheField;
     { a record returned through a closure / procedural variable: assigned,
       read, passed on and discarded -- a 16-byte one in registers, a 24-byte
@@ -253,8 +253,8 @@ var
   AsmT: string;
 begin
   AsmT := GenAsm(Src, TargetX86_64);
-  AssertTrue('x86-64: no global FS_obj receiver', Pos('FS_obj', AsmT) < 0);
-  AssertTrue('x86-64: no global FS_itab receiver', Pos('FS_itab', AsmT) < 0);
+  AssertTrue('x86-64: no global FS.obj receiver', Pos('FS.obj', AsmT) < 0);
+  AssertTrue('x86-64: no global FS.itab receiver', Pos('FS.itab', AsmT) < 0);
   AssertTrue('x86-64: dispatched through the itab', Pos(#9'callq *%r11', AsmT) >= 0);
 end;
 

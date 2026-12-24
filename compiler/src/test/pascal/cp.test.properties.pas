@@ -864,7 +864,7 @@ const
 begin
   AssertEquals('setter(Self, obj, itab)', '',
     AsmMissing(Src,
-      'movq T_itab(%rip), %rcx',
+      'movq T.itab(%rip), %rcx',
       'ldr x2, [sp], #16' + #10#9 + 'ldr x1, [sp], #16' + #10#9 +
       'ldr x0, [sp], #16' + #10#9 + 'bl _THolder_SetThing'));
 end;

@@ -450,7 +450,7 @@ var
 begin
   Code := RoutineAsmTraced(SumSrc, '_SumBytes', T);
   I := RegOf(T, 'I');
-  E := RegOf(T, '__for_end_0');
+  E := RegOf(T, '__for_end.0');
   L := Pos('Lfor', Code);
   B := Pos('b Lfor', Code);
   AssertTrue('loop found: ' + Code, (L >= 0) and (B > L));
