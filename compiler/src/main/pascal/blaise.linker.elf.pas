@@ -49,8 +49,8 @@ unit blaise.linker.elf;
 interface
 
 uses
-  SysUtils, Classes, Generics.Collections, streams, blaise.elfreader,
-  blaise.container.writer;
+  SysUtils, StrUtils, Classes, Generics.Collections, streams, uRtlNames,
+  blaise.elfreader, blaise.container.writer;
 
 type
   ELinker = class(Exception);
@@ -315,6 +315,10 @@ type
       shared libraries.  Weak undefineds are excluded (they legally resolve
       to 0). }
     function CollectUnresolvedExternals(ADest: TStringList): Int;
+    { The symbol under which a loaded unit of the RTL defines AName
+      ('runtime.str.WriteDecimal'), or ''.  A name without a capital is not
+      looked for: that is how C libraries spell theirs. }
+    function RtlDefinitionOf(const AName: string): string;
 
     { Add a parsed object the caller owns (not freed by the linker). }
     procedure AddObject(AObj: TElfObjectFile);
@@ -1126,12 +1130,11 @@ begin
       Existing := Self.FindSymbol(Sym.Name);
       if Existing <> nil then
       begin
-        { Strong over weak → replace.  Both strong → first definition wins
-          (matches ld behaviour when archive members re-export a symbol the
-          main object already provides). }
+        { strong over weak: replace; weak over either: keep }
         if (Sym.Bind = STB_GLOBAL) and Existing.Defined
            and (not Existing.IsWeakSlot) then
-          Continue;
+          raise ELinker.Create('duplicate symbol ' + Sym.Name + ' (in '
+            + Obj.SourceName + ')');
         if Sym.Bind = STB_GLOBAL then
         begin
           Existing.Addr := Base + Sym.Value;
@@ -1314,6 +1317,28 @@ begin
     end;
   finally
     Seen.Free();
+  end;
+end;
+
+function TLinker.RtlDefinitionOf(const AName: string): string;
+var
+  Oi, Si: Int;
+  Obj: TElfObjectFile;
+  Sym: TRdSymbol;
+begin
+  Result := '';
+  if LowerCase(AName) = AName then
+    Exit;
+  for Oi := 0 to FObjects.Count - 1 do
+  begin
+    Obj := FObjects.Get(Oi);
+    for Si := 0 to Obj.Symbols.Count - 1 do
+    begin
+      Sym := Obj.Symbols.Get(Si);
+      if (Sym.Shndx <> SHN_UNDEF) and IsRtlSymbol(Sym.Name) and
+         EndsStr('.' + AName, Sym.Name) then
+        Exit(Sym.Name);
+    end;
   end;
 end;
 
@@ -1986,12 +2011,9 @@ begin
     raise ELinker.Create(AContext + ': relocation symbol index out of range');
   Sym := AObj.Symbols.Get(ASymIdx);
 
-  { Locally-defined symbol: resolve via its section — but for globals
-    that are defined in multiple objects, use the canonical address from
-    the global symbol table so every reference resolves to the same copy.
-    BuildSymbols uses first-definition-wins for duplicate STB_GLOBAL
-    symbols, so the global table holds the single canonical address.  A
-    WEAK definition too: several objects carry one (a generic instance's
+  { Locally-defined symbol: resolve via its section — but a global through
+    the global symbol table, which holds its one canonical address.  A WEAK
+    definition too: several objects carry one (a generic instance's
     static var, an RTL unit's global), and every object must reach the copy
     the table chose -- resolving it through the object's own section gave
     each object its own variable. }

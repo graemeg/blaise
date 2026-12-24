@@ -56,7 +56,7 @@ type
   published
     { Symbol resolution }
     procedure TestSym_GlobalResolvesToVaddr;
-    procedure TestSym_TwoGlobalsDuplicate_FirstWins;
+    procedure TestSym_TwoGlobalsDuplicate_Raises;
     procedure TestSym_StrongUndefined_Raises;
     procedure TestSym_WeakUndefinedResolvesToZero;
     { a WEAK data symbol defined in two objects: both objects' references
@@ -902,18 +902,22 @@ begin
   end;
 end;
 
-procedure TLinkerTests.TestSym_TwoGlobalsDuplicate_FirstWins;
+procedure TLinkerTests.TestSym_TwoGlobalsDuplicate_Raises;
 var
-  Lk: TLinker;
-  Bytes: string;
+  Bytes, Msg: string;
 begin
-  Lk := LinkObjs(
-    ['.globl dup' + LineEnding + 'dup:' + LineEnding + 'ret' + LineEnding,
-     '.globl dup' + LineEnding + 'dup:' + LineEnding + 'ret' + LineEnding +
-     '.globl _start' + LineEnding + '_start:' + LineEnding + 'ret' + LineEnding],
-    '_start', Bytes);
-  Lk.Free();
-  AssertTrue('first-wins duplicate linking must succeed', True);
+  Msg := '';
+  try
+    LinkObjs(
+      ['.globl dup' + LineEnding + 'dup:' + LineEnding + 'ret' + LineEnding,
+       '.globl dup' + LineEnding + 'dup:' + LineEnding + 'ret' + LineEnding +
+       '.globl _start' + LineEnding + '_start:' + LineEnding + 'ret' + LineEnding],
+      '_start', Bytes);
+  except
+    on E: ELinker do
+      Msg := E.Message;
+  end;
+  AssertTrue('names the symbol: ' + Msg, Pos('duplicate symbol dup', Msg) >= 0);
 end;
 
 function LeaqTarget(ATextSec: TMergedSection; ATextBase, AInsn: Int64): Int64;

@@ -36,6 +36,10 @@ function IsReservedSymbol(const AName: string): Boolean;
   ('typeinfo_TFoo').  A Pascal identifier can spell one. }
 function IsCompilerLabel(const AName: string): Boolean;
 
+{ True for a symbol that only the RTL can define: a name of
+  AddRtlDefinedNames, or one with an RTL unit's prefix. }
+function IsRtlSymbol(const AName: string): Boolean;
+
 { The symbol of a routine or variable at program level. }
 function ProgramSymName(const AName: string): string;
 
@@ -227,7 +231,9 @@ const
     'system', 'thr_exit', 'thr_new', 'thr_self', 'time', 'timegm', 'unlink',
     'unsetenv', 'wait4', 'waitpid', 'write');
 
-  { how the compiler's own labels start }
+  { how the compiler's own labels start: identity token, virtual method table,
+    interface method table and list, class and method names, field release,
+    published methods, attributes, threadvars }
   COMPILER_LABELS: array[0..11] of string = ('typeinfo_', 'vtable_', 'itab_',
     'impllist_', '__cn_', '__mn_', '_FieldCleanup_', 'methods_',
     'methattrs_', 'attrs_', '_tvn_', '_tvf_');
@@ -255,6 +261,7 @@ const
 var
   GReserved: TSet<string>;
   GRtlUnits: TSet<string>;  { in lower case }
+  GRtlDefined: TSet<string>;
 
 procedure AddNames(const ANames: array of string);
 var
@@ -308,6 +315,12 @@ begin
        (Copy(AName, 0, Length(COMPILER_LABELS[I])) = COMPILER_LABELS[I]) then
       Exit(True);
   Result := False;
+end;
+
+function IsRtlSymbol(const AName: string): Boolean;
+begin
+  Result := GRtlDefined.Contains(AName) or StartsStr('runtime.', AName) or
+    StartsStr('rtl.', AName);
 end;
 
 function IsRtlUnitName(const AName: string): Boolean;
@@ -460,7 +473,13 @@ end;
 procedure InitUnits;
 var
   I: Int;
+  Names: TStringList;
 begin
+  Names := TStringList.Create();
+  AddRtlDefinedNames(Names);
+  GRtlDefined := TSet<string>.Create();
+  for I := 0 to Names.Count - 1 do
+    GRtlDefined.Include(Names.Strings[I]);
   GRtlUnits := TSet<string>.Create();
   for I := 0 to High(RTL_UNIT_NAMES) do
     GRtlUnits.Include(RTL_UNIT_NAMES[I]);

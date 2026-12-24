@@ -125,6 +125,12 @@ standard library bind (`write`, `memcpy`, `ReadFile`).
 `UnitSymName(Unit, Name)` applies the rule: bare for a listed name of an RTL
 unit, prefixed otherwise.
 
+A name missing from the list shows up when a program is linked.  The ELF
+linker's automatic mode turns to the system's C library for a symbol it cannot
+find, but not for one that only the RTL can define: a listed name, a symbol
+with an RTL unit's prefix, or a name that a unit of the RTL defines behind its
+prefix.  Two strong definitions of one symbol are an error in every linker.
+
 === Program scope
 
 A program's routines and variables have no prefix.  One whose name is on the

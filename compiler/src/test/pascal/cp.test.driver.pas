@@ -792,6 +792,12 @@ begin
   AssertTrue('impllist_ is ours', IsCompilerEmittedSymbol('impllist_TFoo'));
   AssertTrue('__cn_ is ours',     IsCompilerEmittedSymbol('__cn_TFoo'));
   AssertTrue('__mn_ is ours',     IsCompilerEmittedSymbol('__mn_TFoo_Bar'));
+  AssertTrue('_FieldCleanup_ is ours',
+    IsCompilerEmittedSymbol('_FieldCleanup_TFoo'));
+  { nothing but the RTL defines these }
+  AssertTrue('an RTL symbol',
+    IsCompilerEmittedSymbol('runtime.str.WriteDecimal'));
+  AssertTrue('a reserved RTL name', IsCompilerEmittedSymbol('_StringRelease'));
 end;
 
 procedure TBackendDriverContractTests.TestCompilerSym_CBindings_AreNotOurs;

@@ -421,8 +421,11 @@ begin
       if FSecStream[Flat] < 0 then Continue;
       if FDefIndex.TryGetValue(Sym.Name, D) then
       begin
-        { strong replaces weak; otherwise the first definition stands }
-        if FDefWeak[D] and (Sym.Bind = STB_GLOBAL) then
+        { strong replaces weak; two strong ones are an error }
+        if (Sym.Bind = STB_GLOBAL) and not FDefWeak[D] then
+          raise EPeLinker.Create('duplicate symbol ' + Sym.Name + ' (in ' +
+            Obj.SourceName + ')');
+        if Sym.Bind = STB_GLOBAL then
         begin
           FDefStream[D] := FSecStream[Flat];
           FDefOff[D] := FSecOff[Flat] + Sym.Value;

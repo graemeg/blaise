@@ -41,8 +41,9 @@ uses
   blaise.codegen.target,
   blaise.codegen.driver;
 
-{ True when ASymbol is a symbol the COMPILER emits, not one the C world could
-  ever supply (typeinfo_/vtable_/itab_/impllist_/__cn_/__mn_).  Such a name
+{ True when ASymbol is a symbol the COMPILER or its RTL defines, not one the C
+  world could ever supply (uRtlNames: typeinfo_TFoo, _StringRelease,
+  runtime.str.WriteDecimal).  Such a name
   turning up unresolved at link is a codegen defect, never a missing libc
   binding — see the pre-link probe in LinkViaInternalLinker. }
 function IsCompilerEmittedSymbol(const ASymbol: string): Boolean;
@@ -91,6 +92,7 @@ implementation
 uses
   SysUtils, Classes,
   uStrCompat,
+  uRtlNames,
   uToolchain,
   blaise.codegen.toolkit,
   blaise.codegen.target,
@@ -577,38 +579,13 @@ begin
   end;
 end;
 
-{ The symbol prefixes the backends emit for class/interface metadata.  Kept in
-  one place because both ISA backends (x86-64, arm64) use the same set.
-
-  This guards the INTERNAL linker path only, which is where a dangling symbol
+{ This guards the INTERNAL linker path only, which is where a dangling symbol
   of ours could pass silently (the probe's dynamic fallback would swallow it).
   A build linked through external cc reports an undefined symbol loudly on
-  its own, so both paths end up diagnosed — just by different means.
-
-    typeinfo_   class/interface identity token
-    vtable_     virtual method table
-    itab_       interface method table
-    impllist_   (typeinfo, itab) pairs per implementing class
-    __cn_       class-name string blob
-    __mn_       method-name string blob }
-const
-  COMPILER_SYM_PREFIXES: array[0..5] of string = (
-    'typeinfo_', 'vtable_', 'itab_', 'impllist_', '__cn_', '__mn_');
-
+  its own, so both paths end up diagnosed — just by different means. }
 function IsCompilerEmittedSymbol(const ASymbol: string): Boolean;
-var
-  I: Int;
-  P: string;
 begin
-  Result := True;
-  for I := 0 to High(COMPILER_SYM_PREFIXES) do
-  begin
-    P := COMPILER_SYM_PREFIXES[I];
-    if (Length(ASymbol) > Length(P)) and
-       (Copy(ASymbol, 0, Length(P)) = P) then
-      Exit;
-  end;
-  Result := False;
+  Result := IsCompilerLabel(ASymbol) or IsRtlSymbol(ASymbol);
 end;
 
 { Partition AList into the symbols the compiler itself emits (ADest) and the
@@ -781,6 +758,7 @@ var
   RTLObjs: TStringList;
   LibDirs, Needed, Visited: TStringList;
   Unresolved: TStringList;
+  RtlName: string;
   OurSyms:    TStringList;
   I: Int;
   EffDynamic: Boolean;
@@ -963,6 +941,17 @@ begin
                     + JoinNames(Unresolved)
                     + ') - a freestanding binary must resolve every '
                     + 'external from the RTL');
+                { A name the RTL defines under its unit's prefix is no C
+                  library's either: the program would link and fail to
+                  start. }
+                for I := 0 to Unresolved.Count - 1 do
+                begin
+                  RtlName := Lk.RtlDefinitionOf(Unresolved.Strings[I]);
+                  if RtlName <> '' then
+                    Exit('undefined symbol ''' + Unresolved.Strings[I]
+                      + ''': the RTL''s routine of that name has the symbol '''
+                      + RtlName + '''');
+                end;
                 WriteLn(StdErr, 'note: linking dynamically against libc: '
                   + 'unresolved C symbols (' + JoinNames(Unresolved) + ')');
                 EffDynamic := True;

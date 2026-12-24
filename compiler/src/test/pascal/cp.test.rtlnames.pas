@@ -55,6 +55,13 @@ type
     procedure TestSources_NamesInTheBackendsAreReserved;
     { no list entry has outlived its routine }
     procedure TestSources_NoStaleEntries;
+    { an ELF link that lacks a symbol of the RTL's, or has one twice, fails;
+      it does not go to the C library or take the first }
+    procedure TestLink_Elf_RefusesWhatItCannotMean;
+    { the debug records of a renamed routine and variable, and of a variable
+      in a program with a routine of its name, point at the symbols the code
+      defines and show the names as declared }
+    procedure TestDebugRecords_NamesAndSymbols;
     procedure TestObjects_MacOS;
     procedure TestObjects_LinuxStatic;
     procedure TestObjects_LinuxDynamic;
@@ -606,6 +613,119 @@ begin
     (AName = 'typeinfo_TCustomAttribute') or
     (AName = 'vtable_TCustomAttribute') or
     (AName = '_FieldCleanup_TCustomAttribute');
+end;
+
+procedure TRtlNamesTests.TestLink_Elf_RefusesWhatItCannotMean;
+const
+  Sources: array[0..3] of string = (
+    'program p; procedure Go; external name ''WriteDecimal''; begin Go(); end.',
+    'program p; procedure Go; external name ''runtime.str.Gone''; begin Go(); end.',
+    'program p; uses SysUtils; procedure SysUtils_init; begin end; begin end.',
+    'program p; procedure Go; external name ''qsort''; begin Go(); end.');
+  Expected: array[0..3] of string = (
+    'has the symbol ''runtime.str.WriteDecimal''',
+    'never defined (runtime.str.Gone)',
+    'duplicate symbol SysUtils_init',
+    'linking dynamically against libc: unresolved C symbols (qsort)');
+var
+  Root, Dir, Out_: string;
+  Rc, I: Int;
+begin
+  Root := ProjectRoot();
+  if not FileExists(Root + 'compiler/target/blaise') then
+  begin
+    Ignore('compiler/target/blaise not built');
+    Exit;
+  end;
+  Dir := Root + 'compiler/target/rtlnames_scratch/link';
+  ForceDirectories(Dir + '/units');
+  for I := 0 to High(Sources) do
+  begin
+    WriteFile(Dir + '/p.pas', Sources[I]);
+    Rc := RunCompiler([Root + 'compiler/target/blaise', '--source',
+      Dir + '/p.pas', '--output', Dir + '/p', '--target', 'linux-x86_64',
+      '--unit-cache', Dir + '/units', '--rtl-src',
+      Root + 'compiler/src/main/pascal', '--unit-path',
+      Root + 'stdlib/src/main/pascal'], Out_);
+    AssertTrue(Expected[I] + ' in: ' + Out_, Pos(Expected[I], Out_) >= 0);
+    { the last one is a program for the C library }
+    AssertEquals(Expected[I] + ', linked', I = 3, Rc = 0);
+  end;
+end;
+
+procedure TRtlNamesTests.TestDebugRecords_NamesAndSymbols;
+const
+  Src = '''
+    program p;
+    var
+      write: Int64 = 5;
+      Plain: Int64 = 6;
+    procedure Sleep(N: Int);
+    begin
+      if N > 0 then
+        Inc(write);
+    end;
+    procedure Boom;
+    begin
+    end;
+    begin
+      Sleep(3);
+      Boom();
+      try
+        raise TObject.Create();
+      except
+        on Boom: TObject do
+          WriteLn(write, Plain, Boom.ClassName);
+      end;
+    end.
+    ''';
+  Targets: array[0..1] of string = ('linux-x86_64', 'macos-arm64');
+  Symbols: array[0..1, 0..3] of string = (
+    ('program.Sleep', 'program.write', 'Plain', 'Boom'),
+    ('_program.Sleep', '_g_write', '_g_Plain', '_Boom'));
+  Names: array[0..3] of string = ('Sleep', 'write', 'Plain', 'Boom');
+var
+  Root, Dir, Out_, Rec, Line, What: string;
+  T, I, At, Upto: Int;
+begin
+  Root := ProjectRoot();
+  if not FileExists(Root + 'compiler/target/blaise') then
+  begin
+    Ignore('compiler/target/blaise not built');
+    Exit;
+  end;
+  Dir := Root + 'compiler/target/rtlnames_scratch/debug';
+  ForceDirectories(Dir);
+  WriteFile(Dir + '/p.pas', Src);
+  for T := 0 to 1 do
+  begin
+    RunCompiler([Root + 'compiler/target/blaise', '--source', Dir + '/p.pas',
+      '--emit-asm', '--debug-opdf', '--target', Targets[T], '--rtl-src',
+      Root + 'compiler/src/main/pascal'], Out_);
+    for I := 0 to High(Names) do
+    begin
+      What := Targets[T] + ', ' + Names[I];
+      if (I = 0) or (I = 3) then
+        Line := '# recFunctionScope: ' + Symbols[T][I] + #10
+      else
+        Line := '# recGlobalVar: ' + Names[I] + #10;
+      At := Pos(Line, Out_);
+      AssertTrue(What + ': ' + Line, At >= 0);
+      Rec := Copy(Out_, At, Length(Out_) - At);
+      Upto := Pos('# rec', Copy(Rec, 5, Length(Rec) - 5));
+      if Upto >= 0 then
+        Rec := Copy(Rec, 0, Upto + 5);
+      AssertTrue(What + ' has its address: ' + Rec,
+        Pos('.quad ' + Symbols[T][I] + ' ', Rec) >= 0);
+      AssertTrue(What + ' has its name: ' + Rec,
+        Pos('.ascii "' + Names[I] + '"', Rec) >= 0);
+      AssertTrue(What + ' is defined',
+        Pos(#10 + Symbols[T][I] + ':', Out_) >= 0);
+    end;
+    { the handler's variable has a label apart from the routine's }
+    if T = 0 then
+      AssertTrue('the variable Boom', Pos(#10 + '__pv_Boom:', Out_) >= 0);
+  end;
 end;
 
 procedure TRtlNamesTests.CheckObjects(const ATarget, AMode: string);
