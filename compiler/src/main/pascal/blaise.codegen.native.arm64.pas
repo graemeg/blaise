@@ -1225,9 +1225,9 @@ begin
 end;
 
 { True for unsigned integer-family types (local twin of the x86-64 unit's
-  IsUnsignedInt).  Byte/Word/UInt32/UInt64 are unsigned; Boolean and Enum
-  hold non-negative ordinals; a small set is a bitmask.  Used to pick
-  udiv over sdiv — see the boDiv/boMod arm. }
+  IsUnsignedInt).  Byte/Word/UInt32/UInt64 are unsigned; Boolean holds 0 or
+  1; a small set is a bitmask.  An enumeration is an Int32: its ordinals may
+  be negative.  Used to pick udiv over sdiv — see the boDiv/boMod arm. }
 { True when a shift's result type is 32 bits wide (see the x86-64 unit's
   Is32BitShift). }
 function Is32BitShiftA64(AType: TTypeDesc): Boolean;
@@ -1238,8 +1238,7 @@ end;
 function IsUnsignedIntA64(AType: TTypeDesc): Boolean;
 begin
   Result := (AType <> nil) and
-    (AType.Kind in [tyByte, tyBoolean, tyWord, tyUInt32, tyUInt64,
-                    tyEnum, tySet]);
+    (AType.Kind in [tyByte, tyBoolean, tyWord, tyUInt32, tyUInt64, tySet]);
 end;
 
 { True when AType is a 32-bit-or-narrower integer/ordinal (NOT Int64/UInt64,

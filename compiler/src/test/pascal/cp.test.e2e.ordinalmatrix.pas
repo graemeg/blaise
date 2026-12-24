@@ -52,6 +52,11 @@ type
     procedure TestRun_Matrix_UInt64;
     procedure TestRun_Matrix_Enum;
     procedure TestRun_Matrix_Boolean;
+    { BUG-20261224-negative-enum-unsigned: an enumeration with negative
+      ordinals was read as unsigned: loops over it did not run, a case range
+      did not match, an index was out of range, and beside an integer it
+      compared and computed as 4294967294 }
+    procedure TestRun_NegativeEnum_IsSigned;
   end;
 
 implementation
@@ -391,6 +396,119 @@ end;
 procedure TE2EOrdinalMatrixTests.TestRun_Matrix_Boolean;
 begin
   RunMatrix('Boolean', '0', '1', 'b', True, '', '', '', '');
+end;
+
+procedure TE2EOrdinalMatrixTests.TestRun_NegativeEnum_IsSigned;
+const
+  Src = '''
+    program P;
+    type
+      TE = (qA = -2, qB = -1, qC, qD);
+      TSub = qA..qC;
+      TR = record
+        E: TE;
+        B: Byte;
+      end;
+    var
+      GE: TE;
+      R: TR;
+      Dyn: array of TE;
+      Arr: array[TE] of Int;
+      PE: ^TE;
+      I: Int;
+      I3: Int32;
+      U3: UInt32;
+      W: UInt16;
+    function Same(X: TE): TE;
+    begin
+      Result := X;
+    end;
+    function Kind(X: TE): Int;
+    begin
+      case X of
+        qA: Result := 1;
+        qB..qC: Result := 2;
+      else
+        Result := 3;
+      end;
+    end;
+    procedure Mixed(const AWhat: string; X: TE);
+    begin
+      WriteLn(AWhat, ' ', X < I, ' ', X < I3, ' ', X < U3, ' ', X < W, ' ',
+        U3 > X, ' ', X = -2, ' ', X >= 0, ' ', X < 7);
+    end;
+    procedure ByVar(var X: TE);
+    begin
+      WriteLn('var ', X < I, ' ', X < I3, ' ', X < U3, ' ', U3 > X, ' ', X = -2);
+      if X < I then
+        WriteLn('less');
+    end;
+    procedure Loops();
+    var
+      Q: TE;
+      S: TSub;
+      Up, Down, Sub, Whole: Int;
+    begin
+      Up := 0;
+      Down := 0;
+      Sub := 0;
+      Whole := 0;
+      for Q := qA to qD do
+        Up := Up * 10 + Ord(Q) + 3;
+      for Q := qD downto qA do
+        Down := Down * 10 + Ord(Q) + 3;
+      for S := qA to qC do
+        Inc(Sub);
+      for GE := Low(TE) to High(TE) do
+        Inc(Whole);
+      WriteLn(Up, ' ', Down, ' ', Sub, ' ', Whole);
+    end;
+    begin
+      Loops();
+      WriteLn(Kind(qA), Kind(qB), Kind(qC), Kind(qD));
+      for GE := qA to qD do
+        Arr[GE] := Ord(GE) * 10;
+      GE := qB;
+      WriteLn(Arr[qA], ' ', Arr[GE], ' ', Arr[qD]);
+      I := 5;
+      I3 := 5;
+      U3 := 5;
+      W := 5;
+      GE := qA;
+      R.E := qA;
+      SetLength(Dyn, 2);
+      Dyn[1] := qA;
+      PE := @GE;
+      Mixed('param', GE);
+      WriteLn('global ', GE < I, ' ', GE < I3, ' ', GE < U3, ' ', GE = -2);
+      WriteLn('field ', R.E < I, ' ', R.E < I3, ' ', R.E < U3, ' ', R.E = -2);
+      WriteLn('element ', Dyn[1] < I, ' ', Dyn[1] < U3, ' ', Dyn[1] = -2);
+      WriteLn('pointer ', PE^ < I, ' ', PE^ < U3, ' ', PE^ = -2);
+      WriteLn('call ', Same(qA) < I, ' ', Same(qA) < U3, ' ', Same(qA) = -2);
+      WriteLn('member ', qA < I, ' ', qA < U3, ' ', qA = -2);
+      ByVar(GE);
+      WriteLn(Int64(GE), ' ', Int64(R.E), ' ', Ord(Same(qB)), ' ', GE + 1, ' ',
+        GE * 3, ' ', GE div 2);
+      WriteLn(Ord(Succ(GE)), ' ', Ord(Pred(qC)), ' ', GE < qB, ' ', qD > GE);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1234 4321 3 4' + LE +
+    '1223' + LE +
+    '-20 -10 10' + LE +
+    'param True True True True True True False True' + LE +
+    'global True True True True' + LE +
+    'field True True True True' + LE +
+    'element True True True' + LE +
+    'pointer True True True' + LE +
+    'call True True True' + LE +
+    'member True True True' + LE +
+    'var True True True True True' + LE +
+    'less' + LE +
+    '-2 -2 -1 -1 -6 -1' + LE +
+    '-1 -1 True True' + LE, 0);
 end;
 
 initialization
