@@ -1032,10 +1032,10 @@ begin
   A64 := GenAsm(Src, TargetArm64);
   AssertTrue('x86-64: no bare Slots symbol', Pos(' Slots(%rip)', X86) < 0);
   AssertTrue('x86-64: no bare Pt symbol', Pos(' Pt(%rip)', X86) < 0);
-  AssertTrue('arm64: no bare Slots symbol', Pos('_g_Slots@', A64) < 0);
-  AssertTrue('arm64: no bare Pt symbol', Pos('_g_Pt@', A64) < 0);
+  AssertTrue('arm64: no bare Slots symbol', Pos('_g.Slots@', A64) < 0);
+  AssertTrue('arm64: no bare Pt symbol', Pos('_g.Pt@', A64) < 0);
   AssertTrue('x86-64: stores through TC_Slots', Pos('TC_Slots(%rip)', X86) >= 0);
-  AssertTrue('arm64: stores through TC_Slots', Pos('_g_TC_Slots@', A64) >= 0);
+  AssertTrue('arm64: stores through TC_Slots', Pos('_g.TC_Slots@', A64) >= 0);
 end;
 
 procedure TStaticMembersSemTests.TestCodegen_StaticVar_BareMethodCallReceiver_SharedGlobal;
@@ -1081,9 +1081,9 @@ begin
   X86 := GenAsm(Src, TargetX86_64);
   A64 := GenAsm(Src, TargetArm64);
   AssertTrue('x86-64: no bare Box symbol', Pos(' Box(%rip)', X86) < 0);
-  AssertTrue('arm64: no bare Box symbol', Pos('_g_Box@', A64) < 0);
+  AssertTrue('arm64: no bare Box symbol', Pos('_g.Box@', A64) < 0);
   AssertTrue('x86-64: loads TC_Box', Pos('TC_Box(%rip)', X86) >= 0);
-  AssertTrue('arm64: loads TC_Box', Pos('_g_TC_Box@', A64) >= 0);
+  AssertTrue('arm64: loads TC_Box', Pos('_g.TC_Box@', A64) >= 0);
 end;
 
 

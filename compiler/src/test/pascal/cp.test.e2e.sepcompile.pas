@@ -133,7 +133,7 @@ type
     procedure TestDuplicateUnitInterfaceVar_ReportedNotCrash;
     { a program declaring an interface and a class with the same names as a
       unit it uses: each side's itabs, as-casts and Supports bind to its own
-      types (x86-64 failed to link: typeinfo_<Prog>_IGr undefined) }
+      types (x86-64 failed to link: typeinfo.<Prog>_IGr undefined) }
     procedure TestProgramNamesakeOfUnitIntf_LinksAndRuns;
     { a program declaring an exception class, an attribute class and a class
       with a property getter under the same names as a unit's: handlers,
@@ -332,7 +332,7 @@ type
       module is appended to one assembly buffer, and the typeinfo of a generic
       INTERFACE instance (IMap<string, TFoo>, implemented by the dictionary)
       was defined by each module that carried it: "duplicate label:
-      _typeinfo_IMap_string_TFoo".  Only ua comes from the cache. }
+      _typeinfo.IMap_string_TFoo".  Only ua comes from the cache. }
     procedure TestNoIncremental_GenericIntfInstanceInTwoModules_Links;
     { Regression (BUG-20260720-unit-iface-static-array-bif-roundtrip): a unit
       INTERFACE var of an anonymous array type — `array[0..2] of string` or
@@ -451,7 +451,7 @@ type
       OPDF section and still link into a program. }
     procedure TestDebugOpdf_UnitAsSource_Compiles;
     { Regression (GH #253): `uses Classes` with --debug-opdf failed to link on
-      x86-64 ("references to symbols it never defined (vtable_StrUtils_
+      x86-64 ("references to symbols it never defined (vtable.StrUtils_
       TList_String ...)") and left zeroed OPDF addresses on arm64.  The OPDF
       emitter prefixed a generic instance's vtable and property accessors
       with the unit that first instantiated it, although the backends emit
@@ -561,7 +561,7 @@ type
       cached units (Prog -> Drv impl-uses Tk impl-uses Arm).  The link-only
       collector printed "recompiling from source" for the stale Arm, then
       neither compiled nor linked it, so the warm build failed with an
-      undefined __FieldCleanup_Arm_TArmBackend -- and kept Tk's cached code
+      undefined __FieldCleanup.Arm_TArmBackend -- and kept Tk's cached code
       even though a dependency had changed. }
     procedure TestIncrementalRebuild_StaleImplOnlyDep_Warm;
     { The same chain with the leaf's cached object deleted: an impl-only dep
@@ -2630,7 +2630,7 @@ procedure TSepCompileTests.TestNativeIncremental_MultiUnitClass_Compiles;
 { Incremental compilation (per-unit .o + embedded .bif) is the DEFAULT on the
   native backend (as it is on QBE).  Compile a program using a unit that
   declares a class (exercises the system-def suppression + global
-  typeinfo_TObject and per-unit string literals in the unit object) WITHOUT any
+  typeinfo.TObject and per-unit string literals in the unit object) WITHOUT any
   --incremental flag — the default path must produce a working binary and leave
   a per-unit .o behind. }
 const
@@ -2803,9 +2803,9 @@ procedure TSepCompileTests.AssertNotStrongDef(const ANm, ASym, AWhere: string);
   still 'D' or 'T' -- so ANm is 'nm -m' output instead, one
   '<addr> (<seg>,<sect>) <binding> <name>' line per symbol, where the GH #174
   collision is an 'external' (strong) definition and the fix is 'weak
-  external'.  Names carry the C '_' prefix and a unit global is '_g_<Name>'.
+  external'.  Names carry the C '_' prefix and a unit global is '_g.<Name>'.
   A table the backend keeps object-LOCAL (arm64's published-method table is
-  local '__pm_' labels, so there is no methods_ symbol) cannot collide, so on
+  local '__pm_' labels, so there is no methods. symbol) cannot collide, so on
   Mach-O an absent symbol passes. }
 var
   MName: string;
@@ -2813,7 +2813,7 @@ begin
   if HostTarget().OS = osMacOS then
   begin
     if ASym = 'rtl.platform.abi.GGh174' then
-      MName := '_g_' + ASym
+      MName := '_g.' + ASym
     else
       MName := '_' + ASym;
     { '(undefined) external' is a reference, not a definition }
@@ -2826,7 +2826,7 @@ begin
     Exit
   end;
   { Present at all — a trailing-newline exact match so a prefix (e.g.
-    typeinfo_TGh174Base) is not matched by a search for a shorter name. }
+    typeinfo.TGh174Base) is not matched by a search for a shorter name. }
   AssertTrue(ASym + ' present in ' + AWhere,
     Pos(' ' + ASym + #10, ANm + #10) >= 0);
   { Neither strong-text (' T ') nor strong-data (' D ') binding for it. }
@@ -2844,7 +2844,7 @@ procedure TSepCompileTests.TestNoIncremental_RtlUnitClass_ArchiveLinks;
   typeinfo/vtable/_FieldCleanup and its global.  Before the fix each such
   definition was STRONG (a gas .globl), so archiving the two leaves and linking
   a puller that pulls BOTH failed with 'multiple definition of
-  typeinfo_TGh174Base' / GGh174.  The fix emits them WEAK; nm must show 'W'/'V'
+  typeinfo.TGh174Base' / GGh174.  The fix emits them WEAK; nm must show 'W'/'V'
   (weak), never 'T'/'D' (strong), for the base class's symbols and global in the
   leaf objects.  Asserting the binding directly (rather than driving a full
   archive link) isolates THIS defect from the orthogonal fact that a
@@ -2900,10 +2900,10 @@ const
     ''';
 
   Syms: array[0..6] of string = (
-    'typeinfo_rtl.platform.abi.TGh174Base', 'vtable_rtl.platform.abi.TGh174Base',
-    '_FieldCleanup_rtl.platform.abi.TGh174Base',
-    'methods_rtl.platform.abi.TGh174Base', 'impllist_rtl.platform.abi.TGh174Base',
-    'typeinfo_rtl.platform.abi.IGh174', 'rtl.platform.abi.GGh174');
+    'typeinfo.rtl.platform.abi.TGh174Base', 'vtable.rtl.platform.abi.TGh174Base',
+    '_FieldCleanup.rtl.platform.abi.TGh174Base',
+    'methods.rtl.platform.abi.TGh174Base', 'impllist.rtl.platform.abi.TGh174Base',
+    'typeinfo.rtl.platform.abi.IGh174', 'rtl.platform.abi.GGh174');
 var
   BasePas, LeafAPas, LeafBPas: string;
   BaseObj, LeafAObj, LeafBObj: string;
@@ -2950,9 +2950,9 @@ begin
 
   { arm64 names the interface without its unit }
   if HostTarget().CPU = cpuArm64 then
-    Itab := 'itab_rtl.platform.abi.TGh174Base_IGh174'
+    Itab := 'itab.rtl.platform.abi.TGh174Base_IGh174'
   else
-    Itab := 'itab_rtl.platform.abi.TGh174Base_rtl.platform.abi.IGh174';
+    Itab := 'itab.rtl.platform.abi.TGh174Base_rtl.platform.abi.IGh174';
 
   { Both leaf objects inline the base unit, so each re-defines the base class's
     symbols and the global.  None of these may be a STRONG local
@@ -3059,7 +3059,7 @@ procedure TSepCompileTests.TestNativeImplSectionMetaclassInInit_Runs;
 { The unit's INITIALIZATION block references an impl-section class as a metaclass
   value (assigns the class to a `class of` global).  Before the
   DefineOwningUnit re-assertion fix, per-unit codegen emitted that metaclass ref
-  under a bare, undefined `typeinfo_<TFoo>` symbol, linking to garbage and
+  under a bare, undefined `typeinfo.<TFoo>` symbol, linking to garbage and
   crashing at runtime.  Native (default) path. }
 const
   UnitSrc =

@@ -50,40 +50,40 @@ list:
 | `$Classes_TStringList_Add`
 
 | Class typeinfo
-| `$typeinfo_TStringList`
-| `$typeinfo_Classes_TStringList`
+| `$typeinfo.TStringList`
+| `$typeinfo.Classes_TStringList`
 
 | Class vtable
-| `$vtable_TStringList`
-| `$vtable_Classes_TStringList`
+| `$vtable.TStringList`
+| `$vtable.Classes_TStringList`
 
 | Class name data string
-| `$__cn_TStringList`
-| `$__cn_Classes_TStringList`
+| `$__cn.TStringList`
+| `$__cn.Classes_TStringList`
 
 | Field-cleanup function
-| `$_FieldCleanup_TStringList`
-| `$_FieldCleanup_Classes_TStringList`
+| `$_FieldCleanup.TStringList`
+| `$_FieldCleanup.Classes_TStringList`
 
 | Published methods table
-| `$methods_TStringList`
-| `$methods_Classes_TStringList`
+| `$methods.TStringList`
+| `$methods.Classes_TStringList`
 
 | Class attributes table
-| `$attrs_TStringList`
-| `$attrs_Classes_TStringList`
+| `$attrs.TStringList`
+| `$attrs.Classes_TStringList`
 
 | Interface impl list
-| `$impllist_TStringList`
-| `$impllist_Classes_TStringList`
+| `$impllist.TStringList`
+| `$impllist.Classes_TStringList`
 
 | Interface tab
-| `$itab_TStringList_IList`
-| `$itab_Classes_TStringList_IList`
+| `$itab.TStringList.IList`
+| `$itab.Classes_TStringList.IList`
 
 | Generic instance
-| `$typeinfo_TBox_Integer`
-| `$typeinfo_Classes_TBox_Integer`
+| `$typeinfo.TBox_Integer`
+| `$typeinfo.Classes_TBox_Integer`
 |===
 
 Local symbols inside a function body — branch labels and frame-relative
@@ -102,7 +102,7 @@ Their prefix is the unit's name in lower case followed by a dot:
 
 ----
 runtime.str.WriteDecimal
-typeinfo_rtl.platform.posix.TRtlPlatformPosix
+typeinfo.rtl.platform.posix.TRtlPlatformPosix
 ----
 
 A Pascal identifier has no dot in it, so no declaration in a program or in
@@ -136,12 +136,47 @@ prefix.  Two strong definitions of one symbol are an error in every linker.
 A program's routines and variables have no prefix.  One whose name is on the
 list is given the symbol `program.<name>` instead (`ProgramSymName`), so that
 a program may declare its own `write` or `_StringRelease`.  On arm64 a
-variable's symbol is `\_g_<name>`, apart from every routine, and needs no
+variable's symbol is `\_g.<name>`, apart from every routine, and needs no
 such care.
 
-The labels the compiler makes for a class or an interface (`typeinfo_TFoo`,
-`_FieldCleanup_TFoo`) can be spelled in Pascal as well, so a routine or
-variable of such a name has the prefix too.
+=== Labels of the compiler
+
+Every label the compiler makes has a dot in it, so that no declaration can
+spell one:
+
+[cols="1,1",options="header"]
+|===
+| Label | Contents
+
+| `typeinfo.<type>`, `vtable.<type>`, `__cn.<type>`
+| run-time type information, method table, name
+
+| `methods.<type>`, `attrs.<type>`, `methattrs.<type>`, `impllist.<type>`
+| tables that the type information points at
+
+| `_FieldCleanup.<type>`
+| the routine that releases the fields
+
+| `itab.<class>.<interface>`, `itab.<class>.<interface>.ivt<N>`
+| interface table, and its thunks for virtual methods
+
+| `gsv.<instance>.<field>`
+| static variable of a generic instance
+
+| `<unit>.init`, `<unit>.fini` (x86-64), `<unit>.final` (arm64)
+| initialisation and teardown of a unit
+
+| `_g.<name>`, `_tv.<name>`, `_ts.<name>`, `_tvn.<name>`, `_tvf.<name>`
+| variables on arm64; thread variables
+
+| `<variable>.obj`, `<variable>.itab`
+| the halves of an interface variable
+
+| `__s.<N>`, `__d.<N>`
+| string and floating-point literals
+|===
+
+`<type>` includes the prefix of the unit: `typeinfo.Classes_TStringList`.
 
 === Composed names
 
@@ -162,7 +197,7 @@ itself are left as they are.
 === System
 
 `TObject` and `TCustomAttribute` belong to `System` and stay bare
-(`TObject_Destroy`, `typeinfo_TObject`): the backends emit them, and a
+(`TObject_Destroy`, `typeinfo.TObject`): the backends emit them, and a
 program cannot declare a class of either name.
 
 
@@ -193,10 +228,10 @@ Emitted symbols:
 $Classes_TStringList_Add
 $Classes_TStringList_Get
 $Classes_SplitIntoList
-$typeinfo_Classes_TStringList
-$vtable_Classes_TStringList
-$__cn_Classes_TStringList
-$_FieldCleanup_Classes_TStringList
+$typeinfo.Classes_TStringList
+$vtable.Classes_TStringList
+$__cn.Classes_TStringList
+$_FieldCleanup.Classes_TStringList
 ----
 
 A consumer `program P` using `Classes`:
@@ -212,7 +247,7 @@ end.
 ----
 
 Codegen produces a call to `$Classes_TStringList_Get`, allocates via
-`$_ClassAlloc` (literal — `System` unit), stores `$vtable_Classes_TStringList`
+`$_ClassAlloc` (literal — `System` unit), stores `$vtable.Classes_TStringList`
 into the new instance's vtable slot. All names match exactly.
 
 === Program-scope routine
@@ -249,7 +284,7 @@ type
 ... etc.
 ----
 
-Emitted: `$MyUnit_TMyClass_DoIt`, `$typeinfo_MyUnit_TMyClass`, etc.
+Emitted: `$MyUnit_TMyClass_DoIt`, `$typeinfo.MyUnit_TMyClass`, etc.
 The class inherits `TObject_Destroy` (bare) via its vtable — the vtable
 entries are stored as `$TObject_Destroy` because `TObject` is in
 `System` (unmangled).
@@ -259,9 +294,9 @@ entries are stored as `$TObject_Destroy` because `TObject` is in
 Source unit `Collections.pas` instantiates `TBox<Integer>` somewhere:
 
 ----
-$typeinfo_Collections_TBox_Integer    { class typeinfo }
-$vtable_Collections_TBox_Integer
-$_FieldCleanup_Collections_TBox_Integer
+$typeinfo.Collections_TBox_Integer    { class typeinfo }
+$vtable.Collections_TBox_Integer
+$_FieldCleanup.Collections_TBox_Integer
 $Collections_TBox_Integer_Get          { method on the instance }
 ----
 
@@ -359,4 +394,4 @@ consumer-side.
   `_FieldCleanup_`, `methods_`, `attrs_`, `impllist_`, `itab_`).
 * 2026-12-24 — RTL units, bare until then, take a dotted prefix; the names
   that stay bare are listed in `uRtlNames.pas`, and `IsUnmangledUnit` became
-  `IsRtlUnit`.
+  `IsRtlUnit`.  The labels the compiler makes have dots.

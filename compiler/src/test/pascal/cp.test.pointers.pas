@@ -1092,7 +1092,7 @@ begin
     AsmMissing(Src,
       #9'movq PG(%rip), %rax' + #10 + #9'movq %rax, %r10' + #10 +
         #9'movq 8(%r10), %rax' + #10 + #9'movq (%r10), %r10',
-      #9'ldr x0, [x9, _g_PG@PAGEOFF]' + #10 + #9'ldp x0, x1, [x0]'));
+      #9'ldr x0, [x9, _g.PG@PAGEOFF]' + #10 + #9'ldp x0, x1, [x0]'));
   AssertTrue('no nameless receiver slot',
     Pos(#9'movq _obj(%rip)', GenAsm(Src, TargetX86_64)) < 0);
 end;
@@ -1503,7 +1503,7 @@ const
 begin
   AssertEquals('global', '', AsmMissing(SrcGlobal,
     #9'movslq G(%rip), %rax',
-    #9'add x0, x0, _g_G@PAGEOFF' + #10 + #9'ldrsw x0, [x0]'));
+    #9'add x0, x0, _g.G@PAGEOFF' + #10 + #9'ldrsw x0, [x0]'));
   AssertEquals('local', '', AsmMissing(SrcLocal,
     #9'movslq', #9'sub x0, x29, #8' + #10 + #9'ldrsw x0, [x0]'));
 end;

@@ -423,7 +423,7 @@ end;
 { Regression: a generic class implementing a generic interface
   (TDictionary<string,Integer> -> IMap<string,Integer>) instantiated inside a
   USER UNIT (not the main program) must link.  Previously the unit codegen path
-  emitted the impllist that references typeinfo_IMap_string_Integer but never
+  emitted the impllist that references typeinfo.IMap_string_Integer but never
   emitted that typeinfo def, producing an undefined-symbol link error. }
 procedure TE2EIMapTests.TestRun_IMap_GenericDictInUnit_LinksAndRuns;
 const

@@ -54,7 +54,13 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 51; { v51: a generic record template carries its
+  IFACE_VERSION = 52; { v52: every label the compiler makes has a dot
+                          (typeinfo.X, u1.init), so objects of older ones do
+                          not link with new ones; and the META block carries
+                          the unit's BoundNames after LinkLibs and its
+                          ImplNames after GenericNames; and a free routine
+                          keeps its `overload` directive (ROUT).
+                        v51: a generic record template carries its
                           properties after its constants; an importer's
                           instances had none.
                         v50: META carries GenericNames after ImplicitDeps,

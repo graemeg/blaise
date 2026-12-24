@@ -14,12 +14,12 @@ Moved from `docs/language-rationale.adoc`, section "Unit Teardown — Per-unit `
 
 Every unit that has a `finalization` section and/or ARC-managed
 module-level variables (interface *or* implementation section) exports a
-per-unit teardown procedure, `<Unit>_fini`, emitted in the unit's own
+per-unit teardown procedure, `<Unit>.fini`, emitted in the unit's own
 translation unit.  At program exit the whole teardown runs in *reverse
 initialization order*: first the program's own globals are released (the
 program body runs after every unit's initialization, so it is the last
 thing initialised), then the startup code calls every registered
-`<Unit>_fini`, last initialised first.  Inside one unit's teardown the
+`<Unit>.fini`, last initialised first.  Inside one unit's teardown the
 order is:
 
 1. The unit's user `finalization` statements — they may still read the
@@ -32,7 +32,7 @@ The program's own globals are released before any unit teardown runs.
 
 `Halt(N)` runs the same teardown before the program exits with `N`, as
 FPC and Delphi run the finalization sections on `Halt`.  The program's
-main emits the teardown (its globals, then every `<Unit>_fini` in reverse
+main emits the teardown (its globals, then every `<Unit>.fini` in reverse
 order, then the static variables of generic instances) as one routine,
 hands it to the runtime once every unit is initialised, and runs it
 through the runtime at its end; `Halt` runs it through the runtime and
@@ -72,7 +72,7 @@ released.)
   owns -- is a unit depending on its own dependent, which the units cannot
   name and should not rely on.
 * *No empty teardown* — a unit with neither a `finalization` section nor
-  managed globals exports no `<Unit>_fini` and costs no call; binaries do
+  managed globals exports no `<Unit>.fini` and costs no call; binaries do
   not grow.
 
 == Alternatives rejected

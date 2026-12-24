@@ -2536,7 +2536,7 @@ begin
   { QBE's UNIT path (AppendUnit) skipped any class whose own ImplementsCount
     was 0, so a derived class that INHERITS its interface emitted no itab and
     no impllist at all -- the reference from the narrowing site then dangled:
-      undefined reference to `itab_qb_TDer_IThing'
+      undefined reference to `itab.qb_TDer.IThing'
     The whole-program path (EmitInterfaceDefs) had always walked the ancestor
     chain; only the unit path lacked it, so single-unit tests never saw this.
     Native was unaffected -- which is why the native tests above passed. }

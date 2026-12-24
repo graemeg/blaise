@@ -33,7 +33,8 @@ uses
 function IsReservedSymbol(const AName: string): Boolean;
 
 { True for a label the compiler itself makes for a class or an interface
-  ('typeinfo_TFoo').  A Pascal identifier can spell one. }
+  ('typeinfo.TFoo').  The dot keeps such a label apart from every symbol that
+  is made of Pascal or C names alone. }
 function IsCompilerLabel(const AName: string): Boolean;
 
 { True for a symbol that only the RTL can define: a name of
@@ -233,10 +234,11 @@ const
 
   { how the compiler's own labels start: identity token, virtual method table,
     interface method table and list, class and method names, field release,
-    published methods, attributes, threadvars }
-  COMPILER_LABELS: array[0..11] of string = ('typeinfo_', 'vtable_', 'itab_',
-    'impllist_', '__cn_', '__mn_', '_FieldCleanup_', 'methods_',
-    'methattrs_', 'attrs_', '_tvn_', '_tvf_');
+    published methods, attributes, threadvars, static variables of generic
+    instances }
+  COMPILER_LABELS: array[0..12] of string = ('typeinfo.', 'vtable.', 'itab.',
+    'impllist.', '__cn.', '__mn.', '_FieldCleanup.', 'methods.',
+    'methattrs.', 'attrs.', '_tvn.', '_tvf.', 'gsv.');
 
   RTL_UNIT_NAMES: array[0..46] of string = (
     'rtl.platform', 'rtl.platform.abi', 'rtl.platform.layout.darwin',
@@ -300,7 +302,7 @@ end;
 function ProgramSymName(const AName: string): string;
 begin
   { no Pascal identifier has a dot, and no unit is called `program` }
-  if IsReservedSymbol(AName) or IsCompilerLabel(AName) then
+  if IsReservedSymbol(AName) then
     Result := 'program.' + AName
   else
     Result := AName;

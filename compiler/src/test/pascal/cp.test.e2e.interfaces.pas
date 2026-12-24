@@ -479,7 +479,7 @@ end;
 
 const
   { TDog implements IDog (derived); narrowing the INSTANCE directly to an
-    IAnimal var/param needs the class to emit itab_TDog_IAnimal. }
+    IAnimal var/param needs the class to emit itab.TDog.IAnimal. }
   SrcClassImplDerivedToBaseVar = '''
     program P;
     type

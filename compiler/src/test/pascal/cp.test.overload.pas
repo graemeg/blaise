@@ -300,7 +300,7 @@ begin
   AssertTrue('x86-64 stores to the unit variable',
     Pos(#9'movq %rax, ug_GV(%rip)' + #10, X) >= 0);
   AssertTrue('arm64 stores to the unit variable',
-    Pos(#9'str x0, [x9, _g_ug_GV@PAGEOFF]' + #10, A) >= 0);
+    Pos(#9'str x0, [x9, _g.ug_GV@PAGEOFF]' + #10, A) >= 0);
 end;
 
 procedure TOverloadTests.TestCodegen_UnitQualifiesOwnRoutine_PastMembers;

@@ -30,6 +30,9 @@ type
       and those a program must keep off, each once in any case, without the
       ones a program cannot declare or this one needs. }
     function RtlNames(AClasses: Boolean): TStringList;
+    { ASrc prints AExpected, compiled with AArgs. }
+    procedure AssertPrints(const ASrc, AExpected: string;
+      const AArgs: array of string);
     procedure AssertWorks(const ASrc: string; ADebug: Boolean);
     procedure AssertWorksWith(const ASrc: string;
       const AArgs: array of string);
@@ -65,6 +68,9 @@ type
     procedure TestRun_UnitsNamedLikeTheRtl;
     { the labels the compiler makes itself }
     procedure TestRun_CompilerLabels;
+    { classes, units, routines and variables named like the compiler's labels
+      or their parts were before those had dots }
+    procedure TestRun_NamesLikeCompilerLabels;
     { an asm block means the program's or the unit's own routine }
     procedure TestRun_AsmCallsOwnRoutine;
     { an ordinary unit's `send` and the C function are two things, as are a
@@ -320,6 +326,27 @@ begin
   CompileAndRunInScratch(ASrc, Output, Code);
   FCompilerArgs := nil;
   AssertEquals('output', WorkOut, Output);
+  AssertEquals('exit code', 0, Code);
+end;
+
+procedure TE2ERtlNamesTests.AssertPrints(const ASrc, AExpected: string;
+  const AArgs: array of string);
+var
+  Output: string;
+  Code: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  FCompilerArgs := nil;
+  SetLength(FCompilerArgs, Length(AArgs));
+  for Code := 0 to High(AArgs) do
+    FCompilerArgs[Code] := AArgs[Code];
+  CompileAndRunInScratch(ASrc, Output, Code);
+  FCompilerArgs := nil;
+  AssertEquals('output', AExpected, Output);
   AssertEquals('exit code', 0, Code);
 end;
 
@@ -831,6 +858,297 @@ begin
       WriteLn('kept');
     end.
     ''', False);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_NamesLikeCompilerLabels;
+const
+  UnitSrc = '''
+    interface
+    type
+      TC = class
+        F: Int;
+        constructor Create;
+        destructor Destroy; override;
+        procedure V; virtual;
+        function G: Int;
+        property P: Int read G;
+      end;
+    var
+      Count: Int;
+    procedure init;
+    procedure fini;
+    procedure final;
+    procedure release;
+    implementation
+    var
+      S: string;
+    constructor TC.Create;
+    begin
+      F := 1;
+    end;
+    destructor TC.Destroy;
+    begin
+      Inc(Count, 100);
+      inherited Destroy();
+    end;
+    procedure TC.V;
+    begin
+      Inc(F);
+    end;
+    function TC.G: Int;
+    begin
+      Result := F * 10;
+    end;
+    procedure init;
+    begin
+      Inc(Count);
+    end;
+    procedure fini;
+    begin
+      Inc(Count);
+    end;
+    procedure final;
+    begin
+      Inc(Count);
+    end;
+    procedure release;
+    begin
+      Inc(Count);
+    end;
+    initialization
+      Count := 5;
+      S := '';
+    ''';
+begin
+  WriteScratchUnit('unit methods;' + #10 + UnitSrc + #10 + '  S := S + ''x'';' +
+    #10 + 'finalization WriteLn(''methods '', Count, S); end.');
+  WriteScratchUnit('unit itab;' + #10 + UnitSrc + #10 + '  S := S + ''y'';' +
+    #10 + 'finalization WriteLn(''itab '', Count, S); end.');
+  AssertPrints('''
+    program p;
+    uses methods, itab;
+    type
+      IMine = interface
+        procedure Hit;
+      end;
+      attrs_t = class(TObject, IMine)
+        F: Int;
+        static var S: string;
+        constructor Create;
+        destructor Destroy; override;
+        procedure Hit; virtual;
+        function G: Int;
+        property P: Int read G;
+      end;
+      methods_x = class(attrs_t)
+        procedure Hit; override;
+      end;
+      itab_t = class(attrs_t) end;
+      vtable_x = class(attrs_t) end;
+      typeinfo_x = class(attrs_t) end;
+      xx = class(attrs_t) N: string; end;
+      __cn_xx = class(attrs_t) end;
+      __cn__cn_xx_h = class(attrs_t) end;
+      _FieldCleanup_xx = class(attrs_t) N: string; end;
+      { two classes and interfaces whose names compose alike }
+      A_B = class(TObject, IMine)
+        procedure Hit;
+      end;
+      B_C = interface
+        procedure Hat;
+      end;
+      A = class(TObject, B_C)
+        procedure Hat;
+      end;
+      TB<T> = class
+        static var V: string;
+      end;
+    constructor attrs_t.Create;
+    begin
+      F := 3;
+    end;
+    destructor attrs_t.Destroy;
+    begin
+      S := S + 'd';
+      inherited Destroy();
+    end;
+    procedure attrs_t.Hit;
+    begin
+      Inc(F);
+    end;
+    function attrs_t.G: Int;
+    begin
+      Result := F;
+    end;
+    procedure methods_x.Hit;
+    begin
+      inherited Hit();
+      Inc(F, 10);
+    end;
+    procedure A_B.Hit;
+    begin
+      WriteLn('A_B');
+    end;
+    procedure A.Hat;
+    begin
+      WriteLn('A');
+    end;
+    var
+      Count: Int;
+      I: IMine;
+      H: B_C;
+      D: Float64;
+      I_obj, I_itab, _ts_X, _tv_X: Int;
+    threadvar
+      X: string;
+    function g_Count: Int;
+    begin
+      Result := 1;
+    end;
+    function _g_Count: Int;
+    begin
+      Result := 1;
+    end;
+    function _s0: Int;
+    begin
+      Result := 1;
+    end;
+    function _d0: Int;
+    begin
+      Result := 1;
+    end;
+    function __s0: Int;
+    begin
+      Result := 1;
+    end;
+    function __s1: Int;
+    begin
+      Result := 1;
+    end;
+    function __d0: Int;
+    begin
+      Result := 1;
+    end;
+    function p_init: Int;
+    begin
+      Result := 1;
+    end;
+    function p_final: Int;
+    begin
+      Result := 1;
+    end;
+    function p_fini: Int;
+    begin
+      Result := 1;
+    end;
+    function _tvn_X: Int;
+    begin
+      Result := 1;
+    end;
+    function _tvf_X: Int;
+    begin
+      Result := 1;
+    end;
+    function __pv_Clash: Int;
+    begin
+      Result := 1;
+    end;
+    function gsv_TB_Int32_V: Int;
+    begin
+      Result := 1;
+    end;
+    function itab_A_B_C: Int;
+    begin
+      Result := 1;
+    end;
+    function typeinfo_xx: Int;
+    begin
+      Result := 1;
+    end;
+    function vtable_xx: Int;
+    begin
+      Result := 1;
+    end;
+    function impllist_xx: Int;
+    begin
+      Result := 1;
+    end;
+    function __sig_xx: Int;
+    begin
+      Result := 1;
+    end;
+    procedure One(P: attrs_t);
+    begin
+      P.Hit();
+      WriteLn(P.ClassName, ' ', P.P);
+    end;
+    begin
+      One(attrs_t.Create());
+      One(methods_x.Create());
+      One(itab_t.Create());
+      One(vtable_x.Create());
+      One(typeinfo_x.Create());
+      One(xx.Create());
+      One(__cn_xx.Create());
+      One(__cn__cn_xx_h.Create());
+      One(_FieldCleanup_xx.Create());
+      Count := 5;
+      I := A_B.Create();
+      I.Hit();
+      H := A.Create();
+      H.Hat();
+      I_obj := 1;
+      I_itab := 2;
+      _ts_X := 3;
+      _tv_X := 4;
+      I.Hit();
+      D := 2.5;
+      X := 'th';
+      X := X + 'x';
+      TB<Int>.V := X + X;
+      WriteLn(Count, I_obj, I_itab, _ts_X, _tv_X, D * 3.0, X, TB<Int>.V);
+      WriteLn(g_Count() + _g_Count() +
+        _s0() +
+        _d0() +
+        __s0() +
+        __s1() +
+        __d0() +
+        p_init() +
+        p_final() +
+        p_fini() +
+        _tvn_X() +
+        _tvf_X() +
+        __pv_Clash() +
+        gsv_TB_Int32_V() +
+        itab_A_B_C() +
+        typeinfo_xx() +
+        vtable_xx() +
+        impllist_xx() +
+        __sig_xx());
+      methods.init();
+      methods.fini();
+      methods.final();
+      methods.release();
+      itab.init();
+      WriteLn(methods.TC.Create().P, itab.TC.Create().P, attrs_t.S);
+    end.
+    ''', 'attrs_t 4' + #10 +
+    'methods_x 14' + #10 +
+    'itab_t 4' + #10 +
+    'vtable_x 4' + #10 +
+    'typeinfo_x 4' + #10 +
+    'xx 4' + #10 +
+    '__cn_xx 4' + #10 +
+    '__cn__cn_xx_h 4' + #10 +
+    '_FieldCleanup_xx 4' + #10 +
+    'A_B' + #10 +
+    'A' + #10 +
+    'A_B' + #10 +
+    '512347.5thxthxthx' + #10 +
+    '19' + #10 +
+    '1010ddddddddd' + #10 +
+    'itab 106y' + #10 +
+    'methods 109x' + #10, []);
 end;
 
 procedure TE2ERtlNamesTests.TestRun_UnitsNamedLikeTheRtl;

@@ -1373,7 +1373,7 @@ begin
   { Regression for issue #162: a forward class declaration whose completing
     full declaration differs only in case must link and run.  Before the fix
     the program aborted at load time with
-    `undefined symbol: _FieldCleanup_TState`. }
+    `undefined symbol: _FieldCleanup.TState`. }
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(
     '''

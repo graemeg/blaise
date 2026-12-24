@@ -337,7 +337,7 @@ end;
   derives from IMap<K,V>).  The first instantiation used to free the generic-
   template AST node it shares; the second lookup then saw a wrong-class object
   and silently mis-wired the instance — no TObject parent, no vtable — so the
-  second instance's $vtable_... symbol was referenced but never emitted and the
+  second instance's $vtable.... symbol was referenced but never emitted and the
   link failed.  Retaining templates in the symbol table fixes it.  Both
   instances must now compile, link and run. }
 procedure TE2ECollections2Tests.TestRun_TwoDictInstancesInUnit_BothLink;

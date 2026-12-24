@@ -334,10 +334,10 @@ begin
   W := TMachOObjectWriter.Create();
   W.AppendDWord(cskText, $D65F03C0);          { ret }
   W.AlignSection(cskBss, 8);
-  W.DefineSymbol('_g_Empty', cskBss, 0, 0, csbGlobal, cstObject);
+  W.DefineSymbol('_g.Empty', cskBss, 0, 0, csbGlobal, cstObject);
   W.AlignSection(cskRodata, 8);               { touched, and left unused }
   F := ParseMachO(W.Finish(), 'empty.o');
-  S := F.FindSymbol('_g_Empty');
+  S := F.FindSymbol('_g.Empty');
   AssertTrue('the symbol is there', S <> nil);
   AssertEquals('defined in the second section', 2, S.Sect);
   AssertTrue('its section is there', F.FindSection('__DATA', '__bss') <> nil);

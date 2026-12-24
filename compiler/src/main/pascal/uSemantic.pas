@@ -3519,7 +3519,7 @@ var
   Sym: TSymbol;
   Owner: string;
 begin
-  EmitName := 'gsv_' + CodegenMangle(AInst.Name) + '_' + AFldName;
+  EmitName := 'gsv.' + CodegenMangle(AInst.Name) + '.' + AFldName;
   FTable.NoteClassVarEmit(EmitName);
   AFDecl.ClassVarEmitName := EmitName;
   if (ADeclUnit <> '') and (ADeclUnit <> '<program>') then
@@ -8807,7 +8807,7 @@ begin
       begin
         RT.HasDestroyMethod := True;
         { Pin the destructor's emit name to the same prefix the method def
-          uses, so $_FieldCleanup_<T> calls the symbol that actually exists.
+          uses, so $_FieldCleanup.<T> calls the symbol that actually exists.
           Without this the cleanup falls back to ClassUnitPrefix(), which can
           disagree with the method's ResolvedEmitName for program-scope
           generics and produce an undefined-reference link error. }
@@ -13823,8 +13823,8 @@ begin
           storage symbols (_FieldCleanup / typeinfo / vtable) on.  Without this
           a case-only difference between the two spellings (e.g. `TState = class;`
           then `Tstate = class ... end;`) leaves instantiation sites — which read
-          the descriptor Name — referencing `_FieldCleanup_TState` while the
-          definition is emitted under `_FieldCleanup_Tstate`, an undefined-symbol
+          the descriptor Name — referencing `_FieldCleanup.TState` while the
+          definition is emitted under `_FieldCleanup.Tstate`, an undefined-symbol
           link failure. }
         FwdType := FTable.FindType(TD.Name);
         if FwdType <> nil then

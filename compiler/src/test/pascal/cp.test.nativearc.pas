@@ -905,20 +905,20 @@ begin
   AssertEquals('T := MkT() stores the +1 without a second retain', '',
     AsmMissing(SrcOwnedClassToIntf,
       #9'callq MkT'#10#9'pushq %rax'#10 +
-        #9'leaq itab_TThing_IThing(%rip), %rax'#10 +
+        #9'leaq itab.TThing.IThing(%rip), %rax'#10 +
         #9'movq %rax, T.itab(%rip)'#10#9'movq T.obj(%rip), %rdi',
-      #9'add x1, x1, _itab_TThing_IThing@PAGEOFF'#10 +
-        #9'stp x0, x1, [sp, #-16]!'#10#9'adrp x9, _g_T@PAGE'));
+      #9'add x1, x1, _itab.TThing.IThing@PAGEOFF'#10 +
+        #9'stp x0, x1, [sp, #-16]!'#10#9'adrp x9, _g.T@PAGE'));
 end;
 
 procedure TNativeArcTests.TestOwnedClassToInterface_ArgPassesItab;
 begin
   AssertEquals('Use(MkT()) parks obj + itab for the call', '',
     AsmMissing(SrcOwnedClassToIntf,
-      #9'callq MkT'#10#9'leaq itab_TThing_IThing(%rip), %rcx'#10 +
+      #9'callq MkT'#10#9'leaq itab.TThing.IThing(%rip), %rcx'#10 +
         #9'pushq %rcx'#10#9'pushq %rax',
-      #9'bl _MkT'#10#9'adrp x1, _itab_TThing_IThing@PAGE'#10 +
-        #9'add x1, x1, _itab_TThing_IThing@PAGEOFF'#10#9'str x1, [sp, #-16]!'));
+      #9'bl _MkT'#10#9'adrp x1, _itab.TThing.IThing@PAGE'#10 +
+        #9'add x1, x1, _itab.TThing.IThing@PAGEOFF'#10#9'str x1, [sp, #-16]!'));
 end;
 
 const

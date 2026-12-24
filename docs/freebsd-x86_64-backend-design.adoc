@@ -462,7 +462,7 @@ the program binds an external C library, forced either way by `--static` /
 `--dynamic`) — see the "Link modes" section of
 `docs/toolchain-independence.adoc`. The per-target `TPlatformLayout` is
 injected by the compiler as a
-direct `main` call to `rtl.platform.layout.<os>_init`
+direct `main` call to `rtl.platform.layout.<os>.init`
 (`PlatformLayoutInitSym`), selected from the compile-time `--target`;
 `rtl.platform.posix` no longer `uses` a concrete layout (a weak
 `_BlaisePlatformInit` trampoline in each layout unit is the bootstrap fallback

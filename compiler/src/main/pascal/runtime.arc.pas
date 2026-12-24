@@ -1218,8 +1218,8 @@ end;
 
   Typeinfo offsets read here:
     typeinfo[ 4]  +32  -> totalsize  (Int64)
-    typeinfo[ 5]  +40  -> $_FieldCleanup_<T>
-    typeinfo[ 6]  +48  -> $vtable_<T> }
+    typeinfo[ 5]  +40  -> $_FieldCleanup.<T>
+    typeinfo[ 6]  +48  -> $vtable.<T> }
 function _ClassCreate(TInfo: Pointer): Pointer;
 var
   SizeSlot:   ^Int64;
@@ -1246,7 +1246,7 @@ begin
   if UserPtr = nil then Exit;
 
   { Install the vtable pointer at instance[0] — the codegen emits
-    'storel $vtable_T, %self' immediately after _ClassAlloc; mirror
+    'storel $vtable.T, %self' immediately after _ClassAlloc; mirror
     that here. }
   VTableSlot  := UserPtr;
   VTableSlot^ := VTable;

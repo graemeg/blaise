@@ -850,11 +850,11 @@ begin
   X86 := GenAsmWithUnit(SrcUnitIntfGenericVar, Prog, TargetX86_64);
   AssertTrue('x86-64: global U_G defined', Pos(#10 + 'U_G:', X86) >= 0);
   AssertTrue('x86-64: weak instance typeinfo',
-    Pos('.weak typeinfo_TBox_Int32', X86) >= 0);
+    Pos('.weak typeinfo.TBox_Int32', X86) >= 0);
   A64 := GenAsmWithUnit(SrcUnitIntfGenericVar, Prog, TargetArm64);
-  AssertTrue('arm64: global g_U_G defined', Pos(#10 + '_g_U_G:', A64) >= 0);
+  AssertTrue('arm64: global g_U_G defined', Pos(#10 + '_g.U_G:', A64) >= 0);
   AssertTrue('arm64: weak instance typeinfo',
-    Pos('.weak_definition _typeinfo_TBox_Int32', A64) >= 0);
+    Pos('.weak_definition _typeinfo.TBox_Int32', A64) >= 0);
 end;
 
 { ------------------------------------------------------------------ }
@@ -863,14 +863,14 @@ end;
 { Regression: AppendUnit used to ignore AUnit.GenericInstances, so a  }
 { generic class declared in a unit and instantiated from the program  }
 { left the constructor call site referencing undefined symbols        }
-{ ($_FieldCleanup_<mangled>, $vtable_<mangled>, $typeinfo_<mangled>,  }
+{ ($_FieldCleanup.<mangled>, $vtable.<mangled>, $typeinfo.<mangled>,  }
 { and the cloned method bodies).                                      }
 { ------------------------------------------------------------------ }
 
 const
   { The constructor call lives inside the unit (not the program), so the
     generic instance is registered against AUnit.GenericInstances — which
-    AppendUnit must walk to emit typeinfo, vtable, _FieldCleanup_, and
+    AppendUnit must walk to emit typeinfo, vtable, _FieldCleanup., and
     the cloned method bodies for.  The constructor body is declared in
     the implementation section (not inline) so the test also exercises
     the ordering requirement that LinkGenericClassMethodImpls must run
@@ -940,8 +940,8 @@ end;
 procedure TGenericsTests.TestCodegen_UnitGeneric_InstanceSymbolsBareAndWeak;
 const
   Syms: array[0..3] of string = ('TPair_Int32_Int32_Create',
-    '_FieldCleanup_TPair_Int32_Int32', 'typeinfo_TPair_Int32_Int32',
-    'vtable_TPair_Int32_Int32');
+    '_FieldCleanup.TPair_Int32_Int32', 'typeinfo.TPair_Int32_Int32',
+    'vtable.TPair_Int32_Int32');
 var
   X86, A64: string;
   I: Int;
@@ -1125,7 +1125,7 @@ procedure TGenericsTests.TestCodegen_RtlUnitClass_WeakSymbols;
 { Under --no-incremental (which inlines a source dep via AppendUnit) every
   object that uses a class of an rtl.* unit re-defines its typeinfo/vtable/
   _FieldCleanup, so two RTL objects both strong-define e.g.
-  typeinfo_rtl.platform.TRtlPlatform and the link fails with a
+  typeinfo.rtl.platform.TRtlPlatform and the link fails with a
   multiple-definition error
   (GH #174).  The definitions must be WEAK so duplicates collapse; a single
   strong owner (the incremental per-unit .o) still wins. }
@@ -1163,12 +1163,12 @@ var
   I: Int;
   Syms: array[0..6] of string;
 begin
-  Syms[0] := 'typeinfo_rtl.platform.abi.TTestPlat';
-  Syms[1] := 'vtable_rtl.platform.abi.TTestPlat';
-  Syms[2] := '_FieldCleanup_rtl.platform.abi.TTestPlat';
-  Syms[3] := 'itab_rtl.platform.abi.TTestPlat_';
-  Syms[4] := 'impllist_rtl.platform.abi.TTestPlat';
-  Syms[5] := 'typeinfo_rtl.platform.abi.ITestPlat';
+  Syms[0] := 'typeinfo.rtl.platform.abi.TTestPlat';
+  Syms[1] := 'vtable.rtl.platform.abi.TTestPlat';
+  Syms[2] := '_FieldCleanup.rtl.platform.abi.TTestPlat';
+  Syms[3] := 'itab.rtl.platform.abi.TTestPlat.';
+  Syms[4] := 'impllist.rtl.platform.abi.TTestPlat';
+  Syms[5] := 'typeinfo.rtl.platform.abi.ITestPlat';
   Syms[6] := 'rtl.platform.abi.TTestPlat_Kind';
   X86 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetX86_64);
   A64 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetArm64);
@@ -1183,11 +1183,11 @@ begin
   { The published-methods table: weak on x86-64; arm64 keeps it local to the
     object (no .globl), which collapses duplicates just as well. }
   AssertTrue('x86-64: methods table weak',
-    Pos('.weak methods_rtl.platform.abi.TTestPlat', X86) >= 0);
+    Pos('.weak methods.rtl.platform.abi.TTestPlat', X86) >= 0);
   AssertTrue('arm64: methods table defined',
-    Pos(#10 + 'methods_rtl.platform.abi.TTestPlat:', A64) >= 0);
+    Pos(#10 + 'methods.rtl.platform.abi.TTestPlat:', A64) >= 0);
   AssertTrue('arm64: methods table not exported',
-    Pos('.globl methods_rtl.platform.abi.TTestPlat', A64) < 0);
+    Pos('.globl methods.rtl.platform.abi.TTestPlat', A64) < 0);
 end;
 
 { ------------------------------------------------------------------ }
@@ -1815,8 +1815,8 @@ begin
     Names.Sort();
     AssertEquals('one slot per instance', 2, Names.Count);
     { bare and unit-independent, so every instantiating object agrees }
-    AssertEquals('Int64 instance', 'gsv_TCnt_Int64_Count', Names.Strings[0]);
-    AssertEquals('string instance', 'gsv_TCnt_string_Count', Names.Strings[1]);
+    AssertEquals('Int64 instance', 'gsv.TCnt_Int64.Count', Names.Strings[0]);
+    AssertEquals('string instance', 'gsv.TCnt_string.Count', Names.Strings[1]);
   finally
     Names.Free();
     Prog.Free();

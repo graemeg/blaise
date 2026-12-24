@@ -109,7 +109,7 @@ type
 
     { The teardown twin of NoteDepInitUnit: when a dependency unit's body is
       compiled elsewhere, the program epilogue must still call that unit's
-      <Unit>_fini() (user finalization section + ARC release of the unit's
+      <Unit>.fini() (user finalization section + ARC release of the unit's
       managed globals) at main_exit.  Registration order matches the init
       list; the emitter calls the fini list in REVERSE (last initialised,
       first finalised).  AHasFini mirrors the shared UnitNeedsFini predicate
@@ -357,7 +357,7 @@ function UnitBlockHasManagedGlobals(ABlock: TBlock): Boolean;
   module-level variables. }
 procedure CollectManagedStatics(ABlock: TBlock; ADest: TObjectList);
 
-{ True when AUnit must export a <Unit>_fini procedure: it has a user
+{ True when AUnit must export a <Unit>.fini procedure: it has a user
   `finalization` section and/or managed module-level globals or static vars
   to release.
   This is THE shared predicate for per-unit ARC teardown — the unit's own
@@ -480,7 +480,7 @@ function UnitInitSym(const AUnitName: string): string;
   ALIAS (`IIntBox = IBox<Integer>`).  An alias IS the aliased type, so it has
   no typeinfo of its own — only the instance's token is defined, and only that
   token appears in the implementing class's impllist.  Emitting a reference
-  under the alias spelling left typeinfo_IIntBox undefined, which before the
+  under the alias spelling left typeinfo.IIntBox undefined, which before the
   link guard bound it to a garbage address and made Supports() answer False
   for an interface the class genuinely implements
   (BUG-20260919-intf-alias-typeinfo).
@@ -1507,7 +1507,7 @@ end;
 function UnitInitSym(const AUnitName: string): string;
 begin
   { unit `pthread_mutex` }
-  Result := ProgramSymName(CodegenMangle(AUnitName) + '_init');
+  Result := ProgramSymName(CodegenMangle(AUnitName) + '.init');
 end;
 
 function CodegenMangle(const AName: string): string;

@@ -1544,7 +1544,7 @@ internal ELF linker nor the internal Mach-O linker discards unreferenced
 sections or symbols, and the `--linker external` path passes neither
 `--gc-sections` nor `-dead_strip`.  Verified 2026-10-21: a program with an
 unused procedure and an unused 80 KB global array keeps both
-(`T _NeverCalled`, `B _g_UnusedGlobal`).
+(`T _NeverCalled`, `B _g.UnusedGlobal`).
 
 Two properties keep the cost down today:
 
@@ -1991,7 +1991,7 @@ begin
 end.
 ----
 
-*Implementation notes.*  The compiler emits a `$typeinfo_TDirection_names`
+*Implementation notes.*  The compiler emits a `$typeinfo.TDirection_names`
 data section containing NUL-terminated strings indexed by ordinal.
 `NameOf` and `FromName` are compiler-generated RTL wrappers.  This keeps
 enum values as plain integers and does not require object allocation.

@@ -846,7 +846,7 @@ const
     Sym, Lo, Hi: Int;
   begin
     L := Lines(AAsm);
-    Sym := IndexOfSub(L, '_FieldCleanup_TBox:', 0);
+    Sym := IndexOfSub(L, '_FieldCleanup.TBox:', 0);
     AssertTrue('the cleanup routine', Sym >= 0);
     Lo := IndexOfPrefix(L, ALocalPrefix + 'unw_rl', Sym);
     Hi := IndexOfPrefix(L, ALocalPrefix + 'unw_rh', Lo);

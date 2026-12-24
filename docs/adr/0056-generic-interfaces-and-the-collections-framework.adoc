@@ -73,7 +73,7 @@ units — must use these types rather than writing inline collection logic:
   same code paths and bugs surface early.
 
 * *Structural interface identity* — As with plain interfaces, generic
-  interface identity is based on the `typeinfo_*` symbol emitted at
+  interface identity is based on the `typeinfo.*` symbol emitted at
   instantiation time, not on GUIDs.  `IMap<Int32,Int32>` and
   `IMap<String,Int32>` are distinct types with distinct typeinfo pointers.
 
@@ -89,13 +89,13 @@ allows `M: IMap<Int32,Int32> := TDictionary<Int32,Int32>.Create`.
 The codegen emits itab and impllist data for generic class instances in
 `EmitInterfaceDefs`, parallel to the existing path for non-generic classes.
 Both class and interface names in itab symbols are passed through `QBEMangle`
-to produce valid QBE identifiers (e.g. `$itab_TDictionary_Integer_Integer_IMap_Integer_Integer`).
+to produce valid QBE identifiers (e.g. `$itab.TDictionary_Integer_Integer.IMap_Integer_Integer`).
 
 A non-generic class may also *inherit* from a generic-class instance — e.g.
 `TIntBox = class(TBox<Int32>)`.  The first heritage entry is instantiated and
 then classified: a `tyInterface` result becomes an implements entry (above),
 any other (a class instance) is the parent class.  Because the generic instance
-is emitted under its `QBEMangle`'d symbol (`typeinfo_TBox_Integer`), the
+is emitted under its `QBEMangle`'d symbol (`typeinfo.TBox_Integer`), the
 inheriting class's typeinfo must reference the parent through `QBEMangle` too,
 not the unmangled name — otherwise the emitted QBE identifier contains the
 illegal `<`/`>` characters.

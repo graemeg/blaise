@@ -42,7 +42,7 @@ uses
   blaise.codegen.driver;
 
 { True when ASymbol is a symbol the COMPILER or its RTL defines, not one the C
-  world could ever supply (uRtlNames: typeinfo_TFoo, _StringRelease,
+  world could ever supply (uRtlNames: typeinfo.TFoo, _StringRelease,
   runtime.str.WriteDecimal).  Such a name
   turning up unresolved at link is a codegen defect, never a missing libc
   binding — see the pre-link probe in LinkViaInternalLinker. }
@@ -906,7 +906,7 @@ begin
           { Pre-link probe: every strong undefined symbol must resolve.
 
             The compiler-emitted check runs in EVERY link mode.  A
-            typeinfo_/vtable_/itab_/... symbol can never be supplied by libc,
+            typeinfo./vtable./itab./... symbol can never be supplied by libc,
             so going dynamic cannot fix it — it only HIDES it: the reference
             binds to a garbage address and the defect reappears as wrong
             behaviour at runtime (a Supports() that answers False for an

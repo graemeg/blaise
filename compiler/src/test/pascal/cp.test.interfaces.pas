@@ -1249,7 +1249,7 @@ const
     ''';
 begin
   AssertEquals('the global''s storage is defined', '',
-    AsmMissing(Src, 'G.obj:', '_g_G:'));
+    AsmMissing(Src, 'G.obj:', '_g.G:'));
 end;
 
 procedure TInterfaceTests.TestSemantic_InterfaceIndexedProperty_LowersToAccessorCalls;
@@ -1345,8 +1345,8 @@ const
       ''';
 begin
   AssertEquals('the only narrowing is the argument', '',
-    AsmMissing(Src, 'leaq itab_TNamed_IName(%rip)',
-      '_itab_TNamed_IName@PAGEOFF'));
+    AsmMissing(Src, 'leaq itab.TNamed.IName(%rip)',
+      '_itab.TNamed.IName@PAGEOFF'));
 end;
 
 procedure TInterfaceTests.TestCodegen_ProcFieldCall_AggregateResult;
@@ -1450,7 +1450,7 @@ begin
   AsmText := GenAsm(Src, TargetX86_64);
   AssertTrue('no T.itab', Pos('T.itab', AsmText) < 0);
   AssertEquals('class itab on both ISAs', '',
-    AsmMissing(Src, 'itab_TThing_', 'itab_TThing_'));
+    AsmMissing(Src, 'itab.TThing.', 'itab.TThing.'));
 end;
 
 procedure TInterfaceTests.TestSemantic_PointerToInterface_Rejected;
@@ -1568,7 +1568,7 @@ begin
   { the cast is replaced by its operand, which every consumer already
     lowers into an interface target: a class value takes its static itab }
   AssertEquals('casts compile on both ISAs', '',
-    AsmMissing(Src, 'itab_TImp_', 'itab_TImp_'));
+    AsmMissing(Src, 'itab.TImp.', 'itab.TImp.'));
 end;
 
 procedure TInterfaceTests.TestCodegen_ExternalIntfReturningCall_UsesResultBuffer;
@@ -1834,18 +1834,18 @@ const
 begin
   AssertEquals('itab entries: thunk, direct, thunk', '',
     AsmMissing(Src,
-      'itab_TBase_IThing:'#10#9'.quad itab_TBase_IThing_ivt0'#10#9 +
-        '.quad TBase_Plain'#10#9'.quad itab_TBase_IThing_ivt2',
-      '_itab_TBase_IThing:'#10#9'.quad _itab_TBase_IThing_ivt0'#10#9 +
-        '.quad _TBase_Plain'#10#9'.quad _itab_TBase_IThing_ivt2'));
+      'itab.TBase.IThing:'#10#9'.quad itab.TBase.IThing.ivt0'#10#9 +
+        '.quad TBase_Plain'#10#9'.quad itab.TBase.IThing.ivt2',
+      '_itab.TBase.IThing:'#10#9'.quad _itab.TBase.IThing.ivt0'#10#9 +
+        '.quad _TBase_Plain'#10#9'.quad _itab.TBase.IThing.ivt2'));
   AssertEquals('the thunk loads Self''s vtable', '',
     AsmMissing(Src,
-      'itab_TBase_IThing_ivt0:'#10#9'movq (%rdi), %r11',
-      '_itab_TBase_IThing_ivt0:'#10#9'ldr x16, [x0]'));
+      'itab.TBase.IThing.ivt0:'#10#9'movq (%rdi), %r11',
+      '_itab.TBase.IThing.ivt0:'#10#9'ldr x16, [x0]'));
   AssertEquals('an sret thunk finds Self after the buffer', '',
     AsmMissing(Src,
-      'itab_TBase_IThing_ivt2:'#10#9'movq (%rsi), %r11',
-      '_itab_TBase_IThing_ivt2:'#10#9'ldr x16, [x0]'));
+      'itab.TBase.IThing.ivt2:'#10#9'movq (%rsi), %r11',
+      '_itab.TBase.IThing.ivt2:'#10#9'ldr x16, [x0]'));
 end;
 
 initialization

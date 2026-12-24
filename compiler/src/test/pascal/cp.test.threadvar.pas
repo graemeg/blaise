@@ -47,7 +47,7 @@ type
     procedure TestCodegenX86_ThreadVarTbssLayout_MatchesPlainGlobals;
     { arm64: a threadvar of every type is a Mach-O TLV whose storage is sized
       like the plain global (it refused all but scalars, strings, classes and
-      unmanaged aggregates), and never also an ordinary _g_ global }
+      unmanaged aggregates), and never also an ordinary _g. global }
     procedure TestCodegenArm64_ThreadVarStorage_SizedLikePlainGlobals;
     { an interface threadvar is ONE 16-byte TLV; its itab half is reached at
       the TLV address + 8, keeping the pair contiguous for a var argument }
@@ -215,12 +215,12 @@ begin
   AssertTrue('x86-64: thread-pointer access', Pos('Counter@tpoff', X86) >= 0);
   A64 := GenAsm(Src, TargetArm64);
   AssertTrue('arm64: thread_bss section', Pos('__thread_bss', A64) >= 0);
-  AssertTrue('arm64: Counter storage', Pos(#10 + '_ts_Counter:', A64) >= 0);
-  AssertTrue('arm64: Counter TLV descriptor', Pos(#10 + '_tv_Counter:', A64) >= 0);
-  AssertTrue('arm64: Name TLV descriptor', Pos(#10 + '_tv_Name:', A64) >= 0);
+  AssertTrue('arm64: Counter storage', Pos(#10 + '_ts.Counter:', A64) >= 0);
+  AssertTrue('arm64: Counter TLV descriptor', Pos(#10 + '_tv.Counter:', A64) >= 0);
+  AssertTrue('arm64: Name TLV descriptor', Pos(#10 + '_tv.Name:', A64) >= 0);
   AssertTrue('arm64: Buckets is 64 bytes',
-    Pos('_ts_Buckets:' + #10 + #9 + '.zero 64', A64) >= 0);
-  AssertTrue('arm64: A is ordinary data', Pos('_tv_A', A64) < 0);
+    Pos('_ts.Buckets:' + #10 + #9 + '.zero 64', A64) >= 0);
+  AssertTrue('arm64: A is ordinary data', Pos('_tv.A', A64) < 0);
 end;
 
 procedure TThreadVarTests.TestCodegenNative_AddrOfThreadVar_UsesTls;
@@ -353,14 +353,14 @@ var
   Asm_: string;
 begin
   Asm_ := GenAsm(SrcThreadVarShapes, TargetArm64);
-  AssertTrue('interface: obj+itab', Pos('_ts_G:'#10#9'.zero 16', Asm_) >= 0);
-  AssertTrue('closure: Code+Env', Pos('_ts_F:'#10#9'.zero 16', Asm_) >= 0);
+  AssertTrue('interface: obj+itab', Pos('_ts.G:'#10#9'.zero 16', Asm_) >= 0);
+  AssertTrue('closure: Code+Env', Pos('_ts.F:'#10#9'.zero 16', Asm_) >= 0);
   AssertTrue('managed record: its full size',
-    Pos('_ts_R:'#10#9'.zero 16', Asm_) >= 0);
-  AssertTrue('dyn array: one pointer', Pos('_ts_A:'#10#9'.zero 8', Asm_) >= 0);
+    Pos('_ts.R:'#10#9'.zero 16', Asm_) >= 0);
+  AssertTrue('dyn array: one pointer', Pos('_ts.A:'#10#9'.zero 8', Asm_) >= 0);
   AssertTrue('no ordinary global for the interface',
-    Pos('_g_G', Asm_) < 0);
-  AssertTrue('no ordinary global for the dyn array', Pos('_g_A', Asm_) < 0);
+    Pos('_g.G', Asm_) < 0);
+  AssertTrue('no ordinary global for the dyn array', Pos('_g.A', Asm_) < 0);
 end;
 
 procedure TThreadVarTests.TestCodegenArm64_IntfThreadVar_ItabAtTlvPlus8;
@@ -382,9 +382,9 @@ var
 begin
   Asm_ := GenAsm(Src, TargetArm64);
   AssertTrue('the itab half is 8 bytes into the TLV',
-    Pos('_tv_G@PAGEOFF'#10#9'ldr x9, [x0]'#10#9'blr x9'#10#9'add x0, x0, #8',
+    Pos('_tv.G@PAGEOFF'#10#9'ldr x9, [x0]'#10#9'blr x9'#10#9'add x0, x0, #8',
       Asm_) >= 0);
-  AssertTrue('no separate itab global', Pos('_g_G.itab', Asm_) < 0);
+  AssertTrue('no separate itab global', Pos('_g.G.itab', Asm_) < 0);
 end;
 
 procedure TThreadVarTests.TestCodegen_InitialisedThreadVar_InTlsImage;
@@ -402,9 +402,9 @@ begin
   AssertEquals('the initial value is in the TLS image', '',
     AsmMissing(Src,
       '.section .tdata,"awT",@progbits'#10'.balign 4'#10'.globl N'#10'N:'#10#9'.long 5',
-      '.section __DATA,__thread_data'#10'.balign 8'#10'.globl _ts_N'#10'_ts_N:'#10#9'.quad 5'));
+      '.section __DATA,__thread_data'#10'.balign 8'#10'.globl _ts.N'#10'_ts.N:'#10#9'.quad 5'));
   AssertEquals('an uninitialised threadvar stays zerofill', '',
-    AsmMissing(Src, 'Z:'#10#9'.skip 4', '_ts_Z:'#10#9'.zero 8'));
+    AsmMissing(Src, 'Z:'#10#9'.skip 4', '_ts.Z:'#10#9'.zero 8'));
 end;
 
 procedure TThreadVarTests.TestCodegen_ManagedThreadVar_RoutineArmsNodeAfterSpill;
@@ -423,9 +423,9 @@ const
 begin
   AssertEquals('Put arms S right after spilling its arguments', '',
     AsmMissing(Src,
-      #9'movl %esi, -16(%rbp)'#10#9'leaq _tvn_S(%rip), %rdi'#10#9'callq _ThreadVarArm',
-      #9'stur x1, [x29, #-16]'#10#9'adrp x0, _tvn_S@PAGE'#10 +
-        #9'add x0, x0, _tvn_S@PAGEOFF'#10#9'bl __ThreadVarArm'));
+      #9'movl %esi, -16(%rbp)'#10#9'leaq _tvn.S(%rip), %rdi'#10#9'callq _ThreadVarArm',
+      #9'stur x1, [x29, #-16]'#10#9'adrp x0, _tvn.S@PAGE'#10 +
+        #9'add x0, x0, _tvn.S@PAGEOFF'#10#9'bl __ThreadVarArm'));
 end;
 
 procedure TThreadVarTests.TestCodegen_UnmanagedThreadVar_NoNode;
@@ -439,8 +439,8 @@ const
     end.
     ''';
 begin
-  AssertTrue('x86-64: no node', Pos('_tvn_', GenAsm(Src, TargetX86_64)) < 0);
-  AssertTrue('arm64: no node', Pos('_tvn_', GenAsm(Src, TargetArm64)) < 0);
+  AssertTrue('x86-64: no node', Pos('_tvn.', GenAsm(Src, TargetX86_64)) < 0);
+  AssertTrue('arm64: no node', Pos('_tvn.', GenAsm(Src, TargetArm64)) < 0);
 end;
 
 procedure TThreadVarTests.TestCodegen_ManagedThreadVar_NodeAndFinaliser;
@@ -452,7 +452,7 @@ const
       S := 'x'
     end.
     ''';
-  Node = '_tvn_S:'#10#9'.quad 0'#10#9'.quad _tvf_S'#10#9'.quad 0';
+  Node = '_tvn.S:'#10#9'.quad 0'#10#9'.quad _tvf.S'#10#9'.quad 0';
 begin
   AssertEquals('node: Next, Fini, Registered', '', AsmMissing(Src, Node, Node));
   AssertEquals('finaliser nils the slot, then releases the old value', '',
@@ -491,9 +491,9 @@ const
     ''';
 begin
   AssertTrue('x86-64: arms tvu''s node',
-    Pos(#9'leaq _tvn_tvu_S(%rip), %rdi', GenAsmWithUnit(USrc, PSrc, TargetX86_64)) >= 0);
+    Pos(#9'leaq _tvn.tvu_S(%rip), %rdi', GenAsmWithUnit(USrc, PSrc, TargetX86_64)) >= 0);
   AssertTrue('arm64: arms tvu''s node',
-    Pos(#9'adrp x0, _tvn_tvu_S@PAGE', GenAsmWithUnit(USrc, PSrc, TargetArm64)) >= 0);
+    Pos(#9'adrp x0, _tvn.tvu_S@PAGE', GenAsmWithUnit(USrc, PSrc, TargetArm64)) >= 0);
 end;
 
 initialization

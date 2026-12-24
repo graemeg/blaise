@@ -21,7 +21,7 @@ identity comparison `Obj.ClassType = EError` is true exactly when
 
 The semantic analyser sets `IsMetaclassRef := True` on the
 `TIdentExpr`, retypes the expression to `FTable.TypePointer`, and
-codegen emits `$typeinfo_<Name>` as an `l copy` immediate.
+codegen emits `$typeinfo.<Name>` as an `l copy` immediate.
 
 `nil` is a value of every class-reference type (`class of T`), as in
 Delphi and Free Pascal: it can be assigned to one, passed for a

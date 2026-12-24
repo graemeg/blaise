@@ -1139,7 +1139,7 @@ const
     ''';
 begin
   AssertEquals('the field array is iterated', '',
-    AsmMissing(Src, #9'movq O(%rip), %rcx', #9'ldr x0, [x9, _g_O@PAGEOFF]'));
+    AsmMissing(Src, #9'movq O(%rip), %rcx', #9'ldr x0, [x9, _g.O@PAGEOFF]'));
   AssertEquals('the call result is released after the loop', '',
     AsmMissing(Src, #9'callq _DynArrayRelease', #9'bl __DynArrayRelease'));
 end;

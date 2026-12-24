@@ -468,8 +468,8 @@ begin
     against its source -- was simply skipped here, after ValidateIface had
     already announced "recompiling from source": it was neither compiled nor
     linked, so a warm build that edited a unit reached only through
-    implementation-section uses failed to link (an undefined vtable_ /
-    _FieldCleanup_ of its class).  With source on the path it is now loaded
+    implementation-section uses failed to link (an undefined vtable./
+    _FieldCleanup. of its class).  With source on the path it is now loaded
     the normal way, which compiles and links it.  Without source the cache is
     the only option, as before. }
   ObjPath := LocateObject(AName);

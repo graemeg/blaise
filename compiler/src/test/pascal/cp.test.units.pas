@@ -42,7 +42,7 @@ type
     { A unit's interface tables name the unit's OWN interface, not a
       same-named interface of the program using it: x86-64 looked the name
       up in the flat table and emitted itab/typeinfo references to the
-      program's type (typeinfo_KP_IGr), which no object defined }
+      program's type (typeinfo.KP_IGr), which no object defined }
     procedure TestCodegen_UnitIntfTables_IgnoreProgramNamesake;
     procedure TestCodegen_IsAs_QualifiedType_BindsUnitsNamesake;
     { AnalyseUnitForExport -- the path of a unit compiled with the program
@@ -731,7 +731,7 @@ var
 begin
   AsmT := GenAsmWithUnit(UnitSrc, ProgSrc, TargetX86_64);
   AssertTrue('the unit''s itab names the unit''s interface',
-    Pos('itab_KU_TCls_KU_IGr:', AsmT) >= 0);
+    Pos('itab.KU_TCls.KU_IGr:', AsmT) >= 0);
   AssertTrue('nothing names the program''s interface with a unit prefix',
     Pos('KP_IGr', AsmT) < 0);
 end;
@@ -767,13 +767,13 @@ begin
   AsmX := GenAsmWithUnit(UnitSrc, ProgSrc, TargetX86_64);
   AsmA := GenAsmWithUnit(UnitSrc, ProgSrc, TargetArm64);
   AssertTrue('x86-64: is/as load the unit''s typeinfo',
-    Pos('leaq typeinfo_KU_TMine(%rip)', AsmX) >= 0);
+    Pos('leaq typeinfo.KU_TMine(%rip)', AsmX) >= 0);
   AssertTrue('x86-64: nothing tests for the program''s TMine',
-    Pos('leaq typeinfo_TMine(%rip)', AsmX) < 0);
+    Pos('leaq typeinfo.TMine(%rip)', AsmX) < 0);
   AssertTrue('arm64: is/as load the unit''s typeinfo',
-    Pos('typeinfo_KU_TMine@PAGE', AsmA) >= 0);
+    Pos('typeinfo.KU_TMine@PAGE', AsmA) >= 0);
   AssertTrue('arm64: nothing tests for the program''s TMine',
-    Pos('typeinfo_TMine@PAGE', AsmA) < 0);
+    Pos('typeinfo.TMine@PAGE', AsmA) < 0);
 end;
 
 procedure TUnitTests.TestSemantic_ExportPathFoldsVarInitialisers;

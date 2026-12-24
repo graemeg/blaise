@@ -203,10 +203,10 @@ begin
   AssertEquals('byte store', '', AsmMissing(Src, 'movb', 'strb'));
   AsmT := GenAsm(Src, TargetX86_64);
   AssertTrue('x86-64: no _Chr call', Pos('_Chr', AsmT) < 0);
-  AssertTrue('x86-64: no string literal', Pos('__s0', AsmT) < 0);
+  AssertTrue('x86-64: no string literal', Pos('__s.0', AsmT) < 0);
   AsmT := GenAsm(Src, TargetArm64);
   AssertTrue('arm64: no _Chr call', Pos('_Chr', AsmT) < 0);
-  AssertTrue('arm64: no string literal', Pos('__s0', AsmT) < 0);
+  AssertTrue('arm64: no string literal', Pos('__s.0', AsmT) < 0);
 end;
 
 initialization

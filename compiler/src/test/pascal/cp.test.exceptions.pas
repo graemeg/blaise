@@ -733,18 +733,18 @@ begin
     AsmMissing(SrcBound,
       #9'movq E(%rip), %rax' + #10 + #9'testq %rax, %rax' + #10 +
         #9'jnz .Lrrvar',
-      #9'ldr x0, [x9, _g_E@PAGEOFF]' + #10 + #9'cbnz x0, Lrrvar'));
+      #9'ldr x0, [x9, _g.E@PAGEOFF]' + #10 + #9'cbnz x0, Lrrvar'));
   AssertEquals('bound handler: cleared without a release', '',
     AsmMissing(SrcBound, #9'movq $0, E(%rip)' + #10 + #9'movq %rax, %rdi' +
         #10 + #9'callq _Reraise',
-      #9'str xzr, [x9, _g_E@PAGEOFF]' + #10 + #9'ldr x0, [sp], #16' + #10 +
+      #9'str xzr, [x9, _g.E@PAGEOFF]' + #10 + #9'ldr x0, [sp], #16' + #10 +
         #9'bl __Reraise'));
   { A handler with no variable gets a hidden one (BUG-20260721-novar-
     handler-nonlocal-exit-leak), so it re-raises the same way. }
   AssertEquals('no-variable handler: its hidden variable is re-raised', '',
     AsmMissing(SrcNoVar,
       #9'movq __excv.1(%rip), %rax' + #10 + #9'testq %rax, %rax',
-      #9'ldr x0, [x9, _g___excv.1@PAGEOFF]' + #10 + #9'cbnz x0, Lrrvar'));
+      #9'ldr x0, [x9, _g.__excv.1@PAGEOFF]' + #10 + #9'cbnz x0, Lrrvar'));
 end;
 
 { BUG-20260721-novar-handler-nonlocal-exit-leak: every way of handling an

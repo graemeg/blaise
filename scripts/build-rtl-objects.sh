@@ -204,8 +204,8 @@ for u in $RTL_UNITS; do
   #
   # It used to drop on ANY overlap (comm -12 non-empty), which threw away the
   # object's UNIQUE symbols too.  In practice every object that emits class
-  # metadata defines the same handful of base-class stubs — _typeinfo_TObject,
-  # _vtable_TObject, __FieldCleanup_TObject and the TCustomAttribute twins — so
+  # metadata defines the same handful of base-class stubs — _typeinfo.TObject,
+  # _vtable.TObject, __FieldCleanup.TObject and the TCustomAttribute twins — so
   # a single shared stub discarded rtl.platform.posix.o entirely and with it the
   # 119 symbols nothing else provides (__SetArgs, __SysWriteInt, ...).  That was
   # ~228 e2e failures: `Undefined symbols for architecture arm64`.
@@ -214,9 +214,9 @@ for u in $RTL_UNITS; do
   # RTL-owned definitions WEAK (the IsRtlUnit rule in the native
   # backends), so ld resolves each shared symbol to the program's strong
   # definition and ignores the RTL's weak copy.  Verified on macos-arm64: the
-  # program object defines _typeinfo_TObject `external`, the RTL object
+  # program object defines _typeinfo.TObject `external`, the RTL object
   # `weak external`.  The only non-weak RTL definitions are the per-unit
-  # <unit>_init routines, which are unique per unit and cannot clash.
+  # <unit>.init routines, which are unique per unit and cannot clash.
   #
   # This matches EnsureRTLObjects in blaise.codegen.driver, which has always
   # used the every-symbol rule for the compiler-driven link.

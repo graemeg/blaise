@@ -182,9 +182,9 @@ type
                                     declaration shadows a same-named var of a
                                     unit it uses, so GlobalSym checks it first }
     FUnitInits:   TStringList;   { emitted <unit>_init symbols, called by _main }
-    FUnitFinals:  TStringList;   { emitted <unit>_final symbols — called at
+    FUnitFinals:  TStringList;   { emitted <unit>.final symbols — called at
                                     program exit in REVERSE dependency order }
-    FFiniReleased: TStringList;  { global symbols a <unit>_final releases —
+    FFiniReleased: TStringList;  { global symbols a <unit>.final releases —
                                    _main's own exit walk skips them }
     FGlobalInits: TDictionary<string, string>;  { prefixed symbol -> .data
                                     directive for initialised globals }
@@ -971,7 +971,7 @@ type
     procedure EmitBodyConstData;
     procedure EmitAttrTables(ACD: TClassTypeDef; const ACSym: string;
       out AAttrsRef, AMethAttrsRef: string);
-    { methods_<C>: the PUBLISHED-method table referenced by typeinfo[3] —
+    { methods.<C>: the PUBLISHED-method table referenced by typeinfo[3] —
       count then (name, code, param-sig-or-0) triples, the layout
       runtime.arc's _MethodAddress walks. }
     procedure EmitMethodsTable(ACD: TClassTypeDef; const ACSym: string;
@@ -1250,7 +1250,7 @@ type
     constructor Create(const ATarget: TTargetDesc); override;
     destructor Destroy; override;
     { Separate compilation: a dependency unit's body — and its <Unit>_init /
-      <Unit>_final — live in the dep's OWN object, so EmitUnit never runs for
+      <Unit>.final — live in the dep's OWN object, so EmitUnit never runs for
       it here and never fills FUnitInits/FUnitFinals.  These record the names
       anyway so _main still calls them.  Without the overrides arm64 inherited
       TNativeBackend's no-op and an incrementally built program called NO unit
@@ -2648,8 +2648,8 @@ begin
     Confirmed on hardware: assembling this sequence with clang, linking with cc
     and running it returns cleanly.  See ARM64_TLS_SEGFAULT_FEEDBACK.md for the
     original evidence chain. }
-  Self.Emit(Format(#9'adrp x0, _tv_%s@PAGE', [ASym]));
-  Self.Emit(Format(#9'add x0, x0, _tv_%s@PAGEOFF', [ASym]));
+  Self.Emit(Format(#9'adrp x0, _tv.%s@PAGE', [ASym]));
+  Self.Emit(Format(#9'add x0, x0, _tv.%s@PAGEOFF', [ASym]));
   Self.Emit(#9'ldr x9, [x0]');
   Self.Emit(#9'blr x9');
 end;
@@ -2715,8 +2715,8 @@ begin
   begin
     { registered here, or a cross-unit variable defined in a dependency's
       object — the assembler emits a reloc for the undefined symbol }
-    Self.Emit(Format(#9'adrp x9, _g_%s@PAGE', [Sym]));
-    Self.Emit(Format(#9'ldr %s, [x9, _g_%s@PAGEOFF]', [AReg, Sym]));
+    Self.Emit(Format(#9'adrp x9, _g.%s@PAGE', [Sym]));
+    Self.Emit(Format(#9'ldr %s, [x9, _g.%s@PAGEOFF]', [AReg, Sym]));
     Exit;
   end;
   InternalError('load of ''' + AName + ''', which is neither a frame slot ' +
@@ -2864,8 +2864,8 @@ begin
   if (FGlobalNames.IndexOf(Sym) >= 0) or
      IsSymTableVar(AName) then
   begin
-    Self.Emit(Format(#9'adrp %s, _g_%s@PAGE', [Scr, Sym]));
-    Self.Emit(Format(#9'str %s, [%s, _g_%s@PAGEOFF]', [AReg, Scr, Sym]));
+    Self.Emit(Format(#9'adrp %s, _g.%s@PAGE', [Scr, Sym]));
+    Self.Emit(Format(#9'str %s, [%s, _g.%s@PAGEOFF]', [AReg, Scr, Sym]));
     Exit;
   end;
   InternalError('store to ''' + AName + ''', which is neither a frame slot ' +
@@ -3137,8 +3137,8 @@ begin
   if (FGlobalNames.IndexOf(Sym) >= 0) or
      IsSymTableVar(AName) then
   begin
-    Self.Emit(Format(#9'adrp %s, _g_%s@PAGE', [AReg, Sym]));
-    Self.Emit(Format(#9'add %s, %s, _g_%s@PAGEOFF', [AReg, AReg, Sym]));
+    Self.Emit(Format(#9'adrp %s, _g.%s@PAGE', [AReg, Sym]));
+    Self.Emit(Format(#9'add %s, %s, _g.%s@PAGEOFF', [AReg, AReg, Sym]));
     Exit;
   end;
   InternalError('address of ''' + AName + ''', which is neither a frame ' +
@@ -6918,8 +6918,8 @@ begin
     Idx := FStrLits.Add(AValue);
   { pointer = blob + STR_LIT_HDR (past the header — the same immutable
     string layout the x86-64 backend emits) }
-  Self.Emit(Format(#9'adrp x0, __s%d@PAGE', [Idx]));
-  Self.Emit(Format(#9'add x0, x0, __s%d@PAGEOFF', [Idx]));
+  Self.Emit(Format(#9'adrp x0, __s.%d@PAGE', [Idx]));
+  Self.Emit(Format(#9'add x0, x0, __s.%d@PAGEOFF', [Idx]));
   Self.Emit(Format(#9'add x0, x0, #%d', [STR_LIT_HDR]));
 end;
 
@@ -7361,8 +7361,8 @@ begin
       Idx := FStrLits.IndexOf(TIdentExpr(AExpr).ConstString);
       if Idx < 0 then
         Idx := FStrLits.Add(TIdentExpr(AExpr).ConstString);
-      Self.Emit(Format(#9'adrp x0, __s%d@PAGE', [Idx]));
-      Self.Emit(Format(#9'add x0, x0, __s%d@PAGEOFF', [Idx]));
+      Self.Emit(Format(#9'adrp x0, __s.%d@PAGE', [Idx]));
+      Self.Emit(Format(#9'add x0, x0, __s.%d@PAGEOFF', [Idx]));
       Self.Emit(Format(#9'add x0, x0, #%d', [STR_LIT_HDR]));
       Exit;
     end;
@@ -9591,8 +9591,8 @@ begin
       Idx := FStrLits.IndexOf(TFieldAccessExpr(AExpr).ConstString);
       if Idx < 0 then
         Idx := FStrLits.Add(TFieldAccessExpr(AExpr).ConstString);
-      Self.Emit(Format(#9'adrp x0, __s%d@PAGE', [Idx]));
-      Self.Emit(Format(#9'add x0, x0, __s%d@PAGEOFF', [Idx]));
+      Self.Emit(Format(#9'adrp x0, __s.%d@PAGE', [Idx]));
+      Self.Emit(Format(#9'add x0, x0, __s.%d@PAGEOFF', [Idx]));
       Self.Emit(Format(#9'add x0, x0, #%d', [STR_LIT_HDR]));
       Exit;
     end;
@@ -9936,8 +9936,8 @@ begin
   Idx := FFloatLits.IndexOf(ALit);
   if Idx < 0 then
     Idx := FFloatLits.Add(ALit);
-  Self.Emit(Format(#9'adrp x9, __d%d@PAGE', [Idx]));
-  Self.Emit(Format(#9'ldr d0, [x9, __d%d@PAGEOFF]', [Idx]));
+  Self.Emit(Format(#9'adrp x9, __d.%d@PAGE', [Idx]));
+  Self.Emit(Format(#9'ldr d0, [x9, __d.%d@PAGEOFF]', [Idx]));
   if ASingle then
   begin
     { the pool slot holds a double image of the literal; round to the
@@ -9963,8 +9963,8 @@ begin
     Idx := FFloatLits.IndexOf(Lit);
     if Idx < 0 then
       Idx := FFloatLits.Add(Lit);
-    Self.Emit(Format(#9'adrp x9, __d%d@PAGE', [Idx]));
-    Self.Emit(Format(#9'ldr d0, [x9, __d%d@PAGEOFF]', [Idx]));
+    Self.Emit(Format(#9'adrp x9, __d.%d@PAGE', [Idx]));
+    Self.Emit(Format(#9'ldr d0, [x9, __d.%d@PAGEOFF]', [Idx]));
     Exit;
   end;
   if (AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant and
@@ -15715,24 +15715,24 @@ end;
 
 function TArm64Backend.TypeinfoSym(const ABase: string): string;
 begin
-  Result := DarwinSym('typeinfo_' + ABase);
+  Result := DarwinSym('typeinfo.' + ABase);
 end;
 
 function TArm64Backend.VtableSym(const ABase: string): string;
 begin
-  Result := DarwinSym('vtable_' + ABase);
+  Result := DarwinSym('vtable.' + ABase);
 end;
 
 function TArm64Backend.ImpllistSym(const ABase: string): string;
 begin
-  Result := DarwinSym('impllist_' + ABase);
+  Result := DarwinSym('impllist.' + ABase);
 end;
 
 function TArm64Backend.FieldCleanupSym(const ABase: string): string;
 begin
-  { '_FieldCleanup_X' is the base name; on Darwin it becomes
-    __FieldCleanup_X, which is what QBE emits for the same table }
-  Result := DarwinSym('_FieldCleanup_' + ABase);
+  { '_FieldCleanup.X' is the base name; on Darwin it becomes
+    __FieldCleanup.X, which is what QBE emits for the same table }
+  Result := DarwinSym('_FieldCleanup.' + ABase);
 end;
 
 function TArm64Backend.ImportsSectionDirective: string;
@@ -15796,7 +15796,7 @@ begin
     unit var carries its OwningUnit in the symbol table; an implementation-
     private one is invisible to Lookup and only ever referenced from its
     own unit, so the emitting unit is the owner.  The program name maps
-    to a bare name; '_g_' keeps every variable apart from the routines. }
+    to a bare name; '_g.' keeps every variable apart from the routines. }
   Result := AName;
   Owner := '';
   Base := ItabBaseName(AName);
@@ -15828,7 +15828,7 @@ var
   Ty: TTypeDesc;
 begin
   { A threadvar is a Mach-O TLV: per-thread storage reached through its
-    descriptor (EmitTlvAddr), never an ordinary _g_ global.  The storage has
+    descriptor (EmitTlvAddr), never an ordinary _g. global.  The storage has
     the layout a plain global of the type would have, because every access
     goes through the same EmitLoadSlot / EmitStoreSlot / EmitSlotAddr: an
     interface is ONE 16-byte obj+itab block (its <Name>_itab half resolves
@@ -15858,7 +15858,7 @@ var
 begin
   { ASym (the mangled GlobalSym of AName) names threadvar storage: a TLV this
     object defines, the itab half <Name>_itab of an interface TLV, or a
-    threadvar a USED unit defines -- its _tv_ descriptor is a global symbol
+    threadvar a USED unit defines -- its _tv. descriptor is a global symbol
     of that unit's object, so this one reaches it the same way }
   Base := ItabBaseName(ASym);
   Result := FTlvGlobals.IndexOf(Base) >= 0;
@@ -15907,7 +15907,7 @@ begin
       Ty := Sym.TypeDesc;
   end;
   if ArcScopeExitReleaseKind(Ty) <> arkNone then
-    NoteTvArm('_tvn_' + ABase);
+    NoteTvArm('_tvn.' + ABase);
 end;
 
 function TArm64Backend.TvArmCallText(const ANode: string): string;
@@ -19991,7 +19991,7 @@ begin
   begin
     Len := Length(FStrLits.Strings[I]);
     Self.Emit('.balign 8');
-    Self.Emit(Format('__s%d:', [I]));
+    Self.Emit(Format('__s.%d:', [I]));
     Self.EmitStrLitHeader(Len);
     if Len > 0 then
       Self.Emit(Format(#9'.ascii "%s"', [AsmEscape(FStrLits.Strings[I])]));
@@ -20008,7 +20008,7 @@ begin
   for I := 0 to FFloatLits.Count - 1 do
   begin
     Self.Emit('.balign 8');
-    Self.Emit(Format('__d%d:', [I]));
+    Self.Emit(Format('__d.%d:', [I]));
     Self.Emit(Format(#9'.double %s', [FFloatLits.Strings[I]]));
   end;
 end;
@@ -20019,7 +20019,7 @@ var
   Directive: string;
   AnyBss, AnyData: Boolean;
 begin
-  { a string-initialised THREADVAR has no _g_ global but still needs its
+  { a string-initialised THREADVAR has no _g. global but still needs its
     immortal blob below }
   if (FGlobalNames.Count = 0) and (FGlobalStrInits.Count = 0) then Exit;
   AnyBss := False;
@@ -20042,10 +20042,10 @@ begin
         Continue;
       Self.Emit('.balign 8');
       if FGlobalWeak.IndexOf(FGlobalNames.Strings[I]) >= 0 then
-        EmitWeakDef('_g_' + FGlobalNames.Strings[I])
+        EmitWeakDef('_g.' + FGlobalNames.Strings[I])
       else
-        EmitGloblDef('_g_' + FGlobalNames.Strings[I]);
-      Self.Emit(Format('_g_%s:', [FGlobalNames.Strings[I]]));
+        EmitGloblDef('_g.' + FGlobalNames.Strings[I]);
+      Self.Emit(Format('_g.%s:', [FGlobalNames.Strings[I]]));
       if FGlobalSize.TryGetValue(FGlobalNames.Strings[I], J) then
         Self.Emit(Format(#9'.zero %d', [J]))
       else
@@ -20057,10 +20057,10 @@ begin
           address of the whole fat value -- what a var interface parameter
           receives (x86-64 lays it out the same way) }
         if FGlobalWeak.IndexOf(FGlobalNames.Strings[I + 1]) >= 0 then
-          EmitWeakDef('_g_' + FGlobalNames.Strings[I + 1])
+          EmitWeakDef('_g.' + FGlobalNames.Strings[I + 1])
         else
-          EmitGloblDef('_g_' + FGlobalNames.Strings[I + 1]);
-        Self.Emit(Format('_g_%s:', [FGlobalNames.Strings[I + 1]]));
+          EmitGloblDef('_g.' + FGlobalNames.Strings[I + 1]);
+        Self.Emit(Format('_g.%s:', [FGlobalNames.Strings[I + 1]]));
         Self.Emit(#9'.zero 8');
       end;
     end;
@@ -20074,10 +20074,10 @@ begin
         Continue;
       Self.Emit('.balign 8');
       if FGlobalWeak.IndexOf(FGlobalNames.Strings[I]) >= 0 then
-        EmitWeakDef('_g_' + FGlobalNames.Strings[I])
+        EmitWeakDef('_g.' + FGlobalNames.Strings[I])
       else
-        EmitGloblDef('_g_' + FGlobalNames.Strings[I]);
-      Self.Emit(Format('_g_%s:', [FGlobalNames.Strings[I]]));
+        EmitGloblDef('_g.' + FGlobalNames.Strings[I]);
+      Self.Emit(Format('_g.%s:', [FGlobalNames.Strings[I]]));
       Self.Emit(Directive);
     end;
   end;
@@ -20176,7 +20176,7 @@ begin
     names and defeat the weak cross-unit dedup (BUG-004).  Keep it bare so the
     weak itab matches the bare impllist and the H:=B assignment reference. }
   if Pos('<', AClassName) >= 0 then
-    Exit(DarwinSym('itab_' + CodegenMangle(AClassName) + '_' +
+    Exit(DarwinSym('itab.' + CodegenMangle(AClassName) + '.' +
       CodegenMangle(AIntfName)));
   { the owner comes from the class's descriptor: a name lookup would find a
     program class with the same name as the unit's }
@@ -20186,7 +20186,7 @@ begin
     D := FSymTable.FindType(AClassName);
   if D <> nil then
     Pfx := ClassPrefixOwner(D.OwningUnit);
-  Result := DarwinSym('itab_' + Pfx + CodegenMangle(AClassName) + '_' +
+  Result := DarwinSym('itab.' + Pfx + CodegenMangle(AClassName) + '.' +
     CodegenMangle(AIntfName));
 end;
 
@@ -20276,7 +20276,7 @@ var
   RT, Walk: TRecordTypeDesc;
   Sym, SkipLbl: string;
 begin
-  { _FieldCleanup_<T>(self, fieldsonly): invoked by _ClassRelease at
+  { _FieldCleanup.<T>(self, fieldsonly): invoked by _ClassRelease at
     refcount zero.  Calls the nearest user Destroy in the chain once,
     unless fieldsonly is not 0 (the destructor raised), then releases the
     managed fields (inherited fields are merged into this class's list
@@ -20487,7 +20487,7 @@ begin
       section, so its owning-unit prefix came back empty and the reference
       was emitted BARE while EmitClassMetaSections defined the symbol through
       ClassSym — i.e. prefixed.  The two disagreed and the reference dangled
-      (page reference to undefined symbol typeinfo_<Class>, e.g. every
+      (page reference to undefined symbol typeinfo.<Class>, e.g. every
       RegisterTest of an implementation-section test class).  FClassDecls is
       the authoritative list of the classes being emitted, so resolve through
       the SAME ClassSym the definition uses. }
@@ -20517,8 +20517,8 @@ var
   AU: TAttributeUse;
   MD: TMethodDecl;
 begin
-  { attrs_<C>: count then (attr typeinfo, factory thunk) pairs;
-    methattrs_<C>: count then (method name, attr typeinfo, thunk) triples
+  { attrs.<C>: count then (attr typeinfo, factory thunk) pairs;
+    methattrs.<C>: count then (method name, attr typeinfo, thunk) triples
     for PUBLISHED methods.  Emitted into .data (the entries carry
     relocations); the method-name blobs go to .rodata first so the
     tables' .quad runs are not interleaved. }
@@ -20533,7 +20533,7 @@ begin
   begin
     Self.Emit(SecData());
     Self.Emit('.balign 8');
-    Self.Emit(Format('attrs_%s:', [ACSym]));
+    Self.Emit(Format('attrs.%s:', [ACSym]));
     Self.Emit(Format(#9'.quad %d', [Count]));
     for J := 0 to ACD.AttrUses.Count - 1 do
     begin
@@ -20544,7 +20544,7 @@ begin
       Self.Emit(Format(#9'.quad %s',
         [RoutineSym(TMethodDecl(AU.ThunkDecl), '')]));
     end;
-    AAttrsRef := 'attrs_' + ACSym;
+    AAttrsRef := 'attrs.' + ACSym;
   end;
 
   Count := 0;
@@ -20580,7 +20580,7 @@ begin
   end;
   Self.Emit(SecData());
   Self.Emit('.balign 8');
-  Self.Emit(Format('methattrs_%s:', [ACSym]));
+  Self.Emit(Format('methattrs.%s:', [ACSym]));
   Self.Emit(Format(#9'.quad %d', [Count]));
   N := 0;
   for J := 0 to ACD.Methods.Count - 1 do
@@ -20599,7 +20599,7 @@ begin
       N := N + 1;
     end;
   end;
-  AMethAttrsRef := 'methattrs_' + ACSym;
+  AMethAttrsRef := 'methattrs.' + ACSym;
 end;
 
 { Param-signature string for a published method: one character per parameter,
@@ -20685,7 +20685,7 @@ begin
 
   Self.Emit(SecData());
   Self.Emit('.balign 8');
-  Self.Emit(Format('methods_%s:', [ACSym]));
+  Self.Emit(Format('methods.%s:', [ACSym]));
   Self.Emit(Format(#9'.quad %d', [Count]));
   N := 0;
   for J := 0 to ACD.Methods.Count - 1 do
@@ -20700,7 +20700,7 @@ begin
       Self.Emit(#9'.quad 0');
     N := N + 1;
   end;
-  AMethodsRef := 'methods_' + ACSym;
+  AMethodsRef := 'methods.' + ACSym;
 end;
 
 procedure TArm64Backend.EmitClassMetaSections;
@@ -20717,9 +20717,9 @@ begin
   Self.Emit('');
   Self.Emit(SecRodata());
   Self.Emit('.balign 8');
-  Self.Emit('__cn_TObject_h:');
+  Self.Emit('__cn.TObject.h:');
   Self.EmitStrLitHeader(7);
-  Self.Emit('__cn_TObject:');
+  Self.Emit('__cn.TObject:');
   Self.Emit(#9'.ascii "TObject"');
   Self.Emit(#9'.byte 0');
   Self.Emit(SecData());
@@ -20728,7 +20728,7 @@ begin
   Self.Emit(TypeinfoSym('TObject') + ':');
   Self.Emit(#9'.quad 0');                       { parent }
   Self.Emit(#9'.quad 0');                       { impllist }
-  Self.Emit(#9'.quad __cn_TObject');            { class name }
+  Self.Emit(#9'.quad __cn.TObject');            { class name }
   Self.Emit(#9'.quad 0');                       { published methods }
   Self.Emit(#9'.quad 8');                       { instance size: vptr }
   Self.Emit(Format(#9'.quad %s', [FieldCleanupSym('TObject')]));
@@ -20748,9 +20748,9 @@ begin
     parent, so the typeinfo chain needs a real symbol here }
   Self.Emit(SecRodata());
   Self.Emit('.balign 8');
-  Self.Emit('__cn_TCustomAttribute_h:');
+  Self.Emit('__cn.TCustomAttribute.h:');
   Self.EmitStrLitHeader(16);
-  Self.Emit('__cn_TCustomAttribute:');
+  Self.Emit('__cn.TCustomAttribute:');
   Self.Emit(#9'.ascii "TCustomAttribute"');
   Self.Emit(#9'.byte 0');
   Self.Emit(SecData());
@@ -20759,7 +20759,7 @@ begin
   Self.Emit(TypeinfoSym('TCustomAttribute') + ':');
   Self.Emit(Format(#9'.quad %s', [TypeinfoSym('TObject')]));
   Self.Emit(#9'.quad 0');
-  Self.Emit(#9'.quad __cn_TCustomAttribute');
+  Self.Emit(#9'.quad __cn.TCustomAttribute');
   Self.Emit(#9'.quad 0');
   Self.Emit(#9'.quad 8');
   Self.Emit(Format(#9'.quad %s', [FieldCleanupSym('TCustomAttribute')]));
@@ -20780,9 +20780,9 @@ begin
     Sym := ClassSym(TD);
     Self.Emit(SecRodata());
     Self.Emit('.balign 8');
-    Self.Emit(Format('__cn_%s_h:', [Sym]));
+    Self.Emit(Format('__cn.%s.h:', [Sym]));
     Self.EmitStrLitHeader(Length(TD.Name));
-    Self.Emit(Format('__cn_%s:', [Sym]));
+    Self.Emit(Format('__cn.%s:', [Sym]));
     Self.Emit(Format(#9'.ascii "%s"', [TD.Name]));
     Self.Emit(#9'.byte 0');
     if (RT.Parent <> nil) and (RT.Parent.Name <> 'TObject') then
@@ -20807,7 +20807,7 @@ begin
       Self.Emit(Format(#9'.quad %s', [ImpllistSym(Sym)]))
     else
       Self.Emit(#9'.quad 0');
-    Self.Emit(Format(#9'.quad __cn_%s', [Sym]));
+    Self.Emit(Format(#9'.quad __cn.%s', [Sym]));
     Self.Emit(Format(#9'.quad %s', [MethodsRef]));   { published methods }
     { INSTANCE size — the number of bytes ClassCreate allocates and zero-fills
       for one object, i.e. vptr + every field (TotalSize, unpadded for a class
@@ -21070,7 +21070,7 @@ begin
     { Define the typeinfo under the SAME owning-unit-prefixed symbol that every
       reference (impllist, Supports/is/as via EmitTypeinfoAddr) computes through
       TypeinfoSymFor — a bare definition here dangled the prefixed references at
-      link (LINK-1: typeinfo_Streams_IReaderFrom).  A unit-mangled owner keeps
+      link (LINK-1: typeinfo.Streams_IReaderFrom).  A unit-mangled owner keeps
       it .globl; an RTL unit's copy binds weak so per-object copies
       collapse (GH #174 parity). }
     IDesc := TTypeDesc(ITD.ResolvedDesc);
@@ -21096,7 +21096,7 @@ begin
       that uses the instance carries it: define the label once per buffer,
       as the generic class/record/method instances are (the weak binding
       only dedups ACROSS objects; a repeated label is an assembler error:
-      "duplicate label: _typeinfo_IMap_string_TGlyphRun"). }
+      "duplicate label: _typeinfo.IMap_string_TGlyphRun"). }
     if not ClaimGenericTypeEmit('intf:' + GII.InstName) then Continue;
     { mangled — a NESTED generic argument leaves inner '<'/'>' in InstName,
       while references resolve through the mangler; see the x86-64 path for
@@ -21160,7 +21160,7 @@ begin
       begin
         ID := TInterfaceTypeDesc(Intfs.Items[J]);
         { a GENERIC INTERFACE instance's typeinfo is now emitted weak by the
-          FGenericIntfInstances loop above, so the impllist's typeinfo_<inst>
+          FGenericIntfInstances loop above, so the impllist's typeinfo.<inst>
           reference resolves (leg 41) — no longer an honest hole. }
         ISym := IntfItabSym(ClassDescOf(TD), TD.Name, ID.Name);
         Self.Emit('.balign 8');
@@ -21183,7 +21183,7 @@ begin
             begin
               { local to the object, beside the itab that names it: a weak
                 itab copy another object wins names that object's thunk }
-              Thunk := ISym + '_ivt' + IntToStr(K);
+              Thunk := ISym + '.ivt' + IntToStr(K);
               Thunks.Add('.balign 4');
               Thunks.Add(Thunk + ':');
               Thunks.Add(#9'ldr x16, [x0]');
@@ -22623,7 +22623,7 @@ begin
       else if not IsMethodPtrType(VD.ResolvedType) then
         { a closure / method-pointer global was sized 16 above; this generic
           8 used to overwrite it, so the Env half spilled into the NEXT
-          global (it zeroed _g_GRtlPlatform and the next WriteLn crashed) }
+          global (it zeroed _g.GRtlPlatform and the next WriteLn crashed) }
         FGlobalSize.Add(VD.Names.Strings[J], 8);
     end;
   end;
@@ -22658,7 +22658,7 @@ begin
 
   { Generic INTERFACE instances (IComparer<Integer> etc): collect them so
     EmitIntfMetaSections can emit their weak typeinfo — the itab/impllist of a
-    class implementing them references typeinfo_<inst> (leg 41). }
+    class implementing them references typeinfo.<inst> (leg 41). }
   for I := 0 to AProg.GenericIntfInstances.Count - 1 do
     FGenericIntfInstances.Add(AProg.GenericIntfInstances.Items[I]);
 
@@ -22902,10 +22902,10 @@ var
       per-unit objects may each carry a copy of an RTL threadvar, and the
       copies MUST collapse to one (separate TLS slots would be wrong) }
     if FGlobalWeak.IndexOf('__tlv_' + ASym) >= 0 then
-      EmitWeakDef('_ts_' + ASym)
+      EmitWeakDef('_ts.' + ASym)
     else
-      EmitGloblDef('_ts_' + ASym);
-    Self.Emit(Format('_ts_%s:', [ASym]));
+      EmitGloblDef('_ts.' + ASym);
+    Self.Emit(Format('_ts.%s:', [ASym]));
   end;
 
 begin
@@ -22942,13 +22942,13 @@ begin
   begin
     Self.Emit('.balign 8');
     if FGlobalWeak.IndexOf('__tlv_' + FTlvGlobals.Strings[I]) >= 0 then
-      EmitWeakDef('_tv_' + FTlvGlobals.Strings[I])
+      EmitWeakDef('_tv.' + FTlvGlobals.Strings[I])
     else
-      EmitGloblDef('_tv_' + FTlvGlobals.Strings[I]);
-    Self.Emit(Format('_tv_%s:', [FTlvGlobals.Strings[I]]));
+      EmitGloblDef('_tv.' + FTlvGlobals.Strings[I]);
+    Self.Emit(Format('_tv.%s:', [FTlvGlobals.Strings[I]]));
     Self.Emit(#9'.quad ' + DarwinSym('_tlv_bootstrap'));
     Self.Emit(#9'.quad 0');
-    Self.Emit(Format(#9'.quad _ts_%s', [FTlvGlobals.Strings[I]]));
+    Self.Emit(Format(#9'.quad _ts.%s', [FTlvGlobals.Strings[I]]));
   end;
   { thread-exit teardown of the managed ones }
   for I := 0 to FTlvGlobals.Count - 1 do
@@ -22958,10 +22958,10 @@ begin
         TVarDecl(FTlvGlobals.Objects[I]));
 end;
 
-{ A managed threadvar's thread-exit teardown: the finaliser _tvf_<Sym>
+{ A managed threadvar's thread-exit teardown: the finaliser _tvf.<Sym>
   releases the CALLING thread's copy and leaves the slot nil (nil first, then
   release, so a destructor that reads the variable sees nil), and the node
-  _tvn_<Sym> -- Next, Fini, Registered: runtime.mem's TThreadVarNode --
+  _tvn.<Sym> -- Next, Fini, Registered: runtime.mem's TThreadVarNode --
   that every routine touching the variable arms on entry.  [Weak] slots are
   cleared through _WeakClear; an [Unretained] one owns nothing and is
   only nilled. }
@@ -22972,7 +22972,7 @@ begin
   Ty := AVD.ResolvedType;
   Self.Emit('.text');
   Self.Emit('.p2align 2');
-  Self.Emit(Format('_tvf_%s:', [ASym]));
+  Self.Emit(Format('_tvf.%s:', [ASym]));
   Self.Emit(#9'stp x29, x30, [sp, #-16]!');
   Self.Emit(#9'mov x29, sp');
   Self.Emit(#9'str x19, [sp, #-16]!');
@@ -23032,12 +23032,12 @@ begin
   Self.Emit(SecData());
   Self.Emit('.balign 8');
   if FGlobalWeak.IndexOf('__tlv_' + ASym) >= 0 then
-    EmitWeakDef('_tvn_' + ASym)
+    EmitWeakDef('_tvn.' + ASym)
   else
-    EmitGloblDef('_tvn_' + ASym);
-  Self.Emit(Format('_tvn_%s:', [ASym]));
+    EmitGloblDef('_tvn.' + ASym);
+  Self.Emit(Format('_tvn.%s:', [ASym]));
   Self.Emit(#9'.quad 0');
-  Self.Emit(Format(#9'.quad _tvf_%s', [ASym]));
+  Self.Emit(Format(#9'.quad _tvf.%s', [ASym]));
   Self.Emit(#9'.quad 0');
 end;
 
@@ -23250,19 +23250,19 @@ begin
 
   { Initialization section: a parameterless <unit>_init routine that _main
     calls (in dependency order) right after _BlaiseInit.  Teardown is
-    <unit>_final, called at program exit in REVERSE order.  It is emitted on
+    <unit>.final, called at program exit in REVERSE order.  It is emitted on
     the shared UnitNeedsFini predicate -- a finalization section AND/OR
     managed module globals -- the same one the driver uses to register a
     dependency's final call (NoteDepFiniUnit), so the call list and the
     defined symbols cannot drift.  The release walk lives in the unit's OWN
     object, where implementation-section privates are reachable (x86-64
-    parity: <Unit>_fini). }
+    parity: <Unit>.fini). }
   if UnitNeedsInit(AUnit) then
     EmitUnitInit(AUnit);
   EmitGenStaticReleaseRoutines();
   if UnitNeedsFini(AUnit) then
     EmitUnitSection(AUnit, AUnit.FinalStmts,
-      DarwinSym(CodegenMangle(AUnit.Name) + '_final'), FUnitFinals, AUnit);
+      DarwinSym(CodegenMangle(AUnit.Name) + '.final'), FUnitFinals, AUnit);
   EmitArrayConstData(AUnit.IntfBlock);
   EmitArrayConstData(AUnit.ImplBlock);
   FCurrentUnitName := '';
@@ -23287,12 +23287,12 @@ end;
 procedure TArm64Backend.NoteDepFiniUnit(const AUnitName: string;
   AHasFini: Boolean);
 begin
-  { Teardown twin: the dep's <Unit>_final lives in its own object.  AHasFini
+  { Teardown twin: the dep's <Unit>.final lives in its own object.  AHasFini
     is the shared UnitNeedsFini predicate EmitUnit emits the final on, and the
     mangling matches EmitUnit's exactly.  _main calls the finals in REVERSE
     registration order. }
   if AHasFini then
-    FUnitFinals.Add(DarwinSym(CodegenMangle(AUnitName) + '_final'));
+    FUnitFinals.Add(DarwinSym(CodegenMangle(AUnitName) + '.final'));
 end;
 
 procedure TArm64Backend.EmitUnitSection(AUnit: TUnit; AStmts: TObjectList;
@@ -23330,7 +23330,7 @@ begin
   Self.Emit('');
   { An RTL unit's final is WEAK, like its globals: every object
     that inlines the RTL unit carries a copy, and the copies must collapse
-    rather than multiply-define (x86-64 <Unit>_fini, GH #191). }
+    rather than multiply-define (x86-64 <Unit>.fini, GH #191). }
   if (AReleaseUnit <> nil) and IsRtlUnit(AReleaseUnit.Name) then
     EmitWeakDef(ASym)
   else
@@ -23426,7 +23426,7 @@ begin
 end;
 
 { Release one unit's ARC-managed module globals -- the body of the unit's
-  teardown in <unit>_final.  Dispatches on the shared ArcScopeExitReleaseKind
+  teardown in <unit>.final.  Dispatches on the shared ArcScopeExitReleaseKind
   classifier and skips exactly what UnitBlockHasManagedGlobals skips (thread
   vars, [Unretained]), so the predicate that decides whether a final exists
   and the walk inside it agree.  Every symbol released here is recorded in
@@ -23589,7 +23589,7 @@ begin
           TGenericRecordInstance(ARecInstances.Items[I]).RecordDef.Fields);
 end;
 
-{ _StaticSlotRegister(@slot, @slot_release) for each managed static var of
+{ _StaticSlotRegister(@slot, @slot.release) for each managed static var of
   the instances in the lists; the RTL keeps one entry per slot however many
   objects register it. }
 procedure TArm64Backend.EmitGenStaticRegistrations(AInstances,
@@ -23606,7 +23606,7 @@ procedure TArm64Backend.EmitGenStaticRegistrations(AInstances,
     begin
       F := TFieldDecl(AFields.Items[J]);
       if not GenericStaticNeedsRelease(F) then Continue;
-      Rel := DarwinSym(F.ClassVarEmitName + '_release');
+      Rel := DarwinSym(F.ClassVarEmitName + '.release');
       EmitSlotAddr('x0', F.ClassVarEmitName);
       Self.Emit(Format(#9'adrp x1, %s@PAGE', [Rel]));
       Self.Emit(Format(#9'add x1, x1, %s@PAGEOFF', [Rel]));
@@ -23628,7 +23628,7 @@ begin
           TGenericRecordInstance(ARecInstances.Items[I]).RecordDef.Fields);
 end;
 
-{ <slot>_release for each managed generic static var this object defines:
+{ <slot>.release for each managed generic static var this object defines:
   WEAK, like the slot, so the linker keeps one.  It releases the value with
   the same per-kind code the program-exit walk uses, then clears the slot
   (an interface's itab half too), so a second call is harmless. }
@@ -23714,7 +23714,7 @@ begin
     if FGenStaticEmitted.IndexOf(N) >= 0 then Continue;
     FGenStaticEmitted.Add(N);
     T := TTypeDesc(FGenStatic.Objects[I]);
-    Rel := DarwinSym(N + '_release');
+    Rel := DarwinSym(N + '.release');
     Self.Emit('.text');
     Self.Emit('.balign 4');
     EmitWeakDef(Rel);
@@ -23911,7 +23911,7 @@ begin
     here — EmitProgram has its own inline tail.  Without this a unit
     object DEFINES none of its globals/literals/metadata/cleanup fns and
     every cross-object reference dangles at link (or worse: the Mach-O
-    linker's underscore rule turns a missing _FieldCleanup_X into a
+    linker's underscore rule turns a missing _FieldCleanup.X into a
     phantom libSystem import). }
   Self.Emit('.text');
   if FClassDecls.Count > 0 then

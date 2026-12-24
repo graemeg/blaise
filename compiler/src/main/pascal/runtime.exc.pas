@@ -843,7 +843,7 @@ end;
   Type identity — is / as operators
   ------------------------------------------------------------------
 
-  BlaiseTypeInfo layout (matches the codegen-emitted typeinfo_ data):
+  BlaiseTypeInfo layout (matches the codegen-emitted typeinfo.<T> data):
     offset 0: parent    (Pointer — parent class TypeInfo, or nil for root)
     offset 8: impllist  (Pointer — nil-terminated array of (typeinfo*, itab*) pairs)
   ------------------------------------------------------------------ }

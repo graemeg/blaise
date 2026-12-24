@@ -326,7 +326,7 @@ under the GNU and ld64 conventional names; passed to the RTL by generated
 Alternatives rejected::
 * RTL references the bounds directly — breaks stage 1, which the release
   binary's linker links (<<findings>> item 4).
-* Per-unit registration from `<Unit>_init` — exceptions raised in an earlier
+* Per-unit registration from `<Unit>.init` — exceptions raised in an earlier
   unit's initialisation are not covered, RTL units have no init routine, and
   a call per unit changes every initialisation.
 * An index of per-unit table symbols written into the program object by the

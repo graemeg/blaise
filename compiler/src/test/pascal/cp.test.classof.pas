@@ -888,7 +888,7 @@ const
       ''';
 begin
   AssertEquals('the typeinfo word is stored', '',
-    AsmMissing(Src, 'leaq typeinfo_TB(%rip)', 'adrp x0, _typeinfo_TB@PAGE'));
+    AsmMissing(Src, 'leaq typeinfo.TB(%rip)', 'adrp x0, _typeinfo.TB@PAGE'));
 end;
 
 procedure TClassOfTests.TestSemantic_ClassNameOnClassRef_IsString;
@@ -986,7 +986,7 @@ begin
   AssertEquals('name read from the reference', '',
     AsmMissing(Src,
       'movq C(%rip), %rax' + #10#9 + 'movq 16(%rax), %rax',
-      'ldr x0, [x9, _g_C@PAGEOFF]' + #10#9 + 'ldr x0, [x0, #16]'));
+      'ldr x0, [x9, _g.C@PAGEOFF]' + #10#9 + 'ldr x0, [x0, #16]'));
 end;
 
 procedure TClassOfTests.TestCodegen_ClassNameOnTypeName_ReadsTypeinfoName;
@@ -1005,8 +1005,8 @@ const
 begin
   AssertEquals('name read from the class typeinfo', '',
     AsmMissing(Src,
-      'leaq typeinfo_TB(%rip), %rax' + #10#9 + 'movq 16(%rax), %rax',
-      'add x0, x0, _typeinfo_TB@PAGEOFF' + #10#9 + 'ldr x0, [x0, #16]'));
+      'leaq typeinfo.TB(%rip), %rax' + #10#9 + 'movq 16(%rax), %rax',
+      'add x0, x0, _typeinfo.TB@PAGEOFF' + #10#9 + 'ldr x0, [x0, #16]'));
 end;
 
 initialization

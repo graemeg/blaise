@@ -986,7 +986,7 @@ begin
     AsmMissing(Src,
       #9'leaq K(%rip), %rax' + #10 + #9'movq (%rax), %rax' + #10 +
         #9'testq %rax, %rax' + #10 + #9'sete %al',
-      #9'ldr x0, [x9, _g_K@PAGEOFF]'));
+      #9'ldr x0, [x9, _g.K@PAGEOFF]'));
 end;
 
 procedure TProcTypesTests.TestSemantic_ProcTypeInlineParamTypes_Resolve;

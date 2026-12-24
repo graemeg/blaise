@@ -682,7 +682,7 @@ procedure TE2EExceptionTests.TestRun_OnTObject_CatchesUnitDeclaredException;
 const
   { Exception is declared in SysUtils, so its typeinfo's parent link is a
     reference from SysUtils' own object.  The macOS internal linker bound
-    that reference to SysUtils' private weak copy of _typeinfo_TObject
+    that reference to SysUtils' private weak copy of _typeinfo.TObject
     instead of the one copy every other unit uses, so the parent walk never
     met the TObject the handler compared against: `on E: TObject` matched
     nothing and the program aborted.  A program-level class was unaffected,

@@ -206,10 +206,9 @@ begin
   AssertEquals('Windows name', 'program.ReadFile', ProgramSymName('ReadFile'));
   AssertEquals('RTL name', 'program._IntToStr', ProgramSymName('_IntToStr'));
   AssertEquals('symbols have case', 'readfile', ProgramSymName('readfile'));
-  AssertEquals('label of a class', 'program.typeinfo_TObject',
+  { a label of the compiler's has a dot, so no name can be one }
+  AssertEquals('almost the label of a class', 'typeinfo_TObject',
     ProgramSymName('typeinfo_TObject'));
-  AssertEquals('release routine', 'program._FieldCleanup_TFoo',
-    ProgramSymName('_FieldCleanup_TFoo'));
 end;
 
 procedure TRtlNamesTests.TestRtlUnits_AreTheShippedOnes;
@@ -332,9 +331,9 @@ begin
   AssertTrue('x86-64 listed name', Pos(#10 + '_IntToStr:', X86) >= 0);
   AssertTrue('arm64 routine', Pos(#10 + '_runtime.civil.Helper:', A64) >= 0);
   AssertTrue('arm64 call', Pos('bl _runtime.civil.Helper' + #10, A64) >= 0);
-  AssertTrue('arm64 variable', Pos('_g_runtime.civil.Locks', A64) >= 0);
+  AssertTrue('arm64 variable', Pos('_g.runtime.civil.Locks', A64) >= 0);
   AssertTrue('arm64 threadvar', Pos('runtime.civil.Depth', A64) >= 0);
-  AssertTrue('arm64 no bare variable', Pos('_g_Locks', A64) < 0);
+  AssertTrue('arm64 no bare variable', Pos('_g.Locks', A64) < 0);
   AssertTrue('arm64 listed name', Pos(#10 + '__IntToStr:', A64) >= 0);
 end;
 
@@ -608,11 +607,11 @@ end;
 { What each object that needs it defines (weak) for the built-in classes. }
 function IsBuiltinClassSymbol(const AName: string): Boolean;
 begin
-  Result := (AName = 'typeinfo_TObject') or (AName = 'vtable_TObject') or
-    (AName = '_FieldCleanup_TObject') or
-    (AName = 'typeinfo_TCustomAttribute') or
-    (AName = 'vtable_TCustomAttribute') or
-    (AName = '_FieldCleanup_TCustomAttribute');
+  Result := (AName = 'typeinfo.TObject') or (AName = 'vtable.TObject') or
+    (AName = '_FieldCleanup.TObject') or
+    (AName = 'typeinfo.TCustomAttribute') or
+    (AName = 'vtable.TCustomAttribute') or
+    (AName = '_FieldCleanup.TCustomAttribute');
 end;
 
 procedure TRtlNamesTests.TestLink_Elf_RefusesWhatItCannotMean;
@@ -620,12 +619,12 @@ const
   Sources: array[0..3] of string = (
     'program p; procedure Go; external name ''WriteDecimal''; begin Go(); end.',
     'program p; procedure Go; external name ''runtime.str.Gone''; begin Go(); end.',
-    'program p; uses SysUtils; procedure SysUtils_init; begin end; begin end.',
+    'program p; uses SysUtils; procedure SysUtils_GetEnvironmentString; begin end; begin end.',
     'program p; procedure Go; external name ''qsort''; begin Go(); end.');
   Expected: array[0..3] of string = (
     'has the symbol ''runtime.str.WriteDecimal''',
     'never defined (runtime.str.Gone)',
-    'duplicate symbol SysUtils_init',
+    'duplicate symbol SysUtils_GetEnvironmentString',
     'linking dynamically against libc: unresolved C symbols (qsort)');
 var
   Root, Dir, Out_: string;
@@ -682,7 +681,7 @@ const
   Targets: array[0..1] of string = ('linux-x86_64', 'macos-arm64');
   Symbols: array[0..1, 0..3] of string = (
     ('program.Sleep', 'program.write', 'Plain', 'Boom'),
-    ('_program.Sleep', '_g_write', '_g_Plain', '_Boom'));
+    ('_program.Sleep', '_g.write', '_g.Plain', '_Boom'));
   Names: array[0..3] of string = ('Sleep', 'write', 'Plain', 'Boom');
 var
   Root, Dir, Out_, Rec, Line, What: string;
@@ -724,7 +723,7 @@ begin
     end;
     { the handler's variable has a label apart from the routine's }
     if T = 0 then
-      AssertTrue('the variable Boom', Pos(#10 + '__pv_Boom:', Out_) >= 0);
+      AssertTrue('the variable Boom', Pos(#10 + '__pv.Boom:', Out_) >= 0);
   end;
 end;
 

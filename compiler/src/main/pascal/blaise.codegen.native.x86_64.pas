@@ -128,7 +128,7 @@ type
       section, which the block's text range must cover }
     FUnwBlockLater: Boolean;
     { program variables whose names are also program routines' labels
-      (GlobalSymName gives them '__pv_' labels); nil outside a program }
+      (GlobalSymName gives them '__pv.' labels); nil outside a program }
     FProgVarClash: TStringList;
     { open unwind ranges of hoisted owned call arguments, innermost call
       last (EmitArgHoist pushes, EmitHoistEpilogue closes and pops) }
@@ -455,9 +455,9 @@ type
       AppendUnit order.  $main calls <Unit>_init for each, in order, after
       _SetArgs — mirrors the QBE backend's EmitMainHeader loop. }
     FUnitInitNames: TStringList;
-    { Names of dependency units that export a <Unit>_fini (user finalization
+    { Names of dependency units that export a <Unit>.fini (user finalization
       section and/or managed globals to release), in AppendUnit /
-      NoteDepFiniUnit order.  $main calls <Unit>_fini for each in REVERSE
+      NoteDepFiniUnit order.  $main calls <Unit>.fini for each in REVERSE
       order at main_exit, AFTER the program's own EmitGlobalReleases —
       mirrors FUnitInitNames. }
     FUnitFiniNames: TStringList;
@@ -581,13 +581,13 @@ type
     procedure EmitGlobalReleases;
     { The program's teardown routine (PROG_TEARDOWN_SYM), in REVERSE
       initialisation order: the main thread's threadvars, the program's
-      globals, each <Unit>_fini last initialised first, then the generic
+      globals, each <Unit>.fini last initialised first, then the generic
       static slots.  Called from EmitProgram after main. }
     procedure EmitProgramTeardown;
     { Release ONE ARC-managed global slot (owner-prefixed name AName of type
       ATy) via the shared ArcScopeExitReleaseKind dispatch.  The single walk
       body behind BOTH program-exit teardown (EmitGlobalReleases) and the
-      per-unit <Unit>_fini walk (EmitUnit), so they cannot drift apart. }
+      per-unit <Unit>.fini walk (EmitUnit), so they cannot drift apart. }
     procedure EmitGlobalReleaseOne(const AName: string; ATy: TTypeDesc);
     { The <Unit>_fini release walk over one unit block's module-level var
       decls: releases every managed, non-threadvar, non-[Unretained] global
@@ -653,7 +653,7 @@ type
       the label+12 expression that points to the character data.  ASymName
       names the data symbol; AText is the runtime-visible string content. }
     function EmitClassNameString(const ASymName, AText: string): string;
-    { Emit the 'attrs_<C>' (class) and 'methattrs_<C>' (method) attribute
+    { Emit the 'attrs.<C>' (class) and 'methattrs.<C>' (method) attribute
       tables for one class decl and return the typeinfo slot expressions
       ('0' when a table is empty).  Class table entries are (attr typeinfo,
       factory thunk) pairs; method table entries are (method name ptr, attr
@@ -661,7 +661,7 @@ type
       QBE backend's EmitAttrTables. }
     procedure EmitAttrTables(ACD: TClassTypeDef; const ACSym: string;
       out AAttrsStr, AMethAttrsStr: string);
-    { Emit the body of one $_FieldCleanup_<T> function.  Calls the
+    { Emit the body of one $_FieldCleanup.<T> function.  Calls the
       destructor (if any), releases ARC-managed fields, then returns. }
     procedure EmitVarDeclStmt(AStmt: TVarDeclStmt);
     procedure EmitEnvPrologue(ADecl: TMethodDecl);
@@ -739,13 +739,13 @@ type
     { The typeinfo/itab name part of interface AIntf, from the type's OWN
       declaring unit.  IntfTypeInfoName re-looked the NAME up in the flat
       symbol table, so a unit's itab and impllist named a same-named
-      interface of the program that uses it (typeinfo_<Prog>_IGr): the unit
+      interface of the program that uses it (typeinfo.<Prog>_IGr): the unit
       object referenced a symbol nothing defined, and was cached that way. }
-    { The symbol stem of class/record type AType (typeinfo_, vtable_,
-      _FieldCleanup_, itab_ ...), from the type's OWN declaring unit.
+    { The symbol stem of class/record type AType (typeinfo., vtable.,
+      _FieldCleanup., itab. ...), from the type's OWN declaring unit.
       ClassSymName re-looks a NAME up in the flat symbol table, where a
       program's same-named type wins: a unit's code then referenced the
-      program's symbols (vtable_<Prog>_TCls), which no object defined.  Use
+      program's symbols (vtable.<Prog>_TCls), which no object defined.  Use
       this wherever the type is known. }
     function ClassSymOf(AType: TTypeDesc): string;
     { The unit a --debug allocation site is reported under. }
@@ -892,7 +892,7 @@ type
       it is copied into a callee-saved register internally so it survives the
       ARC calls.  AIntfType is the destination's declared interface type, needed
       to name the static itab when the source is a class.  Handles a class source
-      (obj + static $itab_<Class>_<Interface>) and an interface source (copy
+      (obj + static $itab.<Class>_<Interface>) and an interface source (copy
       obj+itab), retaining the new obj and releasing the old. }
     procedure EmitInterfaceToFieldSlotsAt(AExpr: TASTExpr;
       const ABaseReg: string; AOffset: Int; AIntfType: TTypeDesc;
@@ -2641,7 +2641,7 @@ begin
           TGenericRecordInstance(ARecInstances.Items[I]).RecordDef.Fields);
 end;
 
-{ _StaticSlotRegister(@slot, @slot_release) for each managed static var of
+{ _StaticSlotRegister(@slot, @slot.release) for each managed static var of
   the instances in the lists; the RTL keeps one entry per slot however many
   objects register it.  An interface's slot is its object half. }
 procedure TX86_64Backend.EmitGenStaticRegistrations(AInstances,
@@ -2662,7 +2662,7 @@ procedure TX86_64Backend.EmitGenStaticRegistrations(AInstances,
       if F.ResolvedType.Kind = tyInterface then
         Slot := Slot + '.obj';
       Self.Emit(Format(#9'leaq %s(%%rip), %%rdi', [Slot]));
-      Self.Emit(Format(#9'leaq %s_release(%%rip), %%rsi',
+      Self.Emit(Format(#9'leaq %s.release(%%rip), %%rsi',
         [F.ClassVarEmitName]));
       Self.Emit(#9'callq _StaticSlotRegister');
     end;
@@ -2682,7 +2682,7 @@ begin
           TGenericRecordInstance(ARecInstances.Items[I]).RecordDef.Fields);
 end;
 
-{ <slot>_release for each managed generic static var this object defines:
+{ <slot>.release for each managed generic static var this object defines:
   WEAK, like the slot, so the linker keeps one.  It releases the value with
   the program-exit walk's own per-kind code (EmitGlobalReleaseOne), then
   clears the slot, so a second call is harmless. }
@@ -2699,8 +2699,8 @@ begin
     FGenStaticEmitted.Add(N);
     T := TTypeDesc(FGenStatic.Objects[I]);
     Self.Emit('.text');
-    Self.Emit('.weak ' + N + '_release');
-    Self.Emit(N + '_release:');
+    Self.Emit('.weak ' + N + '.release');
+    Self.Emit(N + '.release:');
     Self.Emit(#9'pushq %rbp');
     Self.Emit(#9'movq %rsp, %rbp');
     Self.EmitGlobalReleaseOne(N, T);
@@ -2731,7 +2731,7 @@ begin
     end;
     Self.Emit(#9'popq %rbp');
     Self.Emit(#9'ret');
-    Self.Emit('.type ' + N + '_release, @function');
+    Self.Emit('.type ' + N + '.release, @function');
   end;
 end;
 
@@ -2804,7 +2804,7 @@ begin
       Ty := Sym.TypeDesc;
   end;
   if ArcScopeExitReleaseKind(Ty) <> arkNone then
-    NoteTvArm('_tvn_' + Self.GlobalSymName(AName));
+    NoteTvArm('_tvn.' + Self.GlobalSymName(AName));
 end;
 
 function TX86_64Backend.TvArmCallText(const ANode: string): string;
@@ -2944,7 +2944,7 @@ begin
     exception handler's 'on E:' beside a procedure E) would define the
     routine's label twice: it takes a label of its own }
   if (FProgVarClash <> nil) and (FProgVarClash.IndexOf(AName) >= 0) then
-    Exit('__pv_' + AName);
+    Exit('__pv.' + AName);
   { (0) A module var the EMITTING unit declares belongs to that unit: its own
         declaration shadows a same-named var of any unit it uses.  The flat
         symbol table holds only the last-wins winner across the whole session,
@@ -3384,10 +3384,10 @@ begin
   Self.EmitStrLitSection();
 end;
 
-{ A managed threadvar's thread-exit teardown: the finaliser _tvf_<Name>
+{ A managed threadvar's thread-exit teardown: the finaliser _tvf.<Name>
   releases the CALLING thread's copy and leaves the slot nil (nil first, then
   release, so a destructor that reads the variable sees nil), and the node
-  _tvn_<Name> -- Next, Fini, Registered: runtime.mem's TThreadVarNode -- that
+  _tvn.<Name> -- Next, Fini, Registered: runtime.mem's TThreadVarNode -- that
   every routine touching the variable arms on entry.  [Weak] slots are
   cleared through _WeakClear; an [Unretained] one owns nothing and is
   only nilled.  An interface's storage starts at its <Name>.obj label, with
@@ -3403,7 +3403,7 @@ begin
   if Ty.Kind = tyInterface then
     Lbl := AName + '.obj';
   Self.Emit('.text');
-  Self.Emit('_tvf_' + AName + ':');
+  Self.Emit('_tvf.' + AName + ':');
   Self.Emit(#9'pushq %rbp');
   Self.Emit(#9'movq %rsp, %rbp');
   Self.Emit(#9'pushq %rbx');
@@ -3463,13 +3463,13 @@ begin
   Self.Emit(#9'popq %rbx');
   Self.Emit(#9'popq %rbp');
   Self.Emit(#9'ret');
-  Self.Emit('.type _tvf_' + AName + ', @function');
+  Self.Emit('.type _tvf.' + AName + ', @function');
   Self.Emit('.data');
   Self.Emit('.balign 8');
-  Self.Emit(Self.GlobalBindDir(AName) + '_tvn_' + AName);
-  Self.Emit('_tvn_' + AName + ':');
+  Self.Emit(Self.GlobalBindDir(AName) + '_tvn.' + AName);
+  Self.Emit('_tvn.' + AName + ':');
   Self.Emit(#9'.quad 0');
-  Self.Emit(#9'.quad _tvf_' + AName);
+  Self.Emit(#9'.quad _tvf.' + AName);
   Self.Emit(#9'.quad 0');
 end;
 
@@ -3547,7 +3547,7 @@ begin
       begin
         if FStrLits.IndexOf(Value) < 0 then
           FStrLits.Add(Value);
-        Self.Emit(Format(#9'.quad __s%d + %d',
+        Self.Emit(Format(#9'.quad __s.%d + %d',
           [FStrLits.IndexOf(Value), STR_LIT_HDR]));
       end
       else if Kind = Ord('b') then
@@ -3590,7 +3590,7 @@ begin
       for J := 0 to CD.ArrayElements.Count - 1 do
       begin
         Idx := FStrLits.IndexOf(CD.ArrayElements[J]);
-        Self.Emit(Format(#9'.quad __s%d + %d', [Idx, STR_LIT_HDR]));
+        Self.Emit(Format(#9'.quad __s.%d + %d', [Idx, STR_LIT_HDR]));
       end;
       Exit;
     end;
@@ -3642,7 +3642,7 @@ begin
     if Copy(AName, 0, 2) <> '.L' then
       Self.Emit(Self.GlobalBindDir(AName) + AName);
     Self.Emit(AName + ':');
-    Self.Emit(Format(#9'.quad __s%d + %d', [Idx, STR_LIT_HDR]));
+    Self.Emit(Format(#9'.quad __s.%d + %d', [Idx, STR_LIT_HDR]));
     Exit;
   end;
 
@@ -3750,14 +3750,14 @@ begin
     program's own globals: the program body ran after every unit's
     initialisation, so it is torn down before them, and an object a
     program global holds (an application, a thread it owns) is destroyed
-    while the units it uses are still alive.  Last, each <Unit>_fini, last
+    while the units it uses are still alive.  Last, each <Unit>.fini, last
     initialised first: that unit's finalization section, then the release
     of its managed globals -- including implementation-section privates
     this translation unit cannot name. }
   Self.Emit(#9'callq _ThreadVarsRelease');
   Self.EmitGlobalReleases();
   for I := FUnitFiniNames.Count - 1 downto 0 do
-    Self.Emit(#9'callq ' + FUnitFiniNames.Strings[I] + '_fini');
+    Self.Emit(#9'callq ' + FUnitFiniNames.Strings[I] + '.fini');
   { the static vars of generic instances, after EVERY unit's fini: a unit
     finalized late may still read one (runtime.arc _StaticSlotsRelease) }
   Self.Emit(#9'callq _StaticSlotsRelease');
@@ -3774,7 +3774,7 @@ procedure TX86_64Backend.EmitGlobalReleases;
   Both dispatch on the shared ArcScopeExitReleaseKind classifier (see
   EmitGlobalReleaseOne) so they cannot drift apart on which type kinds they
   cover.  UNIT-owned globals are NOT released here: each unit's own
-  <Unit>_fini (emitted in the unit's translation unit, where impl-section
+  <Unit>.fini (emitted in the unit's translation unit, where impl-section
   privates are reachable) releases them, and $main calls the finis in
   reverse init order just before this walk.  Hence the two skips below —
   imported globals (incremental mode: the owning unit's object holds both
@@ -3799,7 +3799,7 @@ begin
     { Thread-var globals live in TLS and are not released here (matches the
       data-section split; their lifetime is per-thread, not program-global). }
     if Self.IsThreadVarGlobal(Name) then Continue;
-    { Unit-owned: released by the owning unit's <Unit>_fini, called above. }
+    { Unit-owned: released by the owning unit's <Unit>.fini, called above. }
     if Self.IsImportedGlobal(Name) then Continue;
     if FFiniReleased.IndexOf(Name) >= 0 then Continue;
     { a generic instance's static var: released once, after every unit's
@@ -3996,7 +3996,7 @@ begin
       for K := 0 to CD.ArrayElements.Count - 1 do
       begin
         Idx := FStrLits.IndexOf(CD.ArrayElements[K]);
-        Self.Emit(Format(#9'.quad __s%d + %d', [Idx, STR_LIT_HDR]));
+        Self.Emit(Format(#9'.quad __s.%d + %d', [Idx, STR_LIT_HDR]));
       end;
     end
     else
@@ -4036,7 +4036,7 @@ begin
       begin
         if FStrLits.IndexOf(CD.ArrayElements[E]) < 0 then
           FStrLits.Add(CD.ArrayElements[E]);
-        Self.Emit(Format(#9'.quad __s%d + %d',
+        Self.Emit(Format(#9'.quad __s.%d + %d',
           [FStrLits.IndexOf(CD.ArrayElements[E]), STR_LIT_HDR]));
       end
     else
@@ -4109,7 +4109,7 @@ begin
       for J := 0 to CD.ArrayElements.Count - 1 do
       begin
         Idx := FStrLits.IndexOf(CD.ArrayElements[J]);
-        Self.Emit(Format(#9'.quad __s%d + %d', [Idx, STR_LIT_HDR]));
+        Self.Emit(Format(#9'.quad __s.%d + %d', [Idx, STR_LIT_HDR]));
       end;
     end
     else
@@ -4159,7 +4159,7 @@ begin
   Idx := FStrLits.IndexOf(AValue);
   if Idx < 0 then
     Idx := FStrLits.Add(AValue);
-  Self.Emit(Format(#9'leaq __s%d + %d(%%rip), %%rax', [Idx, STR_LIT_HDR]));
+  Self.Emit(Format(#9'leaq __s.%d + %d(%%rip), %%rax', [Idx, STR_LIT_HDR]));
 end;
 
 { The header of an immortal string literal, in runtime.str's layout:
@@ -4186,7 +4186,7 @@ begin
   begin
     Len := Length(FStrLits.Strings[I]);
     Self.Emit('.balign 8');
-    Self.Emit(Format('__s%d:', [I]));
+    Self.Emit(Format('__s.%d:', [I]));
     Self.EmitStrLitHeader(Len);
     if Len > 0 then
       Self.Emit(Format(#9'.ascii "%s"', [Self.AsmEscapeString(FStrLits.Strings[I])]));
@@ -4248,6 +4248,8 @@ end;
 procedure TX86_64Backend.EmitPropAccessorCallNative(
   const AOwnerType: string; AOwnerDesc: TTypeDesc; const AMethod: string;
   AVSlot: Int);
+var
+  Sym: string;
 begin
   if AVSlot >= 0 then
   begin
@@ -4258,8 +4260,13 @@ begin
     Self.Emit(#9'callq *%rax');
   end
   else
-    Self.Emit(#9'callq ' + Self.ClassSymFor(AOwnerDesc, AOwnerType) + '_'
-      + NativeMangle(AMethod));
+  begin
+    { spelled as the method's own ResolvedEmitName is (uSemantic.OwnSymbol) }
+    Sym := Self.ClassSymFor(AOwnerDesc, AOwnerType) + '_' + NativeMangle(AMethod);
+    if (AOwnerDesc = nil) or not IsRtlUnitName(AOwnerDesc.OwningUnit) then
+      Sym := ProgramSymName(Sym);
+    Self.Emit(#9'callq ' + Sym);
+  end;
 end;
 
 function TX86_64Backend.IntfTypeInfoName(const AIntfName: string): string;
@@ -4438,7 +4445,7 @@ var
   Len:     Int;
 begin
   Mangled := NativeMangle(ASymName);
-  Result  := '__cn_' + Mangled + ' + ' + IntToStr(STR_LIT_HDR);
+  Result  := '__cn.' + Mangled + ' + ' + IntToStr(STR_LIT_HDR);
   { Idempotent: skip if already emitted (MethodAddress and class section may
     both request the same name string). }
   if FClassNameEmitted.ContainsKey(Mangled) then
@@ -4446,7 +4453,7 @@ begin
   FClassNameEmitted.Add(Mangled, True);
   Len := Length(AText);
   Self.Emit('.balign 8');
-  Self.Emit('__cn_' + Mangled + ':');
+  Self.Emit('__cn.' + Mangled + ':');
   Self.EmitStrLitHeader(Len);
   Self.Emit(Format(#9'.ascii "%s"', [AText]));
   Self.Emit(#9'.byte 0');
@@ -4470,17 +4477,17 @@ begin
   if Count > 0 then
   begin
     Self.Emit('.balign 8');
-    Self.Emit('attrs_' + ACSym + ':');
+    Self.Emit('attrs.' + ACSym + ':');
     Self.Emit(Format(#9'.quad %d', [Count]));
     for J := 0 to ACD.AttrUses.Count - 1 do
     begin
       AU := TAttributeUse(ACD.AttrUses.Items[J]);
       if AU.ThunkDecl = nil then Continue;
-      Self.Emit(#9'.quad typeinfo_' + Self.ClassSymFor(AU.ResolvedClassType,
+      Self.Emit(#9'.quad typeinfo.' + Self.ClassSymFor(AU.ResolvedClassType,
         AU.ResolvedClassName));
       Self.Emit(#9'.quad ' + FuncSymbolFromDecl(TMethodDecl(AU.ThunkDecl)));
     end;
-    AAttrsStr := 'attrs_' + ACSym;
+    AAttrsStr := 'attrs.' + ACSym;
   end;
 
   Count := 0;
@@ -4504,7 +4511,7 @@ begin
         Self.EmitClassNameString(MD.Name, MD.Name);
     end;
     Self.Emit('.balign 8');
-    Self.Emit('methattrs_' + ACSym + ':');
+    Self.Emit('methattrs.' + ACSym + ':');
     Self.Emit(Format(#9'.quad %d', [Count]));
     for J := 0 to ACD.Methods.Count - 1 do
     begin
@@ -4514,13 +4521,13 @@ begin
       begin
         AU := TAttributeUse(MD.AttrUses.Items[K]);
         if AU.ThunkDecl = nil then Continue;
-        Self.Emit(Format(#9'.quad __cn_%s + %d', [NativeMangle(MD.Name), STR_LIT_HDR]));
-        Self.Emit(#9'.quad typeinfo_' + Self.ClassSymFor(AU.ResolvedClassType,
+        Self.Emit(Format(#9'.quad __cn.%s + %d', [NativeMangle(MD.Name), STR_LIT_HDR]));
+        Self.Emit(#9'.quad typeinfo.' + Self.ClassSymFor(AU.ResolvedClassType,
         AU.ResolvedClassName));
         Self.Emit(#9'.quad ' + FuncSymbolFromDecl(TMethodDecl(AU.ThunkDecl)));
       end;
     end;
-    AMethAttrsStr := 'methattrs_' + ACSym;
+    AMethAttrsStr := 'methattrs.' + ACSym;
   end;
 end;
 
@@ -4541,7 +4548,7 @@ begin
     Env := TRecordTypeDesc(AStmt.EnvType);
     Self.EmitArcClearOp(Self.VarOperand(AStmt.EnvSlotName), '_ClassRelease');
     Self.Emit(Format(#9'movq $%d, %%rdi', [Env.TotalSize()]));
-    Self.Emit(Format(#9'leaq _FieldCleanup_%s(%%rip), %%rsi',
+    Self.Emit(Format(#9'leaq _FieldCleanup.%s(%%rip), %%rsi',
       [NativeMangle(Env.Name)]));
     Self.Emit(#9'callq _ClassAlloc');
     Self.Emit(Format(#9'movq %%rax, %s', [Self.VarOperand(AStmt.EnvSlotName)]));
@@ -4619,7 +4626,7 @@ begin
   else
   begin
     Self.Emit(Format(#9'movq $%d, %%rdi', [Env.TotalSize()]));
-    Self.Emit(Format(#9'leaq _FieldCleanup_%s(%%rip), %%rsi',
+    Self.Emit(Format(#9'leaq _FieldCleanup.%s(%%rip), %%rsi',
       [NativeMangle(Env.Name)]));
     Self.Emit(#9'callq _ClassAlloc');
     Self.Emit(Format(#9'movq %%rax, %s', [Self.VarOperand('__envp.')]));
@@ -4786,7 +4793,7 @@ begin
 end;
 
 procedure TX86_64Backend.EmitEnvCleanupDefs(ABlock: TBlock);
-{ Emit _FieldCleanup_<env> for every routine (at any nesting depth) whose
+{ Emit _FieldCleanup.<env> for every routine (at any nesting depth) whose
   frame allocates an anonymous-method environment record.  Thunks share the
   enclosing frame's EnvType — skipped to avoid duplicate definitions. }
 var
@@ -4923,10 +4930,10 @@ begin
   { AWeak: generic-instance cleanup fns are bare-named and may be carried
     by several objects in one link (BUG-004). }
   if AWeak then
-    Self.Emit('.weak _FieldCleanup_' + AMangledName)
+    Self.Emit('.weak _FieldCleanup.' + AMangledName)
   else
-    Self.Emit('.globl _FieldCleanup_' + AMangledName);
-  Self.Emit('_FieldCleanup_' + AMangledName + ':');
+    Self.Emit('.globl _FieldCleanup.' + AMangledName);
+  Self.Emit('_FieldCleanup.' + AMangledName + ':');
   if (ART <> nil) and (FUnw <> nil) then
   begin
     Lbl := FUnw.NewLabel('s');
@@ -4997,7 +5004,7 @@ begin
     Self.Emit(Lbl + ':');
     FUnw.EndRoutine(Lbl);
   end;
-  Self.Emit('.type _FieldCleanup_' + AMangledName + ', @function');
+  Self.Emit('.type _FieldCleanup.' + AMangledName + ', @function');
 end;
 
 { ---- ARC walk primitives (x86-64 leaves of the TNativeBackend walks) ---- }
@@ -5165,7 +5172,7 @@ var
 begin
   { Classes in an RTL unit (rtl.*/runtime.*/System) carry symbols
     that every object inlining the unit re-defines.  Under --no-incremental
-    two archive members both strong-define e.g. typeinfo_TRtlPlatform and the
+    two archive members both strong-define e.g. typeinfo.TRtlPlatform and the
     link fails with a multiple-definition error (GH #174).  Emit their
     typeinfo/vtable/_FieldCleanup WEAK so duplicate definitions collapse — the
     same treatment generic instances already get.  A prefixed (normal) unit's
@@ -5216,7 +5223,7 @@ begin
     CSym := Self.ClassSymNameForDecl(TD);
 
     { Class-name string blob — the symbol uses the unit-prefixed name so
-      __cn_ matches the typeinfo class-name reference, but the content is
+      __cn. matches the typeinfo class-name reference, but the content is
       the bare class name (what ClassName must return at runtime). }
     Self.EmitClassNameString(CSym, TD.Name);
 
@@ -5238,7 +5245,7 @@ begin
         begin
           Self.EmitClassNameString(MD.Name, MD.Name);
           if MethodParamSig(MD) <> '' then
-            Self.EmitClassNameString('__sig_' + TD.Name + '_' + MD.Name,
+            Self.EmitClassNameString('__sig.' + TD.Name + '_' + MD.Name,
               MethodParamSig(MD));
         end;
       end;
@@ -5246,24 +5253,24 @@ begin
       { An RTL unit's methods table is re-defined by every referencing
         object — mark it WEAK too (GH #174). }
       if BareClass then
-        Self.Emit('.weak methods_' + CSym)
+        Self.Emit('.weak methods.' + CSym)
       else
-        Self.Emit('.globl methods_' + CSym);
-      Self.Emit('methods_' + CSym + ':');
+        Self.Emit('.globl methods.' + CSym);
+      Self.Emit('methods.' + CSym + ':');
       Self.Emit(Format(#9'.quad %d', [PubCount]));
       for J := 0 to CD.Methods.Count - 1 do
       begin
         MD := TMethodDecl(CD.Methods.Items[J]);
         if not MD.IsPublished then Continue;
-        Self.Emit(Format(#9'.quad __cn_%s + %d', [NativeMangle(MD.Name), STR_LIT_HDR]));
+        Self.Emit(Format(#9'.quad __cn.%s + %d', [NativeMangle(MD.Name), STR_LIT_HDR]));
         Self.Emit(Format(#9'.quad %s', [MethodEmitNameNative(MD, TD.Name, MD.Name)]));
         if MethodParamSig(MD) <> '' then
-          Self.Emit(Format(#9'.quad __cn_%s + %d',
-            [NativeMangle('__sig_' + TD.Name + '_' + MD.Name), STR_LIT_HDR]))
+          Self.Emit(Format(#9'.quad __cn.%s + %d',
+            [NativeMangle('__sig.' + TD.Name + '_' + MD.Name), STR_LIT_HDR]))
         else
           Self.Emit(#9'.quad 0');
       end;
-      MethStr := 'methods_' + CSym;
+      MethStr := 'methods.' + CSym;
     end
     else
       MethStr := '0';
@@ -5283,28 +5290,28 @@ begin
     Self.Emit('.balign 8');
     { Global so separately-compiled unit objects (incremental mode) can
       reference the single program-provided system typeinfo. }
-    Self.Emit('.globl typeinfo_TObject');
-    Self.Emit('typeinfo_TObject:');
+    Self.Emit('.globl typeinfo.TObject');
+    Self.Emit('typeinfo.TObject:');
     Self.Emit(#9'.quad 0');          { parent = nil }
     Self.Emit(#9'.quad 0');          { impllist = nil }
-    Self.Emit(Format(#9'.quad __cn_TObject + %d', [STR_LIT_HDR]));
+    Self.Emit(Format(#9'.quad __cn.TObject + %d', [STR_LIT_HDR]));
     Self.Emit(#9'.quad 0');          { methods = nil }
     Self.Emit(#9'.quad 8');          { size = 8 (vptr only) }
-    Self.Emit(#9'.quad _FieldCleanup_TObject');
-    Self.Emit(#9'.quad vtable_TObject');
+    Self.Emit(#9'.quad _FieldCleanup.TObject');
+    Self.Emit(#9'.quad vtable.TObject');
     Self.Emit(#9'.quad 0');          { attrs = nil }
     Self.Emit(#9'.quad 0');          { method attrs = nil }
 
     Self.Emit('.balign 8');
-    Self.Emit('.globl typeinfo_TCustomAttribute');
-    Self.Emit('typeinfo_TCustomAttribute:');
-    Self.Emit(#9'.quad typeinfo_TObject');
+    Self.Emit('.globl typeinfo.TCustomAttribute');
+    Self.Emit('typeinfo.TCustomAttribute:');
+    Self.Emit(#9'.quad typeinfo.TObject');
     Self.Emit(#9'.quad 0');
-    Self.Emit(Format(#9'.quad __cn_TCustomAttribute + %d', [STR_LIT_HDR]));
+    Self.Emit(Format(#9'.quad __cn.TCustomAttribute + %d', [STR_LIT_HDR]));
     Self.Emit(#9'.quad 0');
     Self.Emit(#9'.quad 8');
-    Self.Emit(#9'.quad _FieldCleanup_TCustomAttribute');
-    Self.Emit(#9'.quad vtable_TCustomAttribute');
+    Self.Emit(#9'.quad _FieldCleanup.TCustomAttribute');
+    Self.Emit(#9'.quad vtable.TCustomAttribute');
     Self.Emit(#9'.quad 0');
     Self.Emit(#9'.quad 0');
   end;
@@ -5324,14 +5331,14 @@ begin
     CSym := Self.ClassSymNameForDecl(TD);
 
     if RT.Parent <> nil then
-      ParentStr := 'typeinfo_' + Self.ClassSymOf(RT.Parent)
+      ParentStr := 'typeinfo.' + Self.ClassSymOf(RT.Parent)
     else
       ParentStr := '0';
     { Point at the impllist when this class OR any ancestor implements an
       interface — a descendant inherits its parent's interfaces and gets its
       own impllist (issue #130 bug3). }
     if Self.ClassOrAncestorImplements(RT) then
-      ImplStr := 'impllist_' + CSym
+      ImplStr := 'impllist.' + CSym
     else
       ImplStr := '0';
 
@@ -5342,7 +5349,7 @@ begin
       if TMethodDecl(CD.Methods.Items[J]).IsPublished then
         Inc(PubCount);
     if PubCount > 0 then
-      MethStr := 'methods_' + CSym
+      MethStr := 'methods.' + CSym
     else
       MethStr := '0';
 
@@ -5353,17 +5360,17 @@ begin
 
     Self.Emit('.balign 8');
     if BareClass then
-      Self.Emit('.weak typeinfo_' + CSym)
+      Self.Emit('.weak typeinfo.' + CSym)
     else
-      Self.Emit('.globl typeinfo_' + CSym);
-    Self.Emit('typeinfo_' + CSym + ':');
+      Self.Emit('.globl typeinfo.' + CSym);
+    Self.Emit('typeinfo.' + CSym + ':');
     Self.Emit(#9'.quad ' + ParentStr);
     Self.Emit(#9'.quad ' + ImplStr);
-    Self.Emit(Format(#9'.quad __cn_%s + %d', [NativeMangle(CSym), STR_LIT_HDR]));
+    Self.Emit(Format(#9'.quad __cn.%s + %d', [NativeMangle(CSym), STR_LIT_HDR]));
     Self.Emit(#9'.quad ' + MethStr);
     Self.Emit(Format(#9'.quad %d', [RT.TotalSize()]));
-    Self.Emit(#9'.quad _FieldCleanup_' + CSym);
-    Self.Emit(#9'.quad vtable_' + CSym);
+    Self.Emit(#9'.quad _FieldCleanup.' + CSym);
+    Self.Emit(#9'.quad vtable.' + CSym);
     Self.Emit(#9'.quad ' + AttrsStr);      { attrs }
     Self.Emit(#9'.quad ' + MethAttrsStr);  { method attrs }
   end;
@@ -5377,23 +5384,23 @@ begin
     RT := TRecordTypeDesc(GI.TypeDesc);
     MName := Self.ClassSymName(GI.TypeName);
     if RT.Parent <> nil then
-      ParentStr := 'typeinfo_' + Self.ClassSymOf(RT.Parent)
+      ParentStr := 'typeinfo.' + Self.ClassSymOf(RT.Parent)
     else
       ParentStr := '0';
     if RT.ImplementsCount() > 0 then
-      ImplStr := 'impllist_' + MName
+      ImplStr := 'impllist.' + MName
     else
       ImplStr := '0';
     Self.Emit('.balign 8');
-    Self.Emit('.weak typeinfo_' + MName);
-    Self.Emit('typeinfo_' + MName + ':');
+    Self.Emit('.weak typeinfo.' + MName);
+    Self.Emit('typeinfo.' + MName + ':');
     Self.Emit(#9'.quad ' + ParentStr);
     Self.Emit(#9'.quad ' + ImplStr);
-    Self.Emit(Format(#9'.quad __cn_%s + %d', [MName, STR_LIT_HDR]));
+    Self.Emit(Format(#9'.quad __cn.%s + %d', [MName, STR_LIT_HDR]));
     Self.Emit(#9'.quad 0');
     Self.Emit(Format(#9'.quad %d', [RT.TotalSize()]));
-    Self.Emit(#9'.quad _FieldCleanup_' + MName);
-    Self.Emit(#9'.quad vtable_' + MName);
+    Self.Emit(#9'.quad _FieldCleanup.' + MName);
+    Self.Emit(#9'.quad vtable.' + MName);
     Self.Emit(#9'.quad 0');
     Self.Emit(#9'.quad 0');
   end;
@@ -5432,17 +5439,17 @@ begin
   if EmitSys then
   begin
     Self.Emit('.balign 8');
-    Self.Emit('.globl vtable_TObject');
-    Self.Emit('vtable_TObject:');
-    Self.Emit(#9'.quad typeinfo_TObject');
+    Self.Emit('.globl vtable.TObject');
+    Self.Emit('vtable.TObject:');
+    Self.Emit(#9'.quad typeinfo.TObject');
     Self.Emit(#9'.quad TObject_Destroy');
     Self.Emit(#9'.quad TObject_ToString');
     Self.Emit(#9'.quad TObject_AfterConstruction');
 
     Self.Emit('.balign 8');
-    Self.Emit('.globl vtable_TCustomAttribute');
-    Self.Emit('vtable_TCustomAttribute:');
-    Self.Emit(#9'.quad typeinfo_TCustomAttribute');
+    Self.Emit('.globl vtable.TCustomAttribute');
+    Self.Emit('vtable.TCustomAttribute:');
+    Self.Emit(#9'.quad typeinfo.TCustomAttribute');
     Self.Emit(#9'.quad TObject_Destroy');
     Self.Emit(#9'.quad TObject_ToString');
     Self.Emit(#9'.quad TObject_AfterConstruction');
@@ -5465,11 +5472,11 @@ begin
 
     Self.Emit('.balign 8');
     if BareClass then
-      Self.Emit('.weak vtable_' + CSym)
+      Self.Emit('.weak vtable.' + CSym)
     else
-      Self.Emit('.globl vtable_' + CSym);
-    Self.Emit('vtable_' + CSym + ':');
-    Self.Emit(#9'.quad typeinfo_' + CSym);
+      Self.Emit('.globl vtable.' + CSym);
+    Self.Emit('vtable.' + CSym + ':');
+    Self.Emit(#9'.quad typeinfo.' + CSym);
     for S := 0 to RT.VTableCount() - 1 do
     begin
       E := RT.VTableEntryAt(S);
@@ -5496,9 +5503,9 @@ begin
     if not RT.HasVTable() then Continue;
     MName := Self.ClassSymName(GI.TypeName);
     Self.Emit('.balign 8');
-    Self.Emit('.weak vtable_' + MName);
-    Self.Emit('vtable_' + MName + ':');
-    Self.Emit(#9'.quad typeinfo_' + MName);
+    Self.Emit('.weak vtable.' + MName);
+    Self.Emit('vtable.' + MName + ':');
+    Self.Emit(#9'.quad typeinfo.' + MName);
     for S := 0 to RT.VTableCount() - 1 do
     begin
       E := RT.VTableEntryAt(S);
@@ -5551,7 +5558,7 @@ begin
     if NativeExprOwnsRef(AObjExpr) then
       Self.DeferNativeClassRelease();
     Self.Emit(#9'movq %rax, %r10');
-    Self.Emit(Format(#9'leaq itab_%s_%s(%%rip), %%rax',
+    Self.Emit(Format(#9'leaq itab.%s.%s(%%rip), %%rax',
       [Self.ClassSymOf(AObjExpr.ResolvedType),
        Self.IntfTypeInfoSym(AIntf)]));
     Exit;
@@ -6017,7 +6024,7 @@ begin
     SelfReg := '%rdi';
   { Local to the object, beside the itab that names it: a weak itab copy
     that another object wins names that object's own thunk. }
-  Thunk := AItabSym + '_ivt' + IntToStr(AIndex);
+  Thunk := AItabSym + '.ivt' + IntToStr(AIndex);
   AThunks.Add('.balign 16');
   AThunks.Add(Thunk + ':');
   AThunks.Add(#9'movq (' + SelfReg + '), %r11');
@@ -6118,9 +6125,9 @@ end;
 { Emit typeinfo / itab / impllist blocks for interfaces and implementing
   classes.  Mirrors the QBE backend's EmitInterfaceDefs:
 
-    typeinfo_IFoo:        .quad 0            (address IS the identity token)
-    itab_TFoo_IFoo:       .quad TFoo_DoIt, .quad TFoo_GetVal   (decl order)
-    impllist_TFoo:        .quad typeinfo_IFoo, .quad itab_TFoo_IFoo, .quad 0
+    typeinfo.IFoo:        .quad 0            (address IS the identity token)
+    itab.TFoo.IFoo:       .quad TFoo_DoIt, .quad TFoo_GetVal   (decl order)
+    impllist.TFoo:        .quad typeinfo.IFoo, .quad itab.TFoo.IFoo, .quad 0
 
   impllist is a NULL-terminated array of (typeinfo, itab) pairs, walked by the
   _GetItab runtime helper for `as`-casts. }
@@ -6165,10 +6172,10 @@ begin
     { An RTL unit's interface's own typeinfo is re-defined by every
       inlining object too — mark it WEAK (GH #174). }
     if BareClass then
-      Self.Emit('.weak typeinfo_' + CSym)
+      Self.Emit('.weak typeinfo.' + CSym)
     else
-      Self.Emit('.globl typeinfo_' + CSym);
-    Self.Emit('typeinfo_' + CSym + ':');
+      Self.Emit('.globl typeinfo.' + CSym);
+    Self.Emit('typeinfo.' + CSym + ':');
     Self.Emit(#9'.quad 0');
   end;
 
@@ -6179,8 +6186,8 @@ begin
     NESTED generic argument (IBox<TList<Integer>>) leaves the inner '<'/'>'
     in place.  Every REFERENCE computes its name through NativeMangle (see
     IntfTypeInfoName), so a bare definition emitted
-    typeinfo_IBox_TList<Integer> while the reference asked for
-    typeinfo_IBox_TList_Integer and dangled at link.  Mangling at the
+    typeinfo.IBox_TList<Integer> while the reference asked for
+    typeinfo.IBox_TList_Integer and dangled at link.  Mangling at the
     emission site mirrors how generic CLASS instances are handled (the
     class path passes GI.TypeName through ClassSymName) and keeps name
     mangling a backend concern. }
@@ -6193,8 +6200,8 @@ begin
     if not ClaimGenericTypeEmit('intf:' + GII.InstName) then Continue;
     MName := NativeMangle(GII.InstName);
     Self.Emit('.balign 8');
-    Self.Emit('.weak typeinfo_' + MName);
-    Self.Emit('typeinfo_' + MName + ':');
+    Self.Emit('.weak typeinfo.' + MName);
+    Self.Emit('typeinfo.' + MName + ':');
     Self.Emit(#9'.quad 0');
   end;
 
@@ -6246,15 +6253,15 @@ begin
         IntfDesc := TInterfaceTypeDesc(EmitIntfs.Items[J]);
         Self.Emit('.balign 8');
         if BareClass then
-          Self.Emit('.weak itab_' + CSym + '_' + Self.IntfTypeInfoSym(IntfDesc))
+          Self.Emit('.weak itab.' + CSym + '.' + Self.IntfTypeInfoSym(IntfDesc))
         else
-          Self.Emit('.globl itab_' + CSym + '_' + Self.IntfTypeInfoSym(IntfDesc));
-        Self.Emit('itab_' + CSym + '_' + Self.IntfTypeInfoSym(IntfDesc) + ':');
+          Self.Emit('.globl itab.' + CSym + '.' + Self.IntfTypeInfoSym(IntfDesc));
+        Self.Emit('itab.' + CSym + '.' + Self.IntfTypeInfoSym(IntfDesc) + ':');
         for K := 0 to IntfDesc.MethodCount() - 1 do
         begin
           MethName := IntfDesc.MethodName(K);
           MethRef := Self.ItabEntryThunkRef(ClassRT, IntfDesc, K,
-            'itab_' + CSym + '_' + Self.IntfTypeInfoSym(IntfDesc), Thunks);
+            'itab.' + CSym + '.' + Self.IntfTypeInfoSym(IntfDesc), Thunks);
           { '' when the descriptors do not name the method; otherwise a
             vtable thunk or a static method
             (BUG-20261215-intf-virtual-dispatch) }
@@ -6274,18 +6281,18 @@ begin
       end;
 
       { One impllist per class: NULL-terminated (typeinfo, itab) pairs.
-        Includes ancestor interfaces so _GetItab(obj, typeinfo_IBase) resolves. }
+        Includes ancestor interfaces so _GetItab(obj, typeinfo.IBase) resolves. }
       Self.Emit('.balign 8');
       if BareClass then
-        Self.Emit('.weak impllist_' + CSym)
+        Self.Emit('.weak impllist.' + CSym)
       else
-        Self.Emit('.globl impllist_' + CSym);
-      Self.Emit('impllist_' + CSym + ':');
+        Self.Emit('.globl impllist.' + CSym);
+      Self.Emit('impllist.' + CSym + ':');
       for J := 0 to EmitIntfs.Count - 1 do
       begin
         IntfDesc := TInterfaceTypeDesc(EmitIntfs.Items[J]);
-        Self.Emit(#9'.quad typeinfo_' + Self.IntfTypeInfoSym(IntfDesc));
-        Self.Emit(#9'.quad itab_' + CSym + '_' + Self.IntfTypeInfoSym(IntfDesc));
+        Self.Emit(#9'.quad typeinfo.' + Self.IntfTypeInfoSym(IntfDesc));
+        Self.Emit(#9'.quad itab.' + CSym + '.' + Self.IntfTypeInfoSym(IntfDesc));
       end;
       Self.Emit(#9'.quad 0');
     finally
@@ -6310,13 +6317,13 @@ begin
       IntfDesc := TInterfaceTypeDesc(EmitIntfs.Items[J]);
       CSym := Self.IntfTypeInfoSym(IntfDesc);
       Self.Emit('.balign 8');
-      Self.Emit('.weak itab_' + MName + '_' + CSym);
-      Self.Emit('itab_' + MName + '_' + CSym + ':');
+      Self.Emit('.weak itab.' + MName + '.' + CSym);
+      Self.Emit('itab.' + MName + '.' + CSym + ':');
       for K := 0 to IntfDesc.MethodCount() - 1 do
       begin
         MethName := IntfDesc.MethodName(K);
         MethRef := Self.ItabEntryThunkRef(ClassRT, IntfDesc, K,
-          'itab_' + MName + '_' + CSym, Thunks);
+          'itab.' + MName + '.' + CSym, Thunks);
         { resolved from the descriptors unless '' (see the class loop) }
         if MethRef = '' then
         begin
@@ -6338,13 +6345,13 @@ begin
     end;
 
     Self.Emit('.balign 8');
-    Self.Emit('.weak impllist_' + MName);
-    Self.Emit('impllist_' + MName + ':');
+    Self.Emit('.weak impllist.' + MName);
+    Self.Emit('impllist.' + MName + ':');
     for J := 0 to EmitIntfs.Count - 1 do
     begin
       IntfDesc := TInterfaceTypeDesc(EmitIntfs.Items[J]);
-      Self.Emit(#9'.quad typeinfo_' + Self.IntfTypeInfoSym(IntfDesc));
-      Self.Emit(#9'.quad itab_' + MName + '_' + Self.IntfTypeInfoSym(IntfDesc));
+      Self.Emit(#9'.quad typeinfo.' + Self.IntfTypeInfoSym(IntfDesc));
+      Self.Emit(#9'.quad itab.' + MName + '.' + Self.IntfTypeInfoSym(IntfDesc));
     end;
     Self.Emit(#9'.quad 0');
     finally
@@ -6519,7 +6526,7 @@ begin
      (AAsgn.Expr.ResolvedType.Kind = tyClass) then
   begin
     ClassRT := TRecordTypeDesc(AAsgn.Expr.ResolvedType);
-    ItabSym := 'itab_' + Self.ClassSymOf(ClassRT) + '_' + Self.IntfTypeInfoSym(Intf);
+    ItabSym := 'itab.' + Self.ClassSymOf(ClassRT) + '.' + Self.IntfTypeInfoSym(Intf);
     Self.EmitExprToEax(AAsgn.Expr);       { new obj -> %rax }
     Self.Emit(#9'pushq %rax');
     { an owned +1 (a call result) is consumed, not retained again }
@@ -6606,7 +6613,7 @@ begin
     begin
       Self.EmitExprToEax(AExpr);
       Owned := NativeExprOwnsRef(AExpr);
-      Self.Emit(Format(#9'leaq itab_%s_%s(%%rip), %%rcx',
+      Self.Emit(Format(#9'leaq itab.%s.%s(%%rip), %%rcx',
         [Self.ClassSymOf(AExpr.ResolvedType),
          Self.IntfTypeInfoSym(Intf)]));
       Self.Emit(#9'pushq %rcx');
@@ -6652,7 +6659,7 @@ begin
   else if (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyClass) then
   begin
     ClassRT := TRecordTypeDesc(AExpr.ResolvedType);
-    ItabSym := 'itab_' + Self.ClassSymOf(ClassRT) + '_' + Self.IntfTypeInfoSym(Intf);
+    ItabSym := 'itab.' + Self.ClassSymOf(ClassRT) + '.' + Self.IntfTypeInfoSym(Intf);
     Self.EmitExprToEax(AExpr);
     Self.Emit(#9'pushq %rax');
     { an owned +1 (a call result) is consumed, not retained again }
@@ -9127,7 +9134,7 @@ begin
     Self.Emit(#9'pushq %rax');            { itab slot, filled below }
     Self.Emit(#9'pushq %rax');            { obj }
     Self.Emit(#9'movq %rax, %rdi');
-    Self.Emit(Format(#9'leaq typeinfo_%s(%%rip), %%rsi',
+    Self.Emit(Format(#9'leaq typeinfo.%s(%%rip), %%rsi',
       [Self.IntfRefSym(AExpr.ResolvedType, TAsExpr(AExpr).TypeName)]));
     Self.Emit(#9'callq _GetItab');
     LOk := Self.NewLabel('as_ok');
@@ -10759,8 +10766,8 @@ begin
     begin
       { Bare class type identifier used as a value — the metaclass value IS
         the typeinfo address (same pointer vtable[0] holds at runtime),
-        mirroring the QBE backend's `copy $typeinfo_<T>`. }
-      Self.Emit(Format(#9'leaq typeinfo_%s(%%rip), %%rax',
+        mirroring the QBE backend's `copy $typeinfo.<T>`. }
+      Self.Emit(Format(#9'leaq typeinfo.%s(%%rip), %%rax',
         [Self.ClassSymFor(AExpr.ResolvedType, TIdentExpr(AExpr).Name)]));
       Exit;
     end;
@@ -10886,7 +10893,7 @@ begin
   begin
     FC := TFuncCallExpr(AExpr);
     { MethodAddress(Instance, 'MethodName') — runtime method table lookup.
-      The method name string blob (__cn_Name) must exist in the data section;
+      The method name string blob (__cn.Name) must exist in the data section;
       the class section emits it for published methods.  Just reference it here
       via a forward label without re-emitting the blob. }
     if IsBuiltinCall(FC, 'MethodAddress') and (FC.Args.Count = 2) then
@@ -10896,10 +10903,10 @@ begin
       Self.Emit(#9'movq %rax, %rdi');
       Self.Emit(#9'pushq %rdi');
       { Arg1: string data pointer for method name.  Literals reference the
-        __cn_ blob directly; variable/call expressions evaluate to a managed
+        __cn. blob directly; variable/call expressions evaluate to a managed
         string whose value is already the data pointer. }
       if TASTExpr(FC.Args.Items[1]) is TStringLiteral then
-        Self.Emit(Format(#9'leaq __cn_%s + %d(%%rip), %%rsi',
+        Self.Emit(Format(#9'leaq __cn.%s + %d(%%rip), %%rsi',
           [NativeMangle(TStringLiteral(TASTExpr(FC.Args.Items[1])).Value),
            STR_LIT_HDR]))
       else
@@ -13945,13 +13952,13 @@ begin
     if (TIsExpr(AExpr).ResolvedTargetType <> nil) and
        (TIsExpr(AExpr).ResolvedTargetType.Kind = tyInterface) then
     begin
-      Self.Emit(Format(#9'leaq typeinfo_%s(%%rip), %%rsi',
+      Self.Emit(Format(#9'leaq typeinfo.%s(%%rip), %%rsi',
         [Self.ClassSymFor(TIsExpr(AExpr).ResolvedTargetType, TIsExpr(AExpr).TypeName)]));
       Self.Emit(#9'callq _ImplementsInterface');
     end
     else
     begin
-      Self.Emit(Format(#9'leaq typeinfo_%s(%%rip), %%rsi',
+      Self.Emit(Format(#9'leaq typeinfo.%s(%%rip), %%rsi',
         [Self.ClassSymFor(TIsExpr(AExpr).ResolvedTargetType, TIsExpr(AExpr).TypeName)]));
       Self.Emit(#9'callq _IsInstance');
     end;
@@ -13968,7 +13975,7 @@ begin
     Self.EmitExprToEax(TAsExpr(AExpr).Obj);
     Self.Emit(#9'pushq %rax');
     Self.Emit(#9'movq %rax, %rdi');
-    Self.Emit(Format(#9'leaq typeinfo_%s(%%rip), %%rsi',
+    Self.Emit(Format(#9'leaq typeinfo.%s(%%rip), %%rsi',
       [Self.ClassSymFor(AExpr.ResolvedType, TAsExpr(AExpr).TypeName)]));
     Self.Emit(#9'callq _IsInstance');
     Self.Emit(#9'testl %eax, %eax');
@@ -13999,7 +14006,7 @@ begin
         Self.Emit(#9'pushq %rax');           { (keeps %rsp 16-aligned) }
       end;
       Self.Emit(#9'movq %rax, %rdi');
-      Self.Emit(Format(#9'leaq typeinfo_%s(%%rip), %%rsi',
+      Self.Emit(Format(#9'leaq typeinfo.%s(%%rip), %%rsi',
         [Self.IntfRefSym(TSupportsExpr(AExpr).ResolvedIntfType, TSupportsExpr(AExpr).IntfTypeName)]));
       Self.Emit(#9'callq _ImplementsInterface');
       if SuppOwned then
@@ -14015,7 +14022,7 @@ begin
     { 3-arg form.  Keep obj on the stack across the helper calls. }
     Self.Emit(#9'pushq %rax');               { (obj) }
     Self.Emit(#9'movq %rax, %rdi');
-    Self.Emit(Format(#9'leaq typeinfo_%s(%%rip), %%rsi',
+    Self.Emit(Format(#9'leaq typeinfo.%s(%%rip), %%rsi',
       [Self.IntfRefSym(TSupportsExpr(AExpr).ResolvedIntfType, TSupportsExpr(AExpr).IntfTypeName)]));
     Self.Emit(#9'callq _ImplementsInterface');
     LSuppNo  := Self.NewLabel('supports_no');
@@ -14027,7 +14034,7 @@ begin
     if not Self.IsLocal(SuppOut) then
       Self.AddGlobal(SuppOut, TSupportsExpr(AExpr).ResolvedIntfType);
     Self.Emit(#9'movq (%rsp), %rdi');        { obj }
-    Self.Emit(Format(#9'leaq typeinfo_%s(%%rip), %%rsi',
+    Self.Emit(Format(#9'leaq typeinfo.%s(%%rip), %%rsi',
       [Self.IntfRefSym(TSupportsExpr(AExpr).ResolvedIntfType, TSupportsExpr(AExpr).IntfTypeName)]));
     Self.Emit(#9'callq _GetItab');           { itab -> %rax }
     Self.Emit(#9'pushq %rax');               { (itab, obj) }
@@ -15354,7 +15361,7 @@ begin
   begin
     { Class expression → interface: emit obj, look up static itab. }
     ClassRT := TRecordTypeDesc(AArg.ResolvedType);
-    ItabSym := 'itab_' + Self.ClassSymOf(ClassRT) + '_' + Self.IntfTypeInfoSym(IntfDesc);
+    ItabSym := 'itab.' + Self.ClassSymOf(ClassRT) + '.' + Self.IntfTypeInfoSym(IntfDesc);
     Self.EmitExprToEax(AArg);          { obj -> %rax }
     Self.Emit(#9'pushq %rax');         { push obj }
     Self.Emit(Format(#9'leaq %s(%%rip), %%rax', [ItabSym]));
@@ -18803,7 +18810,7 @@ begin
 
       { _IsInstance(obj, typeinfo): returns non-zero if obj is an instance of the type. }
       Self.Emit(#9'movq %r15, %rdi');
-      Self.Emit(#9'leaq typeinfo_' + Self.ClassSymFor(H.ResolvedType, H.TypeName) +
+      Self.Emit(#9'leaq typeinfo.' + Self.ClassSymFor(H.ResolvedType, H.TypeName) +
         '(%rip), %rsi');
       Self.Emit(#9'callq _IsInstance');
       Self.Emit(#9'testl %eax, %eax');
@@ -25430,7 +25437,7 @@ begin
         class slot, only the obj was pushed and the callee read it as the
         itab too. }
       Self.EmitExprToEax(Arg);
-      Self.Emit(Format(#9'leaq itab_%s_%s(%%rip), %%rcx',
+      Self.Emit(Format(#9'leaq itab.%s.%s(%%rip), %%rcx',
         [Self.ClassSymOf(Arg.ResolvedType),
          Self.IntfTypeInfoSym(ParamIntf)]));
       Self.Emit(#9'pushq %rcx');            { save itab }
@@ -29903,12 +29910,12 @@ end;
 procedure TX86_64Backend.EmitStaticClassAllocToRax(AClass: TRecordTypeDesc);
 begin
   Self.Emit(Format(#9'movq $%d, %%rdi', [AClass.TotalSize()]));
-  Self.Emit(Format(#9'leaq _FieldCleanup_%s(%%rip), %%rsi',
+  Self.Emit(Format(#9'leaq _FieldCleanup.%s(%%rip), %%rsi',
     [Self.ClassSymOf(AClass)]));
   Self.Emit(#9'callq _ClassAlloc');
   if AClass.HasVTable() then
   begin
-    Self.Emit(Format(#9'leaq vtable_%s(%%rip), %%rcx',
+    Self.Emit(Format(#9'leaq vtable.%s(%%rip), %%rcx',
       [Self.ClassSymOf(AClass)]));
     Self.Emit(#9'movq %rcx, (%rax)');
   end;
@@ -30010,11 +30017,11 @@ begin
   Self.Emit(#9'pushq %rbx');
   Self.Emit(#9'movq %rax, %rbx');
   Self.Emit(#9'movq %rbx, %rdi');
-  Self.Emit(Format(#9'movq typeinfo_%s+16(%%rip), %%rsi',
+  Self.Emit(Format(#9'movq typeinfo.%s+16(%%rip), %%rsi',
     [Self.ClassSymOf(AClass)]));
   SetI := FStrLits.IndexOf(Self.LeakSiteUnit());
   if SetI < 0 then SetI := FStrLits.Add(Self.LeakSiteUnit());
-  Self.Emit(Format(#9'leaq __s%d+%d(%%rip), %%rdx', [SetI, STR_LIT_HDR]));
+  Self.Emit(Format(#9'leaq __s.%d+%d(%%rip), %%rdx', [SetI, STR_LIT_HDR]));
   Self.Emit(Format(#9'movq $%d, %%rcx', [ALine]));
   Self.Emit(#9'callq _LeakTrackerRegister');
   Self.Emit(#9'movq %rbx, %rax');
@@ -31012,7 +31019,7 @@ begin
     Self.Emit(#9'callq _UnwindInit');
   end;
   { Assign GPlatformLayout for the compile-time --target by calling the host
-    layout unit's init BY NAME (rtl.platform.layout.<os>_init).  The layout unit
+    layout unit's init BY NAME (rtl.platform.layout.<os>.init).  The layout unit
     is linked by the driver (BuildRTLUnitList) but not imported by posix, so it
     is not in the per-unit init dispatch below; calling it here — first, before
     any other unit init — makes the target's layout win deterministically even
@@ -31143,7 +31150,7 @@ begin
           Self.MarkThreadVar(VD.Names.Strings[J]);
         if VD.IsUnretained then
           Self.MarkUnretainedGlobal(VD.Names.Strings[J]);
-        { Mirror EmitProgram's weak registration so the <Unit>_fini walk
+        { Mirror EmitProgram's weak registration so the <Unit>.fini walk
           clears a [Weak] slot instead of strong-releasing it. }
         if VD.IsWeak then
           Self.MarkWeakGlobal(VD.Names.Strings[J]);
@@ -31170,7 +31177,7 @@ begin
           Self.MarkThreadVar(VD.Names.Strings[J]);
         if VD.IsUnretained then
           Self.MarkUnretainedGlobal(VD.Names.Strings[J]);
-        { Mirror EmitProgram's weak registration so the <Unit>_fini walk
+        { Mirror EmitProgram's weak registration so the <Unit>.fini walk
           clears a [Weak] slot instead of strong-releasing it. }
         if VD.IsWeak then
           Self.MarkWeakGlobal(VD.Names.Strings[J]);
@@ -31274,7 +31281,7 @@ begin
     Self.Emit('.type ' + NativeMangle(AUnit.Name) + '_init, @function');
   end;
 
-  { Per-unit teardown: emit <Unit>_fini when the shared UnitNeedsFini
+  { Per-unit teardown: emit <Unit>.fini when the shared UnitNeedsFini
     predicate holds (user finalization section and/or managed module
     globals).  The program's $main calls every registered fini at main_exit
     in REVERSE init order, BEFORE its own EmitGlobalReleases.  The fini
@@ -31299,18 +31306,18 @@ begin
     FFinallyStack := TList<TCompoundStmt>.Create();
     FHeldLoops.Clear();
     Self.Emit('.text');
-    { An RTL unit's <Unit>_fini must be WEAK: the RTL Makefile
+    { An RTL unit's <Unit>.fini must be WEAK: the RTL Makefile
       builds each RTL object whole-program-per-unit, so a dependency RTL
       unit (e.g. rtl.platform, imported by both rtl.platform.posix and
       rtl.platform.layout.linux) has its fini inlined into every importing
-      object.  A strong .globl then multiply-defines <Unit>_fini across
+      object.  A strong .globl then multiply-defines <Unit>.fini across
       archive members and an end-user link fails (GH #191) — exactly the
       RTL-function weak treatment of GH #180, which this site missed. }
     if IsRtlUnit(AUnit.Name) then
-      Self.Emit('.weak ' + NativeMangle(AUnit.Name) + '_fini')
+      Self.Emit('.weak ' + NativeMangle(AUnit.Name) + '.fini')
     else
-      Self.Emit('.globl ' + NativeMangle(AUnit.Name) + '_fini');
-    Self.Emit(NativeMangle(AUnit.Name) + '_fini:');
+      Self.Emit('.globl ' + NativeMangle(AUnit.Name) + '.fini');
+    Self.Emit(NativeMangle(AUnit.Name) + '.fini:');
     Self.Emit(#9'pushq %rbp');
     Self.Emit(#9'movq %rsp, %rbp');
     Self.TvArmBegin(SavedArmNodes, SavedArmPos);
@@ -31323,7 +31330,7 @@ begin
     Self.Emit(#9'leave');
     Self.Emit(#9'ret');
     Self.TvArmEnd(SavedArmNodes, SavedArmPos);
-    Self.Emit('.type ' + NativeMangle(AUnit.Name) + '_fini, @function');
+    Self.Emit('.type ' + NativeMangle(AUnit.Name) + '.fini, @function');
   end;
 
   { Class data section: typeinfo, vtables, field-cleanup functions for the
@@ -31388,7 +31395,7 @@ end;
 procedure TX86_64Backend.NoteDepFiniUnit(const AUnitName: string;
   AHasFini: Boolean);
 begin
-  { Separate-compilation: the dep's <Unit>_fini is in its own object; record
+  { Separate-compilation: the dep's <Unit>.fini is in its own object; record
     the mangled name so EmitProgram's $main calls it at main_exit (in reverse
     registration order).  Mangling matches EmitUnit's
     FUnitFiniNames.Add(NativeMangle(AUnit.Name)). }

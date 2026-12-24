@@ -691,8 +691,8 @@ var
 begin
   { The class part of AType's vtable / typeinfo symbol, spelled exactly
     as the backend DEFINES it.  The ISAs differ for a dotted unit: x86-64's
-    ClassOwnerPrefix turns the dots into underscores (vtable_My_Unit_TFoo),
-    while arm64's ClassPrefixOwner keeps them (vtable_My.Unit_TFoo). }
+    ClassOwnerPrefix turns the dots into underscores (vtable.My_Unit_TFoo),
+    while arm64's ClassPrefixOwner keeps them (vtable.My.Unit_TFoo). }
   Owner := ClassOwnerUnit(AType);
   if Owner = '' then
     Result := CodegenMangle(AType.Name)
@@ -743,7 +743,7 @@ begin
   L('    .4byte ' + IntToStr(GetOrAllocTypeID(CName)) + '  # TypeID');
   L('    .4byte ' + IntToStr(ParentID) + '  # ParentTypeID');
   if AType.HasVTable() then
-    L('    .quad ' + AsmSym('vtable_' + MangledClassSym(AType)) + '  # VMTAddress')
+    L('    .quad ' + AsmSym('vtable.' + MangledClassSym(AType)) + '  # VMTAddress')
   else
     L('    .quad 0  # VMTAddress (no vtable)');
   L('    .4byte ' + IntToStr(AType.TotalSize()) + '  # InstanceSize');
@@ -778,7 +778,7 @@ var
   I: Int;
   D: TMethodDecl;
 begin
-  { x86-64 gives such a variable a '__pv_' label (FProgVarClash) }
+  { x86-64 gives such a variable a '__pv.' label (FProgVarClash) }
   Result := False;
   if FProgram = nil then Exit;
   for I := 0 to FProgram.Block.ProcDecls.Count - 1 do
@@ -793,9 +793,9 @@ end;
   A unit's module variable carries its owner's prefix on both CPUs
   (MangleUnitPrefix: empty for the program).
   x86-64: the prefixed name (TX86_64Backend.GlobalSymName); an interface
-  global's object half is <sym>.obj.  arm64: '_g_' + the prefixed name on
+  global's object half is <sym>.obj.  arm64: '_g.' + the prefixed name on
   every OS (TArm64Backend.GlobalSym and EmitGlobalsSection) -- never
-  DarwinSym'd; an interface global's object half is the '_g_' symbol itself,
+  DarwinSym'd; an interface global's object half is the '_g.' symbol itself,
   its itab half '<sym>.itab' follows it. }
 function TOPDFEmitter.GlobalVarSym(const AVarName: string; AType: TTypeDesc;
   AIsClassVar: Boolean): string;
@@ -807,14 +807,14 @@ begin
     Prefix := '';
     if (not AIsClassVar) and (FUnit <> nil) then
       Prefix := MangleUnitPrefix(FUnit.Name);
-    Exit('_g_' + Prefix + AVarName);
+    Exit('_g.' + Prefix + AVarName);
   end;
   if AIsClassVar then
     Result := AVarName
   else if FUnit <> nil then
     Result := UnitSymName(FUnit.Name, AVarName)
   else if ProgramHasRoutine(AVarName) then
-    Result := '__pv_' + AVarName
+    Result := '__pv.' + AVarName
   else
     Result := ProgramSymName(AVarName);
   { Interface globals are two labels, <sym>.obj + <sym>.itab -- there is
@@ -1595,7 +1595,7 @@ begin
   begin
     V := TVarDecl(AList.Items[I]);
     if not V.IsGlobal then Continue;
-    { an arm64 threadvar is a Mach-O TLV with no '_g_' storage symbol; the
+    { an arm64 threadvar is a Mach-O TLV with no '_g.' storage symbol; the
       record would point at nothing }
     if V.IsThreadVar and (FTargetArch = 4) then Continue;
     for J := 0 to V.Names.Count - 1 do

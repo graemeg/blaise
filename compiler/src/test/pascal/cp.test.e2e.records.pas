@@ -503,7 +503,7 @@ const
     _FieldCleanup for a class with a record field recurses through that
     record's class sub-fields all the way down.
 
-    Before the fix, _FieldCleanup_<T> skipped record-typed fields entirely,
+    Before the fix, _FieldCleanup.<T> skipped record-typed fields entirely,
     so the chain leaked TMid and TLeaf instances every iteration. }
   SrcClassRecordFieldNestedCleanup = '''
     program Prg;

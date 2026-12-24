@@ -366,8 +366,8 @@ end;
 procedure TE2EThreadVarTests.TestRun_ThreadVarsOfAUsedUnit;
 const
   { threadvars a USED unit declares, reached from the program under separate
-    compilation: arm64 referenced them as ordinary _g_ globals and the link
-    failed ("undefined symbol _g_tvw_X"), for every type }
+    compilation: arm64 referenced them as ordinary _g. globals and the link
+    failed ("undefined symbol _g.tvw_X"), for every type }
   UnitSrc = '''
     unit tvw;
     interface

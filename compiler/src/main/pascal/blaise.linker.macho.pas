@@ -713,7 +713,7 @@ var
 begin
   { An EXTERNAL symbol always binds to the one definition CollectSymbols
     kept, even when this object defines it too: every unit carries its
-    own weak copy of e.g. _typeinfo_TObject, and binding to the local
+    own weak copy of e.g. _typeinfo.TObject, and binding to the local
     copy left the program with several distinct "TObject"s -- a class
     declared in a unit then never reached the TObject a handler or `is`
     compared against, so `on E: TObject` matched nothing.  Only a

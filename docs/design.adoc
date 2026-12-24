@@ -812,7 +812,7 @@ Phase 1 (bootstrap pipeline) is complete. Phase 2 type-system work is in progres
 | Done
 | `virtual`/`override` directives parsed; vtable slots assigned before field layout
   so vptr (8 bytes at offset 0) shifts all field offsets correctly;
-  `data $vtable_T = { l $fn, ... }` emitted per class; constructor stores vptr
+  `data $vtable.T = { l $fn, ... }` emitted per class; constructor stores vptr
   after `malloc`; virtual calls use `loadl` vptr + indirect `call %fptr`;
   static methods retain direct `call $T_M` dispatch; subtype assignment
   (`TDerived := TBase`) allowed via parent-chain walk in semantic pass
@@ -873,7 +873,7 @@ zero-leak valgrind milestone are all done.
 
 | TYPEID generation + impllist
 | Done
-| `data $typeinfo_IFoo = { l 0 }` — address IS identity token; class typeinfo
+| `data $typeinfo.IFoo = { l 0 }` — address IS identity token; class typeinfo
   extended to 2 fields `{ l parent, l impllist }` where impllist is a
   NULL-terminated `{typeinfo*, itab*}` pair array; emitted by `EmitInterfaceDefs`
   / `EmitTypeInfoDefs`
@@ -894,7 +894,7 @@ zero-leak valgrind milestone are all done.
 
 | Interface vtable (itab) generation
 | Done
-| `data $itab_TFoo_IFoo = { l $TFoo_DoIt, ... }` emitted by `EmitInterfaceDefs`;
+| `data $itab.TFoo.IFoo = { l $TFoo_DoIt, ... }` emitted by `EmitInterfaceDefs`;
   method order matches interface declaration order; one itab per (class, interface)
   pair
 
@@ -911,13 +911,13 @@ zero-leak valgrind milestone are all done.
 
 | `as` cast to interface
 | Done
-| `F := T as IFoo` — codegen calls `_GetItab(obj, $typeinfo_IFoo)`; non-nil
+| `F := T as IFoo` — codegen calls `_GetItab(obj, $typeinfo.IFoo)`; non-nil
   result stored to `F_itab`; nil triggers `_Raise_InvalidCast`; handled
   inline in `EmitAssignment` (fat-pointer LHS + TAsExpr RHS)
 
 | `is` test against interface
 | Done
-| `T is IFoo` — codegen calls `_ImplementsInterface(obj, $typeinfo_IFoo)`;
+| `T is IFoo` — codegen calls `_ImplementsInterface(obj, $typeinfo.IFoo)`;
   walks class typeinfo impllist chain; RTL in `blaise_exc.c`
 
 | RTL: `IInterface` base

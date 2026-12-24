@@ -46,7 +46,7 @@ instance.
 
 The flip side of a spelling-keyed symbol scheme is that it is not injective:
 two *different* templates with the same base name would produce byte-identical
-instance symbols (`typeinfo_TBox_Integer`, `vtable_TBox_Integer`, method
+instance symbols (`typeinfo.TBox_Integer`, `vtable.TBox_Integer`, method
 bodies), and the weak-linkage dedup would silently keep one definition and
 drop the other — a wrong-layout/wrong-vtable footgun with no diagnostic at
 any stage. The front end cannot represent the situation either: the template

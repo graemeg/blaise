@@ -606,7 +606,7 @@ var
   T: TTargetDesc;
 begin
   MakeTarget(osWindows, cpuX86_64, T);
-  AssertEquals('rtl.platform.layout.windows_init', PlatformLayoutInitSym(T));
+  AssertEquals('rtl.platform.layout.windows.init', PlatformLayoutInitSym(T));
 end;
 
 { No unit imports the layout unit, so main has to call its initialiser by name.
@@ -616,8 +616,8 @@ procedure TTargetToolkitTests.TestMain_CallsPlatformLayoutInit;
 begin
   AssertEquals('main calls the layout initialiser', '',
     AsmMissing('program P; begin end.',
-      'callq rtl.platform.layout.linux_init',
-      'bl _rtl.platform.layout.darwin_init'));
+      'callq rtl.platform.layout.linux.init',
+      'bl _rtl.platform.layout.darwin.init'));
 end;
 
 initialization

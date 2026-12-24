@@ -34,7 +34,7 @@ as a bare identifier (output variable name).
 == Rationale
 
 * *No GUIDs* — Blaise does not have GUID-based interface identity (Delphi `IID`
-  dispatch). Interface type identity is determined structurally via the `typeinfo_*`
+  dispatch). Interface type identity is determined structurally via the `typeinfo.*`
   symbols emitted by the compiler. Passing a GUID at runtime would require a
   separate GUID declaration infrastructure.
 
@@ -44,7 +44,7 @@ as a bare identifier (output variable name).
   "type value" syntax.
 
 * *Two forms* — The 2-arg form is a pure Boolean test: it calls the RTL
-  `_ImplementsInterface(obj, typeinfo_IFoo)`. The 3-arg form additionally obtains the
+  `_ImplementsInterface(obj, typeinfo.IFoo)`. The 3-arg form additionally obtains the
   correct `itab` via `_GetItab` and writes both the obj and itab pointers into the
   output variable's fat-pointer slots under full ARC (retain new, release old).
 

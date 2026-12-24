@@ -494,7 +494,7 @@ begin
     LoadBetween(Copy(X, Pos('callq TH_Put', X), Length(X)), 'callq MkH',
       'callq TH_Get', 'N(%rip)'));
   AssertTrue('arm64 statement: N loaded after the receiver call',
-    LoadBetween(A, 'bl _MkH', 'bl _TH_Put', '_g_N@PAGEOFF'));
+    LoadBetween(A, 'bl _MkH', 'bl _TH_Put', '_g.N@PAGEOFF'));
 end;
 
 procedure TMethodTests.TestCodegen_StackArgsCall_CapturedReceiver_NotGlobal;
@@ -534,7 +534,7 @@ begin
   X := GenAsm(Src, TargetX86_64);
   A := GenAsm(Src, TargetArm64);
   AssertTrue('x86-64 reads no global Obj', Pos('Obj(%rip)', X) < 0);
-  AssertTrue('arm64 reads no global Obj', Pos('_g_Obj', A) < 0);
+  AssertTrue('arm64 reads no global Obj', Pos('_g.Obj', A) < 0);
   AssertTrue('x86-64 calls C6', Pos('callq TP_C6', X) >= 0);
   AssertTrue('x86-64 calls F6', Pos('callq TP_F6', X) >= 0);
 end;

@@ -347,7 +347,7 @@ end;
   (IBox<TList<Integer>>).  The instance name recorded by the semantic pass
   keeps the inner '<'/'>', so a definition emitted without mangling did not
   match the reference's mangled name and the link left
-  typeinfo_IBox_TList_Integer undefined.
+  typeinfo.IBox_TList_Integer undefined.
 
   Note on what this can and cannot pin.  Method dispatch goes through the
   itab and never loads the typeinfo token, so a program like this one RAN

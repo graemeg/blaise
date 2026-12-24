@@ -57,9 +57,9 @@ parameter constraints apply identically.
 
 Records are value types, so generic record instances do *not* emit:
 
-* Typeinfo blocks (`$typeinfo_<T>`)
-* Vtable data (`$vtable_<T>`)
-* Field cleanup functions (`$_FieldCleanup_<T>`)
+* Typeinfo blocks (`$typeinfo.<T>`)
+* Vtable data (`$vtable.<T>`)
+* Field cleanup functions (`$_FieldCleanup.<T>`)
 * Inheritance chains or interface implementation tables
 
 They emit only field layout (offsets computed by the semantic analyser) and

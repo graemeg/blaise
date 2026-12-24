@@ -118,7 +118,7 @@ type
     [Unretained] ImplicitMethodDecl:   TObject;  { TMethodDecl — not owned; set when IsImplicitSelfMethod }
     IsMetaclassRef:    Boolean;     { set by uSemantic — bare class type identifier used as
                                       metaclass value (typeinfo ptr); codegen emits
-                                      $typeinfo_<Name> instead of loading a variable. }
+                                      $typeinfo.<Name> instead of loading a variable. }
     ConstArraySymbol:  string;      { set by uSemantic — non-empty when this ident resolves
                                       to an array const; the mangled data label codegen
                                       must reference instead of $Name. }

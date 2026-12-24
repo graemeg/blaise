@@ -227,7 +227,7 @@ begin
 end;
 
 { Assign GPlatformLayout to this target's layout, once.  Called both from this
-  unit's initialization (rtl.platform.layout.linux_init, which main invokes
+  unit's initialization (rtl.platform.layout.linux.init, which main invokes
   by-name for a Linux --target) and from the weak _BlaisePlatformInit trampoline
   below. }
 procedure AssignLayoutLinux;
@@ -237,7 +237,7 @@ begin
 end;
 
 { Bootstrap fallback: a binary built by a codegen that does not yet emit main's
-  direct, strong, by-name call to rtl.platform.layout.<os>_init reaches the
+  direct, strong, by-name call to rtl.platform.layout.<os>.init reaches the
   layout through _SetArgs -> _BlaisePlatformInit instead.  A tiny asm
   trampoline that tail-calls AssignLayout.  Kept WEAK, but ALSO target-guarded
   like the flat functions below: first-seen-weak depends on object link order,

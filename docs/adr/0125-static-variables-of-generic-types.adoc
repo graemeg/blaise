@@ -31,7 +31,7 @@ units).  The instance's methods, vtable and typeinfo already carry bare,
 unit-independent names and are emitted weak, so the linker keeps one copy
 and `is` and `as` work across units (BUG-004).  The static var joins that
 model: each instantiating object defines the slot weak, under the bare name
-`gsv_<instance>_<field>`, and the linker merges the copies.
+`gsv.<instance>.<field>`, and the linker merges the copies.
 
 Releasing the merged slot raises the question a per-unit slot never has: which
 unit releases it?  Every instantiating unit carries the slot, so releasing it in

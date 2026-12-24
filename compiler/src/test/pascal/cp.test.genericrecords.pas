@@ -396,17 +396,17 @@ end;
 procedure TGenericRecordTests.TestCodegen_GenericRecord_NoTypeInfoEmitted;
 begin
   AssertTrue('x86-64: no typeinfo for records',
-    Pos('typeinfo_TMyVal', GenAsm(SrcGenericRecordVarInteger, TargetX86_64)) < 0);
+    Pos('typeinfo.TMyVal', GenAsm(SrcGenericRecordVarInteger, TargetX86_64)) < 0);
   AssertTrue('arm64: no typeinfo for records',
-    Pos('typeinfo_TMyVal', GenAsm(SrcGenericRecordVarInteger, TargetArm64)) < 0);
+    Pos('typeinfo.TMyVal', GenAsm(SrcGenericRecordVarInteger, TargetArm64)) < 0);
 end;
 
 procedure TGenericRecordTests.TestCodegen_GenericRecord_NoVTableEmitted;
 begin
   AssertTrue('x86-64: no vtable for records',
-    Pos('vtable_TMyVal', GenAsm(SrcGenericRecordVarInteger, TargetX86_64)) < 0);
+    Pos('vtable.TMyVal', GenAsm(SrcGenericRecordVarInteger, TargetX86_64)) < 0);
   AssertTrue('arm64: no vtable for records',
-    Pos('vtable_TMyVal', GenAsm(SrcGenericRecordVarInteger, TargetArm64)) < 0);
+    Pos('vtable.TMyVal', GenAsm(SrcGenericRecordVarInteger, TargetArm64)) < 0);
 end;
 
 initialization

@@ -469,7 +469,7 @@ begin
           end;
         begin end.
         ''');
-  AssertTrue('vtable reference in class record', Contains(IR, 'vtable_TDog'));
+  AssertTrue('vtable reference in class record', Contains(IR, 'vtable.TDog'));
 end;
 
 procedure TOPDFTests.TestOPDF_FunctionScope_RecType;

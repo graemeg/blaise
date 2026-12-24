@@ -679,8 +679,8 @@ begin
   AsmT := GenAsm(SrcHello, TargetArm64);
   { PIE-safe literal address: adrp + add @PAGE/@PAGEOFF, then +12 past the
     immortal string header (refcnt/len/cap — same layout as x86-64). }
-  AssertTrue('adrp page', Pos('adrp x0, __s0@PAGE', AsmT) >= 0);
-  AssertTrue('add pageoff', Pos('add x0, x0, __s0@PAGEOFF', AsmT) >= 0);
+  AssertTrue('adrp page', Pos('adrp x0, __s.0@PAGE', AsmT) >= 0);
+  AssertTrue('add pageoff', Pos('add x0, x0, __s.0@PAGEOFF', AsmT) >= 0);
   AssertTrue('data pointer past the 24-byte header',
     Pos(#9'add x0, x0, #24', AsmT) >= 0);
   AssertTrue('immortal refcnt after the capacity and pad',
@@ -729,10 +729,10 @@ var
 begin
   AsmT := GenAsm(SrcArith, TargetArm64);
   { program vars are globals addressed via adrp/@PAGEOFF (PIE-safe) }
-  AssertTrue('global page', Pos('adrp x9, _g_A@PAGE', AsmT) >= 0);
+  AssertTrue('global page', Pos('adrp x9, _g.A@PAGE', AsmT) >= 0);
   AssertTrue('global store',
-    Pos('str x0, [x9, _g_A@PAGEOFF]', AsmT) >= 0);
-  AssertTrue('bss slot', Pos('_g_A:', AsmT) >= 0);
+    Pos('str x0, [x9, _g.A@PAGEOFF]', AsmT) >= 0);
+  AssertTrue('bss slot', Pos('_g.A:', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestIfWhile_BranchShapes;
@@ -945,7 +945,7 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('literal from rodata page',
-    Pos('adrp x9, __d0@PAGE', AsmT) >= 0);
+    Pos('adrp x9, __d.0@PAGE', AsmT) >= 0);
   AssertTrue('double blob emitted', Pos(#9'.double 1.5', AsmT) >= 0);
   AssertTrue('float multiply', Pos(#9'fmul d0, d0, d1', AsmT) >= 0);
   AssertTrue('float add', Pos(#9'fadd d0, d0, d1', AsmT) >= 0);
@@ -1259,7 +1259,7 @@ begin
   AssertTrue('callee copies Result to the x8 buffer',
     Pos(#9'bl _memcpy', AsmT) >= 0);
   AssertTrue('caller sets x8 to the destination',
-    Pos('add x8, x8, _g_G@PAGEOFF', AsmT) >= 0);
+    Pos('add x8, x8, _g.G@PAGEOFF', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestRecordReturn_SmallImagesAndHfa;
@@ -1373,7 +1373,7 @@ begin
   { >16B param travels as a pointer: the callee parks it and memcpys the
     bytes into its own slot before any user code }
   AssertTrue('caller passes the global address',
-    Pos('add x0, x0, _g_G@PAGEOFF', AsmT) >= 0);
+    Pos('add x0, x0, _g.G@PAGEOFF', AsmT) >= 0);
   AssertTrue('callee copies the bytes in', Pos(#9'bl _memcpy', AsmT) >= 0);
   { and the whole module still assembles to a valid Mach-O object }
   Obj := AssembleArm64ToBytes(AsmT);
@@ -1446,13 +1446,13 @@ begin
     end.
     ''', TargetArm64);
   { Self is the ADDRESS of r.  A global's address is the adrp/add @PAGE pair;
-    the receiver must NOT be `ldr x0, [x9, _g_r@PAGEOFF]`, which would pass the
+    the receiver must NOT be `ldr x0, [x9, _g.r@PAGEOFF]`, which would pass the
     record's first 8 bytes as if they were a pointer — the shape this emitted
     before the fix. }
   AssertTrue('receiver address formed via adrp/add, not loaded',
-    Pos('add x0, x0, _g_r@PAGEOFF', AsmT) >= 0);
+    Pos('add x0, x0, _g.r@PAGEOFF', AsmT) >= 0);
   AssertTrue('receiver value is NOT loaded into x0',
-    Pos('ldr x0, [x9, _g_r@PAGEOFF]', AsmT) < 0);
+    Pos('ldr x0, [x9, _g.r@PAGEOFF]', AsmT) < 0);
   { and the callee dereferences that address to read the field }
   AssertTrue('callee reads the field through Self',
     Pos(#9'ldrsw x0, [x0]', AsmT) >= 0);
@@ -2068,7 +2068,7 @@ begin
   AssertTrue('and is called', Pos('bl _TB_Int32_G', AsmT) >= 0);
   { Self is the record's ADDRESS, exactly as for a non-generic record method. }
   AssertTrue('receiver address formed, not loaded',
-    Pos('add x0, x0, _g_b@PAGEOFF', AsmT) >= 0);
+    Pos('add x0, x0, _g.b@PAGEOFF', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestGenericRecord_TwoInstantiationsBothEmitted;
@@ -2293,13 +2293,13 @@ begin
     ''', TargetArm64);
   { the unit var gets an owning-unit-prefixed symbol — same-named vars in
     other units or the program cannot collide }
-  AssertTrue('unit var symbol prefixed', Pos('_g_counters_Total:', AsmT) >= 0);
+  AssertTrue('unit var symbol prefixed', Pos('_g.counters_Total:', AsmT) >= 0);
   AssertTrue('references target the prefixed symbol',
-    Pos('_g_counters_Total@PAGE', AsmT) >= 0);
+    Pos('_g.counters_Total@PAGE', AsmT) >= 0);
   { the init section becomes <unit>__init, and _main calls it }
-  AssertTrue('init routine emitted', Pos('counters_init:', AsmT) >= 0);
+  AssertTrue('init routine emitted', Pos('counters.init:', AsmT) >= 0);
   AssertTrue('main calls the init routine',
-    Pos(#9'bl _counters_init', AsmT) >= 0);
+    Pos(#9'bl _counters.init', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestUnit_FinalizationStillNotYet;
@@ -2329,8 +2329,8 @@ begin
       WriteLn(One())
     end.
     ''', TargetArm64);
-  AssertTrue('final routine emitted', Pos('withfinal_final:', AsmT) >= 0);
-  AssertTrue('main exit calls it', Pos(#9'bl _withfinal_final', AsmT) >= 0);
+  AssertTrue('final routine emitted', Pos('withfinal.final:', AsmT) >= 0);
+  AssertTrue('main exit calls it', Pos(#9'bl _withfinal.final', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestUnit_ImplGlobalFromMethod_SingleEmit;
@@ -2373,7 +2373,7 @@ begin
     end.
     ''', TargetArm64);
   { the method reaches the impl global through its owning-unit-prefixed symbol }
-  AssertTrue('impl global prefixed', Pos('_g_boxu_GCount', AsmT) >= 0);
+  AssertTrue('impl global prefixed', Pos('_g.boxu_GCount', AsmT) >= 0);
   { the method body label is emitted exactly ONCE (no double-emit) }
   PosFirst := Pos('TBox_Get:', AsmT);
   AssertTrue('method body emitted', PosFirst >= 0);
@@ -2502,7 +2502,7 @@ begin
   { the caller passes the global's address; the callee reads and writes
     through the pointer; a var->var pass-through forwards the address }
   AssertTrue('caller passes global address',
-    Pos('add x0, x0, _g_N@PAGEOFF', AsmT) >= 0);
+    Pos('add x0, x0, _g.N@PAGEOFF', AsmT) >= 0);
   AssertTrue('callee derefs for the read', Pos(#9'ldr x0, [x0]', AsmT) >= 0);
   AssertTrue('callee stores through the pointer',
     Pos(#9'str x0, [x9]', AsmT) >= 0);
@@ -2599,20 +2599,20 @@ begin
     (eddb5c18).  __ClassCreate stays only for metaclass dispatch, which must
     read size/cleanup/vtable from a runtime typeinfo value. }
   AssertTrue('field-cleanup passed to __ClassAlloc',
-    Pos('add x1, x1, __FieldCleanup_TCounter@PAGEOFF', AsmT) >= 0);
+    Pos('add x1, x1, __FieldCleanup.TCounter@PAGEOFF', AsmT) >= 0);
   AssertTrue('allocates at refcount zero', Pos(#9'bl __ClassAlloc', AsmT) >= 0);
   AssertTrue('no __ClassCreate on the static ctor path',
     Pos(#9'bl __ClassCreate', AsmT) < 0);
   AssertTrue('vtable installed at the allocation site',
-    Pos('add x9, x9, _vtable_TCounter@PAGEOFF', AsmT) >= 0);
+    Pos('add x9, x9, _vtable.TCounter@PAGEOFF', AsmT) >= 0);
   { non-virtual methods dispatch directly to the mangled symbol }
   AssertTrue('direct method call', Pos(#9'bl _TCounter_Bump', AsmT) >= 0);
   { metadata: typeinfo slots + vtable with the typeinfo back-pointer }
-  AssertTrue('typeinfo emitted', Pos('_typeinfo_TCounter:', AsmT) >= 0);
-  AssertTrue('vtable emitted', Pos('_vtable_TCounter:', AsmT) >= 0);
+  AssertTrue('typeinfo emitted', Pos('_typeinfo.TCounter:', AsmT) >= 0);
+  AssertTrue('vtable emitted', Pos('_vtable.TCounter:', AsmT) >= 0);
   AssertTrue('vtable slot 0 is the typeinfo',
-    Pos(#9'.quad _typeinfo_TCounter', AsmT) >= 0);
-  AssertTrue('cleanup emitted', Pos('__FieldCleanup_TCounter:', AsmT) >= 0);
+    Pos(#9'.quad _typeinfo.TCounter', AsmT) >= 0);
+  AssertTrue('cleanup emitted', Pos('__FieldCleanup.TCounter:', AsmT) >= 0);
   { the class-typed global is released at program exit }
   AssertTrue('program-exit release', Pos(#9'bl __ClassRelease', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
@@ -2667,7 +2667,7 @@ begin
     Pos('_Destroy', AsmT) >= 0);
   { parent typeinfo chains to the base class }
   AssertTrue('parent typeinfo link',
-    Pos(#9'.quad _typeinfo_TAnimal', AsmT) >= 0);
+    Pos(#9'.quad _typeinfo.TAnimal', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestClass_InUnit_PrefixedSymbols;
@@ -2703,12 +2703,12 @@ begin
     ''', TargetArm64);
   { the unit class's metadata symbols carry the owning-unit prefix, and
     the Create site targets the same typeinfo }
-  AssertTrue('prefixed typeinfo', Pos('_typeinfo_zoo_TCat:', AsmT) >= 0);
-  AssertTrue('prefixed vtable', Pos('_vtable_zoo_TCat:', AsmT) >= 0);
+  AssertTrue('prefixed typeinfo', Pos('_typeinfo.zoo_TCat:', AsmT) >= 0);
+  AssertTrue('prefixed vtable', Pos('_vtable.zoo_TCat:', AsmT) >= 0);
   { The ctor path allocates via __ClassAlloc (eddb5c18), so the unit-prefixed
     symbol to look for is the field-cleanup fn, not typeinfo. }
   AssertTrue('create targets prefixed field-cleanup',
-    Pos('__FieldCleanup_zoo_TCat@PAGEOFF', AsmT) >= 0);
+    Pos('__FieldCleanup.zoo_TCat@PAGEOFF', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestClass_StaticsConstsInheritedToString;
@@ -2911,16 +2911,16 @@ begin
     agree.  Do not "restore" the TLVP spelling here without also re-checking a
     cc-linked binary on hardware. }
   AssertTrue('plain page ref, not TLVP',
-    Pos('_tv_Counter@PAGE', AsmT) >= 0);
+    Pos('_tv.Counter@PAGE', AsmT) >= 0);
   AssertTrue('descriptor address FORMED, not loaded',
-    Pos(#9'add x0, x0, _tv_Counter@PAGEOFF', AsmT) >= 0);
+    Pos(#9'add x0, x0, _tv.Counter@PAGEOFF', AsmT) >= 0);
   AssertTrue('no TLVP relocation — ld resolves it wrongly for our objects',
     Pos('TLVP', AsmT) < 0);
   AssertTrue('thunk call', Pos(#9'blr x9', AsmT) >= 0);
   { descriptor: three quads with the bootstrap thunk }
-  AssertTrue('descriptor label', Pos('_tv_Counter:', AsmT) >= 0);
+  AssertTrue('descriptor label', Pos('_tv.Counter:', AsmT) >= 0);
   AssertTrue('bootstrap slot', Pos(#9'.quad __tlv_bootstrap', AsmT) >= 0);
-  AssertTrue('storage slot ref', Pos(#9'.quad _ts_Counter', AsmT) >= 0);
+  AssertTrue('storage slot ref', Pos(#9'.quad _ts.Counter', AsmT) >= 0);
   AssertTrue('thread_vars section',
     Pos('.section __DATA,__thread_vars', AsmT) >= 0);
   { and the module assembles: the writer emits the S_THREAD_LOCAL sections }
@@ -3046,11 +3046,11 @@ begin
     end.
     ''', TargetArm64);
   { narrowing stores the static itab; dispatch loads fptr from itab[0] }
-  AssertTrue('itab emitted', Pos('_itab_THi_IGreeter:', AsmT) >= 0);
+  AssertTrue('itab emitted', Pos('_itab.THi.IGreeter:', AsmT) >= 0);
   AssertTrue('itab slot names the impl', Pos(#9'.quad _THi_Greet', AsmT) >= 0);
-  AssertTrue('impllist emitted', Pos('_impllist_THi:', AsmT) >= 0);
-  AssertTrue('interface typeinfo', Pos('_typeinfo_IGreeter:', AsmT) >= 0);
-  AssertTrue('narrow stores itab', Pos('_itab_THi_IGreeter@PAGEOFF', AsmT) >= 0);
+  AssertTrue('impllist emitted', Pos('_impllist.THi:', AsmT) >= 0);
+  AssertTrue('interface typeinfo', Pos('_typeinfo.IGreeter:', AsmT) >= 0);
+  AssertTrue('narrow stores itab', Pos('_itab.THi.IGreeter@PAGEOFF', AsmT) >= 0);
   { the itab slot's ADDRESS is parked per call site (slot 0: the itab
     itself) and the call branches through the word there }
   AssertTrue('dispatch through itab slot 0',
@@ -3071,9 +3071,9 @@ var
   AsmT: string;
 begin
   { A unit declares IGreeter; the program's class implements it and uses
-    Supports.  The typeinfo must be DEFINED (_typeinfo_intfu_IGreeter:) and every
+    Supports.  The typeinfo must be DEFINED (_typeinfo.intfu_IGreeter:) and every
     reference — the impllist .quad _and the Supports adrp — must use that SAME
-    owning-unit-prefixed symbol.  A bare `_typeinfo_IGreeter` reference would
+    owning-unit-prefixed symbol.  A bare `_typeinfo.IGreeter` reference would
     dangle at link (LINK-1). }
   AsmT := GenAsmWithUnit(
     '''
@@ -3103,16 +3103,16 @@ begin
     ''', TargetArm64);
   { the typeinfo is defined under the unit-prefixed symbol }
   AssertTrue('prefixed typeinfo defined',
-    Pos('_typeinfo_intfu_IGreeter:', AsmT) >= 0);
+    Pos('_typeinfo.intfu_IGreeter:', AsmT) >= 0);
   { the impllist references the SAME prefixed symbol }
   AssertTrue('impllist uses the prefixed typeinfo',
-    Pos(#9'.quad _typeinfo_intfu_IGreeter', AsmT) >= 0);
+    Pos(#9'.quad _typeinfo.intfu_IGreeter', AsmT) >= 0);
   { Supports loads the SAME prefixed symbol }
   AssertTrue('Supports uses the prefixed typeinfo',
-    Pos('_typeinfo_intfu_IGreeter@PAGE', AsmT) >= 0);
-  { and NO bare _typeinfo_IGreeter reference dangles }
+    Pos('_typeinfo.intfu_IGreeter@PAGE', AsmT) >= 0);
+  { and NO bare _typeinfo.IGreeter reference dangles }
   AssertTrue('no bare typeinfo reference',
-    Pos('_typeinfo_IGreeter@PAGE', AsmT) < 0);
+    Pos('_typeinfo.IGreeter@PAGE', AsmT) < 0);
 end;
 
 { A generic instance declared in a UNIT has its method bodies emitted by
@@ -3301,15 +3301,15 @@ begin
     of a program-declared class is an internal detail; what LINK-2 requires is
     that the definition is globl (not file-local) so it resolves across objects. }
   AssertTrue('the TJob/IWork itab is defined',
-    Pos('_TJob_IWork:', AsmT) >= 0);
+    Pos('_itab.TJob.IWork:', AsmT) >= 0);
   AssertTrue('plain-class itab is .globl (cross-object visible)',
-    Pos('.globl _itab_', AsmT) >= 0);
+    Pos('.globl _itab.', AsmT) >= 0);
   AssertTrue('the TJob itab definition is globl, not file-local',
-    Pos('.globl _itab_', AsmT) >= 0);
+    Pos('.globl _itab.', AsmT) >= 0);
   AssertTrue('the TJob impllist is defined',
-    Pos('_impllist_', AsmT) >= 0);
+    Pos('_impllist.', AsmT) >= 0);
   AssertTrue('plain-class impllist is .globl',
-    Pos('.globl _impllist_', AsmT) >= 0);
+    Pos('.globl _impllist.', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestGenericClassInstance_MethodBodyEmittedInUnit;
@@ -3399,9 +3399,9 @@ begin
       s.Free()
     end.
     ''', TargetArm64);
-  P := Pos('_typeinfo_P_TSized:', AsmT);
+  P := Pos('_typeinfo.P_TSized:', AsmT);
   if P < 0 then
-    P := Pos('_typeinfo_TSized:', AsmT);
+    P := Pos('_typeinfo.TSized:', AsmT);
   AssertTrue('TSized typeinfo is emitted', P >= 0);
   { walk to the 5th .quad _after the label — the instance-size slot }
   Q := P;
@@ -3526,10 +3526,10 @@ begin
   end;
   { the dep WITH an initialization section is called from _main ... }
   AssertTrue('separately-compiled dep unit init is called from _main',
-    Pos(#9'bl _some.dep.unit_init', AsmT) >= 0);
+    Pos(#9'bl _some.dep.unit.init', AsmT) >= 0);
   { ... and one without an initialization section is not }
   AssertTrue('a dep with no initialization section is not called',
-    Pos('quiet.unit_init', AsmT) < 0);
+    Pos('quiet.unit.init', AsmT) < 0);
 end;
 
 procedure TArm64BackendTests.TestReceiverCall_NestedArcArg_ReceiverNotClobbered;
@@ -4046,7 +4046,7 @@ begin
   Body := Copy(AsmT, P, Length(AsmT) - P);
 
   { the source temp address is taken into x9 }
-  Q := Pos(#9'adrp x9, _g_G@PAGE', Body);
+  Q := Pos(#9'adrp x9, _g.G@PAGE', Body);
   AssertTrue('destination global store present', Q >= 0);
 
   { both halves must be loaded from the SOURCE before either store: one ldp
@@ -4057,7 +4057,7 @@ begin
   { the broken shape — a source load of the second word AFTER a global-store
     adrp clobbered x9 — must be gone: no `ldr x0, [x9, #8]` following the
     object-half store sequence into g_G }
-  StoreP := Pos(#9'str x0, [x9, _g_G@PAGEOFF]', Body);
+  StoreP := Pos(#9'str x0, [x9, _g.G@PAGEOFF]', Body);
   if StoreP >= 0 then
   begin
     LdrP := PosEx(#9'ldr x0, [x9, #8]', Body, StoreP);
@@ -4739,7 +4739,7 @@ begin
   { runtime lookup + invalid-cast guard }
   AssertTrue('runtime itab lookup', Pos(#9'bl __GetItab', AsmT) >= 0);
   AssertTrue('nil-itab guard', Pos(#9'bl __Raise_InvalidCast', AsmT) >= 0);
-  AssertTrue('typeinfo operand', Pos('_typeinfo_IThing@PAGEOFF', AsmT) >= 0);
+  AssertTrue('typeinfo operand', Pos('_typeinfo.IThing@PAGEOFF', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestOwnedStringTransientArg_Released;
@@ -4837,7 +4837,7 @@ begin
     metaclass receiver passes its value directly }
   AssertTrue('inheritsfrom call', Pos(#9'bl __InheritsFrom', AsmT) >= 0);
   { bare class name as a value = typeinfo address }
-  AssertTrue('metaclass value', Pos('_typeinfo_TKid@PAGEOFF', AsmT) >= 0);
+  AssertTrue('metaclass value', Pos('_typeinfo.TKid@PAGEOFF', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestInterfaceParamsAndResults;
@@ -5464,7 +5464,7 @@ begin
     ''', TargetArm64);
   AssertTrue('the field''s address is the copy source',
     Pos(#9'add x0, x0, #8' + #10 + #9'mov x1, x0' + #10 +
-      #9'adrp x0, _g_L@PAGE', AsmT) >= 0);
+      #9'adrp x0, _g.L@PAGE', AsmT) >= 0);
   AssertTrue('the element receives the bitmap',
     Pos(#9'mov x1, x0' + #10 + #9'ldr x0, [sp], #16' + #10 +
       #9'movz x2, #16' + #10 + #9'bl _memcpy', AsmT) >= 0);
@@ -5507,7 +5507,7 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('&G is the pair block''s address',
-    Pos(#9'adrp x0, _g_G@PAGE' + #10 + #9'add x0, x0, _g_G@PAGEOFF', AsmT) >= 0);
+    Pos(#9'adrp x0, _g.G@PAGE' + #10 + #9'add x0, x0, _g.G@PAGEOFF', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestAddrOfVarParamClassField_DerefsSlot;
@@ -5903,7 +5903,7 @@ begin
   Body := Copy(AsmT, Pos('_main:', AsmT), Length(AsmT));
   Body := Copy(Body, 0, Pos(#9'bl _Use', Body));
   AssertTrue('itab address materialised for the argument',
-    Pos('adrp x1, _itab_TC_IC@PAGE', Body) >= 0);
+    Pos('adrp x1, _itab.TC.IC@PAGE', Body) >= 0);
 end;
 
 procedure TArm64BackendTests.TestIntfCall_DoubleArg_ThroughEmitCall;
@@ -6611,12 +6611,12 @@ begin
     ''', TargetArm64);
   { the itab and impllist are weak-bound for the generic instance }
   AssertTrue('itab weak-bound',
-    Pos('.weak_definition _itab_TBox_Int32_IHolder', AsmStr) >= 0);
+    Pos('.weak_definition _itab.TBox_Int32.IHolder', AsmStr) >= 0);
   AssertTrue('impllist weak-bound',
-    Pos('.weak_definition _impllist_TBox_Int32', AsmStr) >= 0);
+    Pos('.weak_definition _impllist.TBox_Int32', AsmStr) >= 0);
   { the itab entry points at the clone's own instance-mangled method }
   AssertTrue('itab binds the clone method',
-    Pos('_itab_TBox_Int32_IHolder:' + LF + #9'.quad _TBox_Int32_Get',
+    Pos('_itab.TBox_Int32.IHolder:' + LF + #9'.quad _TBox_Int32_Get',
         AsmStr) >= 0);
   Obj := AssembleArm64ToBytes(AsmStr);
   F := ParseMachO(Obj, 'arm64gii.o');
@@ -6658,12 +6658,12 @@ begin
     ''', TargetArm64);
   { the generic-interface instance typeinfo is emitted weak }
   AssertTrue('weak generic-intf typeinfo',
-    Pos('.weak_definition _typeinfo_ITransform_Int32', AsmT) >= 0);
+    Pos('.weak_definition _typeinfo.ITransform_Int32', AsmT) >= 0);
   AssertTrue('generic-intf typeinfo label',
-    Pos('_typeinfo_ITransform_Int32:', AsmT) >= 0);
+    Pos('_typeinfo.ITransform_Int32:', AsmT) >= 0);
   { the class's impllist references that typeinfo }
   AssertTrue('impllist references the instance typeinfo',
-    Pos(#9'.quad _typeinfo_ITransform_Int32', AsmT) >= 0);
+    Pos(#9'.quad _typeinfo.ITransform_Int32', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestAbstractInterfaceMethodItab;
@@ -6701,12 +6701,12 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('abstract base itab slot dispatches through the vtable',
-    Pos('_itab_TBase_IShape:' + LF + #9'.quad _itab_TBase_IShape_ivt0',
+    Pos('_itab.TBase.IShape:' + LF + #9'.quad _itab.TBase.IShape.ivt0',
         AsmStr) >= 0);
   AssertTrue('the thunk jumps through the vtable slot',
-    Pos('_itab_TBase_IShape_ivt0:' + LF + #9'ldr x16, [x0]', AsmStr) >= 0);
+    Pos('_itab.TBase.IShape.ivt0:' + LF + #9'ldr x16, [x0]', AsmStr) >= 0);
   AssertTrue('concrete class itab dispatches through the vtable',
-    Pos('_itab_TSquare_IShape:' + LF + #9'.quad _itab_TSquare_IShape_ivt0',
+    Pos('_itab.TSquare.IShape:' + LF + #9'.quad _itab.TSquare.IShape.ivt0',
         AsmStr) >= 0);
   Obj := AssembleArm64ToBytes(AsmStr);
   F := ParseMachO(Obj, 'arm64abs.o');
@@ -6725,8 +6725,8 @@ var
   F: TMachOFile;
 begin
   { TImpl implements IDerived (= interface(IBase)).  The impllist must carry a
-    (typeinfo, itab) pair for BOTH IDerived and IBase, and _itab_TImpl_IBase is
-    the leading prefix of _itab_TImpl_IDerived (BUG-052 F4). }
+    (typeinfo, itab) pair for BOTH IDerived and IBase, and _itab.TImpl.IBase is
+    the leading prefix of _itab.TImpl.IDerived (BUG-052 F4). }
   AsmStr := GenAsm(
     '''
     program P;
@@ -6755,11 +6755,11 @@ begin
     ''', TargetArm64);
   { the impllist includes the BASE interface as its own pair }
   AssertTrue('impllist includes the base interface',
-    Pos(#9'.quad _typeinfo_IBase' + LF + #9'.quad _itab_TImpl_IBase',
+    Pos(#9'.quad _typeinfo.IBase' + LF + #9'.quad _itab.TImpl.IBase',
         AsmStr) >= 0);
   { the base itab is the leading prefix (BaseVal) of the derived itab }
   AssertTrue('base itab binds the base method',
-    Pos('_itab_TImpl_IBase:' + LF + #9'.quad _TImpl_BaseVal', AsmStr) >= 0);
+    Pos('_itab.TImpl.IBase:' + LF + #9'.quad _TImpl_BaseVal', AsmStr) >= 0);
   Obj := AssembleArm64ToBytes(AsmStr);
   F := ParseMachO(Obj, 'arm64ipc.o');
   try
@@ -6888,11 +6888,11 @@ begin
       WriteLn(F(5))
     end.
     ''', TargetArm64);
-  P := Pos('_g_F:', AsmT);
+  P := Pos('_g.F:', AsmT);
   AssertTrue('F is defined', P >= 0);
   AssertTrue('F is 16 bytes', Pos(#9'.zero 16', Copy(AsmT, P, 40)) >= 0);
   AssertTrue('the literal is written into F itself',
-    Pos('_g_F@PAGE', Copy(AsmT, 0, Pos('___closure.1@PAGE', AsmT))) >= 0);
+    Pos('_g.F@PAGE', Copy(AsmT, 0, Pos('___closure.1@PAGE', AsmT))) >= 0);
 end;
 
 procedure TArm64BackendTests.TestJumboSet_OpInLoopDoesNotGrowStack;
@@ -7211,14 +7211,14 @@ begin
     ''', TargetArm64);
   { attribute tables: (typeinfo, thunk) pairs behind typeinfo slot 7,
     (name, typeinfo, thunk) triples behind slot 8 }
-  AssertTrue('class attrs table', Pos('attrs_TJob:', AsmT) >= 0);
+  AssertTrue('class attrs table', Pos('attrs.TJob:', AsmT) >= 0);
   AssertTrue('factory thunk referenced',
     Pos(#9'.quad ___attr_TJob_c0', AsmT) >= 0);
-  AssertTrue('method attrs table', Pos('methattrs_TJob:', AsmT) >= 0);
-  AssertTrue('typeinfo slot 7 wired', Pos(#9'.quad attrs_TJob', AsmT) >= 0);
+  AssertTrue('method attrs table', Pos('methattrs.TJob:', AsmT) >= 0);
+  AssertTrue('typeinfo slot 7 wired', Pos(#9'.quad attrs.TJob', AsmT) >= 0);
   { TCustomAttribute base stubs exist for the parent chain }
   AssertTrue('TCustomAttribute typeinfo',
-    Pos('_typeinfo_TCustomAttribute:', AsmT) >= 0);
+    Pos('_typeinfo.TCustomAttribute:', AsmT) >= 0);
   { RTTI builtins lower to the runtime helpers }
   AssertTrue('has-class-attr call', Pos(#9'bl __HasClassAttribute', AsmT) >= 0);
   AssertTrue('has-method-attr call',
@@ -7273,17 +7273,17 @@ begin
   { instance symbols are BARE (no unit prefix) and WEAK — every object
     that materialises the same instance carries an identical copy and
     the linker keeps one (BUG-004) }
-  AssertTrue('weak typeinfo', Pos('.weak_definition _typeinfo_TBox_Int64', AsmT) >= 0);
-  AssertTrue('weak vtable', Pos('.weak_definition _vtable_TBox_Int64', AsmT) >= 0);
+  AssertTrue('weak typeinfo', Pos('.weak_definition _typeinfo.TBox_Int64', AsmT) >= 0);
+  AssertTrue('weak vtable', Pos('.weak_definition _vtable.TBox_Int64', AsmT) >= 0);
   AssertTrue('weak cleanup',
-    Pos('.weak_definition __FieldCleanup_TBox_Int64', AsmT) >= 0);
+    Pos('.weak_definition __FieldCleanup.TBox_Int64', AsmT) >= 0);
   AssertTrue('instance method body', Pos('TBox_Int64_Put:', AsmT) >= 0);
   AssertTrue('weak method bind', Pos('.weak_definition _TBox_Int64_Put', AsmT) >= 0);
   { instance is constructed through its own typeinfo }
   { ctor allocates via __ClassAlloc (eddb5c18): the instance-specific symbol on
     that path is the field-cleanup fn }
   AssertTrue('ctor field-cleanup ref',
-    Pos('adrp x1, __FieldCleanup_TBox_Int64@PAGE', AsmT) >= 0);
+    Pos('adrp x1, __FieldCleanup.TBox_Int64@PAGE', AsmT) >= 0);
   { the generic FUNCTION instance is emitted weak too }
   AssertTrue('weak func instance', Pos('.weak_definition _Pick_Int64', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
@@ -8096,7 +8096,7 @@ begin
     next same-size allocation and a later ARC store double-releases it;
     the slot is cleared first so the destructor finds it nil
     (BUG-20261217-arc-store-releases-before-store) }
-  RelPos := Pos(#9'str xzr, [x9, _g_B@PAGEOFF]' + LF +
+  RelPos := Pos(#9'str xzr, [x9, _g.B@PAGEOFF]' + LF +
     #9'ldr x0, [sp], #16' + LF + #9'bl __ClassRelease' + LF +
     #9'movz x0, #1', AsmT);
   AssertTrue('Free nils the slot then releases', RelPos >= 0);
@@ -9965,7 +9965,7 @@ begin
   { TArr(Raw) reinterprets Raw's storage: the open array's data is Raw's own
     address (it was a NotYet "this call form ('TArr')") }
   A := GenAsm(Src, TargetArm64);
-  AssertTrue('Raw is addressed', Pos('_g_Raw@PAGE', A) >= 0);
+  AssertTrue('Raw is addressed', Pos('_g.Raw@PAGE', A) >= 0);
   AssertTrue('and passed on', Pos(#9'bl _ShowOpen', A) >= 0);
 end;
 
@@ -9993,7 +9993,7 @@ var
   P, Q: Int;
 begin
   A := GenAsm(Src, TargetArm64);
-  P := Pos('_g_M8@PAGEOFF', A);
+  P := Pos('_g.M8@PAGEOFF', A);
   Q := Pos('bl _abi_mixed8', A);
   AssertTrue('the mixed8 call is emitted', (P >= 0) and (Q > P));
   Seg := Copy(A, P, Q - P);

@@ -90,7 +90,7 @@ Verification on the current native backend (empty and hello-world programs):
 
 * Blaise's emitted assembly defines a standard `main(argc, argv)` returning
   `int`.  `main` itself calls `_SetArgs`, `_BlaiseInit`, each imported unit's
-  `<Unit>_init`, then the program body, then returns 0.  Unit initialisation is
+  `<Unit>.init`, then the program body, then returns 0.  Unit initialisation is
   therefore driven explicitly from `main`, *not* through `.init_array`.
 * Neither the emitted program assembly nor `blaise_rtl.a` references any
   crtbegin/crtend-provided symbol (`__dso_handle`, `__cxa_atexit`,

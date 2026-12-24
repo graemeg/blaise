@@ -83,7 +83,7 @@ function TargetOSName(const ATarget: TTargetDesc): string;
 function TargetCPUName(const ATarget: TTargetDesc): string;
 
 { Assembler symbol of the target's platform-layout unit initialiser
-  (rtl.platform.layout.<os>_init).  The compiler emits a direct call to this
+  (rtl.platform.layout.<os>.init).  The compiler emits a direct call to this
   from main so the compile-time --target's layout assigns GPlatformLayout first,
   regardless of the program's import graph. }
 { The OS suffix used by RTL UNIT FILENAMES (rtl.platform.layout.<suffix>,
@@ -93,7 +93,7 @@ function TargetCPUName(const ATarget: TTargetDesc): string;
   BuildRTLUnitList and PlatformLayoutInitSym — must derive it from here, because
   the two spellings coincide for linux and freebsd and diverge ONLY for macOS: a
   second, independent mapping stayed invisible on the other targets and then
-  emitted a call to rtl.platform.layout.macos_init that nothing defines. }
+  emitted a call to rtl.platform.layout.macos.init that nothing defines. }
 function RTLOSSuffix(AOS: TTargetOS): string;
 
 { The RTL unit defining IO.Watch's flat _Watch* functions on AOS:
@@ -264,9 +264,9 @@ end;
 function PlatformLayoutInitSym(const ATarget: TTargetDesc): string;
 begin
   { NativeMangle mangling of an rtl.* unit keeps the dotted name verbatim
-    and appends '_init'; the layout unit is rtl.platform.layout.<suffix>.
+    and appends '.init'; the layout unit is rtl.platform.layout.<suffix>.
     RTLOSSuffix, not TargetOSName — see the note on RTLOSSuffix. }
-  Result := 'rtl.platform.layout.' + RTLOSSuffix(ATarget.OS) + '_init';
+  Result := 'rtl.platform.layout.' + RTLOSSuffix(ATarget.OS) + '.init';
 end;
 
 function TargetLineEnding(const ATarget: TTargetDesc): string;
