@@ -38,6 +38,7 @@ type
     EnumDesc: TEnumTypeDesc;
     Ordinal:  Int64;
     Order:    Int;
+    ImplPrivate: Boolean;   { declared in a unit's implementation section }
   end;
 
   { The nested routines an anonymous-method literal can call: those of every
@@ -310,6 +311,8 @@ type
                                            picks by context, uniqueness, or last-wins.
                                            Replaces the old bare skConstant registration
                                            — enum members are no longer flat globals. }
+    FPendingNames:         TStringList;  { sorted: see AwaitsOwnDecl }
+    FEnumMemberNames:      TStringList;  { sorted, the names in FEnumMemberIndex }
     FEnumMemberRefs:       TObjectList;  { owns the TEnumMemberRef holders pointed at by
                                            FEnumMemberIndex.Objects (TStringList does not
                                            own its Objects). }
@@ -647,6 +650,11 @@ type
     function  ConstExprOrdinalType(AExpr: TASTExpr): TTypeDesc;
     function  ConstExprAwaitsTypes(AExpr: TASTExpr): Boolean;
     function  ConstAwaitsTypes(CD: TConstDecl): Boolean;
+    { The block being analysed declares AName as a type, an enumeration member
+      or a constant that waits for one: a used unit's is hidden by it, though
+      it is not known yet.  ASym is what a lookup of AName finds now. }
+    function  AwaitsOwnDecl(const AName: string; ASym: TSymbol): Boolean;
+    procedure NotePendingNames(ABlock: TBlock);
     procedure DefineScalarConst(ABlock: TBlock; AIndex: Int;
       CD: TConstDecl; TD: TTypeDesc);
     { Non-raising counterpart of EvalConstIntExpr: True (and AValue set) only
@@ -1933,6 +1941,21 @@ type
     { How many enums declare a member of this name.  >1 means a bare,
       context-free reference is ambiguous and must be qualified. }
     function EnumMemberCandidateCount(const AName: string): Int;
+    { How near a declaration of AUnit is to the code being analysed: the
+      module itself, then the units it uses, the last one nearest; -1 for a
+      unit that the uses chain does not name (ADR-0117). }
+    function DeclRank(const AUnit: string): Int;
+    { DeclRank of ARef's enumeration; a routine's own is nearer than any
+      module's. }
+    function EnumRefRank(ARef: TEnumMemberRef): Int;
+    { The highest EnumRefRank of the visible members named AName, or -2. }
+    function EnumMemberRank(const AName: string): Int;
+    { True when a member named AName is declared nearer than ASym, which a
+      lookup of the name found: the bare name is the member then. }
+    function EnumMemberHides(const AName: string; ASym: TSymbol): Boolean;
+    { FTable.Lookup of a name used as a value: nil when an enumeration's
+      member hides the symbol. }
+    function LookupValueSym(const AName: string): TSymbol;
     { True when ARef's enum is visible from the unit being analysed, so its
       members are candidates for a bare member name.  FEnumMemberIndex holds
       every enum the compilation has loaded, but, as for any other name, a
@@ -2446,6 +2469,14 @@ begin
   FEnumMemberIndex      := TStringList.Create();
   FEnumMemberIndex.CaseSensitive := False;
   FEnumMemberIndex.Duplicates    := dupAccept;
+  FEnumMemberNames      := TStringList.Create();
+  FEnumMemberNames.CaseSensitive := False;
+  FEnumMemberNames.Sorted        := True;
+  FEnumMemberNames.Duplicates    := dupIgnore;
+  FPendingNames := TStringList.Create();
+  FPendingNames.CaseSensitive := False;
+  FPendingNames.Sorted := True;
+  FPendingNames.Duplicates := dupIgnore;
   FEnumMemberRefs       := TObjectList.Create(True);  { owns the holders }
   FEnumOrderCounter     := 0;
   FGenericFuncTemplates := TStringList.Create();
@@ -2847,6 +2878,8 @@ begin
   Ref.Ordinal  := AOrdinal;
   Inc(FEnumOrderCounter);
   Ref.Order    := FEnumOrderCounter;
+  Ref.ImplPrivate := (FTable <> nil) and FTable.DefineImplPrivate;
+  FEnumMemberNames.Add(AName);
   FEnumMemberRefs.Add(Ref);                  { owns Ref }
   FEnumMemberIndex.AddObject(AName, Ref);    { non-owning view, dupAccept }
 end;
@@ -2890,13 +2923,15 @@ begin
     { Without that, only enums visible from here are candidates. }
     if not Self.EnumRefVisible(Ref) then Continue;
     Inc(Count);
-    { Track the latest-declared candidate for the context-free fallback. }
-    if (Best = nil) or (Ref.Order > Best.Order) then
+    { Track the nearest candidate, the latest declared of those of one
+      module, for the context-free fallback. }
+    if (Best = nil) or (Self.EnumRefRank(Ref) > Self.EnumRefRank(Best)) or
+       ((Self.EnumRefRank(Ref) = Self.EnumRefRank(Best)) and
+        (Ref.Order > Best.Order)) then
       Best := Ref;
   end;
 
   if Count = 0 then Exit(nil);   { no enum has this member }
-  { One candidate -> unambiguous; many -> last-declared wins. }
   Result := Best;
 end;
 
@@ -2909,8 +2944,8 @@ begin
   if not (AExpr is TIdentExpr) then Exit;
   { Already resolved (e.g. a set range expanded into constant members). }
   if TIdentExpr(AExpr).IsConstant then Exit;
-  { A real symbol of that name always wins — do not shadow it with an enum. }
-  if FTable.Lookup(TIdentExpr(AExpr).Name) <> nil then Exit;
+  { a symbol of that name declared as near as the member, or nearer, wins }
+  if Self.LookupValueSym(TIdentExpr(AExpr).Name) <> nil then Exit;
   { A FIELD of the class whose method we are inside also wins, and fields are
     NOT in the symbol table — so the Lookup above cannot see them.  Without
     this arm, `FM := eA` inside a method of a class owning a field `eA`
@@ -2982,6 +3017,9 @@ begin
   if ARef.EnumDesc.LocalKey <> '' then
     Exit(FTable.IsLocalTypeInScope(ARef.EnumDesc));
   U := ARef.EnumDesc.OwningUnit;
+  if ARef.ImplPrivate and not SameText(U, FCurrentUnitName) and
+     not SameText(U, FTable.GenericViewUnit) then
+    Exit(False);
   { A builtin or program-scope enum, a unit the uses chains do not know (the
     RTL), or a generic body, which may name any type through its arguments
     (as in TSymbolTable.LookupCore), is not judged. }
@@ -2990,32 +3028,106 @@ begin
     Self.IsUnitVisible(U);
 end;
 
+function TSemanticAnalyser.DeclRank(const AUnit: string): Int;
+begin
+  if FTable.GenericViewUnit <> '' then
+  begin
+    if SameText(AUnit, FTable.GenericViewUnit) then
+      Exit(High(Int) - 2);
+  end
+  else if SameText(AUnit, FCurrentUnitName) then
+    Exit(High(Int) - 2);
+  Result := FCurrentUsesChain.IndexOf(AUnit);
+end;
+
+function TSemanticAnalyser.EnumRefRank(ARef: TEnumMemberRef): Int;
+begin
+  if ARef.EnumDesc.LocalKey <> '' then
+    Exit(High(Int) - 1);
+  Result := Self.DeclRank(ARef.EnumDesc.OwningUnit);
+end;
+
+function TSemanticAnalyser.EnumMemberRank(const AName: string): Int;
+var
+  I, Rank: Int;
+  Ref: TEnumMemberRef;
+begin
+  Result := -2;
+  if FEnumMemberNames.IndexOf(AName) < 0 then Exit;
+  for I := 0 to FEnumMemberIndex.Count - 1 do
+  begin
+    if not SameText(FEnumMemberIndex.Strings[I], AName) then Continue;
+    Ref := TEnumMemberRef(FEnumMemberIndex.Objects[I]);
+    if not Self.EnumRefVisible(Ref) then Continue;
+    Rank := Self.EnumRefRank(Ref);
+    if Rank > Result then
+      Result := Rank;
+  end;
+end;
+
+function TSemanticAnalyser.EnumMemberHides(const AName: string;
+  ASym: TSymbol): Boolean;
+var
+  Depth: Int;
+begin
+  Result := False;
+  if FEnumMemberNames.IndexOf(AName) < 0 then Exit;
+  { a member of the class whose method this is }
+  if ASym.IsClassVar and
+     ((FCurrentClass <> nil) or (FCurrentMethodOwner <> nil)) then
+    Exit;
+  Depth := FTable.ScopeIndexOf(ASym);
+  { a routine's own declaration }
+  if Depth >= FModuleScopeDepth then Exit;
+  { the module's private scope holds only its own symbols }
+  if Depth > 0 then
+    Result := Self.EnumMemberRank(AName) > High(Int) - 2
+  else
+    Result := Self.EnumMemberRank(AName) > Self.DeclRank(ASym.OwningUnit);
+end;
+
+function TSemanticAnalyser.LookupValueSym(const AName: string): TSymbol;
+begin
+  Result := FTable.Lookup(AName);
+  if (Result <> nil) and Self.EnumMemberHides(AName, Result) then
+    Result := nil;
+end;
+
 function TSemanticAnalyser.EnumMemberCandidateCount(const AName: string): Int;
 var
-  I: Int;
+  I, Rank: Int;
+  Ref: TEnumMemberRef;
 begin
+  { those of the nearest module: a farther one is hidden }
   Result := 0;
+  Rank := Self.EnumMemberRank(AName);
   for I := 0 to FEnumMemberIndex.Count - 1 do
+  begin
+    Ref := TEnumMemberRef(FEnumMemberIndex.Objects[I]);
     if SameText(FEnumMemberIndex.Strings[I], AName) and
-       Self.EnumRefVisible(TEnumMemberRef(FEnumMemberIndex.Objects[I])) then
+       Self.EnumRefVisible(Ref) and (Self.EnumRefRank(Ref) = Rank) then
       Inc(Result);
+  end;
 end;
 
 function TSemanticAnalyser.EnumMemberOwners(const AName: string): string;
 var
-  I:   Int;
+  I, Rank: Int;
   Ref: TEnumMemberRef;
 begin
   Result := '';
+  Rank := Self.EnumMemberRank(AName);
   for I := 0 to FEnumMemberIndex.Count - 1 do
+  begin
+    Ref := TEnumMemberRef(FEnumMemberIndex.Objects[I]);
     if SameText(FEnumMemberIndex.Strings[I], AName) and
-       Self.EnumRefVisible(TEnumMemberRef(FEnumMemberIndex.Objects[I])) then
+       Self.EnumRefVisible(Ref) and (Self.EnumRefRank(Ref) = Rank) then
     begin
-      Ref := TEnumMemberRef(FEnumMemberIndex.Objects[I]);
       if Result <> '' then
         Result := Result + ', ';
       Result := Result + Ref.EnumDesc.Name;
     end;
+  end;
 end;
 
 function TSemanticAnalyser.EnumOfParamAccepting(ADecl: TMethodDecl;
@@ -3110,8 +3222,8 @@ begin
   Result := False;
   if not (AArg is TIdentExpr) then Exit;
   if TIdentExpr(AArg).IsConstant then Exit;
-  { A real symbol of that name always wins. }
-  if FTable.Lookup(TIdentExpr(AArg).Name) <> nil then Exit;
+  { a symbol of that name declared as near as the member, or nearer, wins }
+  if Self.LookupValueSym(TIdentExpr(AArg).Name) <> nil then Exit;
   { Only worth steering when the name is a member of some loaded enum --
     any, not only the visible ones: the parameter type, not this unit's
     uses, then says which enum is meant. }
@@ -10568,7 +10680,7 @@ begin
       Result := nil;
   end;
   if Result = nil then
-    Result := FTable.Lookup(AName);
+    Result := Self.LookupValueSym(AName);
 end;
 
 function TSemanticAnalyser.ConstIdentSym(AIdent: TIdentExpr): TSymbol;
@@ -10737,13 +10849,18 @@ begin
        SameText(TIdentExpr(AExpr).Name, 'False') then
       Exit;
     Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
+    if (TIdentExpr(AExpr).QualifierUnit = '') and
+       Self.AwaitsOwnDecl(TIdentExpr(AExpr).Name, Sym) then
+      Exit(True);
     Exit(((Sym = nil) or (Sym.Kind <> skConstant)) and
          (ResolveEnumMember(TIdentExpr(AExpr).Name, nil) = nil));
   end;
   { TEnum.Member, TFoo.Max: waits for the type }
   if AExpr is TFieldAccessExpr then
     Exit((TFieldAccessExpr(AExpr).Base <> nil) or
-         (FTable.Lookup(TFieldAccessExpr(AExpr).RecordName) = nil));
+         (FTable.Lookup(TFieldAccessExpr(AExpr).RecordName) = nil) or
+         Self.AwaitsOwnDecl(TFieldAccessExpr(AExpr).RecordName,
+           FTable.Lookup(TFieldAccessExpr(AExpr).RecordName)));
   if AExpr is TBinaryExpr then
     Exit(Self.ConstExprAwaitsTypes(TBinaryExpr(AExpr).Left) or
          Self.ConstExprAwaitsTypes(TBinaryExpr(AExpr).Right));
@@ -10764,9 +10881,14 @@ begin
        (TFuncCallExpr(AExpr).Args.Count = 1) and
        ((TFuncCallExpr(AExpr).Args.Items[0] is TIdentExpr) or
         (TFuncCallExpr(AExpr).Args.Items[0] is TFieldAccessExpr)) then
-      Exit(Self.ConstArgType(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])) = nil);
+      Exit((Self.ConstArgType(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])) = nil) or
+        ((TFuncCallExpr(AExpr).Args.Items[0] is TIdentExpr) and
+         Self.AwaitsOwnDecl(TIdentExpr(TFuncCallExpr(AExpr).Args.Items[0]).Name,
+           FTable.Lookup(TIdentExpr(TFuncCallExpr(AExpr).Args.Items[0]).Name))));
     if not IsBuiltinCall(TFuncCallExpr(AExpr), 'Ord') and
-       (FTable.Lookup(TFuncCallExpr(AExpr).Name) = nil) then
+       ((FTable.Lookup(TFuncCallExpr(AExpr).Name) = nil) or
+        Self.AwaitsOwnDecl(TFuncCallExpr(AExpr).Name,
+          FTable.Lookup(TFuncCallExpr(AExpr).Name))) then
       Exit(True);
     if TFuncCallExpr(AExpr).Args <> nil then
       for I := 0 to TFuncCallExpr(AExpr).Args.Count - 1 do
@@ -10777,8 +10899,41 @@ end;
 
 function TSemanticAnalyser.ConstAwaitsTypes(CD: TConstDecl): Boolean;
 begin
-  Result := ((CD.TypeName <> '') and (LookupDeclaredType(CD.TypeName) = nil)) or
+  Result := ((CD.TypeName <> '') and
+             ((LookupDeclaredType(CD.TypeName) = nil) or
+              Self.AwaitsOwnDecl(CD.TypeName, FTable.Lookup(CD.TypeName)))) or
             Self.ConstExprAwaitsTypes(CD.IntValueExpr);
+end;
+
+function TSemanticAnalyser.AwaitsOwnDecl(const AName: string;
+  ASym: TSymbol): Boolean;
+var
+  Depth: Int;
+begin
+  Result := False;
+  if FPendingNames.IndexOf(AName) < 0 then Exit;
+  if ASym = nil then Exit(True);
+  Depth := FTable.ScopeIndexOf(ASym);
+  { a constant of this block, declared before; the innermost scope is it }
+  if (Depth > 0) and (Depth = FTable.ScopeDepth - 1) then Exit;
+  Result := (Depth <> 0) or not SameText(ASym.OwningUnit, FCurrentUnitName);
+end;
+
+procedure TSemanticAnalyser.NotePendingNames(ABlock: TBlock);
+var
+  I, J: Int;
+  TD: TTypeDecl;
+begin
+  FPendingNames.Clear();
+  if ABlock.ConstDecls.Count = 0 then Exit;
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    FPendingNames.Add(TD.Name);
+    if TD.Def is TEnumTypeDef then
+      for J := 0 to TEnumTypeDef(TD.Def).Members.Count - 1 do
+        FPendingNames.Add(TEnumTypeDef(TD.Def).Members.Strings[J]);
+  end;
 end;
 
 function TSemanticAnalyser.IsFloatConstExpr(AExpr: TASTExpr): Boolean;
@@ -12708,6 +12863,7 @@ var
   CD: TConstDecl;
   TD: TTypeDesc;
 begin
+  Self.NotePendingNames(ABlock);
   for I := 0 to ABlock.ConstDecls.Count - 1 do
   begin
     CD := TConstDecl(ABlock.ConstDecls.Items[I]);
@@ -12720,11 +12876,13 @@ begin
        Self.IsSetConstExpr(CD.IntValueExpr) then
     begin
       FDeferredConsts.Add(CD);
+      FPendingNames.Add(CD.Name);
       Continue;
     end;
     TD := Self.FoldScalarConst(CD);
     Self.DefineScalarConst(ABlock, I, CD, TD);
   end;
+  FPendingNames.Clear();
 end;
 
 { Define the symbol of constant CD, entry AIndex of ABlock.  A same-named
@@ -21355,7 +21513,9 @@ begin
       Format('Undeclared variable ''%s''', [AAssign.Name]),
       AAssign.Line, AAssign.Col);
   end;
-  if not (VarSym.Kind in [skVariable, skVarParameter, skParameter]) then
+  if not (VarSym.Kind in [skVariable, skVarParameter, skParameter]) or
+     ((AAssign.QualifierUnit = '') and
+      Self.EnumMemberHides(AAssign.Name, VarSym)) then
     SemanticError(
       Format('''%s'' is not a variable', [AAssign.Name]),
       AAssign.Line, AAssign.Col);
@@ -28289,7 +28449,7 @@ begin
       a field / zero-arg method / property of that name.
       Also try class fields when Sym is a global variable — a class field
       with the same name must shadow a program-level global. }
-    Sym := FTable.Lookup(TIdentExpr(AExpr).Name);
+    Sym := Self.LookupValueSym(TIdentExpr(AExpr).Name);
     if (Sym <> nil) and (Sym.StorageName <> '') then
     begin
       TIdentExpr(AExpr).Name := Sym.StorageName;

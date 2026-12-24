@@ -934,6 +934,9 @@ type
     function LookupCore(const AName: string): TSymbol;
     function Lookup(const AName: string): TSymbol;
 
+    { The scope that holds ASym under its name: 0 the global one, -1 none (a
+      symbol of a unit cache). }
+    function  ScopeIndexOf(ASym: TSymbol): Int;
     { Auto-OwningUnit context.  When set, Define()/DefineGlobal() will
       populate Sym.OwningUnit from this string if the symbol has no
       explicit value.  Empty string clears the context. }
@@ -3373,6 +3376,14 @@ begin
     Result := TScope(FScopeStack.Items[0])
   else
     Result := TScope(FScopeStack.Items[FScopeStack.Count - 1]);
+end;
+
+function TSymbolTable.ScopeIndexOf(ASym: TSymbol): Int;
+begin
+  for Result := FScopeStack.Count - 1 downto 0 do
+    if TScope(FScopeStack.Items[Result]).LookupLocal(ASym.Name) = ASym then
+      Exit;
+  Result := -1;
 end;
 
 function TSymbolTable.GetScopeDepth: Int;

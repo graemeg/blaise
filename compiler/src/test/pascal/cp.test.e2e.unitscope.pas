@@ -1,0 +1,302 @@
+{
+  Blaise - An Object Pascal Compiler
+  Copyright (c) 2026 Graeme Geldenhuys
+  SPDX-License-Identifier: Apache-2.0 WITH Swift-exception
+  Licensed under the Apache License v2.0 with Runtime Library Exception.
+  See LICENSE file in the project root for full license terms.
+}
+
+unit cp.test.e2e.unitscope;
+
+{ The declarations of a module are nearer than those of the units it uses
+  (ADR-0117): enumeration members and the routines of an implementation
+  section, too.  With them, what a unit's private section may hold (a generic
+  class, the code of a generic that another unit instantiates) and properties
+  over static variables, own and imported.  Each program is built cold, from
+  sources, and warm, from the units' objects. }
+
+interface
+
+uses
+  classes, sysutils, strutils, contnrs, blaise.testing, cp.test.e2e.base;
+
+type
+  [Threaded]
+  TE2EUnitScopeTests = class(TE2ETestCase)
+  private
+    FUnits: TStringList;
+    procedure AddUnit(const AName, ASrc: string);
+    { ASrc prints AExpected, cold and warm. }
+    procedure AssertPrints(const AWhat, ASrc, AExpected: string);
+    { The compiler refuses ASrc, cold and warm, naming AMessage. }
+    procedure AssertRefused(const AWhat, ASrc, AMessage: string);
+  protected
+    procedure SetUp; override;
+  published
+    { enumeration members }
+    procedure TestRun_EnumMember_OwnHidesUsedUnits;
+    procedure TestRun_EnumMember_InAUnitsSections;
+    { a constant that names a type or member of its own block, which a used
+      unit also declares }
+    procedure TestRun_ConstantNamesItsBlocksDeclarations;
+    procedure TestRun_EnumMember_LastUsedUnitWins;
+    procedure TestRun_EnumMember_ExpectedTypeWins;
+    procedure TestRun_EnumMember_LocalNameWins;
+    procedure TestCompile_EnumMember_IsNoAssignmentTarget;
+  end;
+
+implementation
+
+procedure TE2EUnitScopeTests.SetUp;
+begin
+  inherited SetUp();
+  SetUpScratch('compiler/target/test_e2e_unitscope');
+  FUnits := TStringList.Create();
+end;
+
+procedure TE2EUnitScopeTests.AddUnit(const AName, ASrc: string);
+begin
+  WriteScratchUnit(ASrc);
+  FUnits.Add(AName);
+  DeleteScratchFile(AName + '.o');
+end;
+
+procedure TE2EUnitScopeTests.AssertPrints(const AWhat, ASrc,
+  AExpected: string);
+var
+  Output: string;
+  Code: Int;
+begin
+  CompileAndRunInScratch(ASrc, Output, Code);
+  AssertEquals(AWhat + ', cold', AExpected, Output);
+  CompileAndRunInScratch(ASrc, Output, Code);
+  AssertEquals(AWhat + ', warm', AExpected, Output);
+end;
+
+procedure TE2EUnitScopeTests.AssertRefused(const AWhat, ASrc,
+  AMessage: string);
+var
+  Output: string;
+  Code, I: Int;
+begin
+  for I := 0 to 1 do
+  begin
+    CompileAndRunInScratch(ASrc, Output, Code);
+    if (Pos('compile failed', Output) < 0) or (Pos(AMessage, Output) < 0) then
+      Fail(AWhat + ': expected a refusal with ''' + AMessage + ''', got: ' +
+        Output);
+  end;
+end;
+
+const
+  { names that the tests' enumerations declare too }
+  NamesSrc = '''
+    unit sa;
+    interface
+    const
+      nConst = 77;
+      nTyped: Int64 = 78;
+    var
+      nVar: Int64 = 79;
+    function nFunc: Int64;
+    type
+      nType = Int64;
+      TOther = (nMember, nMember2, nMember3);
+    implementation
+    function nFunc: Int64;
+    begin
+      Result := 80;
+    end;
+    end.
+    ''';
+
+procedure TE2EUnitScopeTests.TestRun_EnumMember_OwnHidesUsedUnits;
+begin
+  AddUnit('sa', NamesSrc);
+  AssertPrints('own', '''
+    program p;
+    uses sa;
+    type
+      T = (nMember3, nConst, nTyped, nVar, nFunc, nMember);
+    const
+      C = nConst;
+      A: array[0..Ord(nVar)] of T = (nConst, nTyped, nVar, nFunc);
+    var
+      V: T;
+      S: set of T;
+      N: Int64;
+    begin
+      V := nVar;
+      S := [nConst, nFunc];
+      WriteLn(Ord(nConst), Ord(nTyped), Ord(V), Ord(nFunc), Ord(nMember));
+      WriteLn(Ord(C), High(A), Ord(A[3]), nVar in S, nFunc in S);
+      case V of
+        nConst: WriteLn('const');
+        nVar: WriteLn('var');
+      end;
+      N := sa.nConst + sa.nVar;
+      WriteLn(N, ' ', sa.nFunc(), ' ', nVar = V, ' ', Ord(TOther.nMember));
+    end.
+    ''', '12345' + #10 + '134FalseTrue' + #10 + 'var' + #10 +
+    '156 80 True 0' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_EnumMember_InAUnitsSections;
+begin
+  AddUnit('sa', NamesSrc);
+  AddUnit('sb', '''
+    unit sb;
+    interface
+    uses sa;
+    type
+      TI = (iA, nConst);
+    const
+      Exported = nConst;
+    procedure Run;
+    implementation
+    type
+      TP = (pA, pB, nVar);
+    procedure Run;
+    var
+      P: TP;
+    begin
+      P := nVar;
+      WriteLn(Ord(nConst), Ord(nVar), Ord(P), Ord(Exported), sa.nVar);
+    end;
+    end.
+    ''');
+  { a private enumeration is not in the program's way }
+  AssertPrints('sections', '''
+    program p;
+    uses sa, sb;
+    begin
+      Run();
+      WriteLn(Ord(nConst), ' ', nVar);
+    end.
+    ''', '122179' + #10 + '1 79' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_ConstantNamesItsBlocksDeclarations;
+begin
+  AddUnit('sa', NamesSrc);
+  AddUnit('sd', '''
+    unit sd;
+    interface
+    uses sa;
+    const
+      Size = SizeOf(nType);
+      Last = High(nType);
+      Cast = nType(300);
+      nTyped = Size;
+      Twice = nTyped * 2;
+      Member = TOther.nMember;
+      Typed: nType = 5;
+    type
+      nType = Byte;
+      TOther = (oA, oB, nMember);
+    implementation
+    end.
+    ''');
+  AssertPrints('constants', '''
+    program p;
+    uses sa, sd;
+    begin
+      WriteLn(Size, ' ', Last, ' ', Cast, ' ', nTyped, ' ', Twice, ' ',
+        Ord(Member), ' ', SizeOf(Typed));
+    end.
+    ''', '1 255 44 1 2 2 1' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_EnumMember_LastUsedUnitWins;
+const
+  Body = '''
+    begin
+      WriteLn(Ord(nConst), ' ', Ord(nMember));
+    end.
+    ''';
+begin
+  AddUnit('sa', NamesSrc);
+  AddUnit('sc', '''
+    unit sc;
+    interface
+    type
+      TC = (cA, cB, nConst, nMember);
+    implementation
+    end.
+    ''');
+  AssertPrints('enumeration last', 'program p; uses sa, sc; ' + Body,
+    '2 3' + #10);
+  AssertPrints('constant last', 'program p; uses sc, sa; ' + Body,
+    '77 0' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_EnumMember_ExpectedTypeWins;
+begin
+  AddUnit('sa', NamesSrc);
+  AssertPrints('expected type', '''
+    program p;
+    uses sa;
+    type
+      T = (tA, tB, tC, nMember);
+    procedure Show(A: TOther);
+    begin
+      WriteLn(Ord(A));
+    end;
+    var
+      O: TOther;
+      V: T;
+    begin
+      O := nMember;
+      V := nMember;
+      Show(nMember);
+      WriteLn(Ord(O), Ord(V), Ord(nMember));
+    end.
+    ''', '0' + #10 + '033' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_EnumMember_LocalNameWins;
+begin
+  AddUnit('sa', NamesSrc);
+  AssertPrints('local', '''
+    program p;
+    uses sa;
+    type
+      T = (tA, nConst, nVar);
+    procedure Show(nConst: Int64);
+    var
+      nVar: Int64;
+    begin
+      nVar := nConst + 1;
+      WriteLn(nConst, ' ', nVar);
+    end;
+    procedure Own;
+    type
+      TL = (lA, lB, lC, nConst);
+    begin
+      WriteLn(Ord(nConst), Ord(nVar));
+    end;
+    begin
+      Show(5);
+      Own();
+    end.
+    ''', '5 6' + #10 + '32' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_EnumMember_IsNoAssignmentTarget;
+begin
+  AddUnit('sa', NamesSrc);
+  AssertRefused('assignment', '''
+    program p;
+    uses sa;
+    type
+      T = (tA, nVar);
+    begin
+      nVar := 3;
+    end.
+    ''', '''nVar'' is not a variable');
+end;
+
+initialization
+  RegisterTest(TE2EUnitScopeTests);
+
+end.
