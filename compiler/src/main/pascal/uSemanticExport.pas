@@ -921,7 +921,10 @@ begin
 
   CopyUsedUnits(AUnit, Result);
   if ASymbolTable <> nil then
+  begin
     CopyImplicitDeps(AUnit, Result, ASymbolTable);
+    ASymbolTable.GenericNamesOf(AUnit.Name, Result.GenericNames);
+  end;
 
   { Types FIRST — subsequent passes' ResolveTypeRef calls need to be
     able to find local types in the index. }

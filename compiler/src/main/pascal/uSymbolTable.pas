@@ -758,6 +758,11 @@ type
       so the caller can diagnose. }
     FGenericDeclUnits: TStringList;
     FGenericRoutineDeclUnits: TStringList;
+    { The generics of units that are linked from their cached objects, whether
+      their interfaces are imported or not: 'T' or 'R' (type, routine) and the
+      name, and in parallel the declaring unit. }
+    FLinkedGenerics: TStringList;
+    FLinkedGenericUnits: TStringList;
     FImportedDecls:   TObjectList; { owned TMethodDecl — synthesised by
                                      uSemanticImport when materialising
                                      routines / methods that came in via a
@@ -872,6 +877,7 @@ type
     function GetCurrentScope: TScope;
     function GetScopeDepth: Int;
     function ThreadView: TSymbolTableView;
+    function LinkedGenericUnit(const AKey, AUnit: string): string;
     function GetDefineOwningUnit: string;
     procedure SetDefineOwningUnit(const AValue: string);
     function GetBypassUsesChain: Boolean;
@@ -1118,6 +1124,13 @@ type
       declaration registered under AName. }
     procedure ReplaceGenericRoutine(const AName: string; ATempl: TObject);
     function  FindGenericRoutine(const AName: string): TObject;
+    { Every generic type and routine unit AUnit declares, in either section,
+      as 'T' or 'R' and the name. }
+    procedure GenericNamesOf(const AUnit: string; ADest: TStringList);
+    { Notes that the program links a unit AUnit declaring the generic AKey
+      (as GenericNamesOf spells it).  Returns the unit that declares one of
+      that name already, or ''. }
+    function  LinkGeneric(const AKey, AUnit: string): string;
     { Declaring unit of generic routine AName as registered ('' if unknown). }
     function  GenericRoutineDeclUnit(const AName: string): string;
     { Take ownership of a synthesised TMethodDecl produced during
@@ -2328,6 +2341,9 @@ begin
   FGenericRoutines := TStringList.Create();
   FGenericRoutines.CaseSensitive := False;
   FGenericRoutineDeclUnits := TStringList.Create();
+  FLinkedGenerics := TStringList.Create();
+  FLinkedGenerics.CaseSensitive := False;
+  FLinkedGenericUnits := TStringList.Create();
   FImportedDecls   := TObjectList.Create(True);
   FLeakedDeps := TStringList.Create();
   FLeakedDeps.Sorted := True;
@@ -2699,6 +2715,48 @@ begin
   FAllTypes.Add(Result);
 end;
 
+{ The unit other than AUnit that a linked object declares AKey in, or ''. }
+function TSymbolTable.LinkedGenericUnit(const AKey, AUnit: string): string;
+var
+  Idx: Int;
+begin
+  Idx := FLinkedGenerics.IndexOf(AKey);
+  if (Idx >= 0) and not SameText(FLinkedGenericUnits.Strings[Idx], AUnit) then
+    Result := FLinkedGenericUnits.Strings[Idx]
+  else
+    Result := '';
+end;
+
+function TSymbolTable.LinkGeneric(const AKey, AUnit: string): string;
+var
+  Prev: string;
+begin
+  if StrAt(AKey, 0) = Ord('T') then
+    Prev := Self.GenericDeclUnit(StrCopyTail(AKey, 1))
+  else
+    Prev := Self.GenericRoutineDeclUnit(StrCopyTail(AKey, 1));
+  if (Prev <> '') and not SameText(Prev, AUnit) then
+    Exit(Prev);
+  Result := Self.LinkedGenericUnit(AKey, AUnit);
+  if (Result = '') and (FLinkedGenerics.IndexOf(AKey) < 0) then
+  begin
+    FLinkedGenerics.Add(AKey);
+    FLinkedGenericUnits.Add(AUnit);
+  end;
+end;
+
+procedure TSymbolTable.GenericNamesOf(const AUnit: string; ADest: TStringList);
+var
+  I: Int;
+begin
+  for I := 0 to FGenerics.Count - 1 do
+    if SameText(FGenericDeclUnits.Strings[I], AUnit) then
+      ADest.Add('T' + FGenerics.Strings[I]);
+  for I := 0 to FGenericRoutines.Count - 1 do
+    if SameText(FGenericRoutineDeclUnits.Strings[I], AUnit) then
+      ADest.Add('R' + FGenericRoutines.Strings[I]);
+end;
+
 function TSymbolTable.RegisterGeneric(const AName: string; ATempl: TObject;
                                       const ADeclUnit: string): string;
 var
@@ -2713,6 +2771,9 @@ begin
     Result := FGenericDeclUnits.Strings[Idx];
     Exit;
   end;
+  Result := Self.LinkedGenericUnit('T' + AName, ADeclUnit);
+  if Result <> '' then
+    Exit;
   FGenerics.AddObject(AName, ATempl);
   FGenericDeclUnits.Add(ADeclUnit);
   FGenericTemplates.Add(ATempl);
@@ -2751,6 +2812,9 @@ begin
     Result := FGenericRoutineDeclUnits.Strings[Idx];
     Exit;
   end;
+  Result := Self.LinkedGenericUnit('R' + AName, ADeclUnit);
+  if Result <> '' then
+    Exit;
   FGenericRoutines.AddObject(AName, ATempl);
   FGenericRoutineDeclUnits.Add(ADeclUnit);
 end;
@@ -3607,6 +3671,15 @@ begin
      and IsPlainIdentName(AName)
      and not FUsesChainProvider.IsUnitVisible(Sym.OwningUnit) then
   begin
+    { Overload-marked routines of one name are one chain, whichever units
+      they are from: the first of a unit that is visible heads it here. }
+    Result := Sym.NextOverload;
+    while Result <> nil do
+    begin
+      if FUsesChainProvider.IsUnitVisible(Result.OwningUnit) then
+        Exit;
+      Result := Result.NextOverload;
+    end;
     { A declaration that displaced a System name hides it only where that
       declaration is visible; everywhere else the System name resolves. }
     Result := Self.ShadowedBuiltin(AName);

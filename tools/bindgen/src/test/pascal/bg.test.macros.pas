@@ -26,7 +26,7 @@ unit bg.test.macros;
 interface
 
 uses
-  blaise.testing, classes, strutils,
+  blaise.testing, classes, strutils, Generics.Collections,
   Bindgen.Model, Bindgen.Macros, Bindgen.Emit;
 
 type

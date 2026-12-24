@@ -21,7 +21,7 @@ unit uSemantic;
 interface
 
 uses
-  SysUtils, Classes, contnrs, uAST, uSymbolTable, uStrCompat,
+  SysUtils, Classes, contnrs, Generics.Collections, uAST, uSymbolTable, uStrCompat,
   uUnitInterface, uLexer, uParser;
 
 type
@@ -391,6 +391,9 @@ type
                 ALoc: Int; ACol: Int): TTypeDesc;
     { Each Instantiate* runs its *Core inside the generic view of the
       template's declaring unit (see EnterGenericView). }
+    { True when the generic ABaseName, declared by unit ADeclUnit, may not be
+      named here: that unit is not in the uses clause. }
+    function  HidesGeneric(const ABaseName, ADeclUnit: string): Boolean;
     function  InstantiateGeneric(const ATypeName: string): TRecordTypeDesc;
     function  InstantiateGenericRecord(const ATypeName: string): TRecordTypeDesc;
     function  InstantiateGenericInterface(const ATypeName: string): TInterfaceTypeDesc;
@@ -7122,9 +7125,9 @@ begin
   TD := FindTypeOrInstantiate(AName);
   { The canonical name first: the spelling may name another unit's
     same-named argument type in this scope. }
-  Result := nil;
-  if TD <> nil then
-    Result := FTable.Lookup(TD.Name);
+  if TD = nil then
+    Exit(nil);
+  Result := FTable.Lookup(TD.Name);
   if Result = nil then
     Result := FTable.Lookup(AName);
 end;
@@ -7796,6 +7799,10 @@ begin
   end;
   if StrPos('<', AName) >= 0 then
   begin
+    { before the instance is looked up: another unit may have made it }
+    if Self.HidesGeneric(GenericTypeBaseName(AName),
+         FTable.GenericDeclUnit(GenericTypeBaseName(AName))) then
+      Exit(nil);
     { Canonicalise type-alias arguments to their underlying type's name so a
       generic instantiated with a transparent alias (Foo<TIntAlias>) shares one
       identity with the underlying-type form (Foo<Integer>).  Re-check the
@@ -7919,6 +7926,37 @@ begin
     Result := StrHead(ATypeName, BracPos);
 end;
 
+{ The name an instance of a generic routine has in the symbol table.  Not the
+  bare 'Pick<Integer>': another unit may have a generic TYPE of the name, and
+  its instance is found by that. }
+function GenericFuncSymName(const AInstName: string): string;
+begin
+  Result := AInstName + '()';
+end;
+
+{ The name of routine ASym as declared or, for an instance of a generic one,
+  as instantiated. }
+function RoutineSymName(ASym: TSymbol): string;
+begin
+  Result := ASym.Name;
+  if (Length(Result) > 2) and (StrAt(Result, Length(Result) - 1) = Ord(')')) then
+    Result := StrHead(Result, Length(Result) - 2);
+end;
+
+function TSemanticAnalyser.HidesGeneric(const ABaseName, ADeclUnit: string): Boolean;
+begin
+  { Templates are kept in a list of their own, by name, so the visibility
+    check of TSymbolTable.Lookup does not see them (GH #248, ADR-0122).  As
+    there, code inside a generic view, and an imported interface, were judged
+    where they were written. }
+  if (ADeclUnit = '') or (ADeclUnit = '<program>') or
+     (FGenericViews.Count > 0) or (FTable.SuppressVisibility > 0) or
+     Self.IsUnitVisible(ADeclUnit) then
+    Exit(False);
+  FTable.NoteHidden(ABaseName, ADeclUnit);
+  Result := True;
+end;
+
 function TSemanticAnalyser.InstantiateGeneric(const ATypeName: string): TRecordTypeDesc;
 var
   Viewed, Hidden: Boolean;
@@ -8008,6 +8046,8 @@ function TSemanticAnalyser.FindGenericFuncTemplate(
 var
   TemplIdx: Int;
 begin
+  if Self.HidesGeneric(ABaseName, FTable.GenericRoutineDeclUnit(ABaseName)) then
+    Exit(nil);
   TemplIdx := FGenericFuncTemplates.IndexOf(ABaseName);
   if TemplIdx >= 0 then
     Exit(TMethodDecl(FGenericFuncTemplates.Objects[TemplIdx]));
@@ -9424,9 +9464,10 @@ begin
     { Register in proc index and global symbol table }
     RegisterProcDecl(AInstName, NewMDecl);
     if NewMDecl.ReturnTypeName <> '' then
-      Sym := TSymbol.Create(AInstName, skFunction, NewMDecl.ResolvedReturnType)
+      Sym := TSymbol.Create(GenericFuncSymName(AInstName), skFunction,
+        NewMDecl.ResolvedReturnType)
     else
-      Sym := TSymbol.Create(AInstName, skProcedure, nil);
+      Sym := TSymbol.Create(GenericFuncSymName(AInstName), skProcedure, nil);
     { Another module may already hold the global symbol for this instance;
       both describe the same signature. }
     if not FTable.DefineGlobal(Sym) then
@@ -12726,6 +12767,7 @@ end;
   (cross-unit last-wins): its symbol moves to that unit's per-unit cache, so
   Unit.Name still reaches it, and ASym takes the flat slot -- a program's own
   PadRight beside StrUtils.PadRight, or two used units exporting one name.
+  A name of any other kind is displaced likewise.
   Overload-marked routines on both sides still merge into one set (the
   scope chains them).  A System constant (ShadowsBuiltin) is shadowed too.
   False, with ASym NOT freed, for a genuine duplicate: a module marker, a
@@ -12745,12 +12787,13 @@ begin
   if FTable.Define(ASym) then
     Exit(True);
   Prev := FTable.CurrentScope.LookupLocal(ASym.Name);
-  if (Prev = nil) or not (Prev.Kind in [skProcedure, skFunction]) or
+  if (Prev = nil) or (Prev.Kind = skModule) or
      (Prev.OwningUnit = '') or SameText(Prev.OwningUnit, ASym.OwningUnit) then
     Exit(False);
   Prev := FTable.ExtractLocal(ASym.Name);
   RegisterUnitSymbol(Prev.OwningUnit, Prev);
-  FShadowedRoutines.Add(ASym.Name);
+  if Prev.Kind in [skProcedure, skFunction] then
+    FShadowedRoutines.Add(ASym.Name);
   Result := FTable.Define(ASym);
 end;
 
@@ -12788,9 +12831,14 @@ var
 begin
   Result := '';
   if (ASym = nil) or not ASym.IsGlobal or (ASym.Kind <> skVariable) or
-     ASym.IsClassVar or ASym.IsThreadVar or (ASym.OwningUnit = '') then
+     ASym.IsClassVar or (ASym.OwningUnit = '') then
     Exit;
-  if not AQualified and (FContestedGlobals.IndexOf(ASym.Name) < 0) then
+  { Another unit's variable always goes by its owner's symbol.  A name is
+    bound here, but the backends look it up again once everything has been
+    analysed, and a unit or program analysed later may have taken the name:
+    a unit writing u1.X as X wrote u2.X. }
+  if not AQualified and SameText(ASym.OwningUnit, FCurrentUnitName) and
+     (FContestedGlobals.IndexOf(ASym.Name) < 0) then
     Exit;
   Result := UnitSymName(ASym.OwningUnit, ASym.Name);
   { an RTL variable the C startup code owns keeps its bare symbol }
@@ -12804,6 +12852,7 @@ begin
     Alias.IsGlobal := True;
     Alias.IsWeak := ASym.IsWeak;
     Alias.IsUnretained := ASym.IsUnretained;
+    Alias.IsThreadVar := ASym.IsThreadVar;
     { a record constant stays read-only under its qualified name }
     Alias.IsTypedConst := ASym.IsTypedConst;
     if FTable.DefineGlobal(Alias) then
@@ -25118,8 +25167,17 @@ begin
   if StrPos('<', ACall.Name) >= 0 then
   begin
     InstName := CanonGenericArgs(ACall.Name);
-    InstantiateGenericFunc(InstName);
-    Sym := FTable.Lookup(InstName);
+    if Self.HidesGeneric(GenericTypeBaseName(InstName),
+         FTable.GenericRoutineDeclUnit(GenericTypeBaseName(InstName))) then
+      Sym := nil
+    else
+    begin
+      InstantiateGenericFunc(InstName);
+      Sym := FTable.Lookup(GenericFuncSymName(InstName));
+      { or a cast to a generic type: TBox<Int64>(X) }
+      if Sym = nil then
+        Sym := FTable.Lookup(InstName);
+    end;
   end;
   { Recognise, reject, explain: FPC/Delphi FillChar fills BYTES, and Blaise
     has no Char type, so the routine is FillByte (FPC's own name for it). }
@@ -25150,7 +25208,7 @@ begin
       Format('Undeclared procedure ''%s''%s',
         [ACall.Name, MathUnitHint(ACall.Name)]),
       ACall.Line, ACall.Col);
-  ACall.Name := Sym.Name;  { normalise to declared casing }
+  ACall.Name := RoutineSymName(Sym);  { normalise to declared casing }
   { Indirect call through a procedural-typed variable used as a statement:
     e.g. 'MyHandler(Arg1, Arg2)' where MyHandler is 'var MyHandler: TMyProc'. }
   if (Sym.Kind in [skVariable, skParameter, skVarParameter]) and
@@ -26315,8 +26373,17 @@ begin
   if StrPos('<', AExpr.Name) >= 0 then
   begin
     InstName := CanonGenericArgs(AExpr.Name);
-    InstantiateGenericFunc(InstName);
-    Sym := FTable.Lookup(InstName);
+    if Self.HidesGeneric(GenericTypeBaseName(InstName),
+         FTable.GenericRoutineDeclUnit(GenericTypeBaseName(InstName))) then
+      Sym := nil
+    else
+    begin
+      InstantiateGenericFunc(InstName);
+      Sym := FTable.Lookup(GenericFuncSymName(InstName));
+      { or a cast to a generic type: TBox<Int64>(X) }
+      if Sym = nil then
+        Sym := FTable.Lookup(InstName);
+    end;
   end;
   { Concat(...) is a builtin only when nothing named Concat is in scope (as
     Insert in AnalyseProcCall): a user's own Concat keeps winning }
@@ -26340,7 +26407,7 @@ begin
       Format('Undeclared function ''%s''%s',
         [AExpr.Name, MathUnitHint(AExpr.Name)]),
       AExpr.Line, AExpr.Col);
-  AExpr.Name := Sym.Name;  { normalise to declared casing }
+  AExpr.Name := RoutineSymName(Sym);  { normalise to declared casing }
   { Type cast: TypeName(Expr) — single-argument call to a type name }
   if Sym.Kind = skType then
   begin
@@ -31982,6 +32049,11 @@ end;
   Idempotent: a re-analysed body keeps its names and its wrapper. }
 function TSemanticAnalyser.LookupStored(var AName: string): TSymbol;
 begin
+  { an instance another unit made of a generic that is not visible here }
+  if (StrPos('<', AName) >= 0) and
+     Self.HidesGeneric(GenericTypeBaseName(AName),
+       FTable.GenericDeclUnit(GenericTypeBaseName(AName))) then
+    Exit(nil);
   Result := FTable.Lookup(AName);
   if (Result <> nil) and (Result.StorageName <> '') then
   begin

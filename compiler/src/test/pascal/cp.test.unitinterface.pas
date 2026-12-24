@@ -3113,7 +3113,7 @@ begin
       integer subranges, v7's LinkLibs, v6's `overload` directive, v5's member
       Visibility, v4's TRoutineSig.IsStatic, and v3's static-member facts). }
     AssertTrue('starts with magic',
-      Pos('BLAISE-IFACE 49', Buf) = 0);
+      Pos('BLAISE-IFACE 50', Buf) = 0);
   finally
     Iface.Free();
   end;
@@ -3150,6 +3150,8 @@ begin
     Src.UsedUnits.Add('SysUtils');
     Src.ImplicitDeps.Add('Classes');
     Src.ImplicitDeps.Add('Contnrs');
+    Src.GenericNames.Add('TTree');
+    Src.GenericNames.Add('RPick');
     Src.HasInitialization := True;
     Buf := WriteUnitInterface(Src);
     Dst := ReadUnitInterface(Buf);
@@ -3157,6 +3159,8 @@ begin
       AssertEquals('count', 2, Dst.ImplicitDeps.Count);
       AssertEquals('first', 'Classes', Dst.ImplicitDeps.Strings[0]);
       AssertEquals('second', 'Contnrs', Dst.ImplicitDeps.Strings[1]);
+      AssertEquals('generics', 'TTree RPick', Dst.GenericNames.Strings[0] +
+        ' ' + Dst.GenericNames.Strings[1]);
       AssertEquals('uses kept apart', 1, Dst.UsedUnits.Count);
       AssertTrue('later META fields still read', Dst.HasInitialization);
     finally

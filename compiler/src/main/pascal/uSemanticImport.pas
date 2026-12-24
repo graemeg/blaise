@@ -43,6 +43,11 @@ uses
 type
   EImportError = class(Exception);
 
+{ Enters a generic (an entry of TUnitInterface.GenericNames) of unit AUnit, of
+  which the program links the object, and raises EImportError when another
+  unit declares one of the same name (ADR-0126). }
+procedure LinkUnitGeneric(const AKey, AUnit: string; ATable: TSymbolTable);
+
 { Register everything in AIface into ATable.  ATable must already have
   the dependencies of AIface (the units in AIface.UsedUnits) imported,
   so cross-unit type references can be resolved by simple name lookup
@@ -1826,10 +1831,26 @@ begin
   end;
 end;
 
+procedure LinkUnitGeneric(const AKey, AUnit: string; ATable: TSymbolTable);
+var
+  Prev, Kind: string;
+begin
+  Prev := ATable.LinkGeneric(AKey, AUnit);
+  if Prev = '' then
+    Exit;
+  if StrAt(AKey, 0) = Ord('T') then
+    Kind := 'Generic type'
+  else
+    Kind := 'Generic routine';
+  raise EImportError.Create(
+    GenericCollisionMsg(Kind, StrCopyTail(AKey, 1), Prev, AUnit));
+end;
+
 procedure ImportUnitInterface(AIface: TUnitInterface;
                               ATable: TSymbolTable;
                               ASemantic: TSemanticAnalyser = nil);
 var
+  I: Int;
   Saved: string;
 begin
   { Belt-and-braces: even though each Register* now sets OwningUnit
@@ -1839,6 +1860,8 @@ begin
   Saved := ATable.DefineOwningUnit;
   ATable.DefineOwningUnit := AIface.Name;
   try
+    for I := 0 to AIface.GenericNames.Count - 1 do
+      LinkUnitGeneric(AIface.GenericNames.Strings[I], AIface.Name, ATable);
     RegisterTypes  (AIface, ATable, ASemantic);
     RegisterConsts (AIface, ATable, ASemantic);
     RegisterVars   (AIface, ATable, ASemantic);

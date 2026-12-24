@@ -185,14 +185,6 @@ const
     end.
     ''';
 
-  SeedSrc = '''
-    program seed;
-    uses RtlWork;
-    begin
-      RunWork();
-    end.
-    ''';
-
   WorkOut = '''
     12345
     678|-9
@@ -304,12 +296,6 @@ begin
   SetLength(FCompilerArgs, Length(AArgs));
   for Code := 0 to High(AArgs) do
     FCompilerArgs[Code] := AArgs[Code];
-  { Build the units first.  When a unit is compiled from source, the names of
-    the units its implementation uses are in the program's scope, and the
-    program's are refused as duplicates; when it is loaded from its object
-    they are not. }
-  CompileAndRunInScratch(SeedSrc, Output, Code);
-  AssertEquals('exit code of the seed', 0, Code);
   CompileAndRunInScratch(ASrc, Output, Code);
   FCompilerArgs := nil;
   AssertEquals('output', WorkOut, Output);

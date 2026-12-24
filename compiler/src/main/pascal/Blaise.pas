@@ -1575,6 +1575,9 @@ begin
             Semantic.RegisterUnitIface(
               TUnitInterface(Loader.PrebuiltIfaces.Items[I]));
           end;
+          for I := 0 to Loader.LinkOnlyGenerics.Count - 1 do
+            LinkUnitGeneric(Loader.LinkOnlyGenerics.Strings[I],
+              Loader.LinkOnlyGenericUnits.Strings[I], Semantic.GetSymbolTable());
           { An implementation-use cycle (GH #264) cannot be analysed one
             whole unit at a time; schedule its interface and implementation
             phases separately. }

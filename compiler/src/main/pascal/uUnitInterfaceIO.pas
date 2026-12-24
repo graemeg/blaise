@@ -54,7 +54,11 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 49; { v49: the same format; the symbols of an RTL unit carry
+  IFACE_VERSION = 50; { v50: META carries GenericNames after ImplicitDeps,
+                          so a clash with a generic of a unit that is linked
+                          but not imported is refused
+                          (BUG-20261005-unit-symbol-leak).
+                        v49: the same format; the symbols of an RTL unit carry
                           its name ('runtime.str.StrLen'), so objects compiled
                           before cannot be linked with those compiled after
                           (BUG-20261223-program-names-bind-rtl).
@@ -1310,6 +1314,7 @@ begin
            EncodeStringList(AIface.LinkLibs) +
            EncodeStringList(AIface.GenericDepHashes) +
            EncodeStringList(AIface.ImplicitDeps) +
+           EncodeStringList(AIface.GenericNames) +
            EncodeLpstr(AIface.Target) +
            EncodeStringList(AIface.PrebuiltDepHashes) +
            EncodeBool(AIface.HasInitialization) +
@@ -3299,6 +3304,9 @@ begin
   C := DecodeCount(AText, APos);
   for I := 1 to C do
     AIface.ImplicitDeps.Add(ReadLpstrAt(AText, APos));
+  C := DecodeCount(AText, APos);
+  for I := 1 to C do
+    AIface.GenericNames.Add(ReadLpstrAt(AText, APos));
   AIface.Target := ReadLpstrAt(AText, APos);
   C := DecodeCount(AText, APos);
   for I := 1 to C do

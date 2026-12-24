@@ -6368,7 +6368,7 @@ const
   ProgSrc =
     '''
     program use_pcm;
-    uses classes, base.types, helper.concatpcm;
+    uses classes, generics.collections, base.types, helper.concatpcm;
     type
       TDi = TDictionary<string, TPcm>;
     var
@@ -6454,7 +6454,7 @@ const
   ProgSrc =
     '''
     program use_ptrs;
-    uses classes, PtrTypes;
+    uses classes, Generics.Collections, PtrTypes;
     var
       R: TPt;
       V: Int64;

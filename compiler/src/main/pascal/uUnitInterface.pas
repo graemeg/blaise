@@ -240,6 +240,12 @@ type
                                     Not used for loading or init order; only
                                     for cache validity, so a cached unit is
                                     rebuilt when one of them recompiles. }
+    GenericNames:    TStringList; { owned — every generic this unit declares,
+                                    in either section: 'T' (type) or 'R'
+                                    (routine) and its name.  A generic's name
+                                    is unique in a program (ADR-0126), also
+                                    where the unit is linked but not
+                                    imported. }
     { Source hashes of the units this one MONOMORPHISED a generic from, as
       Name=Hash pairs (the hash being that unit's SourceHash when this unit was
       compiled).  Empty when this unit instantiated no generic.
@@ -502,6 +508,7 @@ begin
   Name      := AName;
   UsedUnits := TStringList.Create();
   ImplUsedUnits := TStringList.Create();
+  GenericNames := TStringList.Create();
   ImplicitDeps := TStringList.Create();
   ImplicitDeps.CaseSensitive := False;
   GenericDepHashes := TStringList.Create();
@@ -542,6 +549,7 @@ begin
   LinkLibs.Free();
   GenericDepHashes.Free();
   PrebuiltDepHashes.Free();
+  GenericNames.Free();
   ImplicitDeps.Free();
   ImplUsedUnits.Free();
   UsedUnits.Free();

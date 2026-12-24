@@ -27,6 +27,9 @@ The rule applies to every template kind (generic classes, records, interfaces,
 procedural types, and free routines) and is enforced on both front-end paths:
 source analysis (`uSemantic`) and cached-interface import (`uSemanticImport`),
 so whole-program builds and `--unit-cache` builds diagnose identically.
+A unit's interface file lists every generic the unit declares, in either
+section, because a cached unit that only an implementation section uses is
+linked without being imported.
 
 Ordinary (non-generic) types are unaffected — they are unit-prefixed and two
 units may freely declare same-named classes.

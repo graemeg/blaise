@@ -42,7 +42,7 @@ type
 implementation
 
 uses
-  runtime.atomic;
+  runtime.atomic, Generics.Collections;
 
 { RTL probes (leak tracker + allocator arena registry). }
 procedure _LeakTrackerEnable; external name '_LeakTrackerEnable';

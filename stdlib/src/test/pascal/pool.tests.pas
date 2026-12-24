@@ -54,7 +54,7 @@ type
 implementation
 
 uses
-  runtime.atomic, Sync.Atomics, Thread.Tests;
+  runtime.atomic, Generics.Collections, Sync.Atomics, Thread.Tests;
 
 { RTL / libc probes. }
 function _MemArenaCount: Int32; external name '_MemArenaCount';

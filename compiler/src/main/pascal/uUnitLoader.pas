@@ -82,6 +82,10 @@ type
     property LinkOnlyLibs:        TStringList read FLinkOnlyLibs;
     { The unit each LinkOnlyLibs entry came from; parallel to LinkOnlyLibs. }
     property LinkOnlyLibOwners:   TStringList read FLinkOnlyLibOwners;
+    { The names of the generics the impl-only deps declare
+      (TUnitInterface.GenericNames), and the unit of each; parallel lists. }
+    property LinkOnlyGenerics: TStringList read FLinkOnlyGenerics;
+    property LinkOnlyGenericUnits: TStringList read FLinkOnlyGenericUnits;
   private
     FSearchPaths:          TStringList;  { not owned }
     FDefines:              TStringList;  { not owned — conditional symbols for each unit's lexer }
@@ -117,6 +121,8 @@ type
                                            unit also has a finalization one }
     FLinkOnlyLibs:         TStringList;  { (library, owning unit) pairs of }
     FLinkOnlyLibOwners:    TStringList;  { the impl-only deps; parallel lists }
+    FLinkOnlyGenerics: TStringList;  { (generic, owning unit) pairs of the }
+    FLinkOnlyGenericUnits: TStringList;  { impl-only deps; parallel lists }
     { Sort FPrebuiltIfaces / FPrebuiltObjectPaths so a unit follows every unit
       it uses from EITHER section, so $main calls the inits in an order where
       a unit's dependencies are already initialised.  See the implementation
@@ -511,6 +517,11 @@ begin
     begin
       FLinkOnlyLibs.Add(Iface.LinkLibs.Strings[I]);
       FLinkOnlyLibOwners.Add(AName);
+    end;
+    for I := 0 to Iface.GenericNames.Count - 1 do
+    begin
+      FLinkOnlyGenerics.Add(Iface.GenericNames.Strings[I]);
+      FLinkOnlyGenericUnits.Add(AName);
     end;
     { An impl-only dep is LINKED but never semantically imported, so no other
       path registers its <Unit>_init.  Record it here or the object ships with
@@ -965,6 +976,8 @@ begin
   FLinkOnlyInitUnits   := TStringList.Create();
   FLinkOnlyLibs        := TStringList.Create();
   FLinkOnlyLibOwners   := TStringList.Create();
+  FLinkOnlyGenerics := TStringList.Create();
+  FLinkOnlyGenericUnits := TStringList.Create();
   FLinkOnlySeen.CaseSensitive := False;
 end;
 
@@ -972,6 +985,8 @@ destructor TUnitLoader.Destroy;
 begin
   FLinkOnlySeen.Free();
   FLinkOnlyLibOwners.Free();
+  FLinkOnlyGenerics.Free();
+  FLinkOnlyGenericUnits.Free();
   FLinkOnlyLibs.Free();
   FLinkOnlyInitUnits.Free();
   FLinkOnlyObjects.Free();
