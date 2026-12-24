@@ -26,6 +26,11 @@ type
       condition, also out of a try block and in nested loops; arm64 jumped
       to the top of the body and never tested it }
     procedure TestRun_ContinueInRepeat_TestsCondition;
+    { BUG-20261224-arm64-nested-promotion: a nested routine's variables named
+      like ones of the enclosing routine, with their addresses taken: the
+      nested routine took the enclosing one's choice of variables to keep in
+      registers }
+    procedure TestRun_NestedLocalsNamedLikeOuterOnes;
     { for-in over a collection reached through a call -- a record call's field
       (F(3).A, F(3).D), a getter's (O.R.A), a static-array call, an element
       with a call in its index (Pool[G()].A) -- runs the call ONCE.  x86-64
@@ -1402,6 +1407,74 @@ begin
   AssertRunsOnAll(Src,
     '3 3' + LE +
     '2 4 4 11' + LE, 0);
+end;
+
+procedure TE2EControlFlowTests.TestRun_NestedLocalsNamedLikeOuterOnes;
+const
+  Src = '''
+    program P;
+    type
+      PInt64 = ^Int64;
+    procedure Bump(var V: Int);
+    begin
+      V := V + 40;
+    end;
+    procedure Give(out V: Int64);
+    begin
+      V := 43;
+    end;
+    function Outer(N: Int): Int;
+    var
+      I, Sum: Int;
+      function Inner(K: Int): Int;
+      var
+        I, Sum: Int;
+        P: ^Int;
+      begin
+        I := K;
+        Sum := 1;
+        Bump(I);
+        Bump(Sum);
+        P := @Sum;
+        P^ := P^ + 1;
+        Result := I * 1000 + Sum;
+      end;
+    begin
+      Sum := 0;
+      for I := 1 to N do
+        Sum := Sum + Inner(I) mod 7 + I;
+      Result := Sum + Inner(2);
+    end;
+    function Twice(): Int;
+      function Number(): Int64;
+      begin
+        Give(Result);
+      end;
+      function Text(): string;
+        procedure Fill(var S: string);
+        begin
+          S := 'text';
+        end;
+      begin
+        Fill(Result);
+      end;
+    begin
+      Result := 2;
+      WriteLn(Number(), ' ', Text());
+      Result := Result + 1;
+    end;
+    begin
+      WriteLn(Outer(5));
+      WriteLn(Twice());
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '42073' + LE +
+    '43 text' + LE +
+    '3' + LE, 0);
+  AssertLeakFreeOnAll(Src, 'text');
 end;
 
 initialization

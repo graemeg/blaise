@@ -17436,7 +17436,17 @@ var
   SavedOuterDecl: TMethodDecl;
   SavedDbgCur: TDbgFunc;
   SavedPromo: TArm64PromoTracker;
+  SecondPass: Boolean;
+  Request: TStringList;
 begin
+  { The request is this routine's, and must be taken before the routines
+    nested in it are emitted: the first of them took it, kept its own
+    variables of those names in registers though their addresses were
+    taken, and left this routine without. }
+  SecondPass := FPromoSecondPass;
+  Request := FPromoRequest;
+  FPromoSecondPass := False;
+  FPromoRequest := nil;
   Sym := RoutineSym(ADecl, ADecl.Name);
   { a routine emitted while another is being emitted (a closure thunk) must
     not end the outer routine's facts entry }
@@ -17609,14 +17619,11 @@ begin
   { a closure thunk emitted inside this routine observes itself }
   SavedPromo := FPromo;
   FPromo := TArm64PromoTracker.Create();
-  { the request is this routine's, not that of one emitted inside it }
-  FPromo.SecondPass := FPromoSecondPass;
-  FPromoSecondPass := False;
-  if FPromoRequest <> nil then
+  FPromo.SecondPass := SecondPass;
+  if Request <> nil then
   begin
-    for I := 0 to FPromoRequest.Count - 1 do
-      FPromo.Assign(FPromoRequest.Strings[I], PromoPoolReg(I));
-    FPromoRequest := nil;
+    for I := 0 to Request.Count - 1 do
+      FPromo.Assign(Request.Strings[I], PromoPoolReg(I));
     { the frame slots the pool registers are saved in }
     AddLocal('__promo_save', 8 * FPromo.PromotedNames().Count);
   end;
