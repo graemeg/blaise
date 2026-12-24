@@ -1079,6 +1079,8 @@ ArrayIndex
  * another enumeration; bounds of two enumerations are an error (ADR-0152).
  * See language-rationale.adoc "Array index types". *)
 
+(* Ord in a bound takes a single literal, Ord('a'), or a constant, not a
+ * concatenation. *)
 ArrayBound
     = ConstArithExpr
     ;

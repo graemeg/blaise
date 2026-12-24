@@ -2000,6 +2000,9 @@ begin
     Result := True
   else if Check(tkFloatLit) and Self.IsConstExprOp(PeekKind()) then
     Result := True
+  { -N, -Ord('a'), -(A + B), -(-3): anything but a literal after the sign }
+  else if Check(tkMinus) and (PeekKind() in [tkIdent, tkLParen, tkMinus]) then
+    Result := True
   else if Check(tkMinus) and (PeekKind() = tkIntLit)
        and Self.IsConstExprOp(PeekKind2()) then
     Result := True

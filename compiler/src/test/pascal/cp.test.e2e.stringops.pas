@@ -60,6 +60,10 @@ type
     { BUG-20261223-ord-char-constant: Ord('a') is a constant: in const
       declarations, set ranges, array bounds and case labels }
     procedure TestRun_OrdOfCharacter_IsConstant;
+    { BUG-20261224-negated-constant: a minus sign before a named constant, a
+      call or brackets, in constants of a program, a routine and a type;
+      only a literal could follow it }
+    procedure TestRun_NegatedConstantExpressions;
     procedure TestRun_CurrentExceptionMessage;
     procedure TestRun_StringBuiltins_Combined;
     procedure TestRun_StringOps_Length;
@@ -1656,6 +1660,45 @@ begin
     '97 99 91 94' + LE +
     'True False' + LE +
     'range' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_NegatedConstantExpressions;
+const
+  Src = '''
+    program P;
+    const
+      N = 4;
+      F = 2.5;
+      A = -N;
+      B = -N + 1;
+      C = -Ord('a');
+      D = -(N + 1) * 2;
+      E = -Low(Int8);
+      G = -F;
+      H = -(-3);
+      T: Int = -N;
+    type
+      TR = record
+        const K = -SizeOf(Int64);
+      end;
+    procedure Loc();
+    const
+      L = -N * N;
+    begin
+      WriteLn(L);
+    end;
+    begin
+      WriteLn(A, ' ', B, ' ', C, ' ', D, ' ', E);
+      WriteLn(G, ' ', H, ' ', T, ' ', TR.K);
+      Loc();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '-4 -3 -97 -10 128' + LE +
+    '-2.5 3 -4 -8' + LE +
+    '-16' + LE, 0);
 end;
 
 initialization
