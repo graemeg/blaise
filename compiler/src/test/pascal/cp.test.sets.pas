@@ -1560,10 +1560,10 @@ procedure TSetTests.TestNative_SelfAssignedJumboSetCall_UsesTemp;
 var Asm_: string;
 begin
   Asm_ := GenAsm(SrcSelfAssignJumboSetCall, TargetX86_64);
-  { The aliasing arm parks the temp address in %r14 and memcpy's into the
-    destination after the call. }
-  AssertTrue('aliased jumbo-set call must stage through %r14',
-    Pos('movq %rsp, %r14', Asm_) >= 0);
+  { the call fills a scratch buffer of its site, which is copied into the
+    destination after the call }
+  AssertTrue('aliased jumbo-set call must fill a scratch buffer',
+    Pos('leaq _sacall_0(%rip), %rdi', Asm_) >= 0);
   AssertTrue('aliased jumbo-set call must memcpy into the destination',
     Pos('callq memcpy', Asm_) >= 0);
 end;

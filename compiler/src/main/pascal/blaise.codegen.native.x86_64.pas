@@ -754,6 +754,10 @@ type
       var parameter's address, or a captured variable's storage) }
     procedure EmitMetaclassRecvToRdi(const AName: string; AObjExpr: TASTExpr;
       AIsVarParam: Boolean);
+    { The call AExpr may read or write the variable AName by itself, while it
+      computes a result for it: a global, a var parameter, or a local whose
+      address was taken.  A foreign routine does not know the variable. }
+    function CallReachesTarget(const AName: string; AExpr: TASTExpr): Boolean;
     { True when AName is a slot in the current function frame. }
     function IsLocal(const AName: string): Boolean;
     { The AT&T operand addressing AName: "-N(%rbp)" for a frame local,
@@ -6970,6 +6974,17 @@ begin
     { Global value load: VarOperand applies the owner prefix (and the %fs:@tpoff
       form for a threadvar). }
     Self.Emit(Format(#9'movq %s, %s', [Self.VarOperand(AName), ADstReg]));
+end;
+
+function TX86_64Backend.CallReachesTarget(const AName: string;
+  AExpr: TASTExpr): Boolean;
+begin
+  if (AExpr is TFuncCallExpr) and (TFuncCallExpr(AExpr).ResolvedDecl <> nil) and
+     Self.IsForeignCall(TMethodDecl(TFuncCallExpr(AExpr).ResolvedDecl)) then
+    Exit(False);
+  Result := not Self.IsLocal(AName) or
+    ((FFrameVarParams <> nil) and (FFrameVarParams.IndexOf(AName) >= 0)) or
+    (FConstArgUnsafe.IndexOf(AName) >= 0);
 end;
 
 function TX86_64Backend.IsLocal(const AName: string): Boolean;
@@ -19344,11 +19359,14 @@ begin
       its old value is released only once the new one is in: the arms below
       released it before the call wrote straight into the target, and a
       destructor that release ran found the target cleared
-      (BUG-20261217-arc-store-releases-before-store). }
+      (BUG-20261217-arc-store-releases-before-store).  And so does a target
+      that the callee can reach by itself, which it would find cleared, or
+      half written, while it computes the new value. }
     if (Asgn.ResolvedLhsType <> nil) and
        ((Asgn.ResolvedLhsType.Kind in [tyRecord, tyStaticArray]) or
         IsJumboSet(Asgn.ResolvedLhsType)) and
        (Self.IsCaptured(Asgn.Name) or
+        Self.CallReachesTarget(Asgn.Name, Asgn.Expr) or
         ArcTypeHasManagedContent(Asgn.ResolvedLhsType)) and
        Self.IsAggregateResultCall(Asgn.Expr) then
     begin

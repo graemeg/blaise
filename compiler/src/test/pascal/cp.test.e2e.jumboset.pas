@@ -31,6 +31,9 @@ type
       (several forms handed it none, on one ISA or the other, and it wrote
       its result over the receiver object or through a stale x8) }
     procedure TestRun_AggregateResults_EveryCallForm;
+    { BUG-20261224-x86-result-into-shared-target: a large set, a record or a
+      static array assigned from a call that reads the target itself }
+    procedure TestRun_ResultIntoTargetTheCallReads;
     { BUG-20261224-x86-large-set-indirect-result: a call through a procedural
       value and a getter pass the hidden result pointer, for a static array
       as well }
@@ -656,6 +659,97 @@ begin
     'ab abab ! zz' + LineEnding +
     'tag 42 calls 16' + LineEnding, 0);
   AssertLeakFreeOnAll(Src, '');
+end;
+
+procedure TE2EJumboSetTests.TestRun_ResultIntoTargetTheCallReads;
+const
+  Src = '''
+    program P;
+    type
+      TB = set of Byte;
+      TRec = record A, B, C: Int; end;
+      TArr = array[0..3] of Int;
+      IGet = interface function Get(): TB; end;
+      TObj = class(TObject, IGet)
+        function Get(): TB;
+        property P: TB read Get;
+      end;
+      TKid = class(TObj)
+        procedure Go();
+      end;
+      TFn = function: TB;
+    var
+      V: TB;
+      R: TRec;
+      A: TArr;
+      O: TObj;
+      G: IGet;
+      F: TFn;
+
+    function Grow(): TB;
+    begin
+      Result := V + [9];
+    end;
+
+    function MoreR(): TRec;
+    begin
+      Result.C := R.A + R.B;
+      Result.A := R.A + 1;
+      Result.B := R.B;
+    end;
+
+    function MoreA(): TArr;
+    begin
+      Result[3] := A[0];
+      Result[0] := A[3] + 1;
+      Result[1] := A[1];
+      Result[2] := A[2];
+    end;
+
+    function TObj.Get(): TB;
+    begin
+      Result := V * [0..99];
+    end;
+
+    procedure TKid.Go();
+    begin
+      V := inherited Get();
+    end;
+
+    procedure ViaVar(var X: TB);
+    begin
+      X := Grow();
+    end;
+
+    begin
+      V := [1, 2];
+      V := Grow();
+      WriteLn(Ord(1 in V), Ord(2 in V), Ord(9 in V));
+      ViaVar(V);
+      F := @Grow;
+      V := F();
+      O := TKid.Create();
+      G := O;
+      V := O.Get();
+      V := O.P;
+      V := G.Get();
+      TKid(O).Go();
+      WriteLn(Ord(1 in V), Ord(2 in V), Ord(9 in V));
+      R.A := 1; R.B := 2;
+      R := MoreR();
+      WriteLn(R.A, R.B, R.C);
+      A[0] := 7; A[1] := 8; A[2] := 9; A[3] := 1;
+      A := MoreA();
+      WriteLn(A[0], A[1], A[2], A[3]);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '111' + LE +
+    '111' + LE +
+    '223' + LE +
+    '2897' + LE, 0);
 end;
 
 procedure TE2EJumboSetTests.TestRun_LargeResults_ThroughProcValuesAndGetters;
