@@ -331,7 +331,9 @@ END\n
 Generic *free* routines. The interface needs the full body because
 instantiation happens at the call site — the consumer has to be able
 to clone-substitute the body locally. `<block>` is a serialised
-`TBlock` (see <<ast-encoding>>).
+`TBlock` (see <<ast-encoding>>): its statements, the types it declares
+(with the payloads of the `TYPE` section, less what only an analysed type
+has), its variables, constants and nested routines.
 
 Generic *type* bodies (e.g. `TList<T>`) are skipped here — they ride
 along inside their owning class's `generic-class` TYPE record.

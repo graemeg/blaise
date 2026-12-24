@@ -54,7 +54,10 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 47; { v47: an integer literal above High(Int64) is a node
+  IFACE_VERSION = 48; { v48: a body carries the types it declares, so a
+                          generic routine with a local type can be
+                          instantiated from a cached interface.
+                        v47: an integer literal above High(Int64) is a node
                           of its own kind, 'uint', so an importer's copy (a
                           default argument, a generic body) stays unsigned;
                           a body carries its constants and nested routines,
@@ -1092,13 +1095,11 @@ begin
   end;
 end;
 
-function WriteProcPayload(AEntry: TTypeEntry): string;
+function EncodeProceduralDef(Def: TProceduralTypeDef): string;
 var
-  Def: TProceduralTypeDef;
   J:   Int;
   P:   TMethodParam;
 begin
-  Def := TProceduralTypeDef(AEntry.Def);
   Result :=
     EncodeBool (Def.IsFunction) +
     EncodeBool (Def.IsMethodPtr) +
@@ -1116,15 +1117,22 @@ begin
   end;
 end;
 
-function WriteInterfacePayload(AEntry: TTypeEntry): string;
-var
-  Def: TInterfaceTypeDef;
+function WriteProcPayload(AEntry: TTypeEntry): string;
 begin
-  Def := TInterfaceTypeDef(AEntry.Def);
+  Result := EncodeProceduralDef(TProceduralTypeDef(AEntry.Def));
+end;
+
+function EncodeInterfaceDef(Def: TInterfaceTypeDef): string;
+begin
   Result :=
     EncodeLpstr(Def.ParentName) +
     EncodeMethodDeclList(Def.Methods) +
     EncodePropertyList(Def.Properties);
+end;
+
+function WriteInterfacePayload(AEntry: TTypeEntry): string;
+begin
+  Result := EncodeInterfaceDef(TInterfaceTypeDef(AEntry.Def));
 end;
 
 function WriteTypes(AIface: TUnitInterface): string;
@@ -1719,6 +1727,57 @@ begin
   end;
 end;
 
+{ The type section of a routine.  A class and a record's methods are refused
+  there: they are carried for the importer to refuse them in the same words. }
+function EncodeBodyTypes(ATypes: TObjectList): string;
+var
+  I: Int;
+  D: TASTTypeDef;
+  RD: TRecordTypeDef;
+  AD: TTypeAliasDef;
+begin
+  Result := EncodeCount(ATypes.Count);
+  for I := 0 to ATypes.Count - 1 do
+  begin
+    D := TTypeDecl(ATypes.Items[I]).Def;
+    Result := Result + EncodeLpstr(TTypeDecl(ATypes.Items[I]).Name);
+    if D is TEnumTypeDef then
+      Result := Result + EncodeLpstr('enum') +
+                EncodeEnumMembers(TEnumTypeDef(D)) +
+                EncodeEnumDisplayNames(TEnumTypeDef(D))
+    else if D is TSetTypeDef then
+      Result := Result + EncodeLpstr('set') +
+                EncodeLpstr(TSetTypeDef(D).BaseTypeName)
+    else if D is TTypeAliasDef then
+    begin
+      AD := TTypeAliasDef(D);
+      Result := Result + EncodeLpstr('alias') + EncodeLpstr(AD.TypeName) +
+                EncodeBool(AD.IsSubrange) + EncodeInt64(AD.SubrangeLow) +
+                EncodeInt64(AD.SubrangeHigh) +
+                EncodeLpstr(AD.SubrangeLowName) +
+                EncodeLpstr(AD.SubrangeHighName);
+    end
+    else if D is TRecordTypeDef then
+    begin
+      RD := TRecordTypeDef(D);
+      Result := Result + EncodeLpstr('record') + EncodeBool(RD.IsPacked) +
+                EncodeFieldList(RD.Fields) + EncodeMethodDeclList(RD.Methods) +
+                EncodeConstDeclList(RD.ConstDecls) +
+                EncodeBodyTypes(RD.NestedTypeDecls) +
+                EncodePropertyList(RD.Properties);
+    end
+    else if D is TProceduralTypeDef then
+      Result := Result + EncodeLpstr('proc') +
+                EncodeProceduralDef(TProceduralTypeDef(D))
+    else if D is TInterfaceTypeDef then
+      Result := Result + EncodeLpstr('interface') +
+                EncodeBool(TInterfaceTypeDef(D).IsForward) +
+                EncodeInterfaceDef(TInterfaceTypeDef(D))
+    else
+      Result := Result + EncodeLpstr('class');
+  end;
+end;
+
 function EncodeBlock(AB: TBlock): string;
 var
   I: Int;
@@ -1727,7 +1786,7 @@ begin
   if AB = nil then
   begin Result := EncodeLpstr('nil'); Exit; end;
   Result := EncodeLpstr('block') + EncodeStmtList(AB.Stmts) +
-            EncodeBlockVarDecls(AB) + EncodeBodyConsts(AB.ConstDecls) +
+            EncodeBodyTypes(AB.TypeDecls) + EncodeBlockVarDecls(AB) + EncodeBodyConsts(AB.ConstDecls) +
             EncodeCount(AB.ProcDecls.Count);
   for I := 0 to AB.ProcDecls.Count - 1 do
   begin
@@ -2703,6 +2762,83 @@ begin
   Result := TConstDecl(One.Items[0]);
 end;
 
+procedure LoadEnumDef(const AText: string; var APos: Int; AEnum: TEnumTypeDef);
+var
+  Names: string;
+  K, NamePos: Int;
+begin
+  LoadEnumMembers(ReadLpstrAt(AText, APos), AEnum);
+  Names := ReadLpstrAt(AText, APos);
+  NamePos := 0;
+  for K := 0 to AEnum.Members.Count - 1 do
+    AEnum.SetDisplayName(K, ReadLpstrAt(Names, NamePos));
+end;
+
+{ Inverse of EncodeBodyTypes. }
+procedure ReadBodyTypes(const AText: string; var APos: Int;
+                        ATarget: TObjectList);
+var
+  C, I: Int;
+  Kind: string;
+  TD: TTypeDecl;
+  RD: TRecordTypeDef;
+  AD: TTypeAliasDef;
+  Fwd: Boolean;
+begin
+  C := DecodeCount(AText, APos);
+  for I := 1 to C do
+  begin
+    TD := TTypeDecl.Create();
+    ATarget.Add(TD);
+    TD.Name := ReadLpstrAt(AText, APos);
+    Kind := ReadLpstrAt(AText, APos);
+    if Kind = 'enum' then
+    begin
+      TD.Def := TEnumTypeDef.Create();
+      LoadEnumDef(AText, APos, TEnumTypeDef(TD.Def));
+    end
+    else if Kind = 'set' then
+    begin
+      TD.Def := TSetTypeDef.Create();
+      TSetTypeDef(TD.Def).BaseTypeName := ReadLpstrAt(AText, APos);
+    end
+    else if Kind = 'alias' then
+    begin
+      AD := TTypeAliasDef.Create();
+      TD.Def := AD;
+      AD.TypeName := ReadLpstrAt(AText, APos);
+      AD.IsSubrange := DecodeBool(AText, APos);
+      AD.SubrangeLow := ReadInt64At(AText, APos);
+      AD.SubrangeHigh := ReadInt64At(AText, APos);
+      AD.SubrangeLowName := ReadLpstrAt(AText, APos);
+      AD.SubrangeHighName := ReadLpstrAt(AText, APos);
+    end
+    else if Kind = 'record' then
+    begin
+      RD := TRecordTypeDef.Create();
+      TD.Def := RD;
+      RD.IsPacked := DecodeBool(AText, APos);
+      ReadFieldList(AText, APos, RD.Fields);
+      ReadMethodDeclList(AText, APos, RD.Methods);
+      ReadConstDeclList(AText, APos, RD.ConstDecls);
+      ReadBodyTypes(AText, APos, RD.NestedTypeDecls);
+      ReadPropertyList(AText, APos, RD.Properties);
+    end
+    else if Kind = 'proc' then
+      TD.Def := ReadProceduralDef(AText, APos)
+    else if Kind = 'interface' then
+    begin
+      Fwd := DecodeBool(AText, APos);
+      TD.Def := ReadInterfaceDef(AText, APos);
+      TInterfaceTypeDef(TD.Def).IsForward := Fwd;
+    end
+    else if Kind = 'class' then
+      TD.Def := TClassTypeDef.Create()
+    else
+      raise EIfaceFormatError.Create('ReadBodyTypes: unknown kind ''' + Kind + '''');
+  end;
+end;
+
 function ReadBlock(const AText: string; var APos: Int): TBlock;
 var
   M:       TMethodDecl;
@@ -2718,6 +2854,7 @@ begin
     raise EIfaceFormatError.Create('ReadBlock: expected ''block'' got ''' + Kind + '''');
   Result := TBlock.Create();
   ReadStmtList(AText, APos, Result.Stmts);
+  ReadBodyTypes(AText, APos, Result.TypeDecls);
   { Local var declarations (v3+): one flattened record per name. }
   C := DecodeCount(AText, APos);
   for I := 1 to C do
@@ -3388,8 +3525,7 @@ begin
   AEntry.Def := Def;
 end;
 
-procedure ReadProcPayload(const AText: string; var APos: Int;
-                          AEntry: TTypeEntry);
+function ReadProceduralDef(const AText: string; var APos: Int): TProceduralTypeDef;
 var
   Def:      TProceduralTypeDef;
   Pc, J:    Int;
@@ -3412,11 +3548,16 @@ begin
     DecodeParamFlags(StrToInt(FlagsStr), Param);
     Def.Params.Add(Param);
   end;
-  AEntry.Def := Def;
+  Result := Def;
 end;
 
-procedure ReadInterfacePayload(const AText: string; var APos: Int;
-                               AEntry: TTypeEntry);
+procedure ReadProcPayload(const AText: string; var APos: Int;
+                          AEntry: TTypeEntry);
+begin
+  AEntry.Def := ReadProceduralDef(AText, APos);
+end;
+
+function ReadInterfaceDef(const AText: string; var APos: Int): TInterfaceTypeDef;
 var
   Def: TInterfaceTypeDef;
 begin
@@ -3424,7 +3565,13 @@ begin
   Def.ParentName := ReadLpstrAt(AText, APos);
   ReadMethodDeclList(AText, APos, Def.Methods);
   ReadPropertyList(AText, APos, Def.Properties);
-  AEntry.Def := Def;
+  Result := Def;
+end;
+
+procedure ReadInterfacePayload(const AText: string; var APos: Int;
+                               AEntry: TTypeEntry);
+begin
+  AEntry.Def := ReadInterfaceDef(AText, APos);
 end;
 
 procedure ReadTypes(const AText: string; var APos: Int;
@@ -3432,8 +3579,6 @@ procedure ReadTypes(const AText: string; var APos: Int;
 var
   Count:    Int;
   I:        Int;
-  K:        Int;
-  NamePos:  Int;
   Kind:     string;
   Name:     string;
   Payload:  string;
@@ -3452,13 +3597,8 @@ begin
 
     if Kind = 'enum' then
     begin
-      Payload := ReadLpstrAt(AText, APos);
       EnumDef := TEnumTypeDef.Create();
-      LoadEnumMembers(Payload, EnumDef);
-      Payload := ReadLpstrAt(AText, APos);
-      NamePos := 0;
-      for K := 0 to EnumDef.Members.Count - 1 do
-        EnumDef.SetDisplayName(K, ReadLpstrAt(Payload, NamePos));
+      LoadEnumDef(AText, APos, EnumDef);
       Entry.Def := EnumDef;
     end
     else if Kind = 'set' then

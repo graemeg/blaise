@@ -52,6 +52,9 @@ type
       definition — the GH #174 archive-collision guard. }
     procedure AssertNotStrongDef(const ANm, ASym, AWhere: string);
   published
+    { a generic routine declares types of its own: instantiated from the
+      source and from the cached interface }
+    procedure TestGenericBodyTypes_ColdAndWarm;
     { Regression (BUG-042 Gap 1): a Linux program using the async reactor must
       link and run under --static.  The reactor binds epoll_create1/epoll_ctl/
       epoll_wait/eventfd via `external name`; on the dynamic path libc provides
@@ -9891,6 +9894,87 @@ begin
     Rc := RunBinary(Bin, Captured);
     AssertEquals(Format('run %d', [Pass]),
       '9223372036854775807 -2 True' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestGenericBodyTypes_ColdAndWarm;
+const
+  UnitSrc =
+    '''
+    unit GtUnit;
+    interface
+    type
+      TG<T> = class
+        procedure P();
+      end;
+    procedure F<T>(V: T);
+    implementation
+    procedure TG<T>.P();
+    type
+      TE = (eA, eB = 4, eC);
+      TS = set of TE;
+      TSub = eB..eC;
+      TNum = 1..5;
+      TInt = Int64;
+      PInt = ^TInt;
+      TR = packed record A: Byte; V: T; N: Int64; E: TE; end;
+      TArr = array[0..2] of TR;
+      TFn = reference to function(X: Int): Int;
+      IOne = interface;
+      ITwo = interface function One(): IOne; end;
+      IOne = interface function Two(): ITwo; end;
+    const
+      K: TS = [eA, eC];
+    var
+      S: TS; L: TSub; N: TNum; I: TInt; Q: PInt; A: TArr; G: TFn; O: IOne;
+    begin
+      S := K - [eA]; L := eB; N := 5; I := 7; Q := @I; A[1].N := 9; A[1].E := eC; O := nil;
+      G := function(X: Int): Int begin Result := X * 2 end;
+      WriteLn(Ord(eC in S), Ord(eA in S), Ord(L), N, Q^, A[1].N, Ord(A[1].E),
+        ' ', SizeOf(TR), ' ', G(6), Ord(O = nil))
+    end;
+    procedure F<T>(V: T);
+    type TL = record A: T; B: string; end;
+      procedure Inner();
+      type TE = (x0, x1);
+      begin WriteLn(Ord(High(TE))) end;
+    var X: TL;
+    begin X.A := V; X.B := 'b'; WriteLn(X.A, X.B); Inner() end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program GtProg;
+    uses GtUnit;
+    begin
+      TG<Int32>.Create().P();
+      TG<Byte>.Create().P();
+      F<string>('a')
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/GtUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/gtprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/gtprog';
+  CacheDir := FScratch + '/units-gtprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '1045795 17 121' + #10 + '1045795 14 121' + #10 + 'ab' + #10 + '1' + #10, Captured);
   end
 end;
 
