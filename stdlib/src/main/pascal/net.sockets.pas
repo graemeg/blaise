@@ -301,8 +301,8 @@ procedure _SockAddrIn4Fill(P: Pointer; APortN: UInt16; AAddrN: UInt32);
   external name '_SockAddrIn4Fill';
 
 { errno classification (runtime.errno.<profile>), chosen at link time. }
-function WouldBlock(N: Int64): Boolean; external name 'WouldBlock';
-function Interrupted(N: Int64): Boolean; external name 'Interrupted';
+function WouldBlock(N: Int64): Boolean; external name '_WouldBlock';
+function Interrupted(N: Int64): Boolean; external name '_Interrupted';
 
 { getaddrinfo(3) / freeaddrinfo(3) and the struct addrinfo layout seam. }
 function c_getaddrinfo(ANode, AService: PChar; AHints: Pointer;

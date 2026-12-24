@@ -18,7 +18,7 @@ unit cp.test.rtlnames;
 interface
 
 uses
-  classes, sysutils, process, contnrs, Generics.Collections, blaise.testing, uStrCompat,
+  classes, sysutils, strutils, process, contnrs, Generics.Collections, blaise.testing, uStrCompat,
   uLexer, uParser, uAST, uSymbolTable, uRtlNames,
   blaise.codegen.target, blaise.codegen.driver, blaise.codegen.native.driver,
   blaise.elfreader, blaise.machoreader, cp.test.harness;
@@ -51,6 +51,8 @@ type
     { every name a unit of the RTL or the standard library binds with an
       `external` clause is reserved, on every target }
     procedure TestSources_BoundNamesAreReserved;
+    { and every name that only an asm block of them has }
+    procedure TestSources_NamesInAsmAreReserved;
     { a bare name has one body among the units linked together }
     procedure TestSources_BareNameHasOneBody;
     { an RTL routine that a backend names in a string is listed }
@@ -645,6 +647,121 @@ begin
     end;
   AssertTrue('units read', Count > 200);
   AssertEquals('bound but not in uRtlNames', '', Bad);
+end;
+
+{ The symbols that asm text ACode calls or takes the address of, less its own
+  labels and the names in AOwn. }
+function OutsideNamesInAsm(const ACode: string; AArm: Boolean;
+  AOwn: TSet<string>): TStringList;
+var
+  Lines: TStringList;
+  Labels: TSet<string>;
+  I, At, From: Int;
+  Line, Name: string;
+begin
+  Result := TStringList.Create();
+  Labels := TSet<string>.Create();
+  Lines := TStringList.Create();
+  Lines.Text := ACode;
+  for I := 0 to Lines.Count - 1 do
+  begin
+    At := Pos(':', Lines.Strings[I]);
+    if At > 0 then
+      Labels.Include(Trim(Copy(Lines.Strings[I], 0, At)));
+  end;
+  for I := 0 to Lines.Count - 1 do
+  begin
+    Line := Trim(Lines.Strings[I]);
+    At := Pos('(%rip)', Line);
+    if At < 0 then
+      At := Pos('@', Line);
+    if At < 0 then
+    begin
+      if not (StartsStr('call', Line) or StartsStr('jmp', Line) or
+              StartsStr('bl ', Line) or StartsStr('b ', Line)) then
+        Continue;
+      At := Pos('#', Line);
+      if At < 0 then
+        At := Length(Line);
+      while (At > 0) and (StrAt(Line, At - 1) <= 32) do
+        Dec(At);
+    end;
+    From := At;
+    while (From > 0) and
+          (Pos(Copy(LowerCase(Line), From - 1, 1),
+            'abcdefghijklmnopqrstuvwxyz0123456789_.') >= 0) do
+      Dec(From);
+    if (From = 0) or (From = At) or (StrAt(Line, From - 1) = Ord('%')) then
+      Continue;
+    Name := Copy(Line, From, At - From);
+    if Labels.Contains(Name) or (StrAt(Name, 0) < Ord('A')) then
+      Continue;
+    if AArm then
+    begin
+      if StrAt(Name, 0) <> Ord('_') then
+        Continue;
+      Name := StrCopyTail(Name, 1);
+    end;
+    if (Pos('.', Name) < 0) and not AOwn.Contains(Name) then
+      Result.Add(Name);
+  end;
+end;
+
+procedure TRtlNamesTests.TestSources_NamesInAsmAreReserved;
+var
+  T, M, I, J, K, V: Int;
+  Units, Names: TStringList;
+  Blocks: array[0..1] of TBlock;
+  Own: TSet<string>;
+  U: TUnit;
+  D: TMethodDecl;
+  Path, Bad: string;
+  Seen: TSet<string>;
+begin
+  Bad := '';
+  Seen := TSet<string>.Create();
+  for T := 0 to High(RTL_TARGETS) do
+    for M := 0 to 1 do
+    begin
+      Units := RtlUnitNames(TargetOf(RTL_TARGETS[T]), M = 1);
+      for I := 0 to Units.Count - 1 do
+      begin
+        Path := ProjectRoot() + 'compiler/src/main/pascal/' +
+          Units.Strings[I] + '.pas';
+        if not FileExists(Path) then
+          Continue;
+        U := ParseUnitFor(Path, TargetOf(RTL_TARGETS[T]));
+        Blocks[0] := U.IntfBlock;
+        Blocks[1] := U.ImplBlock;
+        Own := TSet<string>.Create();
+        for K := 0 to 1 do
+        begin
+          for J := 0 to Blocks[K].ProcDecls.Count - 1 do
+            Own.Include(TMethodDecl(Blocks[K].ProcDecls.Items[J]).Name);
+          for J := 0 to Blocks[K].Decls.Count - 1 do
+            if TASTNode(Blocks[K].Decls.Items[J]) is TVarDecl then
+              for V := 0 to TVarDecl(Blocks[K].Decls.Items[J]).Names.Count - 1 do
+                Own.Include(TVarDecl(Blocks[K].Decls.Items[J]).Names.Strings[V]);
+        end;
+        for J := 0 to U.ImplBlock.ProcDecls.Count - 1 do
+        begin
+          D := TMethodDecl(U.ImplBlock.ProcDecls.Items[J]);
+          if (D.Body = nil) or (D.Body.Stmts.Count = 0) or
+             not (TASTStmt(D.Body.Stmts.Items[0]) is TAsmStmt) then
+            Continue;
+          Names := OutsideNamesInAsm(TAsmStmt(D.Body.Stmts.Items[0]).Code,
+            TargetOf(RTL_TARGETS[T]).CPU = cpuArm64, Own);
+          for K := 0 to Names.Count - 1 do
+          begin
+            Seen.Include(Names.Strings[K]);
+            if not IsReservedSymbol(Names.Strings[K]) then
+              Bad := Bad + ' ' + U.Name + ':' + Names.Strings[K];
+          end;
+        end;
+      end;
+    end;
+  AssertTrue('reads asm blocks', Seen.Contains('__libc_start_main'));
+  AssertEquals('in asm but not in uRtlNames', '', Bad);
 end;
 
 procedure TRtlNamesTests.TestSources_BareNameHasOneBody;

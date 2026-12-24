@@ -124,43 +124,42 @@ const
 
   { bound by an `external name` clause of the RTL or the standard library }
   RTL_BOUND: array[0..145] of string = (
-    'ConnectPending', 'FdExhausted', 'GetOsErrno', 'Interrupted',
-    'OsErrorOf', 'WouldBlock', '_AddrInfoAddrOffset', '_AiAddrConfig',
-    '_AtomicAddInt32', '_AtomicCASInt32', '_AtomicSubInt32',
-    '_AtomicXchgPtr', '_BlaiseArcCos', '_BlaiseArcSin', '_BlaiseArcTan',
-    '_BlaiseArcTan2', '_BlaiseCos', '_BlaiseCosh', '_BlaiseExp',
-    '_BlaiseExpm1', '_BlaiseLn', '_BlaiseLog10', '_BlaiseLog2',
-    '_BlaisePlatformInit', '_BlaisePow', '_BlaiseSin', '_BlaiseSinh',
-    '_BlaiseTan', '_BlaiseTanh', '_BlaiseThreadAtExit', '_BlaiseTryGetMem',
-    '_CivilFromDays', '_ClassAbandon', '_CleanupGuarded',
-    '_ClockMonotonicId', '_DaysFromCivil', '_DynArrayUnwind',
-    '_ElemsReleaseGuarded', '_EnvVector', '_ExcGetCurrent', '_ExcGetTop',
-    '_ExcGetWalk', '_ExcReplace', '_ExcSetCurrent', '_ExcSetTop',
-    '_ExcSetWalk', '_FFullFsync', '_FdClose', '_FdOpenAppend', '_FdOpenRead',
-    '_FdOpenWrite', '_FdRead', '_FdSeek', '_FdSize', '_FdWrite',
-    '_FiberSetStackBounds', '_FiberStackBounds', '_FormatFloatSpec',
-    '_FsAccess', '_FsChmod', '_FsClose', '_FsFileSize', '_FsIsHidden',
-    '_FsLock', '_FsMkdir', '_FsMoveToTrash', '_FsOpen', '_FsPread',
-    '_FsPwrite', '_FsReadlink', '_FsRename', '_FsRmdir', '_FsSetModified',
-    '_FsSymlink', '_FsSync', '_FsSyncDir', '_FsTruncate', '_FsUnlink',
+    '_AddrInfoAddrOffset', '_AiAddrConfig', '_AtomicAddInt32',
+    '_AtomicCASInt32', '_AtomicSubInt32', '_AtomicXchgPtr', '_BlaiseArcCos',
+    '_BlaiseArcSin', '_BlaiseArcTan', '_BlaiseArcTan2', '_BlaiseCos',
+    '_BlaiseCosh', '_BlaiseExp', '_BlaiseExpm1', '_BlaiseLn', '_BlaiseLog10',
+    '_BlaiseLog2', '_BlaisePlatformInit', '_BlaisePow', '_BlaiseSin',
+    '_BlaiseSinh', '_BlaiseTan', '_BlaiseTanh', '_BlaiseThreadAtExit',
+    '_BlaiseTryGetMem', '_CivilFromDays', '_ClassAbandon', '_CleanupGuarded',
+    '_ClockMonotonicId', '_ConnectPending', '_DaysFromCivil',
+    '_DynArrayUnwind', '_ElemsReleaseGuarded', '_EnvVector',
+    '_ExcGetCurrent', '_ExcGetTop', '_ExcGetWalk', '_ExcReplace',
+    '_ExcSetCurrent', '_ExcSetTop', '_ExcSetWalk', '_FFullFsync', '_FdClose',
+    '_FdExhausted', '_FdOpenAppend', '_FdOpenRead', '_FdOpenWrite',
+    '_FdRead', '_FdSeek', '_FdSize', '_FdWrite', '_FiberSetStackBounds',
+    '_FiberStackBounds', '_FormatFloatSpec', '_FsAccess', '_FsChmod',
+    '_FsClose', '_FsFileSize', '_FsIsHidden', '_FsLock', '_FsMkdir',
+    '_FsMoveToTrash', '_FsOpen', '_FsPread', '_FsPwrite', '_FsReadlink',
+    '_FsRename', '_FsRmdir', '_FsSetModified', '_FsSymlink', '_FsSync',
+    '_FsSyncDir', '_FsTruncate', '_FsUnlink', '_GetOsErrno', '_Interrupted',
     '_IsTerminal', '_KeventSize', '_LeakTrackDynArray', '_LeakTrackString',
     '_LeakTrackerResume', '_LeakTrackerSuspend', '_MapAnonFlag',
-    '_MsgNoSignal', '_OCloExec', '_OExcl', '_ONonBlock', '_OutOfMemory',
-    '_ParkWait', '_ParkWake', '_ParseWholeInt', '_PathKind', '_PathStat',
-    '_ProcPid', '_ProcPollRead', '_ProcRelease', '_ProcSignal', '_ProcSpawn',
-    '_ProcWait', '_RandomBytes', '_RunAtExitAndExit', '_SetConvertErrorHook',
-    '_SetExceptionMessageHook', '_SetFileErrorHook', '_SetOutOfMemoryHook',
-    '_SetRangeErrorHook', '_SetRuntimeErrorHooks', '_SoError',
-    '_SoNoSigPipe', '_SoReuseAddr', '_SoReusePort', '_SockAddrIn4Fill',
-    '_SockNonBlock', '_SolSocket', '_StatMtimeNsec', '_StringDisown',
-    '_ThreadStackBounds', '_TimeDaysInMonth', '_TimeIsLeapYear', '_TimeJoin',
-    '_TimeLocalOffsetSecs', '_TimeNow', '_TimeSplit', '_Utf8CountCodePoints',
-    '_UtimeOmit', '_WatchAdd', '_WatchClose', '_WatchOpen',
-    '_WatchOpenFlags', '_WatchRemove', '_WatchWait', '_WeakZeroSlots',
-    '_WinFdAdd', '_WinFdAddFlags', '_WinFdClose', '_WinFdFlags',
-    '_WinFdRemove', '_WinFdSetFlags', '_WinHandleOfFd',
-    '_WinSetSocketCloser', '_WinSetSocketReceiver', '_WinSetSocketSender',
-    '_blaise_getfp', '_blaise_longjmp');
+    '_MsgNoSignal', '_OCloExec', '_OExcl', '_ONonBlock', '_OsErrorOf',
+    '_OutOfMemory', '_ParkWait', '_ParkWake', '_ParseWholeInt', '_PathKind',
+    '_PathStat', '_ProcPid', '_ProcPollRead', '_ProcRelease', '_ProcSignal',
+    '_ProcSpawn', '_ProcWait', '_RandomBytes', '_RunAtExitAndExit',
+    '_SetConvertErrorHook', '_SetExceptionMessageHook', '_SetFileErrorHook',
+    '_SetOutOfMemoryHook', '_SetRangeErrorHook', '_SetRuntimeErrorHooks',
+    '_SoError', '_SoNoSigPipe', '_SoReuseAddr', '_SoReusePort',
+    '_SockAddrIn4Fill', '_SockNonBlock', '_SolSocket', '_StatMtimeNsec',
+    '_StringDisown', '_ThreadStackBounds', '_TimeDaysInMonth',
+    '_TimeIsLeapYear', '_TimeJoin', '_TimeLocalOffsetSecs', '_TimeNow',
+    '_TimeSplit', '_Utf8CountCodePoints', '_UtimeOmit', '_WatchAdd',
+    '_WatchClose', '_WatchOpen', '_WatchOpenFlags', '_WatchRemove',
+    '_WatchWait', '_WeakZeroSlots', '_WinFdAdd', '_WinFdAddFlags',
+    '_WinFdClose', '_WinFdFlags', '_WinFdRemove', '_WinFdSetFlags',
+    '_WinHandleOfFd', '_WinSetSocketCloser', '_WinSetSocketReceiver',
+    '_WinSetSocketSender', '_WouldBlock', '_blaise_getfp', '_blaise_longjmp');
 
   { jumped to or called from asm blocks; and entry points that only tests and
     tools bind (allocator, unwinder and leak-tracker state, thread stacks) }
@@ -171,15 +170,9 @@ const
     '_MemAbandonedArenaCount', '_MemArenaCount', '_MemRefuse',
     '_StaticThreadExitRun', '_UnwindLastWalk', '_sys_read', '_sys_write');
 
-  { the names the errno routines get next: a compiler has to know a name before
-    the RTL it builds can use it }
-  RTL_NEXT: array[0..5] of string = (
-    '_ConnectPending', '_FdExhausted', '_GetOsErrno', '_Interrupted',
-    '_OsErrorOf', '_WouldBlock');
-
   { the system libraries' names: on the freestanding targets the runtime.*
     units define them, elsewhere the RTL and the standard library import them }
-  SYSTEM_NAMES: array[0..223] of string = (
+  SYSTEM_NAMES: array[0..227] of string = (
     'AcquireSRWLockExclusive', 'AddVectoredExceptionHandler', 'CancelIoEx',
     'CertCloseStore', 'CertEnumCertificatesInStore', 'CertOpenSystemStoreA',
     'CloseHandle', 'CompareStringOrdinal', 'CreateDirectoryW', 'CreateFileW',
@@ -209,8 +202,9 @@ const
     'UpdateProcThreadAttribute', 'VirtualAlloc', 'VirtualFree',
     'VirtualProtect', 'VirtualQuery', 'WaitForSingleObject',
     'WideCharToMultiByte', 'WriteFile', '__cxa_atexit',
-    '__cxa_thread_atexit_impl', '__errno_location', '__error',
-    '__getdirentries64', '__progname', '_exit', '_tlv_atexit', '_umtx_op',
+    '__ImageBase', '__cxa_thread_atexit_impl', '__errno_location', '__error',
+    '__getdirentries64', '__libc_start1',
+    '__libc_start_main', '__progname', '_exit', '_tls_index', '_tlv_atexit', '_umtx_op',
     'abort', 'accept', 'accept4', 'access', 'bind', 'chdir', 'chmod',
     'clock_gettime', 'close', 'connect', 'dlopen', 'dlsym', 'dup2',
     'environ', 'epoll_create1', 'epoll_ctl', 'epoll_wait', 'eventfd',
@@ -296,8 +290,6 @@ var
   I: Int;
 begin
   AddRtlDefinedNames(ANames);
-  for I := 0 to High(RTL_NEXT) do
-    ANames.Add(RTL_NEXT[I]);
   for I := 0 to High(SYSTEM_NAMES) do
     ANames.Add(SYSTEM_NAMES[I]);
 end;
@@ -501,6 +493,5 @@ initialization
   AddNames(RTL_CALLED);
   AddNames(RTL_BOUND);
   AddNames(RTL_OTHER);
-  AddNames(RTL_NEXT);
   AddNames(SYSTEM_NAMES);
 end.

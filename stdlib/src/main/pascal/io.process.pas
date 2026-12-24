@@ -166,7 +166,7 @@ function _FdWrite(AFd: Int32; ABuf: Pointer; ACount: Int): Int;
   external name '_FdWrite';
 function _FsClose(AFd: Int32): Int32; external name '_FsClose';
 { errno, per build profile (runtime.errno.*, chosen at link time). }
-function Interrupted(N: Int64): Boolean; external name 'Interrupted';
+function Interrupted(N: Int64): Boolean; external name '_Interrupted';
 
 { The text of the errors a start reports; the numbers are the POSIX ones
   on every target.  strerror is not available without libc. }

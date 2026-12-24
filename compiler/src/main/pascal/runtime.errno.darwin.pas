@@ -20,29 +20,29 @@ interface
 
 { True when N is the return value of a call that failed because it would
   have blocked (EAGAIN/EWOULDBLOCK). }
-function WouldBlock(N: Int64): Boolean;
+function _WouldBlock(N: Int64): Boolean;
 
 { True when N is the return value of a call interrupted by a signal. }
-function Interrupted(N: Int64): Boolean;
+function _Interrupted(N: Int64): Boolean;
 
 { True when N is the return value of a call that failed because the process
   (EMFILE) or the whole system (ENFILE) is out of file descriptors. }
-function FdExhausted(N: Int64): Boolean;
+function _FdExhausted(N: Int64): Boolean;
 
 { True when N is the return value of a non-blocking connect(2) that has not
   failed but is still completing (EINPROGRESS), or was interrupted by a signal
   (EINTR -- the connection then also completes asynchronously).  The caller
   waits for the socket to become writable and reads SO_ERROR. }
-function ConnectPending(N: Int64): Boolean;
+function _ConnectPending(N: Int64): Boolean;
 
 { The OS error code (an errno value, positive) behind N, a failed call's
   return value: errno for -1 in the libc profiles, -N in the freestanding
   ones, where a raw syscall returns the negated code.  0 when N is not a
   failure. }
-function OsErrorOf(N: Int64): Int;
+function _OsErrorOf(N: Int64): Int;
 
 { The current thread's errno value. }
-function GetOsErrno: Int;
+function _GetOsErrno: Int;
 
 implementation
 
@@ -58,7 +58,7 @@ type
 
 function __error: Pointer; external name '__error';
 
-function GetOsErrno: Int;
+function _GetOsErrno: Int;
 var
   P: PInteger;
 begin
@@ -66,31 +66,31 @@ begin
   Result := P^;
 end;
 
-function WouldBlock(N: Int64): Boolean;
+function _WouldBlock(N: Int64): Boolean;
 begin
-  Result := (N = -1) and (GetOsErrno() = EAGAIN);
+  Result := (N = -1) and (_GetOsErrno() = EAGAIN);
 end;
 
-function Interrupted(N: Int64): Boolean;
+function _Interrupted(N: Int64): Boolean;
 begin
-  Result := (N = -1) and (GetOsErrno() = EINTR);
+  Result := (N = -1) and (_GetOsErrno() = EINTR);
 end;
 
-function FdExhausted(N: Int64): Boolean;
+function _FdExhausted(N: Int64): Boolean;
 begin
-  Result := (N = -1) and ((GetOsErrno() = EMFILE) or (GetOsErrno() = ENFILE));
+  Result := (N = -1) and ((_GetOsErrno() = EMFILE) or (_GetOsErrno() = ENFILE));
 end;
 
-function ConnectPending(N: Int64): Boolean;
+function _ConnectPending(N: Int64): Boolean;
 begin
   Result := (N = -1) and
-    ((GetOsErrno() = EINPROGRESS) or (GetOsErrno() = EINTR));
+    ((_GetOsErrno() = EINPROGRESS) or (_GetOsErrno() = EINTR));
 end;
 
-function OsErrorOf(N: Int64): Int;
+function _OsErrorOf(N: Int64): Int;
 begin
   if N = -1 then
-    Result := GetOsErrno()
+    Result := _GetOsErrno()
   else
     Result := 0;
 end;

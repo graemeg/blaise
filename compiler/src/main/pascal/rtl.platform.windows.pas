@@ -324,7 +324,7 @@ procedure W32DeleteProcThreadAttributeList(AList: Pointer);
   external 'kernel32' name 'DeleteProcThreadAttributeList';
 { The POSIX errno of a failed call (-1) from the thread's last error
   (runtime.errno.windows). }
-function OsErrorOf(N: Int64): Int; external name 'OsErrorOf';
+function OsErrorOf(N: Int64): Int; external name '_OsErrorOf';
 function W32SetFileAttributesW(AName: Pointer; AAttrs: UInt32): Int32;
   external 'kernel32' name 'SetFileAttributesW';
 { Returns a BOOLEAN (one byte), not a BOOL. }

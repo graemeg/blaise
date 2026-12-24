@@ -62,8 +62,8 @@ const
     function fcntl(Fd, Cmd: Int32): Int32; cdecl; varargs; external name 'fcntl';
     function xread(Fd: Int32; Buf: Pointer; Count: Int64): Int64;
       external name 'read';
-    function WouldBlock(N: Int64): Boolean; external name 'WouldBlock';
-    function Interrupted(N: Int64): Boolean; external name 'Interrupted';
+    function WouldBlock(N: Int64): Boolean; external name '_WouldBlock';
+    function Interrupted(N: Int64): Boolean; external name '_Interrupted';
 
     var
       Fds: array[0..1] of Int;

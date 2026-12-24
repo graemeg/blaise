@@ -97,15 +97,15 @@ uses
 
 { WouldBlock/Interrupted/FdExhausted are the P3 errno abstraction
   (runtime.errno.*), swapped per build profile at link time. }
-function WouldBlock(N: Int64): Boolean; external name 'WouldBlock';
-function Interrupted(N: Int64): Boolean; external name 'Interrupted';
+function WouldBlock(N: Int64): Boolean; external name '_WouldBlock';
+function Interrupted(N: Int64): Boolean; external name '_Interrupted';
 { True when the call failed with EMFILE/ENFILE (out of file descriptors).
   Such a call cannot succeed until an fd is freed, so retrying it in a tight
   loop just burns a core — the accept path backs off instead (GH #189). }
-function FdExhausted(N: Int64): Boolean; external name 'FdExhausted';
+function FdExhausted(N: Int64): Boolean; external name '_FdExhausted';
 { True when a non-blocking connect returned "still completing" (EINPROGRESS or
   EINTR) rather than a real failure. }
-function ConnectPending(N: Int64): Boolean; external name 'ConnectPending';
+function ConnectPending(N: Int64): Boolean; external name '_ConnectPending';
 
 const
   { Back-off between accept retries when the process is out of file descriptors.

@@ -73,6 +73,8 @@ type
     { classes, units, routines and variables named like the compiler's labels
       or their parts were before those had dots }
     procedure TestRun_NamesLikeCompilerLabels;
+    { own malloc, free and start-up routine in a program linked with libc }
+    procedure TestRun_OwnMalloc_Dynamic;
     { an asm block means the program's or the unit's own routine }
     procedure TestRun_AsmCallsOwnRoutine;
     { an ordinary unit's `send` and the C function are two things, as are a
@@ -1166,6 +1168,50 @@ begin
     '1010ddddddddd' + #10 +
     'itab 106y' + #10 +
     'methods 109x' + #10, []);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_OwnMalloc_Dynamic;
+const
+  Src = '''
+    program p;
+    uses SysUtils;
+    var
+      N: Int;
+      optarg: Int64;
+    function malloc(X: Int64): Pointer;
+    begin
+      Inc(N);
+      Result := nil;
+    end;
+    procedure free(P: Pointer);
+    begin
+      Inc(N);
+    end;
+    function calloc(X, Y: Int64): Pointer;
+    begin
+      Inc(N);
+      Result := nil;
+    end;
+    function __libc_start_main: Int;
+    begin
+      Result := 6;
+    end;
+    function getauxval(X: Int64): Int64;
+    begin
+      Inc(N);
+      Result := 0;
+    end;
+    begin
+      optarg := 5;
+      WriteLn(FileExists(ParamStr(0)), N);
+      getauxval(1);
+      free(calloc(1, 1));
+      WriteLn(N + 1, ' ', malloc(1) = nil, ' ', optarg, ' ', __libc_start_main());
+    end.
+    ''';
+  Expected = 'True0' + #10 + '4 True 5 6' + #10;
+begin
+  AssertPrints(Src, Expected, ['--dynamic']);
 end;
 
 procedure TE2ERtlNamesTests.TestRun_UnitsNamedLikeTheRtl;

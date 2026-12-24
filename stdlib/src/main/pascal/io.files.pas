@@ -283,7 +283,7 @@ function _PathStat(const Path: string; FollowLinks: Int32; AOut: Pointer): Int64
   external name '_PathStat';
 { The errno behind a failed call's result, in both link profiles
   (runtime.errno.*). }
-function OsErrorOf(N: Int64): Int; external name 'OsErrorOf';
+function OsErrorOf(N: Int64): Int; external name '_OsErrorOf';
 function _FdOpenRead(Path: Pointer): Int32; external name '_FdOpenRead';
 function _FdOpenWrite(Path: Pointer): Int32; external name '_FdOpenWrite';
 function _FdRead(Fd: Int32; Buf: Pointer; Count: Int): Int; external name '_FdRead';

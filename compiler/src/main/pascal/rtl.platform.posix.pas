@@ -298,9 +298,9 @@ function  libc_fcntl(Fd, Cmd: Int32): Int32; cdecl; varargs; external name 'fcnt
 function  libc_signal(Signum: Int32; Handler: Pointer): Pointer; external name 'signal';
 { errno, per build profile (runtime.errno.*, chosen at link time): the
   freestanding profile has no errno variable; its calls return -errno. }
-function  errno_GetOsErrno: Int; external name 'GetOsErrno';
-function  errno_Interrupted(N: Int64): Boolean; external name 'Interrupted';
-function  errno_WouldBlock(N: Int64): Boolean; external name 'WouldBlock';
+function  errno_GetOsErrno: Int; external name '_GetOsErrno';
+function  errno_Interrupted(N: Int64): Boolean; external name '_Interrupted';
+function  errno_WouldBlock(N: Int64): Boolean; external name '_WouldBlock';
 
 { ------------------------------------------------------------------ }
 { Underscore ABI stubs                                                 }

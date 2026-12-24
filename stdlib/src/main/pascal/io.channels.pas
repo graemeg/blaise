@@ -156,7 +156,7 @@ implementation
 
 { The errno behind a failed call's result, in both link profiles
   (runtime.errno.*). }
-function OsErrorOf(N: Int64): Int; external name 'OsErrorOf';
+function OsErrorOf(N: Int64): Int; external name '_OsErrorOf';
 function _FsClose(Fd: Int32): Int32; external name '_FsClose';
 { rtl.platform.abi: positioned and durable I/O (TRtlPlatform.FsOpen and the
   rest).  A negative result is a failure; _FsLock answers 1 when another
