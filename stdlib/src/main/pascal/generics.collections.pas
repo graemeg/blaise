@@ -69,9 +69,11 @@ type
     function  Any(P: TPredicate<T>): Boolean;
     function  All(P: TPredicate<T>): Boolean;
     function  Find(P: TPredicate<T>; out AValue: T): Boolean;
-    { In-place STABLE sort (straight insertion) ordered by the three-way
-      comparison closure; BinarySearch requires the list already sorted by
-      the same comparison. }
+    { STABLE merge sort ordered by the three-way comparison closure, with a
+      buffer as large as the list's items.  The comparison must not change
+      the list; when it raises, the list keeps every item, in some order.
+      BinarySearch requires the list already sorted by the same
+      comparison. }
     procedure Sort(C: TComparison<T>);
     function  BinarySearch(AItem: T; C: TComparison<T>;
                            out AIndex: Int): Boolean;
@@ -474,22 +476,83 @@ begin
 end;
 
 procedure TList<T>.Sort(C: TComparison<T>);
+const
+  RUN = 8;
 var
-  I, J: Int;
-  Cur: T;
+  N, Size, Width, Lo, Mid, Hi, I, J, K: Int;
+  Temp, Data: ^Byte;
 begin
-  { Straight insertion: stable (equal keys keep their relative order because
-    the inner loop shifts only strictly-greater items). }
-  for I := 1 to FCount - 1 do
-  begin
-    Cur := Get(I);
-    J := I - 1;
-    while (J >= 0) and (C(Get(J), Cur) > 0) do
+  N := Self.FCount;
+  if N < 2 then
+    Exit;
+  Size := SizeOf(T);
+  { Items move as raw bytes, so no reference count changes.  The list holds
+    each item exactly once whenever C is called, also when C raises. }
+  Temp := GetMem(N * Size);
+  try
+    Data := Pointer(Self.FData);
+    { Runs of RUN items by insertion }
+    for I := 1 to N - 1 do
     begin
-      SetItem(J + 1, Get(J));
-      J := J - 1;
+      Lo := I - I mod RUN;
+      J := I;
+      while (J > Lo) and (C(Self.Get(J - 1), Self.Get(I)) > 0) do
+        J := J - 1;
+      if J < I then
+      begin
+        Move((Data + I * Size)^, Temp^, Size);
+        Move((Data + J * Size)^, (Temp + Size)^, (I - J) * Size);
+        Move(Temp^, (Data + J * Size)^, (I - J + 1) * Size);
+      end;
     end;
-    SetItem(J + 1, Cur);
+    { Merges of neighbouring runs; of equal items the left one goes first }
+    Width := RUN;
+    while Width < N do
+    begin
+      Lo := 0;
+      while N - Lo > Width do
+      begin
+        Mid := Lo + Width;
+        if N - Mid > Width then
+          Hi := Mid + Width
+        else
+          Hi := N;
+        if C(Self.Get(Mid - 1), Self.Get(Mid)) > 0 then
+        begin
+          I := Lo;
+          J := Mid;
+          K := 0;
+          while (I < Mid) and (J < Hi) do
+          begin
+            if C(Self.Get(I), Self.Get(J)) <= 0 then
+            begin
+              Move((Data + I * Size)^, (Temp + K * Size)^, Size);
+              I := I + 1;
+            end
+            else
+            begin
+              Move((Data + J * Size)^, (Temp + K * Size)^, Size);
+              J := J + 1;
+            end;
+            K := K + 1;
+          end;
+          { What is left of the right run is in its place already }
+          if I < Mid then
+          begin
+            Move((Data + I * Size)^, (Temp + K * Size)^, (Mid - I) * Size);
+            K := K + Mid - I;
+          end;
+          Move(Temp^, (Data + Lo * Size)^, K * Size);
+        end;
+        Lo := Hi;
+      end;
+      if Width > N div 2 then
+        Width := N
+      else
+        Width := Width * 2;
+    end;
+  finally
+    FreeMem(Temp);
   end;
 end;
 

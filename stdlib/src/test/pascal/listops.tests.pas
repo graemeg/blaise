@@ -32,6 +32,15 @@ type
     procedure TestFind_FirstMatchAndMiss;
     procedure TestSort_OrdersByComparison;
     procedure TestSort_IsStable;
+    { Every length around the runs and merges, against a check of order,
+      stability and completeness }
+    procedure TestSort_EveryLength_OrderedStableComplete;
+    procedure TestSort_Strings_KeepsEachOnce;
+    { A sort whose time grows with the square of the length made 50 million
+      comparisons for each 10,000 items }
+    procedure TestSort_ComparesFewTimes;
+    procedure TestSort_OrderedList_ComparesOncePerItem;
+    procedure TestSort_RaisingComparison_KeepsEveryItem;
     procedure TestBinarySearch_HitAndMiss;
     procedure TestMap_CapturingClosure;
   end;
@@ -189,6 +198,118 @@ begin
   AssertEquals('stable: 32 kept before 31', 32, L[1]);
   AssertEquals('s2', 31, L[2]);
   AssertEquals('s3', 52, L[3])
+end;
+
+procedure TListOpsTests.TestSort_EveryLength_OrderedStableComplete;
+var
+  L: TList<Int>;
+  N, I, Seed: Int;
+begin
+  { An item is key * 1000 + its first position, so equal keys must end with
+    their positions ascending: the whole list is then strictly ascending }
+  Seed := 1;
+  for N := 0 to 200 do
+  begin
+    L := TList<Int>.Create();
+    for I := 0 to N - 1 do
+    begin
+      Seed := (Seed * 1103 + 12345) mod 65536;
+      L.Add((Seed div 16 mod 20) * 1000 + I);
+    end;
+    L.Sort((A, B) -> (A div 1000) - (B div 1000));
+    AssertEquals('count', N, L.Count);
+    for I := 1 to N - 1 do
+      AssertTrue(Format('length %d, item %d', [N, I]), L[I - 1] < L[I]);
+  end
+end;
+
+procedure TListOpsTests.TestSort_Strings_KeepsEachOnce;
+var
+  L: TList<string>;
+  I: Int;
+begin
+  L := TList<string>.Create();
+  for I := 0 to 999 do
+    L.Add(IntToStr(1000 + (I * 617) mod 1000));
+  L.Sort((A, B) -> CompareStr(A, B));
+  for I := 0 to 999 do
+    AssertEquals(IntToStr(1000 + I), L[I]);
+  L.Clear();
+  AssertEquals('cleared', 0, L.Count)
+end;
+
+procedure TListOpsTests.TestSort_ComparesFewTimes;
+var
+  L: TList<Int>;
+  I, Compared: Int;
+begin
+  L := TList<Int>.Create();
+  for I := 0 to 9999 do
+    L.Add((I * 7919) mod 10000);
+  Compared := 0;
+  L.Sort(
+    function(A, B: Int): Int32
+    begin
+      Compared := Compared + 1;
+      Result := A - B;
+    end);
+  AssertTrue('compared ' + IntToStr(Compared), Compared < 200000);
+  for I := 0 to 9999 do
+    AssertEquals(I, L[I])
+end;
+
+procedure TListOpsTests.TestSort_OrderedList_ComparesOncePerItem;
+var
+  L: TList<Int>;
+  I, Compared: Int;
+begin
+  L := TList<Int>.Create();
+  for I := 0 to 9999 do
+    L.Add(I);
+  Compared := 0;
+  L.Sort(
+    function(A, B: Int): Int32
+    begin
+      Compared := Compared + 1;
+      Result := A - B;
+    end);
+  AssertEquals(9999, Compared)
+end;
+
+procedure TListOpsTests.TestSort_RaisingComparison_KeepsEveryItem;
+var
+  L: TList<string>;
+  Stop, I, Compared: Int;
+  Raised: Boolean;
+begin
+  Stop := 1;
+  while Stop < 400 do
+  begin
+    L := TList<string>.Create();
+    for I := 0 to 99 do
+      L.Add(IntToStr(100 + (I * 37) mod 100));
+    Compared := 0;
+    Raised := False;
+    try
+      L.Sort(
+        function(A, B: string): Int32
+        begin
+          Compared := Compared + 1;
+          if Compared = Stop then
+            raise EConvertError.Create('stop');
+          Result := CompareStr(A, B);
+        end);
+    except
+      on E: EConvertError do
+        Raised := True;
+    end;
+    AssertTrue('raised', Raised);
+    AssertEquals('count', 100, L.Count);
+    for I := 100 to 199 do
+      AssertTrue(Format('%d is kept when comparison %d raises', [I, Stop]),
+        L.IndexOf(IntToStr(I)) >= 0);
+    Stop := Stop + 7;
+  end
 end;
 
 procedure TListOpsTests.TestBinarySearch_HitAndMiss;

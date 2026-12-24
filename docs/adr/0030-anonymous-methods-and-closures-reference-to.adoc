@@ -430,7 +430,7 @@ still gets the directed diagnostic.
 `ForEach`, `Any`, `All`, `Find` — plus a `TComparison<T>`-ordered in-place
 `Sort` and `BinarySearch`.  Operators are EAGER: `Map`/`Where` allocate and
 return new lists the caller owns (lazy pipelines are deferred).  `Sort` is
-a stable straight-insertion sort; `BinarySearch` reports the insertion
+a stable merge sort; `BinarySearch` reports the insertion
 point on a miss and requires the list already ordered by the same
 comparison.  The generic-method-on-generic-class machinery this needs
 (`TList<T>.Map<R>` — the design's gate probe) required: preserving
