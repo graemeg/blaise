@@ -177,6 +177,7 @@ const
   STB_LOCAL  = 0;
   STB_GLOBAL = 1;
   STB_WEAK   = 2;
+  STV_HIDDEN = 2;
 
   STT_NOTYPE  = 0;
   STT_OBJECT  = 1;
@@ -626,7 +627,7 @@ function SymBindToElf(ABind: TContainerSymBind): Int;
 begin
   case ABind of
     csbLocal:  Result := STB_LOCAL;
-    csbGlobal: Result := STB_GLOBAL;
+    csbGlobal, csbHidden: Result := STB_GLOBAL;
     csbWeak:   Result := STB_WEAK;
   else
     Result := STB_LOCAL;
@@ -775,7 +776,7 @@ var
   SymtabBuf: TByteBuf;
   FirstGlobal: Int;
   SymSecIdx: Int;
-  StInfo: Int;
+  StInfo, Vis: Int;
 
   RelaBuf: array[0..MaxSecOrder] of TByteBuf;
   RelaCount: array[0..MaxSecOrder] of Int;
@@ -925,7 +926,11 @@ begin
           end;
       end;
       StInfo := (SymBindToElf(Sym.Bind) shl 4) or SymTypeToElf(Sym.SType);
-      ElfEmitSymBB(SymtabBuf, ElfAddStrtabBB(Strtab, Sym.Name), StInfo, 0,
+      if Sym.Bind = csbHidden then
+        Vis := STV_HIDDEN
+      else
+        Vis := 0;
+      ElfEmitSymBB(SymtabBuf, ElfAddStrtabBB(Strtab, Sym.Name), StInfo, Vis,
               SymSecIdx, Int64(Sym.Value), Int64(Sym.Size));
     end;
 

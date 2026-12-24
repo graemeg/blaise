@@ -401,7 +401,7 @@ const
 begin
   AssertEquals('the initial value is in the TLS image', '',
     AsmMissing(Src,
-      '.section .tdata,"awT",@progbits'#10'.balign 4'#10'.globl N'#10'N:'#10#9'.long 5',
+      '.section .tdata,"awT",@progbits'#10'.balign 4'#10'.hidden N'#10'.globl N'#10'N:'#10#9'.long 5',
       '.section __DATA,__thread_data'#10'.balign 8'#10'.globl _ts.N'#10'_ts.N:'#10#9'.quad 5'));
   AssertEquals('an uninitialised threadvar stays zerofill', '',
     AsmMissing(Src, 'Z:'#10#9'.skip 4', '_ts.Z:'#10#9'.zero 8'));

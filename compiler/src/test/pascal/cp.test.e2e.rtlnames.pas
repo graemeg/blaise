@@ -1212,6 +1212,7 @@ const
   Expected = 'True0' + #10 + '4 True 5 6' + #10;
 begin
   AssertPrints(Src, Expected, ['--dynamic']);
+  AssertPrints(Src, Expected, ['--dynamic', '--linker', 'external']);
 end;
 
 procedure TE2ERtlNamesTests.TestRun_UnitsNamedLikeTheRtl;

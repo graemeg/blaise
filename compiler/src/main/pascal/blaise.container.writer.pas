@@ -88,6 +88,8 @@ type
   TContainerSymBind = (
     csbLocal,    { file scope }
     csbGlobal,   { visible to the linker }
+    csbHidden,   { global among the objects of one link, never exported from
+                   the linked file (ELF STV_HIDDEN) }
     csbWeak      { overridable global }
   );
 

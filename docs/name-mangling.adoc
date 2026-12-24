@@ -189,6 +189,12 @@ ordinary classes and of generic instances, for generic methods, static
 variables and class constants, and for the entries of a method table, which
 must name the symbol the method's body defines.
 
+=== Visibility in ELF objects
+
+A program's or unit's symbols are defined `.hidden` on ELF targets.  A program
+that links the C library dynamically and declares its own `malloc` keeps it to
+itself: the library goes on calling its own.  Listed names are not hidden.
+
 === Names a program binds
 
 A function of a C library may have any name.  One bound with `external

@@ -551,7 +551,13 @@ type
     { The binding directive ('.weak ' or '.globl ') for a global's DEFINITION,
       chosen by GlobalLinkWeak.  Used at every module-var definition site so an
       RTL unit's global gets weak binding (GH #174). }
-    function GlobalBindDir(const AName: string): string;
+    function GlobalBindDir(const AName: string;
+      const ASuffix: string = ''): string;
+    { '.globl ASym'.  On ELF targets a name that a C library could have as well
+      is hidden: a program linked by an external linker would otherwise export
+      it, and libc itself would call the program's `malloc`. }
+    procedure EmitGlobl(const ASym: string);
+    function HiddenDir(const ASym: string): string;
     { The owner-correct emit symbol for a MODULE global (a unit-level var or
       threadvar).  Mirrors the QBE backend's GlobalVarUnitPrefix + VarRef: a
       plain module var owned by unit ua emits as 'ua_GVal'; a program var stays
@@ -2911,12 +2917,26 @@ begin
   Result := IsRtlUnit(Owner);
 end;
 
-function TX86_64Backend.GlobalBindDir(const AName: string): string;
+function TX86_64Backend.HiddenDir(const ASym: string): string;
+begin
+  Result := '';
+  if (GTarget.OS <> osWindows) and (Pos('.', ASym) < 0) and
+     not IsReservedSymbol(ASym) then
+    Result := '.hidden ' + ASym + #10;
+end;
+
+procedure TX86_64Backend.EmitGlobl(const ASym: string);
+begin
+  Self.Emit(Self.HiddenDir(ASym) + '.globl ' + ASym);
+end;
+
+function TX86_64Backend.GlobalBindDir(const AName: string;
+  const ASuffix: string): string;
 begin
   if Self.GlobalLinkWeak(AName) then
     Result := '.weak '
   else
-    Result := '.globl ';
+    Result := Self.HiddenDir(AName + ASuffix) + '.globl ';
 end;
 
 function TX86_64Backend.GlobalOwnerSym(const AOwner, AName: string): string;
@@ -3264,8 +3284,8 @@ begin
       Self.Emit('.balign 8');
       if Copy(Name, 0, 2) <> '.L' then
       begin
-        Self.Emit(Self.GlobalBindDir(Name) + Name + '.obj');
-        Self.Emit(Self.GlobalBindDir(Name) + Name + '.itab');
+        Self.Emit(Self.GlobalBindDir(Name, '.obj') + Name + '.obj');
+        Self.Emit(Self.GlobalBindDir(Name, '.itab') + Name + '.itab');
       end;
       Self.Emit(Name + '.obj:');
       Self.Emit(#9'.quad 0');
@@ -3488,8 +3508,8 @@ begin
   if (AType <> nil) and (AType.Kind = tyInterface) then
   begin
     Self.Emit('.balign 8');
-    Self.Emit(Self.GlobalBindDir(AName) + AName + '.obj');
-    Self.Emit(Self.GlobalBindDir(AName) + AName + '.itab');
+    Self.Emit(Self.GlobalBindDir(AName, '.obj') + AName + '.obj');
+    Self.Emit(Self.GlobalBindDir(AName, '.itab') + AName + '.itab');
     Self.Emit(AName + '.obj:');
     Self.Emit(#9'.skip 8');
     Self.Emit(AName + '.itab:');
@@ -3687,7 +3707,7 @@ begin
   else
     { Integer / UInt32 / enum — 32-bit. }
     Self.Emit('.balign 4');
-    if Copy(AName, 0, 2) <> '.L' then Self.Emit('.globl ' + AName);
+    if Copy(AName, 0, 2) <> '.L' then Self.EmitGlobl(AName);
     Self.Emit(AName + ':');
     Self.Emit(Format(#9'.long %d', [CD.IntVal]));
   end;
@@ -4001,7 +4021,7 @@ begin
           FStrLits.Add(CD.ArrayElements[K]);
       Self.Emit('.data');
       Self.Emit('.balign 8');
-      Self.Emit('.globl ' + Lbl);
+      Self.EmitGlobl(Lbl);
       Self.Emit(Lbl + ':');
       for K := 0 to CD.ArrayElements.Count - 1 do
       begin
@@ -4013,7 +4033,7 @@ begin
     begin
       Self.Emit('.data');
       Self.Emit('.balign 8');
-      Self.Emit('.globl ' + Lbl);
+      Self.EmitGlobl(Lbl);
       Self.Emit(Lbl + ':');
       for K := 0 to CD.ArrayElements.Count - 1 do
         Self.Emit(Format('%s %s',
@@ -4091,7 +4111,7 @@ begin
         stays local, avoiding a cross-compile label collision (see
         NewArrayConstLabel). }
       if (Copy(Lbl, 0, 2) <> '.L') and ((APrefix <> '') or CD.IsExportedConst) then
-        Self.Emit('.globl ' + Lbl);
+        Self.EmitGlobl(Lbl);
       Self.Emit(Lbl + ':');
       for J := 0 to CD.ConstSetBytes.Count - 1 do
         Self.Emit(Format(#9'.byte %s', [CD.ConstSetBytes[J]]));
@@ -4114,7 +4134,7 @@ begin
       Self.Emit('.data');
       Self.Emit('.balign 8');
       if (Copy(Lbl, 0, 2) <> '.L') and ((APrefix <> '') or CD.IsExportedConst) then
-        Self.Emit('.globl ' + Lbl);
+        Self.EmitGlobl(Lbl);
       Self.Emit(Lbl + ':');
       for J := 0 to CD.ArrayElements.Count - 1 do
       begin
@@ -4127,7 +4147,7 @@ begin
       Self.Emit('.data');
       Self.Emit('.balign 8');
       if (Copy(Lbl, 0, 2) <> '.L') and ((APrefix <> '') or CD.IsExportedConst) then
-        Self.Emit('.globl ' + Lbl);
+        Self.EmitGlobl(Lbl);
       Self.Emit(Lbl + ':');
       for J := 0 to CD.ArrayElements.Count - 1 do
         Self.Emit(Format('%s %s',
@@ -30305,7 +30325,7 @@ begin
         and (Sym <> '_start')) then
       Self.Emit('.weak ' + Sym)
     else
-      Self.Emit('.globl ' + Sym);
+      Self.EmitGlobl(Sym);
   end;
   Self.Emit(Sym + ':');
   { nostackframe: the body is an inline-asm block that owns the entire frame

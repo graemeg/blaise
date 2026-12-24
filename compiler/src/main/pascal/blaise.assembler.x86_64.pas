@@ -3165,6 +3165,13 @@ begin
     Exit;
   end;
 
+  { goes with a .globl of the same symbol; the value False marks it }
+  if Dir = '.hidden' then
+  begin
+    AGlobals.Add(TrimStr(Args), False);
+    Exit;
+  end;
+
   if Dir = '.weak' then
   begin
     SymName := TrimStr(Args);
@@ -3503,6 +3510,7 @@ var
   R: TRelocRequest;
   SymIdx: Int;
   Bind: TContainerSymBind;
+  Exported: Boolean;
   SType: TContainerSymType;
   LabelKey: string;
   LabelVal: TLabelInfo;
@@ -3645,8 +3653,13 @@ begin
       LabelKey := Labels.GetKey(I);
       LabelVal := Labels.GetVal(I);
 
-      if Globals.ContainsKey(LabelKey) then
-        Bind := csbGlobal
+      if Globals.TryGetValue(LabelKey, Exported) then
+      begin
+        if Exported then
+          Bind := csbGlobal
+        else
+          Bind := csbHidden;
+      end
       else if Weaks.ContainsKey(LabelKey) then
         Bind := csbWeak
       else
