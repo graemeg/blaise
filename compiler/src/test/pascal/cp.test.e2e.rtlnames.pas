@@ -43,6 +43,11 @@ type
     procedure TestRun_RoutinesUnderEveryRtlName;
     procedure TestRun_RoutinesUnderEveryRtlName_Debug;
     procedure TestRun_RoutinesUnderEveryRtlName_WholeProgram;
+    { the same, each declared forward, its body in another case, and called
+      through its address }
+    procedure TestRun_ForwardRoutinesUnderEveryRtlName;
+    { @ of a routine whose body is spelled in another case than its forward }
+    procedure TestRun_ForwardAndBodyDifferInCase;
     { a variable under every name: none changes behind the program's back }
     procedure TestRun_VariablesUnderEveryRtlName;
     procedure TestRun_VariablesUnderEveryRtlName_Debug;
@@ -368,6 +373,31 @@ begin
   Result := B.ToString();
 end;
 
+{ As RoutinesProgram, with forward declarations and calls by address. }
+function ForwardsProgram(ANames: TStringList): string;
+var
+  B: TStringBuilder;
+  I: Int;
+begin
+  B := TStringBuilder.Create();
+  B.Append('program steal;' + #10 + 'uses RtlWork;' + #10 +
+    'type TKeepProc = procedure;' + #10 +
+    'var' + #10 + '  Bad: Int64;' + #10 + '  KeepCall: TKeepProc;' + #10);
+  for I := 0 to ANames.Count - 1 do
+    B.Append('procedure ' + ANames.Strings[I] + '; forward;' + #10);
+  for I := 0 to ANames.Count - 1 do
+    B.Append('procedure ' + UpperCase(ANames.Strings[I]) + ';' + #10 +
+      'begin Inc(Bad); end;' + #10);
+  B.Append('begin' + #10 + '  RunWork();' + #10 +
+    '  if Bad = 0 then WriteLn(''kept'') else WriteLn(Bad);' + #10);
+  for I := 0 to ANames.Count - 1 do
+    B.Append('  KeepCall := @' + ANames.Strings[I] + ';' + #10 +
+      '  KeepCall();' + #10 + '  ' + ANames.Strings[I] + '();' + #10);
+  B.Append('  if Bad <> ' + IntToStr(2 * ANames.Count) +
+    ' then WriteLn(''lost '', Bad);' + #10 + 'end.' + #10);
+  Result := B.ToString();
+end;
+
 function VariablesProgram(ANames: TStringList): string;
 var
   B: TStringBuilder;
@@ -404,6 +434,42 @@ end;
 procedure TE2ERtlNamesTests.TestRun_RoutinesUnderEveryRtlName_WholeProgram;
 begin
   AssertWorksWith(RoutinesProgram(RtlNames(False)), ['--no-incremental']);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_ForwardRoutinesUnderEveryRtlName;
+begin
+  AssertWorks(ForwardsProgram(RtlNames(False)), False);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_ForwardAndBodyDifferInCase;
+begin
+  AssertRunsOnAll('''
+    program casev;
+    type
+      TF = function(N: Int): Int;
+    function MEMCPY(N: Int): Int; forward;
+    function Plain(N: Int): Int; forward;
+    function Early(N: Int): Int;
+    begin
+      Result := memcpy(N) + plain(N);
+    end;
+    function MemCpy(N: Int): Int;
+    begin
+      Result := N + 1;
+    end;
+    function PLAIN(N: Int): Int;
+    begin
+      Result := N * 10;
+    end;
+    var
+      F: TF;
+    begin
+      F := @memCPY;
+      WriteLn(Early(2), ' ', F(3), ' ', mEmcpy(4));
+      F := @Plain;
+      WriteLn(F(3));
+    end.
+    ''', '23 4 5' + #10 + '30' + #10, 0);
 end;
 
 procedure TE2ERtlNamesTests.TestRun_VariablesUnderEveryRtlName;

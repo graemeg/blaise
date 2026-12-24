@@ -16832,6 +16832,9 @@ begin
         if not TMethodDecl(FProcIndex.Objects[J]).IsExternal then
           CheckImplMatchesDecl(ADecl, TMethodDecl(FProcIndex.Objects[J]),
             MangleParamSig(ADecl));
+        { one routine, one symbol: that of its first declaration, which calls
+          and '@' already name }
+        ADecl.ResolvedEmitName := TMethodDecl(FProcIndex.Objects[J]).ResolvedEmitName;
         ReplaceProcIndexObject(J, ADecl);
         Continue;
       end;
