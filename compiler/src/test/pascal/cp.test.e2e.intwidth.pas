@@ -34,6 +34,8 @@ type
     procedure TestRun_PromotedArithmetic_EveryKind;
     { shl/shr/sar wrap at 32 bits; narrow operands shift as 32 bits }
     procedure TestRun_Shifts_WrapAt32Bits;
+    { BUG-20261224-narrow-constant-shift: constants shift as variables do }
+    procedure TestRun_ConstantShifts_AsAtRunTime;
     { not keeps its operand's width }
     procedure TestRun_Not_KeepsWidth;
     { BUG-20261224-uint64-to-float: every place that converts an integer }
@@ -578,6 +580,77 @@ begin
     '9.22337203685478e+18' + LE +
     '18446744073709551615' + LE +
     '18446744073709551615 1.84467440737096e+19' + LE, 0);
+end;
+
+procedure TE2EIntWidthTests.TestRun_ConstantShifts_AsAtRunTime;
+const
+  Src = '''
+    program P;
+    const
+      CI8: Int8 = -1;
+      CI: Int32 = -70000;
+      CU: UInt32 = 4000000000;
+      CW: UInt16 = 30407;
+      CL: Int64 = -1;
+      K1 = CI8 shr 1;
+      K2 = -(CI shr 3);
+      K3 = not (CU shr 3);
+      K4 = CU shl 1;
+      K5 = Int32(-1) shr 1;
+      K6 = CI shl 20;
+      K7 = CU sar 1;
+      K8 = -CI8 shl 40;
+      K9 = CL shr 1;
+      K10 = not (CW + CW) shr 40;
+      K11 = (CI8 shr 28) + CW;
+      K12 = CI shl 33;
+      T: Int64 = CI8 shr 1;
+      A: array[0..1] of Int64 = (CI8 shr 1, CI shr 3);
+    type
+      TBits = array[0..CI8 shr 29] of Byte;
+    var
+      I8: Int8;
+      I: Int32;
+      U: UInt32;
+      W: UInt16;
+      L: Int64;
+    begin
+      I8 := -1;
+      I := -70000;
+      U := 4000000000;
+      W := 30407;
+      L := -1;
+      WriteLn(K1, ' ', I8 shr 1, ' ', CI8 shr 1);
+      WriteLn(K2, ' ', -(I shr 3), ' ', -(CI shr 3));
+      WriteLn(K3, ' ', not (U shr 3), ' ', not (CU shr 3));
+      WriteLn(K4, ' ', U shl 1, ' ', CU shl 1);
+      WriteLn(K5, ' ', Int32(-1) shr 1);
+      WriteLn(K6, ' ', I shl 20, ' ', CI shl 20);
+      WriteLn(K7 = U sar 1, ' ', K7 = CU sar 1);
+      WriteLn(K8, ' ', -I8 shl 40, ' ', -CI8 shl 40);
+      WriteLn(K9, ' ', L shr 1, ' ', CL shr 1);
+      WriteLn(K10, ' ', not (W + W) shr 40, ' ', not (CW + CW) shr 40);
+      WriteLn(K11, ' ', (I8 shr 28) + W, ' ', (CI8 shr 28) + CW);
+      WriteLn(K12, ' ', I shl 33, ' ', CI shl 33);
+      WriteLn(T, ' ', A[0], ' ', A[1], ' ', SizeOf(TBits));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '2147483647 2147483647 2147483647' + LE +
+    '-536862162 -536862162 -536862162' + LE +
+    '3794967295 3794967295 3794967295' + LE +
+    '3705032704 3705032704 3705032704' + LE +
+    '2147483647 2147483647' + LE +
+    '-385875968 -385875968 -385875968' + LE +
+    'True True' + LE +
+    '1099511627776 1099511627776 1099511627776' + LE +
+    '9223372036854775807 9223372036854775807 9223372036854775807' + LE +
+    '16777215 16777215 16777215' + LE +
+    '30422 30422 30422' + LE +
+    '0 0 0' + LE +
+    '2147483647 2147483647 536862162 8' + LE, 0);
 end;
 
 initialization

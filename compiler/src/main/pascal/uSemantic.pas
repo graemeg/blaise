@@ -593,6 +593,7 @@ type
     function  IsStringConstExpr(AExpr: TASTExpr): Boolean;
     function  EvalConstStrExpr(AExpr: TASTExpr; ALine, ACol: Int): string;
     function  ConstExprIsUInt64(ABin: TBinaryExpr): Boolean;
+    function  ShiftType(ALeft: TTypeDesc): TTypeDesc;
     function  ConstIsBoolean(AExpr: TASTExpr): Boolean;
     function  ConstExprOrdinalType(AExpr: TASTExpr): TTypeDesc;
     function  ConstExprAwaitsTypes(AExpr: TASTExpr): Boolean;
@@ -9797,6 +9798,68 @@ begin
     ALine, ACol);
 end;
 
+{ True for a promoted operation, which is an Int64 (ADR-0068), although
+  PromotedIntType types a constant one that fits Int32 as Integer: it still
+  shifts in 64 bits, as it does over variables. }
+function IsPromotedConst(AExpr: TASTExpr): Boolean;
+begin
+  if (AExpr.ResolvedType = nil) or (AExpr.ResolvedType.Kind <> tyInteger) then
+    Exit(False);
+  if AExpr is TNotExpr then
+    Exit(IsPromotedConst(TNotExpr(AExpr).Expr));
+  Result := (AExpr is TNegExpr) or
+    ((AExpr is TBinaryExpr) and
+     not (TBinaryExpr(AExpr).Op in [boShl, boShr, boSar]));
+end;
+
+function TSemanticAnalyser.ShiftType(ALeft: TTypeDesc): TTypeDesc;
+{ The type of a shift whose left operand is an ALeft (ADR-0068) }
+begin
+  if ALeft.Kind in [tyByte, tyWord] then
+    Result := FTable.TypeUInt32
+  else if ALeft.Kind in [tyInt8, tySmallInt] then
+    Result := FTable.TypeInteger
+  else
+    Result := ALeft;
+end;
+
+{ Fold shift AOp of ALeft by ACount in AType, the shift's own type; nil when
+  it is not known, which is Int64.  A 32-bit shift wraps at 32 bits and
+  brings zeros in at bit 31, as at run time (ADR-0068). }
+function FoldShift(AOp: TBinaryOp; ALeft, ACount: Int64;
+  AType: TTypeDesc): Int64;
+var
+  U: UInt32;
+  I: Int32;
+begin
+  Result := 0;
+  if (AType <> nil) and (AType.Kind = tyUInt32) then
+  begin
+    U := UInt32(ALeft);
+    case AOp of
+      boShl: Result := U shl ACount;
+      boShr: Result := U shr ACount;
+      boSar: Result := U sar ACount;
+    end;
+    Exit;
+  end;
+  if (AType <> nil) and (AType.Kind = tyInteger) then
+  begin
+    I := Int32(ALeft);
+    case AOp of
+      boShl: Result := I shl ACount;
+      boShr: Result := I shr ACount;
+      boSar: Result := I sar ACount;
+    end;
+    Exit;
+  end;
+  case AOp of
+    boShl: Result := ALeft shl ACount;
+    boShr: Result := ALeft shr ACount;
+    boSar: Result := ALeft sar ACount;
+  end;
+end;
+
 function TSemanticAnalyser.EvalConstIntExpr(AExpr: TASTExpr;
                                             ALine, ACol: Int): Int64;
 var
@@ -9981,9 +10044,8 @@ begin
       boAnd: Exit(L and R);
       boOr:  Exit(L or R);
       boXor: Exit(L xor R);
-      boShl: Exit(L shl R);
-      boShr: Exit(L shr R);
-      boSar: Exit(L sar R);
+      boShl, boShr, boSar:
+        Exit(FoldShift(Bin.Op, L, R, Self.ConstExprOrdinalType(Bin)));
     else
       SemanticError(
         'Unsupported operator in integer constant expression', ALine, ACol);
@@ -10322,6 +10384,15 @@ begin
     Exit(FTable.TypeUInt64);
   if (AExpr is TIntLiteral) and TIntLiteral(AExpr).IsUInt64 then
     Exit(FTable.TypeUInt64);
+  { a shift has its left operand's type, at least 32 bits wide }
+  if (AExpr is TBinaryExpr) and
+     (TBinaryExpr(AExpr).Op in [boShl, boShr, boSar]) then
+  begin
+    Result := Self.ConstExprOrdinalType(TBinaryExpr(AExpr).Left);
+    if not IsIntKindType(Result) then
+      Exit(nil);
+    Exit(Self.ShiftType(Result));
+  end;
   { and / or / xor / not over Boolean constants is a Boolean }
   if ((AExpr is TBinaryExpr) and
       (TBinaryExpr(AExpr).Op in [boAnd, boOr, boXor]) and
@@ -10561,9 +10632,11 @@ begin
       boAnd: begin AValue := L and R; Exit(True); end;
       boOr:  begin AValue := L or R;  Exit(True); end;
       boXor: begin AValue := L xor R; Exit(True); end;
-      boShl: begin AValue := L shl R; Exit(True); end;
-      boShr: begin AValue := L shr R; Exit(True); end;
-      boSar: begin AValue := L sar R; Exit(True); end;
+      boShl, boShr, boSar:
+        begin
+          AValue := FoldShift(Bin.Op, L, R, Bin.ResolvedType);
+          Exit(True);
+        end;
     end;
   end;
 end;
@@ -11887,7 +11960,11 @@ begin
   else if CD.IntValueExpr <> nil then
   begin
     CD.IntVal := EvalConstIntExpr(CD.IntValueExpr, CD.Line, CD.Col);
-    OrdType := Self.ConstExprOrdinalType(CD.IntValueExpr);
+    { an untyped constant that is a shift is an Int, as other arithmetic is }
+    if not (CD.IntValueExpr is TBinaryExpr) or
+       Self.ConstExprIsUInt64(TBinaryExpr(CD.IntValueExpr)) or
+       Self.ConstIsBoolean(CD.IntValueExpr) then
+      OrdType := Self.ConstExprOrdinalType(CD.IntValueExpr);
   end;
   if CD.IsSet then
     Exit(nil);
@@ -29326,12 +29403,10 @@ begin
       { An 8- or 16-bit left operand shifts as 32 bits, so B shl 8 keeps its
         bits; a 32- or 64-bit one keeps its type and wraps at its width.  See
         docs/language-rationale.adoc, "Integer expression width". }
-      if LType.Kind in [tyByte, tyWord] then
-        Result := FTable.TypeUInt32
-      else if LType.Kind in [tyInt8, tySmallInt] then
-        Result := FTable.TypeInteger
+      if IsPromotedConst(ABin.Left) then
+        Result := FTable.TypeInt64
       else
-        Result := LType;
+        Result := Self.ShiftType(LType);
       ABin.ResolvedType := Result;
       Exit;
     end;

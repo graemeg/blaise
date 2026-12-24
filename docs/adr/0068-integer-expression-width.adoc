@@ -27,12 +27,16 @@ follows three rules:
   for a signed one), so `B shl 8` keeps its bits.  A 32- or 64-bit left
   operand keeps its type, and the shift wraps at that width:
   `Int32(1) shl 31` is `Low(Int32)`, and `shr` of a negative `Int32`
-  shifts zeros in at bit 31 (`-1 shr 1` is `2147483647`).
+  shifts zeros in at bit 31 (`Int32(-1) shr 1` is `2147483647`).
 * *`not` keeps its operand's type.*  `not Byte(200)` is the `Byte` `55`.
 
-A constant expression is typed like a literal (see _Integer literal
-typing_): `N - 1` with `const N = 64` is `Int`, as is `2147483647 + 1`.  A
-promoted value stored into a narrower variable or passed to a narrower
+A constant expression follows the same widths, so it has the value the same
+operations have at run time: with `const C: Int8 = -1`, `C shr 1` is
+`2147483647`, and `-C shr 1`, whose operand is promoted, shifts in 64 bits.
+Its result is typed like a literal (see _Integer literal typing_): `N - 1`
+with `const N = 64` is `Int`, as is `2147483647 + 1`.
+
+A promoted value stored into a narrower variable or passed to a narrower
 parameter is truncated, as any implicit narrowing is.
 
 Implicit narrowing is the language rule and is silent by default.  The
