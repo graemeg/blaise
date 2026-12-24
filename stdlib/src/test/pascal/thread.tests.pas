@@ -90,8 +90,10 @@ type
   published
     { Sleep(0) lets another ready thread run (BUG-20261223-sleep0-no-yield):
       with more threads than processors, each waiting for its turn in a loop
-      of Sleep(0), the turn goes round.  On macOS it returned at once, and
-      the thread whose turn it was waited for a time slice. }
+      of Sleep(0), the turn goes round after some hundred calls.  On macOS
+      it returned at once, and about 90,000 calls were made while the
+      thread whose turn it was waited for a processor.  Calls are counted,
+      not time, as other work on the machine takes time only. }
     procedure TestSleepZero_LetsOtherThreadsRun;
   end;
 
@@ -99,6 +101,7 @@ type
   TTurnThread = class(TThread)
   public
     Number: Int;
+    Calls: Int64;
   protected
     procedure Execute(); override;
   end;
@@ -106,7 +109,8 @@ type
 const
   TURN_THREADS = 64;
   TURN_ROUNDS = 10;
-  TURN_LIMIT_NS = Int64(10000000000);
+  MOST_CALLS_PER_TURN = 10000;
+  TURN_LIMIT_NS = Int64(30000000000);
 
   { A stack size no system grants: more than any address space holds. }
   ImpossibleStack = Int64(1) shl 62;
@@ -944,6 +948,7 @@ begin
       if MonotonicNowNs() > GTurnEnd then
         Exit;
       Sleep(0);
+      Inc(Self.Calls);
     end;
     GTurn.Store(Mine + 1);
   end;
@@ -953,7 +958,9 @@ procedure TSleepTests.TestSleepZero_LetsOtherThreadsRun;
 var
   Threads: array[0..TURN_THREADS - 1] of TTurnThread;
   I: Int;
+  Calls: Int64;
 begin
+  Calls := 0;
   GTurn.Store(0);
   GTurnEnd := MonotonicNowNs() + TURN_LIMIT_NS;
   for I := 0 to TURN_THREADS - 1 do
@@ -964,9 +971,14 @@ begin
   for I := 0 to TURN_THREADS - 1 do
     Threads[I].Start();
   for I := 0 to TURN_THREADS - 1 do
+  begin
     Threads[I].WaitFor();
-  AssertEquals('turns taken within ten seconds',
-    TURN_THREADS * TURN_ROUNDS, Int(GTurn.Load()));
+    Calls := Calls + Threads[I].Calls;
+  end;
+  AssertTrue('some turns were taken', GTurn.Load() > 0);
+  Calls := Calls div GTurn.Load();
+  AssertTrue(IntToStr(Calls) + ' calls for each turn',
+    Calls <= MOST_CALLS_PER_TURN);
 end;
 
 initialization
