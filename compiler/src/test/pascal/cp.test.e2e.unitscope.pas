@@ -43,6 +43,9 @@ type
     procedure TestRun_EnumMember_ExpectedTypeWins;
     procedure TestRun_EnumMember_LocalNameWins;
     procedure TestCompile_EnumMember_IsNoAssignmentTarget;
+    { generics of an implementation section }
+    procedure TestRun_GenericOfTheImplementation;
+    procedure TestRun_GenericInADeclarationNamesALaterRoutine;
     { a generic's code, instantiated by another unit }
     procedure TestRun_GenericReachesItsUnitsPrivateMembers;
   end;
@@ -296,6 +299,99 @@ begin
       nVar := 3;
     end.
     ''', '''nVar'' is not a variable');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_GenericOfTheImplementation;
+begin
+  AddUnit('ug2', '''
+    unit ug2;
+    interface
+    type
+      TI<T> = class
+        F: T;
+        function Get(): Int;
+      end;
+    procedure Run2();
+    implementation
+    const K = 3;
+    type
+      TC<T> = class
+        F: T;
+        static var Count: Int;
+        procedure Put(V: T);
+        function Get(): Int;
+        function Map<U>(V: U): U;
+      end;
+      TR<T> = record
+        V: T;
+        function Twice(): Int;
+      end;
+      THolder = class
+        B: TC<Int>;
+        R: TR<string>;
+      end;
+      TD<T> = class(TC<T>)
+        function Get2(): Int;
+      end;
+    var
+      G: TC<string>;
+      GI: TI<Int>;
+    function Helper(A: Int): Int; begin Result := A * K end;
+    function TI<T>.Get(): Int; begin Result := Helper(1) end;
+    procedure TC<T>.Put(V: T); begin F := V; Inc(Count) end;
+    function TC<T>.Get(): Int; begin Result := Helper(Count) end;
+    function TC<T>.Map<U>(V: U): U; begin Result := V end;
+    function TR<T>.Twice(): Int; begin Result := 2 * Helper(1) end;
+    function TD<T>.Get2(): Int; begin Result := Get() + 1 end;
+    procedure Run2();
+    var H: THolder; D: TD<Boolean>;
+    begin
+      G := TC<string>.Create(); G.Put('x'); GI := TI<Int>.Create();
+      H := THolder.Create(); H.B := TC<Int>.Create(); H.B.Put(4);
+      D := TD<Boolean>.Create(); D.Put(True);
+      WriteLn(G.Get(), ' ', GI.Get(), ' ', H.B.Get(), ' ', H.R.Twice(), ' ', D.Get2(), ' ', G.Map<Int>(7));
+    end;
+    end.
+    ''');
+  AssertPrints('private generics', '''
+    program p;
+    uses ug2;
+    begin
+      Run2();
+    end.
+    ''', '3 3 3 6 4 7' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_GenericInADeclarationNamesALaterRoutine;
+begin
+  AssertPrints('later routine', '''
+    program p;
+    type
+      TC<T> = class
+        F: T;
+        function Get: Int;
+      end;
+      THolder = class
+        B: TC<Int>;
+      end;
+    var
+      N: Int = 5;
+    function Helper(A: Int): Int;
+    begin
+      Result := A * 3 + N;
+    end;
+    function TC<T>.Get: Int;
+    begin
+      Result := Helper(1);
+    end;
+    var
+      H: THolder;
+    begin
+      H := THolder.Create();
+      H.B := TC<Int>.Create();
+      WriteLn(H.B.Get());
+    end.
+    ''', '8' + #10);
 end;
 
 procedure TE2EUnitScopeTests.TestRun_GenericReachesItsUnitsPrivateMembers;

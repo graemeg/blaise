@@ -98,6 +98,12 @@ type
     { FTable.ScopeDepth just after the innermost program/unit scope was
       pushed (NoteUnitScope): the scopes from here up belong to routines }
     FModuleScopeDepth: Int;
+    { While the declarations of a program or an implementation section are
+      being registered: an instance made now gets its method bodies from
+      RepairEarlyGenericInstances, once every routine and variable that a
+      body may name is known.  Not in an interface section: a unit that uses
+      it makes the instance again from there, without the private names. }
+    FDeferInstanceBodies: Boolean;
     FPendingGenericRecordInstances: TObjectList; { TGenericRecordInstance — not owned }
     FPendingGenericIntfInstances:   TObjectList; { TGenericInterfaceInstance — not owned }
     { One collector (a TGenericInstanceBase) per instantiation in progress,
@@ -791,7 +797,12 @@ type
     procedure AnalyseTypeDecls(ABlock: TBlock; AIsInterface: Boolean = False);
     procedure AnalyseTypeDeclsOf(ABlock: TBlock);
     procedure LinkClassMethodImpls(ABlock: TBlock);
-    procedure LinkGenericClassMethodImpls(ABlock: TBlock);
+    { Gives the generic templates the method bodies in ABlock.  A unit calls
+      it twice for its implementation section: with AImplTypes False for the
+      templates of the interface, before anything can instantiate them, and
+      with True for those the section itself declares, once they are known. }
+    procedure LinkGenericClassMethodImpls(ABlock: TBlock; AIsUnit: Boolean;
+      AImplTypes: Boolean = False);
     procedure CheckClassMethodsImplemented(ABlock: TBlock);
     procedure RepairEarlyGenericInstances;
     { Move any generic instances parked at import time (FProg/FCurrentUnit
@@ -4804,7 +4815,7 @@ begin
     { Generic class templates must receive their impl-section method bodies
       *before* any FindTypeOrInstantiate call can clone an instance, or the
       instance is born with nil bodies and codegen emits no function for it. }
-    LinkGenericClassMethodImpls(AUnit.ImplBlock);
+    LinkGenericClassMethodImpls(AUnit.ImplBlock, True);
     RepairEarlyGenericInstances();
 
     { Register interface-section global variables — visible to impl bodies. }
@@ -4903,8 +4914,10 @@ begin
     { Process implementation-section const + type declarations before
       walking proc bodies, so that impl-only types and consts are in
       scope when their referencing routines are analysed. }
+    FDeferInstanceBodies := True;
     AnalyseConstDecls(AUnit.ImplBlock);
     AnalyseTypeDecls(AUnit.ImplBlock);
+    LinkGenericClassMethodImpls(AUnit.ImplBlock, True, True);
     AnalyseArrayConstDecls(AUnit.ImplBlock);
 
     { Register impl-section global variables. }
@@ -5065,6 +5078,7 @@ begin
       end;
     end;
 
+    RepairEarlyGenericInstances();
     CheckDefaultValues(AUnit.IntfBlock);
     CheckDefaultValues(AUnit.ImplBlock);
 
@@ -5496,7 +5510,7 @@ begin
     Methods.Body at instantiation time, so if the body is still nil,
     the cloned instance method is born without a body and codegen emits
     no function — leaving call sites referencing an undefined symbol. }
-  LinkGenericClassMethodImpls(AUnit.ImplBlock);
+  LinkGenericClassMethodImpls(AUnit.ImplBlock, True);
   RepairEarlyGenericInstances();
 
   { Register interface-section global variables.  Marked IsGlobal so
@@ -5639,6 +5653,7 @@ begin
     impl-only helpers (e.g. TStringList.SetText -> SplitIntoList). }
   FTable.PushScope();
   NoteUnitScope();
+  FDeferInstanceBodies := True;
   try
     { Impl-section scalar consts stay in this pushed scope (layer-1 visible
       to the unit's own bodies). }
@@ -5657,6 +5672,7 @@ begin
         registered by AnalyseTypeDecls.  Generic-class linking happened earlier
         so instances can clone bodies at instantiation time. }
       LinkClassMethodImpls(AUnit.ImplBlock);
+      LinkGenericClassMethodImpls(AUnit.ImplBlock, True, True);
 
       { A concrete class method declared in either section must have an
         implementation in the impl section (see CheckClassMethodsImplemented). }
@@ -5808,6 +5824,7 @@ begin
       end;
     end;
 
+    RepairEarlyGenericInstances();
     CheckDefaultValues(AUnit.ImplBlock);
 
     { Analyse class method bodies — impl-only helpers now visible above.
@@ -6856,7 +6873,8 @@ begin
   end;
 end;
 
-procedure TSemanticAnalyser.LinkGenericClassMethodImpls(ABlock: TBlock);
+procedure TSemanticAnalyser.LinkGenericClassMethodImpls(ABlock: TBlock;
+  AIsUnit: Boolean; AImplTypes: Boolean);
 var
   I, J, K: Int;
   Decl: TMethodDecl;
@@ -6868,6 +6886,9 @@ begin
   begin
     Decl := TMethodDecl(ABlock.ProcDecls.Items[I]);
     if (Decl.OwnerTypeName = '') or (Decl.OwnerTypeParams = nil) then
+      Continue;
+    if AIsUnit and
+       (DeclaresTypeAfter(ABlock, -1, Decl.OwnerTypeName) <> AImplTypes) then
       Continue;
     { Locate the generic template — may be a class or a record }
     GenObj := FTable.FindGeneric(Decl.OwnerTypeName);
@@ -7026,6 +7047,7 @@ var
   RepairedIndices: TStringList;
   Viewed, Hidden: Boolean;
 begin
+  FDeferInstanceBodies := False;
   Instances := nil;
   if FCurrentUnit <> nil then
     Instances := FCurrentUnit.GenericRecordInstances
@@ -7049,14 +7071,9 @@ begin
           InstMDecl := TMethodDecl(GRI.RecordDef.Methods.Items[J]);
           if InstMDecl.Body <> nil then
             Continue;
-          TmplMDecl := nil;
-          for K := 0 to TmplMethods.Count - 1 do
-            if SameText(TMethodDecl(TmplMethods.Items[K]).Name, InstMDecl.Name) then
-            begin
-              TmplMDecl := TMethodDecl(TmplMethods.Items[K]);
-              Break;
-            end;
-          if (TmplMDecl <> nil) and (TmplMDecl.Body <> nil) then
+          { the instance's methods were cloned in the template's order }
+          TmplMDecl := TMethodDecl(TmplMethods.Items[J]);
+          if TmplMDecl.Body <> nil then
           begin
             InstMDecl.Body := CloneBlock(TmplMDecl.Body);
             InstMDecl.OwnBody := True;
@@ -7130,14 +7147,9 @@ begin
           InstMDecl := TMethodDecl(GI.ClassDef.Methods.Items[J]);
           if InstMDecl.Body <> nil then
             Continue;
-          TmplMDecl := nil;
-          for K := 0 to TmplMethods.Count - 1 do
-            if SameText(TMethodDecl(TmplMethods.Items[K]).Name, InstMDecl.Name) then
-            begin
-              TmplMDecl := TMethodDecl(TmplMethods.Items[K]);
-              Break;
-            end;
-          if (TmplMDecl <> nil) and (TmplMDecl.Body <> nil) then
+          { the instance's methods were cloned in the template's order }
+          TmplMDecl := TMethodDecl(TmplMethods.Items[J]);
+          if TmplMDecl.Body <> nil then
           begin
             InstMDecl.Body := CloneBlock(TmplMDecl.Body);
             InstMDecl.OwnBody := True;
@@ -8451,7 +8463,8 @@ begin
     Analyse/AnalyseUnit sets a context, RepairEarlyGenericInstances clones
     and analyses the bodies.  Analysing them here would deref nil FProg/
     FCurrentUnit deep in the body walk. }
-  DeferBodies := (FProg = nil) and (FCurrentUnit = nil);
+  DeferBodies := FDeferInstanceBodies or
+    ((FProg = nil) and (FCurrentUnit = nil));
 
   { Parse 'BaseName<Arg1,Arg2>' }
   BracPos := StrPos('<', ATypeName);
@@ -8963,7 +8976,8 @@ begin
   { See InstantiateGeneric — defer body clone+analysis when there is no
     program/unit context (import-time resolution of a cached field type).
     RepairEarlyGenericInstances re-clones and analyses the bodies later. }
-  DeferBodies := (FProg = nil) and (FCurrentUnit = nil);
+  DeferBodies := FDeferInstanceBodies or
+    ((FProg = nil) and (FCurrentUnit = nil));
 
   BracPos := StrPos('<', ATypeName);
   if BracPos < 0 then Exit;
@@ -9954,15 +9968,16 @@ begin
   { Type declarations are registered in the outer scope so they remain visible
     after the block scope is popped — needed for var declarations and the
     transferred symbol table used by codegen. }
+  if AIsProgramTop then
+    FDeferInstanceBodies := True;
   AnalyseConstDecls(ABlock);
   AnalyseTypeDecls(ABlock);
   AnalyseArrayConstDecls(ABlock);
   { Link standalone TTypeName.MethodName implementations to their class method
     declarations, transferring the body so AnalyseMethodBodies can process it. }
   LinkClassMethodImpls(ABlock);
-  LinkGenericClassMethodImpls(ABlock);
+  LinkGenericClassMethodImpls(ABlock, False);
   CheckClassMethodsImplemented(ABlock);
-  RepairEarlyGenericInstances();
   { Register standalone proc/func signatures before class method bodies so that
     methods can call free functions declared in the same block. }
   AnalyseStandaloneDecls(ABlock);
@@ -9986,6 +10001,8 @@ begin
       The same applies inside nested function/procedure blocks: locals must be
       in scope before any method body declared in this block is analysed. }
     AnalyseVarDecls(ABlock);
+    if AIsProgramTop then
+      RepairEarlyGenericInstances();
     CheckDefaultValues(ABlock);
     AnalyseMethodBodies(ABlock);
     AnalyseStandaloneBodies(ABlock);
