@@ -183,8 +183,12 @@ spell one:
 The rule holds for the finished symbol, not only for the declared name.  The
 routine `join` of a unit `pthread`, the method `join` of a class `pthread` and
 a routine `join` nested in a procedure `pthread` all compose to
-`pthread_join`; each becomes `program.pthread_join`.  So does the
-initialisation routine of a unit `pthread_mutex`.
+`pthread_join`; each becomes `program.pthread_join`.  `OwnSymbol` applies the
+rule wherever a finished symbol is stored: for routines, for methods of
+ordinary classes and of generic instances, for generic methods, static
+variables and class constants, and for the entries of a method table, which
+must name the symbol the method's body defines.
+
 
 === Assembler blocks
 

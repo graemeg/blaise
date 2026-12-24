@@ -64,6 +64,8 @@ type
       with a routine join, a class pthread with a method join, a routine join
       nested in pthread, a unit pthread_mutex with an initialization }
     procedure TestRun_ComposedNames;
+    { the same for the members of a program's classes }
+    procedure TestRun_ComposedNames_Classes;
     { user units that are called as the RTL's are }
     procedure TestRun_UnitsNamedLikeTheRtl;
     { the labels the compiler makes itself }
@@ -858,6 +860,21 @@ begin
       WriteLn('kept');
     end.
     ''', False);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_ComposedNames_Classes;
+begin
+  AssertPrints('program p;' + #10 + ComposedClassesSrc + #10 +
+    'begin UseClasses(); end.', '18 1018' + #10 +
+    '395' + #10 +
+    '118c' + #10 +
+    '638' + #10 +
+    'attr gone' + #10 +
+    '11' + #10 +
+    'relative' + #10 +
+    'watch' + #10 +
+    'generic' + #10 +
+    '28' + #10, []);
 end;
 
 procedure TE2ERtlNamesTests.TestRun_NamesLikeCompilerLabels;

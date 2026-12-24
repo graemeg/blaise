@@ -8714,14 +8714,14 @@ begin
       MangledKey := InstanceMethodKey(ClonedCD.Methods, J);
       if NewMDecl.IsVirtual then
       begin
-        Slot := RT.AddVTableSlot(MangledKey, '$' + ATypeName + '_' + MangledKey);
+        Slot := RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(ATypeName + '_' + MangledKey));
         if NewMDecl.IsAbstract then
           RT.VTableEntryAt(Slot).IsAbstract := True;
       end
       else if NewMDecl.IsOverride then
       begin
         Slot := RT.FindVTableSlot(MangledKey);
-        RT.OverrideVTableSlot(Slot, '$' + ATypeName + '_' + MangledKey);
+        RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(ATypeName + '_' + MangledKey));
         { The override implements a slot the parent left abstract: without
           this the instance's vtable kept the parent's abort stub
           ("abstract method called" through TBase(TWork<Int>...).Wait). }
@@ -8733,9 +8733,9 @@ begin
       begin
         if RT.FindVTableSlot(MangledKey) >= 0 then
           RT.OverrideVTableSlot(RT.FindVTableSlot(MangledKey),
-            '$' + ATypeName + '_' + MangledKey)
+            '$' + OwnSymbol(ATypeName + '_' + MangledKey))
         else
-          RT.AddVTableSlot(MangledKey, '$' + ATypeName + '_' + MangledKey);
+          RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(ATypeName + '_' + MangledKey));
       end;
     end;
 
@@ -14430,7 +14430,8 @@ begin
             MangledKey := MangledKey + '$' + MangleParamSig(MDecl);
           if MDecl.IsVirtual then
           begin
-            Slot := RT.AddVTableSlot(MangledKey, '$' + CurrentUnitPrefix() + TD.Name + '_' + MangledKey);
+            Slot := RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
+              MangledKey));
             if MDecl.IsAbstract then
             begin
               RT.VTableEntryAt(Slot).IsAbstract := True;
@@ -14455,7 +14456,8 @@ begin
                 end;
               end;
             end;
-            RT.OverrideVTableSlot(Slot, '$' + CurrentUnitPrefix() + TD.Name + '_' + MangledKey);
+            RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
+              MangledKey));
             { Override clears the abstract flag on the inherited slot }
             if Slot >= 0 then
               RT.VTableEntryAt(Slot).IsAbstract := False;
@@ -14465,9 +14467,11 @@ begin
           begin
             Slot := RT.FindVTableSlot(MangledKey);
             if Slot >= 0 then
-              RT.OverrideVTableSlot(Slot, '$' + CurrentUnitPrefix() + TD.Name + '_' + MangledKey)
+              RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
+              MangledKey))
             else
-              RT.AddVTableSlot(MangledKey, '$' + CurrentUnitPrefix() + TD.Name + '_' + MangledKey);
+              RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
+              MangledKey));
           end;
         end;
     end;

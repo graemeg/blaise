@@ -46,6 +46,8 @@ type
     procedure TestCodegen_RtlPrivates_CarryTheirUnit;
     { program routines and variables under names the RTL's code reaches }
     procedure TestCodegen_ProgramRoutine_KeepsOffReservedNames;
+    { nor does a member of a program's class define one, on any target }
+    procedure TestCodegen_ClassMembers_KeepOffReservedNames;
     { every name a unit of the RTL or the standard library binds with an
       `external` clause is reserved, on every target }
     procedure TestSources_BoundNamesAreReserved;
@@ -81,6 +83,186 @@ function RtlUnitNames(const ATarget: TTargetDesc; AStatic: Boolean): TStringList
 
 { The unit in source file APath, parsed for ATarget (not analysed). }
 function ParseUnitFor(const APath: string; const ATarget: TTargetDesc): TUnit;
+
+const
+  { Classes of a program whose members, composed with the class, spell names
+    of the C library and the RTL: pthread_mutex_unlock, epoll_wait. }
+  ComposedClassesSrc = '''
+    type
+      lock = class
+      end;
+      timedwait = class
+      end;
+      trylock = class
+      end;
+      stacksize = class
+      end;
+      add = class
+      end;
+      pthread = class
+        N: Int64;
+        const cond_init: array[0..2] of Int = (4, 5, 6);
+        static var self: Int64;
+        constructor mutex_init;
+        procedure mutex_unlock; virtual;
+        procedure cond_wait; virtual;
+        function mutex<T>(A: T): Int64;
+        function detach: Int64;
+        procedure SetN(A: Int64);
+        property D: Int64 read detach write SetN;
+      end;
+      epoll = class(pthread)
+        static var ctl: string;
+        procedure mutex_unlock; override;
+        procedure wait; virtual;
+      end;
+      epoll_create1 = class(epoll)
+        procedure wait; override;
+      end;
+      pthread_attr = class
+        static function setstacksize(N: Int): Int;
+        function init: Int; virtual; abstract;
+        destructor destroy; override;
+      end;
+      pthread_attrs = class(pthread_attr)
+        function init: Int; override;
+      end;
+      pthread_cond<T> = class
+        static var Hits: Int64;
+        constructor init;
+        procedure broadcast; virtual;
+        procedure wait;
+        procedure relative_np;
+      end;
+      inotify<T> = class
+        constructor init;
+        procedure watch; virtual;
+      end;
+      pthread_get<T> = record
+        V: T;
+        function np: Int;
+      end;
+    function pthread_mutex<T>(A: T): Int;
+    begin
+      if A = nil then
+        WriteLn('generic');
+      Result := 2;
+    end;
+    function pthread_get<T>.np: Int;
+    begin
+      Result := 8;
+    end;
+    constructor pthread.mutex_init;
+    begin
+      N := 7;
+    end;
+    procedure pthread.mutex_unlock;
+    begin
+      Inc(N);
+    end;
+    procedure pthread.cond_wait;
+    begin
+      Inc(N, 10);
+    end;
+    function pthread.mutex<T>(A: T): Int64;
+    begin
+      Result := N + 1000;
+    end;
+    function pthread.detach: Int64;
+    begin
+      Result := N;
+    end;
+    procedure pthread.SetN(A: Int64);
+    begin
+      N := A;
+    end;
+    procedure epoll.mutex_unlock;
+    begin
+      inherited mutex_unlock();
+      Inc(N, 100);
+      ctl := ctl + 'c';
+    end;
+    procedure epoll.wait;
+    begin
+      Inc(N, 5);
+    end;
+    procedure epoll_create1.wait;
+    begin
+      inherited wait();
+      Inc(N);
+    end;
+    static function pthread_attr.setstacksize(N: Int): Int;
+    begin
+      Result := N * 2;
+    end;
+    destructor pthread_attr.destroy;
+    begin
+      WriteLn('attr gone');
+      inherited destroy();
+    end;
+    function pthread_attrs.init: Int;
+    begin
+      Result := 3;
+    end;
+    constructor pthread_cond<T>.init;
+    begin
+    end;
+    procedure pthread_cond<T>.broadcast;
+    begin
+      Inc(Hits);
+    end;
+    procedure pthread_cond<T>.wait;
+    begin
+      Inc(Hits, 10);
+    end;
+    procedure pthread_cond<T>.relative_np;
+    begin
+      WriteLn('relative');
+    end;
+    constructor inotify<T>.init;
+    begin
+    end;
+    procedure inotify<T>.watch;
+    begin
+      WriteLn('watch');
+    end;
+    procedure UseClasses;
+    var
+      P: pthread;
+      E: epoll;
+      A: pthread_attr;
+      C: pthread_cond<Int>;
+      G: pthread_cond<timedwait>;
+      W: inotify<add>;
+      R: pthread_get<stacksize>;
+    begin
+      P := pthread.mutex_init();
+      P.mutex_unlock();
+      P.cond_wait();
+      WriteLn(P.D, ' ', P.mutex<lock>(nil));
+      P.D := 3;
+      pthread.self := 9;
+      WriteLn(P.D, pthread.self, pthread.cond_init[1]);
+      P := epoll.mutex_init();
+      P.mutex_unlock();
+      P.cond_wait();
+      WriteLn(P.N, epoll.ctl);
+      E := epoll_create1.Create();
+      E.wait();
+      A := pthread_attrs.Create();
+      WriteLn(E.N, A.init(), pthread_attr.setstacksize(4));
+      A := nil;
+      C := pthread_cond<Int>.init();
+      C.broadcast();
+      C.wait();
+      WriteLn(pthread_cond<Int>.Hits);
+      G := pthread_cond<timedwait>.init();
+      G.relative_np();
+      W := inotify<add>.init();
+      W.watch();
+      WriteLn(pthread_mutex<trylock>(nil), R.np());
+    end;
+    ''';
 
 implementation
 
@@ -370,6 +552,46 @@ begin
   AssertTrue('arm64 routine', Pos(#10 + '_program.Sleep:', A64) >= 0);
   AssertTrue('arm64 call', Pos('bl _program.Sleep' + #10, A64) >= 0);
   AssertTrue('arm64 no bare routine', Pos(#10 + '_Sleep:', A64) < 0);
+end;
+
+procedure TRtlNamesTests.TestCodegen_ClassMembers_KeepOffReservedNames;
+const
+  Members: array[0..9] of string = ('pthread_mutex_unlock',
+    'pthread_mutex_trylock', 'pthread_get_stacksize_np', 'epoll_wait',
+    'pthread_attr_setstacksize',
+    'pthread_mutex_init', 'pthread_detach', 'pthread_self', 'epoll_ctl',
+    'pthread_cond_init');
+var
+  T, I: Int;
+  Arm: Boolean;
+  Lines: TStringList;
+  Text, Line, Bad: string;
+begin
+  for T := 0 to High(RTL_TARGETS) do
+  begin
+    Text := GenAsm('program p;' + #10 + ComposedClassesSrc + #10 +
+      'begin UseClasses(); end.', RTL_TARGETS[T]);
+    Arm := TargetOf(RTL_TARGETS[T]).CPU = cpuArm64;
+    Lines := TStringList.Create();
+    Lines.Text := Text;
+    Bad := '';
+    for I := 0 to Lines.Count - 1 do
+    begin
+      Line := Lines.Strings[I];
+      if (Line = '') or (StrAt(Line, Length(Line) - 1) <> Ord(':')) or
+         (StrAt(Line, 0) = 9) then
+        Continue;
+      Line := Copy(Line, 0, Length(Line) - 1);
+      if Arm and (StrAt(Line, 0) = Ord('_')) then
+        Line := StrCopyTail(Line, 1);
+      if IsReservedSymbol(Line) and (Line <> 'main') then
+        Bad := Bad + ' ' + Line;
+    end;
+    AssertEquals(RTL_TARGETS[T] + ': reserved names defined', '', Bad);
+    for I := 0 to High(Members) do
+      AssertTrue(RTL_TARGETS[T] + ' has program.' + Members[I],
+        Pos('program.' + Members[I], Text) >= 0);
+  end;
 end;
 
 { Fails when a routine of ABlock binds a name that is not reserved. }
