@@ -791,6 +791,7 @@ type
     procedure UnwPendClose(AIdx: Int);
     procedure UnwPendCloseAll;
     procedure EmitUnwindBlock;
+    procedure EmitNestedRoutines(ADecl: TMethodDecl; AWeakBind: Boolean);
     procedure EmitFunctionDef(ADecl: TMethodDecl;
       AWeakBind: Boolean = False);
     { One emission of a routine; EmitFunctionDef runs it once, or again
@@ -17380,6 +17381,68 @@ begin
   end;
 end;
 
+{ Emit the routines declared inside ADecl, as sibling top-level symbols
+  mangled OuterName_InnerName.  They come before ADecl's own code and frame
+  state, and once: ADecl itself may be emitted two or three times
+  (EmitFunctionDef), and nested routines emitted with it took a time that
+  doubled with each level.  The recursion handles deeper nesting. }
+procedure TArm64Backend.EmitNestedRoutines(ADecl: TMethodDecl;
+  AWeakBind: Boolean);
+var
+  I: Int;
+  OuterPacked, ChildPacked, SavedParent: TStringList;
+  SavedOuterDecl: TMethodDecl;
+begin
+  if ADecl.NoStackFrame then
+    Exit;
+  if (ADecl.OwningUnit <> '') and IsUnmangledUnit(ADecl.OwningUnit) and
+     (RoutineSym(ADecl, ADecl.Name) <> DarwinSym('main')) then
+    AWeakBind := True;
+  OuterPacked := TStringList.Create();
+  if (FParentPacked <> nil) and (ADecl.CapturedVars <> nil) then
+    for I := 0 to ADecl.CapturedVars.Count - 1 do
+      if FParentPacked.IndexOf(ADecl.CapturedVars[I]) >= 0 then
+        OuterPacked.Add(ADecl.CapturedVars[I]);
+  if ADecl.Body <> nil then
+  begin
+    ChildPacked := TStringList.Create();
+    ChildPacked.AddStrings(OuterPacked);
+    if ADecl.EnvCaptured <> nil then
+      ChildPacked.AddStrings(ADecl.EnvCaptured);
+    if ADecl.BlockEnvCaptured <> nil then
+      ChildPacked.AddStrings(ADecl.BlockEnvCaptured);
+    SavedParent := FParentPacked;
+    FParentPacked := ChildPacked;
+    SavedOuterDecl := FDbgOuterDecl;
+    FDbgOuterDecl := ADecl;
+    for I := 0 to ADecl.Body.ProcDecls.Count - 1 do
+    begin
+      if TMethodDecl(ADecl.Body.ProcDecls.Items[I]).Body = nil then
+        Continue;
+      { Prefix the nested name with the outer routine's RESOLVED symbol, not
+        its bare name (BUG-20260720-method-nested-proc-mangle): a method
+        TFoo.DoIt has ResolvedEmitName 'TFoo_DoIt', so its nested Inner becomes
+        'TFoo_DoIt_Inner' — distinct from TBar.DoIt's Inner — and a multi-level
+        chain composes to 'L1_L2_L3' because the parent's ResolvedEmitName is
+        already set when its children are derived.  Un-mangled name-space; the
+        platform prefix is applied downstream at label emission. }
+      if ADecl.ResolvedEmitName <> '' then
+        TMethodDecl(ADecl.Body.ProcDecls.Items[I]).ResolvedEmitName :=
+          ADecl.ResolvedEmitName + '_' +
+          NestedOwnEmitName(TMethodDecl(ADecl.Body.ProcDecls.Items[I]))
+      else
+        TMethodDecl(ADecl.Body.ProcDecls.Items[I]).ResolvedEmitName :=
+          ADecl.Name + '_' +
+          NestedOwnEmitName(TMethodDecl(ADecl.Body.ProcDecls.Items[I]));
+      Self.EmitFunctionDef(
+        TMethodDecl(ADecl.Body.ProcDecls.Items[I]), AWeakBind);
+    end;
+    FParentPacked := SavedParent;
+    FDbgOuterDecl := SavedOuterDecl;
+    ChildPacked.Free();
+  end;
+end;
+
 procedure TArm64Backend.EmitFunctionDef(ADecl: TMethodDecl;
   AWeakBind: Boolean);
 var
@@ -17387,6 +17450,7 @@ var
   UnwFirst, Failure: string;
   Choice: TStringList;
 begin
+  Self.EmitNestedRoutines(ADecl, AWeakBind);
   Mark := Self.AsmMark();
   UnwFirst := '';
   UnwMark := 0;
@@ -17457,17 +17521,16 @@ var
   Par: TMethodParam;
   SavedArmNodes: TStringList;
   SavedArmPos: Int;
-  OuterPacked, ChildPacked, SavedParent: TStringList;
-  SavedOuterDecl: TMethodDecl;
+  OuterPacked: TStringList;
   SavedDbgCur: TDbgFunc;
   SavedPromo: TArm64PromoTracker;
   SecondPass: Boolean;
   Request: TStringList;
 begin
-  { The request is this routine's, and must be taken before the routines
-    nested in it are emitted: the first of them took it, kept its own
-    variables of those names in registers though their addresses were
-    taken, and left this routine without. }
+  { The request is this routine's, and must be taken before a routine that
+    its body emits (a closure thunk), which would take it: that one then
+    kept its own variables of those names in registers though their addresses
+    were taken, and left this routine without. }
   SecondPass := FPromoSecondPass;
   Request := FPromoRequest;
   FPromoSecondPass := False;
@@ -17516,52 +17579,6 @@ begin
     for I := 0 to ADecl.CapturedVars.Count - 1 do
       if FParentPacked.IndexOf(ADecl.CapturedVars[I]) >= 0 then
         OuterPacked.Add(ADecl.CapturedVars[I]);
-  { Emit nested routines declared inside this body FIRST, as sibling
-    top-level symbols mangled OuterName_InnerName (leg 17).  This runs
-    before any of THIS routine's frame state is built, and each recursive
-    call fully saves/restores the per-routine slot state at its own
-    boundaries, so the outer emission that follows is unaffected.  The
-    recursion handles multi-level nesting.  FCapturedVars is saved across
-    the loop and re-pointed at THIS routine's own captures for the body
-    emission below.  Mirrors x86-64 EmitFunctionDef (:20800-20812/:20841). }
-  if ADecl.Body <> nil then
-  begin
-    ChildPacked := TStringList.Create();
-    ChildPacked.AddStrings(OuterPacked);
-    if ADecl.EnvCaptured <> nil then
-      ChildPacked.AddStrings(ADecl.EnvCaptured);
-    if ADecl.BlockEnvCaptured <> nil then
-      ChildPacked.AddStrings(ADecl.BlockEnvCaptured);
-    SavedParent := FParentPacked;
-    FParentPacked := ChildPacked;
-    SavedOuterDecl := FDbgOuterDecl;
-    FDbgOuterDecl := ADecl;
-    for I := 0 to ADecl.Body.ProcDecls.Count - 1 do
-    begin
-      if TMethodDecl(ADecl.Body.ProcDecls.Items[I]).Body = nil then
-        Continue;
-      { Prefix the nested name with the outer routine's RESOLVED symbol, not
-        its bare name (BUG-20260720-method-nested-proc-mangle): a method
-        TFoo.DoIt has ResolvedEmitName 'TFoo_DoIt', so its nested Inner becomes
-        'TFoo_DoIt_Inner' — distinct from TBar.DoIt's Inner — and a multi-level
-        chain composes to 'L1_L2_L3' because the parent's ResolvedEmitName is
-        already set when its children are derived.  Un-mangled name-space; the
-        platform prefix is applied downstream at label emission. }
-      if ADecl.ResolvedEmitName <> '' then
-        TMethodDecl(ADecl.Body.ProcDecls.Items[I]).ResolvedEmitName :=
-          ADecl.ResolvedEmitName + '_' +
-          NestedOwnEmitName(TMethodDecl(ADecl.Body.ProcDecls.Items[I]))
-      else
-        TMethodDecl(ADecl.Body.ProcDecls.Items[I]).ResolvedEmitName :=
-          ADecl.Name + '_' +
-          NestedOwnEmitName(TMethodDecl(ADecl.Body.ProcDecls.Items[I]));
-      Self.EmitFunctionDef(
-        TMethodDecl(ADecl.Body.ProcDecls.Items[I]), AWeakBind);
-    end;
-    FParentPacked := SavedParent;
-    FDbgOuterDecl := SavedOuterDecl;
-    ChildPacked.Free();
-  end;
   FCapturedVars := ADecl.CapturedVars;
   FCurEnvCaptured := ADecl.EnvCaptured;
   CollectReachableLocals(ADecl, FAppendReach);

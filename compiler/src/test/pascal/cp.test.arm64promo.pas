@@ -59,6 +59,10 @@ type
     { A nested routine chooses for itself and leaves the enclosing routine its
       choice, also where both name a variable alike. }
     procedure TestNestedAndEnclosingRoutineChooseApart;
+    { A routine emitted again for its registers does not emit those nested in
+      it again: each is chosen for once, however deep
+      (BUG-20261224-arm64-nested-reemission). }
+    procedure TestNestedRoutineEmittedOnce;
     { At most five names are chosen, the heaviest. }
     procedure TestAtMostFiveHeaviest;
     { A counted loop's bound is a candidate like a local. }
@@ -571,6 +575,36 @@ begin
   L := RoutineAsm(Src, '_Outer_Inner');
   AssertTrue('Inner uses pool registers: ' + L,
     (Pos('x27', L) >= 0) and (Pos('x28', L) >= 0));
+end;
+
+procedure TArm64PromoTests.TestNestedRoutineEmittedOnce;
+const
+  Depth = 6;
+var
+  Src, Code: string;
+  I, Lines, P: Int;
+begin
+  { L0 holds L1 holds L2 ...; every one has a loop worth registers }
+  Src := '';
+  for I := Depth - 1 downto 0 do
+    Src := Format('function L%d(N: Int): Int; var I, S: Int; %s begin ' +
+      'S := 0; for I := 1 to N do S := S + I; Result := S; end; ', [I, Src]);
+  Src := 'program P; ' + Src + ' begin WriteLn(L0(3)); end.';
+  GArm64PromoTrace := TStringList.Create();
+  try
+    Code := GenAsm(Src, TargetArm64);
+    Lines := 0;
+    for I := 0 to GArm64PromoTrace.Count - 1 do
+      if Pos('L0', GArm64PromoTrace.Strings[I]) >= 0 then
+        Lines := Lines + 1;
+  finally
+    GArm64PromoTrace.Free();
+    GArm64PromoTrace := nil;
+  end;
+  AssertEquals('choices made', Depth, Lines);
+  P := Pos('_L0_L1_L2_L3_L4_L5:', Code);
+  AssertTrue('the innermost is defined', P >= 0);
+  AssertTrue('and once', PosEx('_L0_L1_L2_L3_L4_L5:', Code, P + 1) < 0);
 end;
 
 initialization
