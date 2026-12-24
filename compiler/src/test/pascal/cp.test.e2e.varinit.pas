@@ -44,6 +44,9 @@ type
     procedure TestRun_FloatConstFold_Parens;
     procedure TestRun_FloatConstFold_NegativeMul;
     procedure TestRun_Float32Initialiser_StoredAsFloat32;
+    { BUG-20261224-const-unit-qualifier: Unit.N in a constant expression is
+      the constant of that unit, also when another unit's N is in scope }
+    procedure TestRun_QualifiedConstant_IsThatUnits;
   end;
 
 implementation
@@ -405,6 +408,46 @@ begin
     'True' + LE +
     '1.6' + LE +
     '5.25' + LE, 0);
+end;
+
+procedure TE2EVarInitTests.TestRun_QualifiedConstant_IsThatUnits;
+const
+  One = '''
+    unit QcOne;
+    interface
+    const N = 1; S = 'one';
+    implementation
+    end.
+    ''';
+  Two = '''
+    unit QcTwo;
+    interface
+    const N = 2; S = 'two';
+    implementation
+    end.
+    ''';
+  Src = '''
+    program P;
+    uses QcOne, QcTwo;
+    const
+      A = QcOne.N;
+      B = QcOne.N + 10;
+      C = -QcOne.N;
+      D = QcOne.N + 0.5;
+      E = QcOne.S + '!';
+      F: array[0..2] of Int = (QcOne.N, QcOne.N * 5, N);
+    begin
+      WriteLn(A, ' ', B, ' ', C, ' ', D, ' ', E);
+      WriteLn(F[0], ' ', F[1], ' ', F[2]);
+    end.
+    ''';
+var
+  Outp: string;
+  Code: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile', CompileAndRunWithUnits(One, Two, Src, Outp, Code));
+  AssertEquals('1 11 -1 1.5 one!' + LE + '1 5 2' + LE, Outp);
 end;
 
 initialization

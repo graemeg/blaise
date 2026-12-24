@@ -574,6 +574,9 @@ type
     function  EvalConstFloatExpr(AExpr: TASTExpr; ALine, ACol: Int): string;
     function  IsFloatConstExpr(AExpr: TASTExpr): Boolean;
     function  LookupConstSym(const AName: string): TSymbol;
+    { The symbol a name in a constant expression means: Unit.Name that unit's
+      own, whichever unit's Name is in scope. }
+    function  ConstIdentSym(AIdent: TIdentExpr): TSymbol;
     function  CallsConstructor(AType: TTypeDesc; const AName: string): Boolean;
     { Cls.Create(args) with Cls a class reference (AMeta): resolve the
       constructor on its base class and flag metaclass dispatch.  The
@@ -9937,7 +9940,7 @@ begin
       Exit(TIdentExpr(AExpr).ConstValue);
     if SameText(TIdentExpr(AExpr).Name, 'True') then Exit(1);
     if SameText(TIdentExpr(AExpr).Name, 'False') then Exit(0);
-    IdSym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+    IdSym := Self.ConstIdentSym(TIdentExpr(AExpr));
     if (IdSym = nil) or (IdSym.Kind <> skConstant) then
     begin
       { Bare enum member used in a constant expression (e.g. an array
@@ -10323,6 +10326,14 @@ begin
     Result := FTable.Lookup(AName);
 end;
 
+function TSemanticAnalyser.ConstIdentSym(AIdent: TIdentExpr): TSymbol;
+begin
+  if AIdent.QualifierUnit <> '' then
+    Result := Self.ResolveQualified(AIdent.QualifierUnit, AIdent.Name)
+  else
+    Result := Self.LookupConstSym(AIdent.Name);
+end;
+
 function TSemanticAnalyser.IsStringConstExpr(AExpr: TASTExpr): Boolean;
 var
   Sym: TSymbol;
@@ -10332,7 +10343,7 @@ begin
     Exit(True);
   if AExpr is TIdentExpr then
   begin
-    Sym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+    Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
     Exit((Sym <> nil) and (Sym.Kind = skConstant) and
          (Sym.TypeDesc <> nil) and Sym.TypeDesc.IsString());
   end;
@@ -10355,7 +10366,7 @@ begin
     Exit(TStringLiteral(AExpr).Value);
   if AExpr is TIdentExpr then
   begin
-    Sym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+    Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
     if (Sym = nil) or (Sym.Kind <> skConstant) or (Sym.TypeDesc = nil) or
        not Sym.TypeDesc.IsString() then
       SemanticError(Format(
@@ -10437,7 +10448,7 @@ begin
     if SameText(TIdentExpr(AExpr).Name, 'True') or
        SameText(TIdentExpr(AExpr).Name, 'False') then
       Exit(FTable.TypeBoolean);
-    Sym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+    Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
     if (Sym <> nil) and (Sym.Kind = skConstant) then
       Exit(Sym.TypeDesc);
     EnumRef := ResolveEnumMember(TIdentExpr(AExpr).Name, nil);
@@ -10480,7 +10491,7 @@ begin
     if SameText(TIdentExpr(AExpr).Name, 'True') or
        SameText(TIdentExpr(AExpr).Name, 'False') then
       Exit;
-    Sym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+    Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
     Exit(((Sym = nil) or (Sym.Kind <> skConstant)) and
          (ResolveEnumMember(TIdentExpr(AExpr).Name, nil) = nil));
   end;
@@ -10535,7 +10546,7 @@ begin
     Exit(True);
   if AExpr is TIdentExpr then
   begin
-    Sym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+    Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
     if (Sym <> nil) and (Sym.Kind = skConstant) and
        (Sym.TypeDesc <> nil) and Sym.TypeDesc.IsFloat() then
       Exit(True);
@@ -11043,7 +11054,7 @@ begin
 
   if AExpr is TIdentExpr then
   begin
-    IdSym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+    IdSym := Self.ConstIdentSym(TIdentExpr(AExpr));
     if (IdSym = nil) or (IdSym.Kind <> skConstant) then
     begin
       SemanticError(Format(
@@ -11542,7 +11553,7 @@ begin
   if not (AExpr is TIdentExpr) or not (ATyp is TEnumTypeDesc) or
      TIdentExpr(AExpr).IsConstant then
     Exit;
-  Sym := Self.LookupConstSym(TIdentExpr(AExpr).Name);
+  Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
   if (Sym <> nil) and (Sym.Kind = skConstant) then Exit;
   Ref := ResolveEnumMember(TIdentExpr(AExpr).Name, ATyp);
   if (Ref = nil) or not SameEnumeration(Ref.EnumDesc, ATyp) then Exit;
