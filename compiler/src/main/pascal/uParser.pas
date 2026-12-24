@@ -2729,17 +2729,15 @@ begin
          and (SameText(FCurrent.Value, 'True') or SameText(FCurrent.Value, 'False'))
          and not (PeekKind() in [tkPlus, tkOr, tkAnd, tkXor, tkShl, tkShr, tkSar]) then
     begin
-      { Boolean literal constant: const Enabled = True;  True/False are plain
-        identifiers (no dedicated token), so catch them here before the generic
-        ident-as-string path treats them as a string constant.  TypeName is set
-        to Boolean so the debug emitter can type it (renders True/False, not 1/0). }
+      { Boolean literal constant: const Enabled = True.  TypeName is set to
+        Boolean so the debug emitter can type it (renders True/False, not
+        1/0); a type that was written stays, for the semantic pass to check
+        the value, kept as an expression, against it. }
       CD.IsString := False;
-      CD.TypeName := 'Boolean';
-      if SameText(FCurrent.Value, 'True') then
-        CD.IntVal := 1
-      else
-        CD.IntVal := 0;
-      Advance();
+      if CD.TypeName = '' then
+        CD.TypeName := 'Boolean';
+      CD.IntVal := Ord(SameText(FCurrent.Value, 'True'));
+      CD.IntValueExpr := Self.ParseExpr();
     end
     else if Check(tkLBracket) then
     begin

@@ -532,6 +532,15 @@ type
       references are resolved against the symbol table, so this must run after
       the referenced consts are declared. }
     function  EvalConstIntExpr(AExpr: TASTExpr; ALine, ACol: Int): Int64;
+    { A named constant without an integer value (a string, a real, an array)
+      in an integer constant expression is an error: it read as 0. }
+    procedure CheckHasIntValue(AType: TTypeDesc; const AName: string;
+      ALine, ACol: Int);
+    { AExpr is an operand, described by AWhat, of constant arithmetic: a
+      Boolean or a set is an error, as at run time. }
+    procedure CheckConstOperand(AExpr: TASTExpr; const AWhat: string;
+      ALine, ACol: Int);
+    procedure CheckConstOperands(ABin: TBinaryExpr; ALine, ACol: Int);
     { High (AHigh) or Low of type AType as a compile-time value: the bound a
       subrange, enum or static array declares, else the integer kind's range.
       The same values the backends emit for High(T) / Low(T).  False when
@@ -766,6 +775,11 @@ type
     procedure AnalyseVarInitializer(ADecl: TVarDecl; AIsInterface: Boolean = False);
     { Fold and check a scalar, string, set or nil initialiser value CD against
       ATyp.  False for nil, which has nothing to emit. }
+    { Check that the folded value of CD, a typed constant or an initialiser,
+      is one that a variable of type ATyp may be assigned, and cut an integer
+      to that type's width. }
+    procedure FitScalarValue(CD: TConstDecl; ATyp: TTypeDesc;
+      const ATypeName: string);
     function  FoldScalarInit(CD: TConstDecl; ATyp: TTypeDesc;
       const ATypeName: string; AIsInterface: Boolean): Boolean;
     { Fold the record aggregate CD of record type ARec, at byte offset ABase,
@@ -9649,6 +9663,7 @@ begin
                       ALine, ACol);
         Exit;
       end;
+      CheckHasIntValue(RefSym.TypeDesc, ATokens.Get(I), ALine, ACol);
       Operand := RefSym.ConstValue;
     end
     else
@@ -9809,6 +9824,42 @@ begin
      ((AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyUInt64)));
 end;
 
+procedure TSemanticAnalyser.CheckHasIntValue(AType: TTypeDesc;
+  const AName: string; ALine, ACol: Int);
+begin
+  if AType = nil then
+    Exit;
+  { a large set is held as a bitmap in the data section, not as a value }
+  if (AType.Kind in [tyString, tyDouble, tySingle, tyStaticArray, tyDynArray,
+     tyRecord]) or
+     ((AType.Kind = tySet) and TSetTypeDesc(AType).IsJumbo()) then
+    SemanticError(Format('Constant ''%s'' of type ''%s'' has no integer value',
+      [AName, AType.Name]), ALine, ACol);
+end;
+
+procedure TSemanticAnalyser.CheckConstOperand(AExpr: TASTExpr;
+  const AWhat: string; ALine, ACol: Int);
+var
+  T: TTypeDesc;
+begin
+  T := Self.ConstExprOrdinalType(AExpr);
+  if (T <> nil) and (T.Kind in [tyBoolean, tySet]) then
+    SemanticError(Format('%s must be numeric, got ''%s''', [AWhat, T.Name]),
+      ALine, ACol);
+end;
+
+procedure TSemanticAnalyser.CheckConstOperands(ABin: TBinaryExpr;
+  ALine, ACol: Int);
+var
+  Op: string;
+begin
+  Op := BinaryOpName(ABin.Op);
+  Self.CheckConstOperand(ABin.Left, Format('Left operand of ''%s''', [Op]),
+    ALine, ACol);
+  Self.CheckConstOperand(ABin.Right, Format('Right operand of ''%s''', [Op]),
+    ALine, ACol);
+end;
+
 function TSemanticAnalyser.EvalConstIntExpr(AExpr: TASTExpr;
                                             ALine, ACol: Int): Int64;
 var
@@ -9862,11 +9913,16 @@ begin
         [TIdentExpr(AExpr).Name]), ALine, ACol);
       Exit;
     end;
+    CheckHasIntValue(IdSym.TypeDesc, TIdentExpr(AExpr).Name, ALine, ACol);
     Exit(IdSym.ConstValue);
   end;
 
   if Self.IsConstMember(AExpr) then
+  begin
+    CheckHasIntValue(AExpr.ResolvedType, TFieldAccessExpr(AExpr).FieldName,
+      ALine, ACol);
     Exit(TFieldAccessExpr(AExpr).ConstValue);
+  end;
 
   if AExpr is TNotExpr then
   begin
@@ -9881,6 +9937,8 @@ begin
   end;
   if AExpr is TNegExpr then
   begin
+    Self.CheckConstOperand(TNegExpr(AExpr).Expr, 'Operand of unary ''-''',
+      ALine, ACol);
     L := EvalConstIntExpr(TNegExpr(AExpr).Expr, ALine, ACol);
     ArgType := Self.ConstExprOrdinalType(TNegExpr(AExpr).Expr);
     if NegatesPastInt64Min(TNegExpr(AExpr).Expr, L) or
@@ -9952,6 +10010,10 @@ begin
   if AExpr is TBinaryExpr then
   begin
     Bin := TBinaryExpr(AExpr);
+    { and, or and xor also join two Booleans }
+    if not (Self.ConstIsBoolean(Bin.Left) and Self.ConstIsBoolean(Bin.Right) and
+       (Bin.Op in [boAnd, boOr, boXor])) then
+      Self.CheckConstOperands(Bin, ALine, ACol);
     L := EvalConstIntExpr(Bin.Left,  ALine, ACol);
     R := EvalConstIntExpr(Bin.Right, ALine, ACol);
     case Bin.Op of
@@ -10934,6 +10996,8 @@ var
   L, R:  Float64;
   LStr:  string;
   RStr:  string;
+  V:     Int64;
+  T:     TTypeDesc;
 begin
   Result := '0';
   if AExpr = nil then Exit;
@@ -10941,8 +11005,17 @@ begin
   if AExpr is TFloatLiteral then
     Exit(TFloatLiteral(AExpr).Value);
 
-  if AExpr is TIntLiteral then
-    Exit(IntToStr(TIntLiteral(AExpr).Value));
+  { A part without a real operand is an integer expression, as at run time:
+    7 div 2 is 3, and `1.0 / (UInt64(1) shl 53)` (GH #195) needs all 64
+    bits, which a Double does not have. }
+  if not Self.IsFloatConstExpr(AExpr) then
+  begin
+    V := Self.EvalConstIntExpr(AExpr, ALine, ACol);
+    T := Self.ConstExprOrdinalType(AExpr);
+    if (T <> nil) and (T.Kind = tyUInt64) then
+      Exit(UInt64ToStr(UInt64(V)));
+    Exit(IntToStr(V));
+  end;
 
   if AExpr is TIdentExpr then
   begin
@@ -10954,24 +11027,11 @@ begin
         [TIdentExpr(AExpr).Name]), ALine, ACol);
       Exit;
     end;
-    if (IdSym.TypeDesc <> nil) and IdSym.TypeDesc.IsFloat() then
-      Exit(IdSym.ConstString)
-    else
-      Exit(IntToStr(IdSym.ConstValue));
+    Exit(IdSym.ConstString);
   end;
 
   if Self.IsConstMember(AExpr) then
-  begin
-    if AExpr.ResolvedType.IsFloat() then
-      Exit(TFieldAccessExpr(AExpr).ConstString);
-    Exit(IntToStr(TFieldAccessExpr(AExpr).ConstValue));
-  end;
-
-  { `not` is the unary member of the same family (`1.0 / (not 0 and 255)`),
-    and is a separate node kind — TNotExpr, not TBinaryExpr.  Same reasoning:
-    fold it as Int64. }
-  if AExpr is TNotExpr then
-    Exit(IntToStr(EvalConstIntExpr(AExpr, ALine, ACol)));
+    Exit(TFieldAccessExpr(AExpr).ConstString);
 
   if AExpr is TNegExpr then
     Exit(RawDoubleToStr(
@@ -10981,15 +11041,10 @@ begin
   begin
     Bin := TBinaryExpr(AExpr);
 
-    { Bit operators are INTEGER operations, even when they appear inside a
-      float constant expression (`1.0 / (UInt64(1) shl 53)` — GH #195).  Fold
-      the whole sub-expression with the integer evaluator, which already
-      handles and/or/xor/shl/shr/not and — crucially — works in Int64.
-      Folding it as a Double instead would lose precision: 1 shl 53 is the
-      point where a Double can no longer represent consecutive integers, and
-      that shift is exactly what the reported epsilon computation uses. }
+    { a bit operator takes integers only: this reports the real operand }
     if Bin.Op in [boAnd, boOr, boXor, boShl, boShr, boSar] then
       Exit(IntToStr(EvalConstIntExpr(AExpr, ALine, ACol)));
+    Self.CheckConstOperands(Bin, ALine, ACol);
 
     LStr := EvalConstFloatExpr(Bin.Left,  ALine, ACol);
     RStr := EvalConstFloatExpr(Bin.Right, ALine, ACol);
@@ -11140,6 +11195,7 @@ begin
   Sym := FTable.Lookup(ABoundText);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
   begin
+    CheckHasIntValue(Sym.TypeDesc, ABoundText, Line, Col);
     AEnum := IndexEnumOf(Sym.TypeDesc);
     Exit(Int(Sym.ConstValue));
   end;
@@ -11809,6 +11865,7 @@ begin
       CD.StrVal  := IntToStr(CD.IntVal);
       CD.IsFloat := True;
     end;
+    Self.FitScalarValue(CD, Result, CD.TypeName);
   end
   else if CD.IsString then
     Result := FTable.TypeString
@@ -17280,44 +17337,53 @@ begin
     CD.IsFloat := True;
   end;
 
-  { Type compatibility check between the folded value kind and the declared
-    type — catches 'var N: Integer = ''text''' and similar. }
+  if CD.IntValueExpr <> nil then
+    Self.CheckConstEnumeration(Typ,
+      Self.ConstExprOrdinalType(CD.IntValueExpr), 'initialiser',
+      CD.Line, CD.Col);
+  Self.FitScalarValue(CD, Typ, ATypeName);
+end;
+
+procedure TSemanticAnalyser.FitScalarValue(CD: TConstDecl; ATyp: TTypeDesc;
+  const ATypeName: string);
+var
+  What: string;
+  T: TTypeDesc;
+  Fits: Boolean;
+begin
+  T := nil;
+  if CD.IntValueExpr <> nil then
+    T := Self.ConstExprOrdinalType(CD.IntValueExpr);
   if CD.IsString then
   begin
-    if not Typ.IsString() then
-      SemanticError(Format(
-        'String initialiser is incompatible with type ''%s''', [ATypeName]),
-        CD.Line, CD.Col);
+    What := 'String';
+    Fits := ATyp.IsString();
+  end
+  else if (T <> nil) and (T.Kind in [tyBoolean, tySet]) then
+  begin
+    What := T.Name;
+    Fits := SameType(ATyp, T);
   end
   else if CD.IsFloat then
   begin
-    if not (Typ.Kind in [tyDouble, tySingle]) then
-      SemanticError(Format(
-        'Real initialiser is incompatible with type ''%s''', [ATypeName]),
-        CD.Line, CD.Col);
+    What := 'Real';
+    Fits := ATyp.IsFloat();
   end
   else
   begin
-    { Integer/boolean/enum-ordinal initialiser. }
-    if not (Typ.IsNumeric() or (Typ.Kind in [tyBoolean, tyEnum,
-            tyPointer, tyPChar])) then
-      SemanticError(Format(
-        'Numeric initialiser is incompatible with type ''%s''', [ATypeName]),
-        CD.Line, CD.Col);
-    { Range-check the folded value against a subrange/enum declared type.
-      This path never builds an assignment, so the store-site checks cannot
-      see it — the value is already folded into CD.IntVal. }
-    if CD.IntValueExpr <> nil then
-    begin
-      if Typ.Kind = tyEnum then
-        Self.CheckConstEnumeration(Typ,
-          Self.ConstExprOrdinalType(CD.IntValueExpr), 'initialiser',
-          CD.Line, CD.Col);
-      Self.CheckConstValueInRange(Typ, CD.IntValueExpr, CD.Line, CD.Col);
-    end
-    else
-      Self.CheckConstIntInRange(Typ, CD.IntVal, CD.Line, CD.Col);
+    { an integer or an enumeration's ordinal }
+    What := 'Numeric';
+    Fits := ATyp.IsNumeric() or (ATyp.Kind in [tyPointer, tyPChar]);
   end;
+  if not Fits then
+    SemanticError(Format('%s initialiser is incompatible with type ''%s''',
+      [What, ATypeName]), CD.Line, CD.Col);
+  if CD.IsString or CD.IsFloat then
+    Exit;
+  { a subrange or an enumeration holds only its own values; another integer
+    type keeps the low bits, as an assignment does }
+  Self.CheckConstIntInRange(ATyp, CD.IntVal, CD.Line, CD.Col);
+  CD.IntVal := TruncConstToOrdinal(CD.IntVal, ATyp);
 end;
 
 { Append one image entry, '<offset> <kind> <value>', keeping the image in

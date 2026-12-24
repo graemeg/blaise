@@ -50,6 +50,11 @@ type
       untyped (High(UInt64), a cast) or typed, and still cannot pass to an
       Int64 or narrower one (BUG-20261215-uint64-const-arg). }
     procedure TestConstArg_UInt64AboveInt64_MatchesUInt64Param;
+    { a constant's value and operands are checked as a variable's are: a
+      string or real constant read as 0 in an integer, True as 1, and a
+      value outside a subrange was taken
+      (BUG-20261224-constant-value-kinds) }
+    procedure TestConst_ValueOfWrongKind_Rejected;
     { minus before a UInt64 constant of 2^63 or more, in a constant and in
       an expression, through a name, a cast, High and brackets
       (BUG-20261224-unsigned-constant-operators); the literal
@@ -1442,6 +1447,50 @@ begin
   AssertEquals('the lowest literal', '', SemanticError(
     'program P; const A = -9223372036854775808; ' +
     'begin WriteLn(A, -9223372036854775808) end.'));
+end;
+
+procedure TConstTests.TestConst_ValueOfWrongKind_Rejected;
+const
+  Decls = 'program P; type TEn = (eA, eB); TSub = 1..10; ' +
+    'TSmall = set of TEn; TLarge = set of Byte; ' +
+    'const S = ''abc''; D = 2.5; Arr: array[0..1] of Int = (1, 2); ' +
+    'Sm: TSmall = [eA]; La: TLarge = [1]; ';
+  Kind = 'initialiser is incompatible with type';
+  Value = 'has no integer value';
+  Operand = 'must be numeric, got';
+  Range = 'is out of range for';
+  Cases: array[0..27, 0..1] of string = (
+    ('X: Int = ''a'';', Kind), ('X: Int = S;', Kind),
+    ('X: Int = 2.5;', Kind), ('X: Int = True;', Kind),
+    ('X: Float64 = ''a'';', Kind), ('X: Float64 = True;', Kind),
+    ('X: string = 5;', Kind), ('X: string = True;', Kind),
+    ('X: Boolean = 1;', Kind), ('X: Boolean = eB;', Kind),
+    ('X: PChar = ''abc'';', Kind), ('X: Int = Sm;', Kind),
+    ('X = S * 2;', Value), ('X = -S;', Value), ('X = S or 2;', Value),
+    ('X = D or 1;', Value), ('X = 1 shl D;', Value), ('X = Byte(D);', Value),
+    ('X = Arr;', Value), ('X = La;', Value),
+    ('X = 5 and True;', Operand), ('X = 4 + True;', Operand),
+    ('X = -True;', Operand), ('X = 1.5 + True;', Operand),
+    ('X = Sm or 1;', Operand),
+    ('X: TSub = 11;', Range), ('X: TSub = 5 + 6;', Range),
+    ('X: TEn = 7;', Range));
+var
+  I: Int;
+  Err: string;
+begin
+  for I := 0 to High(Cases) do
+  begin
+    Err := SemanticError(Decls + Cases[I, 0] + ' begin end.');
+    AssertTrue(Cases[I, 0] + ' ' + Err, Pos(Cases[I, 1], Err) >= 0);
+  end;
+  for I := 0 to 1 do
+  begin
+    Err := SemanticError(Decls + 'type TA = array[0..' + Copy('SD', I, 1) +
+      '] of Int; begin end.');
+    AssertTrue('bound: ' + Err, Pos(Value, Err) >= 0);
+  end;
+  Err := SemanticError('program P; var B: Boolean = 4; begin end.');
+  AssertTrue('variable: ' + Err, Pos(Kind, Err) >= 0);
 end;
 
 initialization

@@ -64,6 +64,10 @@ type
       call or brackets, in constants of a program, a routine and a type;
       only a literal could follow it }
     procedure TestRun_NegatedConstantExpressions;
+    { BUG-20261224-constant-value-kinds: a typed constant holds what a
+      variable of its type would, cut to its width; and an integer part of a
+      real constant expression is computed as an integer }
+    procedure TestRun_TypedConstantsFitTheirType;
     { BUG-20261224-unsigned-constant-operators: not and minus of an unsigned
       constant, and arithmetic on a literal above High(Int64), give in a
       constant what they give at run time, in value and in type }
@@ -1789,6 +1793,46 @@ begin
     '-101 -101 -6 -6 32 0' + LE +
     '9223372036854775807 9223372036854775807' + LE +
     'True False' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_TypedConstantsFitTheirType;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA, eB, eC);
+      TS = set of TE;
+      TB = Boolean;
+      TR = record
+        const K: Byte = 257;
+        const F = 2.5;
+        const T: TB = True;
+      end;
+    const
+      A: Byte = 300;
+      B: Byte = 299 + 1;
+      C: Int8 = 200;
+      D: UInt16 = -1;
+      S: TS = [eA, eB];
+      S2: TS = S;
+      Yes: TB = True;
+      No: Boolean = not Yes;
+      M = 7 div 2 + 0.5;
+      H = 7 div 2 / 2;
+      N = TR.F * 2;
+      Q = 18446744073709551615 * 1.0;
+    begin
+      WriteLn(A, ' ', A + 1, ' ', B, ' ', C, ' ', D, ' ', TR.K);
+      WriteLn(eB in S2, ' ', eC in S2, ' ', Yes, ' ', No, ' ', TR.T);
+      WriteLn(M, ' ', H, ' ', N, ' ', Q > 1.0);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '44 45 44 -56 65535 1' + LE +
+    'True False True False True' + LE +
+    '3.5 1.5 5 True' + LE, 0);
 end;
 
 initialization
