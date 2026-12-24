@@ -57,6 +57,11 @@ type
       and loaded into %xmm0 at the call — never an integer register.  Used
       to fail codegen outright (no float classification at itab sites). }
     procedure TestInterfaceCall_FloatArg_RoutesToXmm;
+    { widths and signs of comparisons, whose results the e2e suite checks on
+      Linux only: an enumeration is signed, a PChar has 64 bits, and a case
+      compares 64 bits by its selector's sign (BUG-20261224-negative-enum-
+      unsigned, -x86-pchar-compare-32bit and -x86-case-32bit) }
+    procedure TestComparisons_WidthAndSign;
   end;
 
 implementation
@@ -290,6 +295,60 @@ begin
   AssertTrue('itab dispatch emitted', Pos(#9'callq *%r11', Asm_) >= 0);
   AssertTrue('float slot loads into an xmm register',
     Pos(#9'movsd 0(%rsp), %xmm0', Asm_) >= 0);
+end;
+
+procedure TNativeOptTests.TestComparisons_WidthAndSign;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA = -2, eB);
+    function EnumLess(X: TE; I: Int): Boolean;
+    begin
+      Result := X < I;
+    end;
+    function IsNil(P: PChar): Boolean;
+    begin
+      Result := P = nil;
+    end;
+    function Signed(X: Int64): Int;
+    begin
+      Result := 0;
+      case X of
+        1: Result := 1;
+        5..9: Result := 2;
+      end;
+    end;
+    function Unsigned(X: UInt32): Int;
+    begin
+      Result := 0;
+      case X of
+        5..4000000000: Result := 2;
+      end;
+    end;
+    begin
+      WriteLn(EnumLess(eA, 1), IsNil(nil), Signed(1), Unsigned(1))
+    end.
+    ''';
+var
+  AsmT: string;
+  Region: string;
+begin
+  AsmT := GenAsm(Src, TargetX86_64);
+  Region := FuncRegion(AsmT, 'EnumLess');
+  AssertTrue('the enumeration is sign-extended: ' + Region,
+    Pos('movslq', Region) >= 0);
+  AssertTrue('and compared signed: ' + Region, Pos('setl', Region) >= 0);
+  Region := FuncRegion(AsmT, 'IsNil');
+  AssertTrue('64 bits of a PChar: ' + Region, Pos('cmpl', Region) < 0);
+  Region := FuncRegion(AsmT, 'Signed');
+  AssertTrue('64 bits of a selector: ' + Region, Pos('cmpl', Region) < 0);
+  AssertTrue('signed range: ' + Region,
+    (Pos('jl ', Region) >= 0) and (Pos('jg ', Region) >= 0));
+  Region := FuncRegion(AsmT, 'Unsigned');
+  AssertTrue('64 bits of a selector: ' + Region, Pos('cmpl', Region) < 0);
+  AssertTrue('unsigned range: ' + Region,
+    (Pos('jb ', Region) >= 0) and (Pos('ja ', Region) >= 0));
 end;
 
 initialization

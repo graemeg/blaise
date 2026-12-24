@@ -39,6 +39,10 @@ type
       unsigned one of up to 32 bits, and enumerations with negative
       ordinals, compare by value; the bits were compared unsigned }
     procedure TestRun_SignedAgainstUnsigned_ComparesValues;
+    { a UInt64 above High(Int64) is the larger one on either side of the
+      operator, beside every unsigned type and a signed value that is not
+      negative }
+    procedure TestRun_HugeUInt64_OrdersAboveOthers;
     { BUG-20261224-arm64-nested-promotion: a nested routine's variables named
       like ones of the enclosing routine, with their addresses taken: the
       nested routine took the enclosing one's choice of variables to keep in
@@ -1810,6 +1814,48 @@ begin
     'True False True False' + LE +
     'less' + LE +
     '9223372036854775813' + LE, 0);
+end;
+
+procedure TE2EControlFlowTests.TestRun_HugeUInt64_OrdersAboveOthers;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA, eB);
+    var
+      Q, R: UInt64;
+      D: UInt32;
+      W: UInt16;
+      B: Byte;
+      I: Int32;
+      E: TE;
+    begin
+      Q := 18446744073709551615;
+      R := 9223372036854775807;
+      D := 4294967295;
+      W := 5;
+      B := 5;
+      I := 5;
+      E := eB;
+      WriteLn(Q > R, ' ', R < Q, ' ', Q < R, ' ', R > Q, ' ', R >= Q);
+      WriteLn(Q > D, ' ', D < Q, ' ', Q > W, ' ', W < Q, ' ', Q > B, ' ', B < Q);
+      WriteLn(Q > I, ' ', I < Q, ' ', I >= Q, ' ', Q > E, ' ', E < Q);
+      if Q <= I then
+        WriteLn('wrong');
+      if I > Q then
+        WriteLn('wrong');
+      while Q < E do
+        Q := R;
+      WriteLn(Q);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'True True False False False' + LE +
+    'True True True True True True' + LE +
+    'True True False True True' + LE +
+    '18446744073709551615' + LE, 0);
 end;
 
 initialization

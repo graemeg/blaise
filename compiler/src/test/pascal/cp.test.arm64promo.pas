@@ -56,6 +56,9 @@ type
     procedure TestPromotedInt8StackParamSignExtended;
     { A name a nested routine reads lives in its slot. }
     procedure TestNameCapturedByNestedRoutineIsNotChosen;
+    { A nested routine chooses for itself and leaves the enclosing routine its
+      choice, also where both name a variable alike. }
+    procedure TestNestedAndEnclosingRoutineChooseApart;
     { At most five names are chosen, the heaviest. }
     procedure TestAtMostFiveHeaviest;
     { A counted loop's bound is a candidate like a local. }
@@ -511,6 +514,63 @@ begin
   AssertTrue('F found', Code <> '');
   for R := 24 to 28 do
     AssertTrue(Format('x%d unused: %s', [R, Code]), Pos(Format('x%d', [R]), Code) < 0);
+end;
+
+procedure TArm64PromoTests.TestNestedAndEnclosingRoutineChooseApart;
+const
+  Src = '''
+    program P;
+    function Outer(N: Int): Int;
+    var
+      I, Sum, Kept: Int;
+      function Inner(M: Int): Int;
+      var
+        I, Kept, Sum: Int;
+        A: ^Int;
+      begin
+        Sum := 0;
+        Kept := 0;
+        A := @Sum;
+        for I := 1 to M do
+        begin
+          A^ := A^ + I;
+          Kept := Kept + I;
+        end;
+        Result := Kept + Sum;
+      end;
+    var
+      B: ^Int;
+    begin
+      Sum := 0;
+      Kept := 0;
+      B := @Kept;
+      for I := 1 to N do
+      begin
+        Sum := Sum + Inner(I);
+        B^ := B^ + Sum;
+      end;
+      Result := Sum + Kept;
+    end;
+    begin
+      WriteLn(Outer(10));
+    end.
+    ''';
+var
+  L: string;
+begin
+  L := Decision(Src, 'Outer');
+  AssertChosen(L, 'I');
+  AssertChosen(L, 'Sum');
+  AssertNotChosen(L, 'Kept');
+  L := Decision(Src, 'Inner');
+  AssertChosen(L, 'I');
+  AssertChosen(L, 'Kept');
+  AssertNotChosen(L, 'Sum');
+  { the nested routine is emitted again with each pass over the enclosing
+    one: the last must keep its registers too }
+  L := RoutineAsm(Src, '_Outer_Inner');
+  AssertTrue('Inner uses pool registers: ' + L,
+    (Pos('x27', L) >= 0) and (Pos('x28', L) >= 0));
 end;
 
 initialization
