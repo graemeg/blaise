@@ -64,6 +64,10 @@ type
       call or brackets, in constants of a program, a routine and a type;
       only a literal could follow it }
     procedure TestRun_NegatedConstantExpressions;
+    { BUG-20261224-unsigned-constant-operators: not and minus of an unsigned
+      constant, and arithmetic on a literal above High(Int64), give in a
+      constant what they give at run time, in value and in type }
+    procedure TestRun_UnsignedConstantOperators;
     { BUG-20261224-sar-constant: sar in a constant keeps the sign, as at run
       time; it folded as shr after a name and did not parse after a
       literal }
@@ -1737,6 +1741,54 @@ begin
   AssertRunsOnAll(Src,
     '-4 -2 4 4 -4 -1 15 -4' + LE +
     '-4 -2 4 -4 True' + LE, 0);
+end;
+
+procedure TE2EStringOpsTests.TestRun_UnsignedConstantOperators;
+const
+  Src = '''
+    program P;
+    const
+      One: UInt64 = 1;
+      B: Byte = 200;
+      W: UInt16 = 200;
+      U: UInt32 = 200;
+      Q: UInt64 = 200;
+      S: Int8 = 100;
+      N = 5;
+      NegOne = -One;
+      NegSum = -(One + 1);
+      NotB = not B;
+      NotCast = not Byte(200);
+      NotW = not W;
+      NotU = not U;
+      NotQ = not Q;
+      NotS = not S;
+      NotN = not N;
+      Masked = 1000 and not B;
+      NotHigh = not High(UInt64);
+      Half = 18446744073709551615 div 2;
+      Big = 18446744073709551615;
+    var
+      I: Int32;
+    begin
+      I := 5;
+      WriteLn(NegOne, ' ', -One, ' ', NegOne = -One, ' ', NegSum, ' ', -(One + 1));
+      WriteLn(NotB, ' ', not B, ' ', NotCast, ' ', NotW, ' ', not W);
+      WriteLn(NotU, ' ', not U, ' ', NotQ, ' ', not Q);
+      WriteLn(NotS, ' ', not S, ' ', NotN, ' ', not N, ' ', Masked, ' ', NotHigh);
+      WriteLn(Half, ' ', 18446744073709551615 div 2);
+      WriteLn(I < Big div 2, ' ', I < Big mod 10);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '18446744073709551615 18446744073709551615 True 18446744073709551614 18446744073709551614' + LE +
+    '55 55 55 65335 65335' + LE +
+    '4294967095 4294967095 18446744073709551415 18446744073709551415' + LE +
+    '-101 -101 -6 -6 32 0' + LE +
+    '9223372036854775807 9223372036854775807' + LE +
+    'True False' + LE, 0);
 end;
 
 initialization

@@ -597,6 +597,9 @@ type
       raises on a non-constant expression, which is no use where a
       non-constant operand is legal — an array index, say. }
     function  TryEvalConstIntExpr(AExpr: TASTExpr; out AValue: Int64): Boolean;
+    { The same for the UInt64 operand of a unary minus, which may also be
+      High(UInt64) or a UInt64 cast of a constant. }
+    function  TryEvalUInt64Operand(AExpr: TASTExpr; out AValue: Int64): Boolean;
     { A readable name for the indexed thing, for use in a diagnostic, or ''
       when the base is not a simple named entity. }
     function  IndexBaseDescr(AExpr: TASTExpr): string;
@@ -9792,6 +9795,9 @@ begin
     [TIdentExpr(AFC.Args.Items[0]).Name, AFC.Name]), ALine, ACol);
 end;
 
+const
+  SNegatedBelowInt64 = 'Negated constant is below Low(Int64)';
+
 { True when AOperand, the folded value of the unsigned constant AExpr, is
   2^63 or more: its negation is below Low(Int64), and negating the 64-bit
   pattern wraps (-9223372036854775809 folded to 9223372036854775807).
@@ -9867,13 +9873,19 @@ begin
     { not of a Boolean constant is the logical not (bitwise, not 1 is -2) }
     if Self.ConstIsBoolean(TNotExpr(AExpr).Expr) then
       Exit(Ord(EvalConstIntExpr(TNotExpr(AExpr).Expr, ALine, ACol) = 0));
-    Exit(not EvalConstIntExpr(TNotExpr(AExpr).Expr, ALine, ACol));
+    { of an integer it has the operand's type, as at run time (ADR-0086):
+      not Byte(200) is 55 }
+    Exit(TruncConstToOrdinal(
+      not EvalConstIntExpr(TNotExpr(AExpr).Expr, ALine, ACol),
+      Self.ConstExprOrdinalType(AExpr)));
   end;
   if AExpr is TNegExpr then
   begin
     L := EvalConstIntExpr(TNegExpr(AExpr).Expr, ALine, ACol);
-    if NegatesPastInt64Min(TNegExpr(AExpr).Expr, L) then
-      SemanticError('Negated constant is below Low(Int64)', ALine, ACol);
+    ArgType := Self.ConstExprOrdinalType(TNegExpr(AExpr).Expr);
+    if NegatesPastInt64Min(TNegExpr(AExpr).Expr, L) or
+       ((L < 0) and (ArgType <> nil) and (ArgType.Kind = tyUInt64)) then
+      SemanticError(SNegatedBelowInt64, ALine, ACol);
     Exit(-L);
   end;
 
@@ -10312,6 +10324,8 @@ begin
   Result := nil;
   if (AExpr is TBinaryExpr) and Self.ConstExprIsUInt64(TBinaryExpr(AExpr)) then
     Exit(FTable.TypeUInt64);
+  if (AExpr is TIntLiteral) and TIntLiteral(AExpr).IsUInt64 then
+    Exit(FTable.TypeUInt64);
   { and / or / xor / not over Boolean constants is a Boolean }
   if ((AExpr is TBinaryExpr) and
       (TBinaryExpr(AExpr).Op in [boAnd, boOr, boXor]) and
@@ -10319,6 +10333,21 @@ begin
       Self.ConstIsBoolean(TBinaryExpr(AExpr).Right)) or
      ((AExpr is TNotExpr) and Self.ConstIsBoolean(TNotExpr(AExpr).Expr)) then
     Exit(FTable.TypeBoolean);
+  { not X has the type of X, and -X of a UInt64 is a UInt64 }
+  if AExpr is TNotExpr then
+  begin
+    Result := Self.ConstExprOrdinalType(TNotExpr(AExpr).Expr);
+    if not IsIntKindType(Result) then
+      Result := nil;
+    Exit;
+  end;
+  if AExpr is TNegExpr then
+  begin
+    Result := Self.ConstExprOrdinalType(TNegExpr(AExpr).Expr);
+    if (Result <> nil) and (Result.Kind <> tyUInt64) then
+      Result := nil;
+    Exit;
+  end;
   if Self.IsConstMember(AExpr) then
     Exit(AExpr.ResolvedType);
   if AExpr is TIdentExpr then
@@ -10519,8 +10548,20 @@ begin
       boAdd: begin AValue := L + R;   Exit(True); end;
       boSub: begin AValue := L - R;   Exit(True); end;
       boMul: begin AValue := L * R;   Exit(True); end;
-      boDiv: if R <> 0 then begin AValue := L div R; Exit(True); end;
-      boMod: if R <> 0 then begin AValue := L mod R; Exit(True); end;
+      { a UInt64 divides unsigned: Big div 2 is not 0 }
+      boDiv, boMod:
+        if R <> 0 then
+        begin
+          if (Bin.ResolvedType <> nil) and
+             (Bin.ResolvedType.Kind = tyUInt64) then
+          begin
+            if Bin.Op = boDiv then AValue := Int64(UInt64(L) div UInt64(R))
+            else AValue := Int64(UInt64(L) mod UInt64(R));
+          end
+          else if Bin.Op = boDiv then AValue := L div R
+          else AValue := L mod R;
+          Exit(True);
+        end;
       boAnd: begin AValue := L and R; Exit(True); end;
       boOr:  begin AValue := L or R;  Exit(True); end;
       boXor: begin AValue := L xor R; Exit(True); end;
@@ -10529,6 +10570,27 @@ begin
       boSar: begin AValue := L sar R; Exit(True); end;
     end;
   end;
+end;
+
+function TSemanticAnalyser.TryEvalUInt64Operand(AExpr: TASTExpr;
+  out AValue: Int64): Boolean;
+var
+  FC: TFuncCallExpr;
+  T:  TTypeDesc;
+begin
+  if (AExpr is TFuncCallExpr) and (TFuncCallExpr(AExpr).Args <> nil) and
+     (TFuncCallExpr(AExpr).Args.Count = 1) then
+  begin
+    FC := TFuncCallExpr(AExpr);
+    if IsBuiltinCall(FC, 'High') then
+    begin
+      T := Self.ConstArgType(TASTExpr(FC.Args.Items[0]));
+      Exit((T <> nil) and Self.TypeBoundValue(T, True, AValue));
+    end;
+    if SameText(FC.Name, 'UInt64') then
+      Exit(Self.TryEvalConstIntExpr(TASTExpr(FC.Args.Items[0]), AValue));
+  end;
+  Result := Self.TryEvalConstIntExpr(AExpr, AValue);
 end;
 
 function TSemanticAnalyser.IndexBaseDescr(AExpr: TASTExpr): string;
@@ -29272,6 +29334,7 @@ var
   MDecl: TMethodDecl;
   Call:  TMethodCallExpr;
   What:  string;
+  V:     Int64;
 begin
   if ANeg.LoweredCall <> nil then
   begin
@@ -29321,7 +29384,12 @@ begin
     tyDouble: Result := FTable.TypeDouble;
     tySingle: Result := FTable.TypeSingle;
     tyInt64:  Result := FTable.TypeInt64;
-    tyUInt64: Result := FTable.TypeUInt64;
+    tyUInt64:
+      begin
+        if Self.TryEvalUInt64Operand(ANeg.Expr, V) and (V < 0) then
+          SemanticError(SNegatedBelowInt64, ANeg.Line, ANeg.Col);
+        Result := FTable.TypeUInt64;
+      end;
   else
     CheckTypesMatch(FTable.TypeInteger, T, 'unary minus', ANeg.Line, ANeg.Col);
     { promoted like binary arithmetic (-Low(Integer) does not fit Integer) }

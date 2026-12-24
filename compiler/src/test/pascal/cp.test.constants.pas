@@ -50,6 +50,11 @@ type
       untyped (High(UInt64), a cast) or typed, and still cannot pass to an
       Int64 or narrower one (BUG-20261215-uint64-const-arg). }
     procedure TestConstArg_UInt64AboveInt64_MatchesUInt64Param;
+    { minus before a UInt64 constant of 2^63 or more, in a constant and in
+      an expression, through a name, a cast, High and brackets
+      (BUG-20261224-unsigned-constant-operators); the literal
+      -9223372036854775808 stays }
+    procedure TestNegation_OfHugeConstant_Rejected;
     { -8 sar 1 is negative, so it does not mix with a UInt64: folded as shr
       it was taken for a large positive constant (BUG-20261224-sar-constant) }
     procedure TestCompare_NegativeSarWithUInt64_Rejected;
@@ -1409,6 +1414,34 @@ begin
     ''');
   AssertTrue('UInt64 beside -4 refused: ' + Err,
     Pos('Type mismatch in comparison', Err) >= 0);
+end;
+
+procedure TConstTests.TestNegation_OfHugeConstant_Rejected;
+const
+  Decls = 'program P; const Z = 9223372036854775808; ' +
+    'T: UInt64 = 18446744073709551615; ';
+  Operands: array[0..5] of string = ('Z', 'T', 'High(UInt64)',
+    '(High(UInt64))', 'UInt64(9223372036854775809)',
+    '(18446744073709551615 - 1)');
+var
+  I: Int;
+  Err: string;
+begin
+  for I := 0 to High(Operands) do
+  begin
+    Err := SemanticError(Decls + 'A = -' + Operands[I] + '; begin end.');
+    AssertTrue('constant -' + Operands[I] + ': ' + Err,
+      Pos('Negated constant is below Low(Int64)', Err) >= 0);
+    Err := SemanticError(Decls + 'begin WriteLn(-' + Operands[I] + ') end.');
+    AssertTrue('expression -' + Operands[I] + ': ' + Err,
+      Pos('Negated constant is below Low(Int64)', Err) >= 0);
+  end;
+  Err := SemanticError('program P; begin WriteLn(-9223372036854775809) end.');
+  AssertTrue('a literal: ' + Err,
+    Pos('Negated constant is below Low(Int64)', Err) >= 0);
+  AssertEquals('the lowest literal', '', SemanticError(
+    'program P; const A = -9223372036854775808; ' +
+    'begin WriteLn(A, -9223372036854775808) end.'));
 end;
 
 initialization
