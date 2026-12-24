@@ -34,6 +34,20 @@ type
     { BUG-20261224-x86-result-into-shared-target: a large set, a record or a
       static array assigned from a call that reads the target itself }
     procedure TestRun_ResultIntoTargetTheCallReads;
+    { BUG-20261224-large-set-shared-buffer: every operator on sets of more
+      than 64 values wrote its result to the one buffer of the routine, so an
+      operator in the right operand replaced the result of the left one; on
+      x86-64 literals shared one as well }
+    procedure TestRun_NestedOperators_KeepTheirOperands;
+    { BUG-20261224-large-set-operand-order: the left operand is read before a
+      call in the right one changes it, as for a small set }
+    procedure TestRun_LeftOperand_ReadBeforeRightCalls;
+    { initialization and finalization sections have static buffers too }
+    procedure TestRun_NestedOperators_InUnitSections;
+    { the buffers are those of the routine that runs: threads and recursion
+      do not share them, and main, whose buffers are static on x86-64, has
+      its own }
+    procedure TestRun_NestedOperators_ThreadsAndRecursion;
     { BUG-20261224-x86-large-set-indirect-result: a call through a procedural
       value and a getter pass the hidden result pointer, for a static array
       as well }
@@ -661,6 +675,120 @@ begin
   AssertLeakFreeOnAll(Src, '');
 end;
 
+procedure TE2EJumboSetTests.TestRun_NestedOperators_KeepTheirOperands;
+const
+  Src = '''
+    program P;
+    type
+      TB = set of Byte;
+      T65 = set of 0..64;
+      T128 = set of 0..127;
+      T129 = set of 0..128;
+      TR = record N: Int; S: TB; end;
+    var
+      R: TR;
+      A: array[0..1] of TB;
+      G, H: TB;
+      I: Int;
+
+    procedure Dump(const S: TB);
+    var
+      K: Int;
+    begin
+      for K := 0 to 255 do
+        if K in S then Write(K, ' ');
+      WriteLn();
+    end;
+
+    function Diff(X, Y: TB): TB;
+    begin
+      Result := (X - Y) + (Y - X);
+    end;
+
+    procedure Put(const X, Y: TB; var Z: TB);
+    begin
+      Z := (X - Y) + (Y - X);
+    end;
+
+    procedure Local();
+    var
+      V, W, S: TB;
+      B, C: T65;
+      D, E: T128;
+      M, N: T129;
+      K, Sum: Int;
+      F: reference to procedure;
+    begin
+      V := [1]; W := [2];
+      Dump((V + [53]) + (W + V));
+      WriteLn(Ord((V + W) = (V - W)), Ord((V + W) <> (W + V)),
+        Ord((V + [9]) <= (W + [9])), Ord((V + W) >= (W - V)));
+      Dump([7] - ([8] - ([9] + V)));
+      Dump(Diff(V + [9], (W + [10]) - Diff(V, W + V)));
+      Put(V + [9], (W + V) - [3], S);
+      Dump(S);
+      S := W - (S - (S * W));
+      Dump(S);
+      B := [0, 64]; C := (B - [0]) + ([1] + (B * [0]));
+      WriteLn(Ord(0 in C), Ord(1 in C), Ord(64 in C), Ord(63 in C));
+      D := [127]; E := (D + [5]) - (D * [127]);
+      WriteLn(Ord(5 in E), Ord(127 in E), Ord(127 in (E + (D - [5]))));
+      M := [128]; N := (M + [5]) - (M - [5]);
+      WriteLn(Ord(5 in N), Ord(128 in N));
+      Sum := 0;
+      for K in (V + [10]) + (W + [20]) do
+        if K in (V + [20]) - (W - [20]) then
+          Sum := Sum + K;
+      WriteLn(Sum);
+      for K := 1 to 100000 do
+        S := (S + [100]) - (V + [K and 7]);
+      Dump(S);
+      F := procedure
+        begin
+          W := (V + [30]) + (W - V);
+          Dump(W);
+        end;
+      F();
+    end;
+
+    begin
+      Local();
+      G := [1]; H := [2];
+      Dump((G + [53]) + (H + G));
+      R.S := [1, 2]; A[1] := [2, 3];
+      R.S := (A[1] + G) - (R.S - A[1]);
+      Dump(R.S);
+      G := H - G;
+      G := (H + [4]) - (G - [4]);
+      Include(G, 200);
+      Exclude(G, 4);
+      Dump(G);
+      for I := 1 to 3 do
+        H := (H + [I]) - (H * [I - 1]);
+      Dump(H);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1 2 53 ' + LE +
+    '0001' + LE +
+    '7 ' + LE +
+    '1 9 10 ' + LE +
+    '2 9 ' + LE +
+    '2 ' + LE +
+    '1110' + LE +
+    '101' + LE +
+    '10' + LE +
+    '21' + LE +
+    '100 ' + LE +
+    '1 2 30 ' + LE +
+    '1 2 53 ' + LE +
+    '2 3 ' + LE +
+    '200 ' + LE +
+    '3 ' + LE, 0);
+end;
+
 procedure TE2EJumboSetTests.TestRun_ResultIntoTargetTheCallReads;
 const
   Src = '''
@@ -851,6 +979,165 @@ begin
     '110' + LE +
     '111' + LE +
     '34' + LE, 0);
+end;
+
+procedure TE2EJumboSetTests.TestRun_NestedOperators_ThreadsAndRecursion;
+const
+  Src = '''
+    program P;
+    uses Classes;
+    type
+      TB = set of Byte;
+      TWorker = class(TThread)
+        Base, Wrong: Int;
+        procedure Execute(); override;
+      end;
+
+    function Build(N: Int): TB;
+    begin
+      if N = 0 then
+        Exit([]);
+      Result := ([N] + Build(N - 1)) + (Build(N div 2) + [N + 100]);
+    end;
+
+    function Bad(ABase: Int): Int;
+    var
+      V, W, S: TB;
+      I: Int;
+    begin
+      Result := 0;
+      V := [ABase]; W := [ABase + 1];
+      for I := 1 to 20000 do
+      begin
+        S := (V + [ABase + 2]) + (W + [ABase + 3]);
+        if S <> [ABase, ABase + 1, ABase + 2, ABase + 3] then
+          Inc(Result);
+      end;
+    end;
+
+    procedure TWorker.Execute();
+    begin
+      Wrong := Bad(Base);
+    end;
+
+    var
+      T: array[0..3] of TWorker;
+      I, N, Wrong: Int;
+      S, V: TB;
+    begin
+      S := Build(6);
+      N := 0;
+      for I in S do
+        N := N + I;
+      WriteLn(N);
+      for I := 0 to 3 do
+      begin
+        T[I] := TWorker.Create(True);
+        T[I].Base := I * 10;
+        T[I].Start();
+      end;
+      Wrong := 0;
+      V := [200];
+      for I := 1 to 20000 do
+      begin
+        S := (V + [201]) + ([202] + (V + [203]));
+        if S <> [200..203] then
+          Inc(Wrong);
+      end;
+      for I := 0 to 3 do
+      begin
+        T[I].WaitFor();
+        Wrong := Wrong + T[I].Wrong;
+      end;
+      WriteLn(Wrong);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '642' + LE +
+    '0' + LE, 0);
+end;
+
+procedure TE2EJumboSetTests.TestRun_NestedOperators_InUnitSections;
+const
+  UnitSrc = '''
+    unit JSetU;
+    interface
+    type TB = set of Byte;
+    var U: TB;
+    function Sum(const S: TB): Int;
+    implementation
+    var V, W: TB;
+    function Sum(const S: TB): Int;
+    var I: Int;
+    begin Result := 0; for I in S do Result := Result + I end;
+    initialization
+      V := [1]; W := [2];
+      U := (V + [53]) + (W + V);
+    finalization
+      U := (V + [100]) + (W + V);
+      WriteLn(Sum(U), ' ', Sum((U - [100]) + ([7] + (U * [100]))));
+    end.
+    ''';
+  Src = '''
+    program P;
+    uses JSetU;
+    begin
+      WriteLn(Sum(U));
+      if Sum((U + [10]) - (U - [1])) <> 11 then
+        WriteLn('wrong');
+    end.
+    ''';
+var
+  Outp: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compiles and runs',
+    CompileAndRunWithUnit('JSetU', UnitSrc, Src, Outp, Rc));
+  AssertEquals('exit code', 0, Rc);
+  AssertEquals('stdout', '56' + LE + '103 110' + LE, Outp);
+end;
+
+procedure TE2EJumboSetTests.TestRun_LeftOperand_ReadBeforeRightCalls;
+const
+  Src = '''
+    program P;
+    type
+      TB = set of Byte;
+      TS = set of 0..9;
+    var
+      V: TB;
+      S: TS;
+
+    function Next(): TB;
+    begin
+      Include(V, 5);
+      Result := [3];
+    end;
+
+    function NextS(): TS;
+    begin
+      Include(S, 5);
+      Result := [3];
+    end;
+
+    begin
+      V := [1]; S := [1];
+      WriteLn(Ord(5 in (V + Next())), Ord(5 in (S + NextS())));
+      V := [1];
+      WriteLn(Ord(V <= Next()), Ord(V = [1, 5]));
+      V := [1];
+      WriteLn(Ord(5 in (V + [Ord(3 in Next()) + 6])), Ord(5 in V));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '00' + LE +
+    '01' + LE +
+    '01' + LE, 0);
 end;
 
 initialization

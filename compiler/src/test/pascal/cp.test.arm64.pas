@@ -208,7 +208,7 @@ type
     procedure TestInterfaceArrayElem_StoreAndNilCompare;
     procedure TestIntfCall_VarArgPassesAddress;
     procedure TestRecordCallResult_ReceiverCopiedToStackTemp;
-    procedure TestJumboSetOp_LeftReadAboveRightLiteral;
+    procedure TestJumboSetOp_LiteralInFrameSlot;
     procedure TestClosureField_ImplicitSelfStore_Lowers;
     procedure TestRecordGlobal_ClassFieldReceiver_Lowers;
     procedure TestJumboSetField_StoreCopiesBitmap;
@@ -5128,13 +5128,13 @@ begin
   AssertTrue('temp dropped after the call', Pos(#9'add sp, sp, #16', AsmT) >= 0);
 end;
 
-procedure TArm64BackendTests.TestJumboSetOp_LeftReadAboveRightLiteral;
+procedure TArm64BackendTests.TestJumboSetOp_LiteralInFrameSlot;
 var
   AsmT: string;
 begin
-  { A + [200, 201]: the right literal's 32-byte bitmap sits below the parked
-    left operand, which is therefore read at [sp, #32] (not popped from
-    [sp]), and the literal plus the parked slot are released together. }
+  { A + [200, 201]: the literal's bitmap has a frame slot of its own, so the
+    parked left operand is on top of the stack and nothing lowers sp for a
+    literal. }
   AsmT := GenAsm(
     '''
     program P;
@@ -5146,10 +5146,10 @@ begin
       B := A + [200, 201];
     end.
     ''', TargetArm64);
-  AssertTrue('left operand read above the literal',
-    Pos(#9'ldr x1, [sp, #32]', AsmT) >= 0);
-  AssertTrue('literal and parked slot released',
-    Pos(#9'add sp, sp, #48', AsmT) >= 0);
+  AssertTrue('left operand popped',
+    Pos(#9'ldr x1, [sp], #16', AsmT) >= 0);
+  AssertTrue('no stack buffer for the literal',
+    Pos(#9'sub sp, sp, #32'#10#9'mov x0, sp', AsmT) < 0);
 end;
 
 procedure TArm64BackendTests.TestClosureField_ImplicitSelfStore_Lowers;
@@ -5222,8 +5222,7 @@ var
   AsmT: string;
 begin
   { N.Cls := [1, 2]: a jumbo-set FIELD store copies the 32-byte bitmap from
-    the literal into the field (the base read above the literal's buffer),
-    instead of stopping with "store to a field of this type". }
+    the literal into the field, instead of stopping with "store to a field of this type". }
   AsmT := GenAsm(
     '''
     program P;
@@ -5241,8 +5240,8 @@ begin
       N.Cls := [1, 2];
     end.
     ''', TargetArm64);
-  AssertTrue('instance base read above the literal',
-    Pos(#9'ldr x0, [sp, #32]', AsmT) >= 0);
+  AssertTrue('instance base popped',
+    Pos(#9'mov x1, x0'#10#9'ldr x0, [sp], #16', AsmT) >= 0);
   AssertTrue('32-byte bitmap copied', Pos(#9'movz x2, #32'#10#9'bl _memcpy', AsmT) >= 0);
 end;
 
@@ -5431,8 +5430,8 @@ begin
     Pos(#9'add x0, x0, #8' + #10 + #9'mov x1, x0' + #10 +
       #9'adrp x0, _g_L@PAGE', AsmT) >= 0);
   AssertTrue('the element receives the bitmap',
-    Pos(#9'mov x1, x0' + #10 + #9'ldr x0, [sp]' + #10 + #9'movz x2, #16' +
-      #10 + #9'bl _memcpy' + #10 + #9'add sp, sp, #16', AsmT) >= 0);
+    Pos(#9'mov x1, x0' + #10 + #9'ldr x0, [sp], #16' + #10 +
+      #9'movz x2, #16' + #10 + #9'bl _memcpy', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestImplicitSelfSingleField_ReadAsSingle;

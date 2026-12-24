@@ -27,6 +27,12 @@ type
     { a DISCARDED method call returning a static array still hands the
       callee a result buffer: x8 on arm64, a frame scratch in %rdi on x86-64
       (neither got one) }
+    { a statement gives its buffers back, so the frame does not grow with the
+      number of statements }
+    { main without variables: its release slots, and no set buffer, opened no
+      data section, and lay in one that is not loaded }
+    procedure TestProgramWithoutGlobals_ReleaseSlotsInData;
+    procedure TestSetBuffers_UsedAgainByTheNextStatement;
     procedure TestCodegen_DiscardedAggMethodCall_GetsBuffer;
     { x86-64: a jumbo-set call result used as an operand lives in a frame
       scratch slot, not a buffer left on the stack under a saved operand }
@@ -159,6 +165,59 @@ begin
   AssertTrue('x86-64 calls the method', CallPos >= 0);
   AssertTrue('x86-64 passes a frame buffer before the call',
     Pos('(%rbp), %r', Copy(X86, 0, CallPos)) >= 0);
+end;
+
+procedure TJumboSetTests.TestSetBuffers_UsedAgainByTheNextStatement;
+const
+  Src = '''
+    program P;
+    type
+      TB = set of Byte;
+    procedure Q();
+    var
+      V, W, S: TB;
+    begin
+      V := [1]; W := [2];
+      S := (V + W) - (W + S);
+      S := (V + W) - (W + S);
+      if 5 in S then
+        S := (V + W) - (W + S);
+      S := (V + W) - (W + S)
+    end;
+    begin
+      Q()
+    end.
+    ''';
+var
+  Asm_: string;
+begin
+  { V, W, S and three buffers of 32 bytes, and the 64 bytes every frame has }
+  Asm_ := GenAsm(Src, TargetX86_64);
+  AssertTrue('x86-64', Pos('subq $256, %rsp', Asm_) >= 0);
+end;
+
+procedure TJumboSetTests.TestProgramWithoutGlobals_ReleaseSlotsInData;
+const
+  Src = '''
+    program P;
+    type
+      TC = class
+        procedure Go();
+      end;
+    procedure TC.Go();
+    begin
+      WriteLn(1)
+    end;
+    begin
+      TC.Create().Go()
+    end.
+    ''';
+var
+  Asm_: string;
+begin
+  Asm_ := GenAsm(Src, TargetX86_64);
+  AssertTrue('data section opened before the slot',
+    Pos('.data' + #10 + '.balign 8' + #10 + '_pendrel_0:', Asm_) >= 0);
 end;
 
 initialization

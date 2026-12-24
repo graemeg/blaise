@@ -29,6 +29,11 @@ uses
   SysUtils, Classes, contnrs, uAST, uSymbolTable, uDebugFacts, blaise.codegen.target,
   uStrCompat;
 
+const
+  { A buffer for the bitmap of a set too large for a register: 256 members,
+    the most a set can have. }
+  SET_SLOT_BYTES = 32;
+
 type
   TRecReturnClass = (
     rcSret,
@@ -267,6 +272,10 @@ function AccessPathHasCall(AExpr: TASTExpr): Boolean;
   node counts as a call, and so does a property getter or a method call
   reached through a field -- since a call can run arbitrary code. }
 function ExprMayCall(AExpr: TASTExpr): Boolean;
+{ True when the left operand of an operator on large sets (their value is an
+  address) must be copied before ARight is evaluated: it is a variable, a
+  field or an element, and ARight may make a call, which may change it. }
+function SetOperandNeedsCopy(ALeft, ARight: TASTExpr): Boolean;
 
 { The setter call a property-write statement was lowered to by the semantic
   pass (TAssignment / TFieldAssignment / TStaticSubscriptAssign.SetterCall),
@@ -1090,6 +1099,36 @@ begin
   if IsIndexCheck(AExpr) then
     Exit(ExprMayCall(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])));
   Result := True;
+end;
+
+function SetOperandMayCall(AExpr: TASTExpr): Boolean;
+var
+  I: Int;
+begin
+  if AExpr is TArrayLiteralExpr then
+  begin
+    for I := 0 to TArrayLiteralExpr(AExpr).Elements.Count - 1 do
+      if SetOperandMayCall(
+           TASTExpr(TArrayLiteralExpr(AExpr).Elements.Items[I])) then
+        Exit(True);
+    Exit(False);
+  end;
+  if AExpr is TSetRangeExpr then
+    Exit(SetOperandMayCall(TSetRangeExpr(AExpr).LowExpr) or
+         SetOperandMayCall(TSetRangeExpr(AExpr).HighExpr));
+  if (AExpr is TBinaryExpr) and (TBinaryExpr(AExpr).LoweredCall = nil) then
+    Exit(SetOperandMayCall(TBinaryExpr(AExpr).Left) or
+         SetOperandMayCall(TBinaryExpr(AExpr).Right));
+  Result := ExprMayCall(AExpr);
+end;
+
+function SetOperandNeedsCopy(ALeft, ARight: TASTExpr): Boolean;
+begin
+  { an operator, a literal and a call have a buffer of their own }
+  if (ALeft is TBinaryExpr) or (ALeft is TArrayLiteralExpr) or
+     (ALeft is TFuncCallExpr) or (ALeft is TMethodCallExpr) then
+    Exit(False);
+  Result := SetOperandMayCall(ARight);
 end;
 
 function AccessPathHasCall(AExpr: TASTExpr): Boolean;

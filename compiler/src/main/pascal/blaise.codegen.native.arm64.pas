@@ -74,7 +74,6 @@ const
   PENDREL_SLOTS = 8;
   { Widest jumbo-set bitmap: a set is capped at 256 members = 32 bytes.  One
     frame slot of this size serves every jumbo-set operator in the frame. }
-  JUMBO_SCRATCH_BYTES = 32;
 
   { Fixed x29-relative pool for parking owned-string-transient call args across
     a call (see ReservePendRelSlots).  A single call rarely passes more than a
@@ -291,6 +290,7 @@ type
     FCtorAllocSym: string;
     FCtorAllocLine: Int;
     FCtorAllocSlot: string;
+    FSetSlotsUsed: Int;      { the large-set slots in use (NewSetSlot) }
     FJArgN: Int;             { counter for '__jarg_<n>' jumbo-set
                                    argument snapshots }
     { Rec.Arr[I] := V on a dynamic-array field: the statement whose index
@@ -936,7 +936,13 @@ type
     procedure EmitSmallSetLiteral(AExpr: TArrayLiteralExpr);
     procedure EmitJumboSetOp(ABE: TBinaryExpr);
     procedure EmitJumboSetLiteral(AExpr: TArrayLiteralExpr);
-    function  JumboSetLiteralBytes(AExpr: TASTExpr): Int;
+    { The name of a frame slot for the bitmap of a large set, the value of a
+      literal or an operator.  Each use in a statement gets its own, since an
+      operand must outlive the evaluation of the others; EmitStmt gives the
+      slots of a statement back, so the next one uses them again.  A slot is
+      never taken by lowering sp: an operator can sit inside a loop, and the
+      stack grew with every iteration. }
+    function  NewSetSlot: string;
     function  IsJumboSetType(AType: TTypeDesc): Boolean;
     procedure EmitStaticElemAddr(ASub: TStringSubscriptExpr);
     { x0 := address of the inline storage of a STATIC-array-valued
@@ -1984,12 +1990,6 @@ begin
     common case; StrTransSlot adds further slots on demand. }
   for I := 0 to STRTRANS_SLOTS - 1 do
     AddLocal(Format('__strtrans_%d', [I]), 8);
-  { Jumbo-set operator destination.  ONE fixed frame slot, reserved in every
-    frame and reused, so a set operation inside a loop costs nothing — see
-    EmitJumboSetOp for why a per-evaluation sp-lowering leaks the stack there.
-    JUMBO_SCRATCH_BYTES covers the widest jumbo set (a set's bitmap is capped
-    at 32 bytes = 256 members), so one slot fits every instantiation. }
-  AddLocal('_jset_scratch', JUMBO_SCRATCH_BYTES);
 end;
 
 function TArm64Backend.IsOwnedClassOperand(AExpr: TASTExpr): Boolean;
@@ -3268,7 +3268,6 @@ end;
 procedure TArm64Backend.EmitInstanceFieldStoreStacked(AFld: TFieldInfo;
   AValueExpr: TASTExpr);
 var
-  NB:    Int;
   Shape: Int;
   Rec:   TRecordTypeDesc;
 begin
@@ -3412,18 +3411,14 @@ begin
      TSetTypeDesc(AFld.TypeDesc).IsJumbo() then
   begin
     { a JUMBO set field is an inline bitmap and its value evaluates to an
-      ADDRESS: copy the bitmap in.  A literal value materialises its bitmap
-      below sp (EmitJumboSetLiteral's contract), so the parked base sits
-      that many bytes further up, and the caller restores sp afterwards. }
-    NB := JumboSetLiteralBytes(AValueExpr);
+      ADDRESS: copy the bitmap in. }
     Self.EmitExprToX0(AValueExpr);                 { source bitmap address }
     Self.Emit(#9'mov x1, x0');
-    Self.Emit(Format(#9'ldr x0, [sp, #%d]', [NB]));
+    EmitPopTo('x0');                               { the base }
     if AFld.Offset <> 0 then
       EmitAddSubImm('add', 'x0', 'x0', AFld.Offset);
     EmitIntLiteral('x2', AFld.TypeDesc.RawSize());
     EmitCallSym('memcpy');
-    EmitAddSubImm('add', 'sp', 'sp', NB + 16);    { literal buffer + base }
     Exit;
   end;
   if AFld.TypeDesc.Kind = tyDouble then
@@ -5894,7 +5889,6 @@ var
   Elem: TTypeDesc;
   IsDyn: Boolean;
   Low: Int;
-  NB: Int;
 begin
   { Rec.Field[Index] := value.  Handled leaf base shapes: a plain
     local/global record, a by-value record param, and (leg 28) a TRUE var/out
@@ -6097,17 +6091,14 @@ begin
   end;
   if IsJumboSetType(Elem) then
   begin
-    { a jumbo-set element: the value is a bitmap ADDRESS (a literal's lives
-      below sp until we give it back); copy it into the fresh element }
-    NB := JumboSetLiteralBytes(AStmt.Expr);
+    { a jumbo-set element: the value is a bitmap ADDRESS; copy it into the
+      fresh element }
     Self.EmitExprToX0(AStmt.Expr);
-    EmitPushX0();                                     { [lit][src] }
+    EmitPushX0();                                     { [src] }
     EmitFieldElemAddrToX0(AStmt, Elem, IsDyn, Low);
     EmitPopTo('x1');
     EmitIntLiteral('x2', Elem.RawSize());
     EmitCallSym('memcpy');
-    if NB > 0 then
-      EmitAddSubImm('add', 'sp', 'sp', NB);
     Exit;
   end;
   if Elem.Kind = tyStaticArray then
@@ -8224,10 +8215,8 @@ begin
        (BE.Right.ResolvedType.Kind = tySet) and
        TSetTypeDesc(BE.Right.ResolvedType).IsJumbo() then
     begin
-      { jumbo membership: _SetIn(bitmap, ord) → 0/1.  A jumbo LITERAL RHS
-        materialises a stack bitmap (EmitJumboSetLiteral lowers sp); a
-        non-literal RHS (a set variable) evaluates to its bitmap address
-        directly.  The ordinal is parked across the RHS eval. }
+      { jumbo membership: _SetIn(bitmap, ord) → 0/1.  The RHS evaluates
+        to its bitmap's address.  The ordinal is parked across the RHS eval. }
       { An ordinal outside the bitmap is not a member, and must not reach
         _SetIn, which indexes the bitmap with it (an Int64 5000000000 or a
         negative value read far outside it).  One unsigned compare rejects both
@@ -8236,41 +8225,19 @@ begin
       DoneL := NewLabel('jsetdone');
       Self.EmitExprToX0(BE.Left);         { ordinal }
       EmitPushX0();                       { [ord] — survives the RHS eval }
-      if (BE.Right is TArrayLiteralExpr) then
-      begin
-        EmitJumboSetLiteral(TArrayLiteralExpr(BE.Right));  { x0 = bitmap, sp lowered }
-        Self.Emit(Format(#9'ldr x1, [sp, #%d]',
-          [JumboSetLiteralBytes(BE.Right)]));              { the parked ord }
-        EmitIntLiteral('x2', TSetTypeDesc(BE.Right.ResolvedType).BitCount);
-        if BE.Left.ResolvedType.RawSize() > 4 then
-          Self.Emit(#9'cmp x1, x2')
-        else
-          Self.Emit(#9'cmp w1, w2');
-        Self.Emit(Format(#9'b.hs %s', [NotMemL]));
-        EmitCallSym('_SetIn');
-        Self.Emit(Format(#9'b %s', [DoneL]));
-        Self.Emit(NotMemL + ':');
-        Self.Emit(#9'movz x0, #0');
-        Self.Emit(DoneL + ':');
-        EmitAddSubImm('add', 'sp', 'sp', JumboSetLiteralBytes(BE.Right));
-        Self.Emit(#9'add sp, sp, #16');   { drop the parked ord }
-      end
+      Self.EmitExprToX0(BE.Right);      { bitmap address }
+      EmitPopTo('x1');                  { the parked ord }
+      EmitIntLiteral('x2', TSetTypeDesc(BE.Right.ResolvedType).BitCount);
+      if BE.Left.ResolvedType.RawSize() > 4 then
+        Self.Emit(#9'cmp x1, x2')
       else
-      begin
-        Self.EmitExprToX0(BE.Right);      { bitmap address }
-        EmitPopTo('x1');                  { the parked ord }
-        EmitIntLiteral('x2', TSetTypeDesc(BE.Right.ResolvedType).BitCount);
-        if BE.Left.ResolvedType.RawSize() > 4 then
-          Self.Emit(#9'cmp x1, x2')
-        else
-          Self.Emit(#9'cmp w1, w2');
-        Self.Emit(Format(#9'b.hs %s', [NotMemL]));
-        EmitCallSym('_SetIn');
-        Self.Emit(Format(#9'b %s', [DoneL]));
-        Self.Emit(NotMemL + ':');
-        Self.Emit(#9'movz x0, #0');
-        Self.Emit(DoneL + ':');
-      end;
+        Self.Emit(#9'cmp w1, w2');
+      Self.Emit(Format(#9'b.hs %s', [NotMemL]));
+      EmitCallSym('_SetIn');
+      Self.Emit(Format(#9'b %s', [DoneL]));
+      Self.Emit(NotMemL + ':');
+      Self.Emit(#9'movz x0, #0');
+      Self.Emit(DoneL + ':');
       Exit;
     end;
     if (BE.Op = boIn) and (BE.Right.ResolvedType <> nil) and
@@ -9307,16 +9274,9 @@ begin
   begin
     if TSetTypeDesc(AExpr.ResolvedType).IsJumbo() then
     begin
-      { A jumbo literal materialises a stack bitmap and yields its ADDRESS in
+      { A jumbo literal builds its bitmap in a slot and yields its ADDRESS in
         x0 — the same value shape a jumbo set variable evaluates to, so the
-        consumer needs no special case.
-
-        NOTE the sp contract: EmitJumboSetLiteral LOWERS sp by
-        JumboSetLiteralBytes, and the buffer stays live until the frame is
-        torn down (sp is restored from x29 at function exit).  That is fine
-        for a literal, which is materialised once where it appears.  It is NOT
-        fine for an OPERATOR, which can sit inside a loop — see
-        EmitJumboSetOp, which uses a fixed frame slot for exactly that reason. }
+        consumer needs no special case. }
       EmitJumboSetLiteral(TArrayLiteralExpr(AExpr));
       Exit;
     end;
@@ -10211,7 +10171,7 @@ end;
 
 procedure TArm64Backend.EmitStmt(AStmt: TASTStmt);
 var
-  Mark: Int;
+  Mark, SetMark: Int;
 begin
   { Statement-scoped deferred-release boundary (BUG-048/BUG-049).  A class
     field read on an owned transient base spills that base to a _pendrel slot
@@ -10227,7 +10187,9 @@ begin
     deferred base). }
   Mark := FPendingRelCount;
   Self.DbgStmtLabel(AStmt);
+  SetMark := FSetSlotsUsed;
   Self.EmitStmtBody(AStmt);
+  FSetSlotsUsed := SetMark;
   Self.FlushNativePendingReleases(Mark);
 end;
 
@@ -12775,7 +12737,6 @@ procedure TArm64Backend.EmitElemStoreStacked(AElem: TTypeDesc; AValue: TASTExpr;
   ANode: TASTNode);
 var
   Elem: TTypeDesc;
-  NL: Int;
   Ref: TStaticSubscriptAssign;
   RefIdx: string;
   ESz: Int;
@@ -12846,19 +12807,13 @@ begin
   if IsJumboSetType(Elem) then
   begin
     { a jumbo-set element: copy the source bitmap (its value is its address)
-      into the element.  A literal source leaves its own buffer below sp, so
-      the parked element address is read from above it, and both go. }
-    NL := JumboSetLiteralBytes(AValue);
+      into the element }
     Self.EmitExprToX0(AValue);         { source bitmap address }
-    EmitRefreshParkedElemAddr(Ref, RefIdx, ESz, NL);
+    EmitRefreshParkedElemAddr(Ref, RefIdx, ESz, 0);
     Self.Emit(#9'mov x1, x0');
-    if NL = 0 then
-      Self.Emit(#9'ldr x0, [sp]')
-    else
-      Self.Emit(Format(#9'ldr x0, [sp, #%d]', [NL]));
+    EmitPopTo('x0');
     EmitIntLiteral('x2', Elem.RawSize());
     EmitCallSym('memcpy');
-    EmitAddSubImm('add', 'sp', 'sp', NL + 16);
     Exit;
   end;
   if IsMethodPtrType(Elem) then
@@ -14410,21 +14365,17 @@ begin
       walk bit positions 0..BitCount-1 and run the body for each set bit }
     if AStmt.SetIsJumbo then
     begin
-      { a jumbo set: copy its bitmap ONCE into a frame slot (a literal's
-        buffer lives below sp and is given back right away), then test each
-        member with _SetIn }
+      { a jumbo set: copy its bitmap ONCE into a frame slot, then test
+        each member with _SetIn }
       Tmp := '__fijs_' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, AStmt.CollExpr.ResolvedType.RawSize());
-      ESz := JumboSetLiteralBytes(AStmt.CollExpr);
       Self.EmitExprToX0(AStmt.CollExpr);
       Self.Emit(#9'mov x1, x0');
       EmitSlotAddr('x0', Tmp);
       EmitIntLiteral('x2', AStmt.CollExpr.ResolvedType.RawSize());
       EmitCallSym('memcpy');
-      if ESz > 0 then
-        EmitAddSubImm('add', 'sp', 'sp', ESz);
       Self.Emit(#9'movz x0, #0');
       EmitStoreSlot('x0', AStmt.IdxVarName);
       Self.Emit(CondL + ':');
@@ -15234,7 +15185,6 @@ end;
 
 procedure TArm64Backend.EmitPointerWrite(AStmt: TPointerWriteStmt);
 var
-  NB: Int;
   Owned: Boolean;
 begin
   { P^ := V.  Value first, then pointer — evaluating the value cannot
@@ -15323,17 +15273,14 @@ begin
   end;
   if IsJumboSetType(AStmt.BaseTy) then
   begin
-    { P^ := <jumbo set>: copy the bitmap.  A literal value lowers sp for its
-      buffer, so the parked pointer is read above it. }
+    { P^ := <jumbo set>: copy the bitmap }
     Self.EmitExprToX0(AStmt.PtrExpr);
     EmitPushX0();
-    NB := JumboSetLiteralBytes(AStmt.ValExpr);
     Self.EmitExprToX0(AStmt.ValExpr);
     Self.Emit(#9'mov x1, x0');
-    Self.Emit(Format(#9'ldr x0, [sp, #%d]', [NB]));
+    EmitPopTo('x0');
     EmitIntLiteral('x2', AStmt.BaseTy.RawSize());
     EmitCallSym('memcpy');
-    EmitAddSubImm('add', 'sp', 'sp', NB + 16);
     Exit;
   end;
   if AStmt.BaseTy.Kind in [tyRecord, tyStaticArray] then
@@ -15885,122 +15832,87 @@ end;
 
 procedure TArm64Backend.EmitJumboSetOp(ABE: TBinaryExpr);
 var
-  NBytes, NL, NR: Int;
-  ARef: string;
+  NBytes: Int;
+  Slot: string;
 begin
   { Jumbo set operators.  A jumbo set VALUE is its bitmap ADDRESS (in x0), so
-    both operands evaluate to pointers and every operator is an RTL call.
-
-    The two operand evaluations must not clobber each other, and either may
-    itself lower sp (a jumbo LITERAL operand materialises a stack buffer and
-    leaves sp lowered — see EmitJumboSetLiteral's contract).  So the LEFT
-    address is parked on the stack across the right-hand evaluation, exactly
-    as the membership path does -- and, like that path, it is read back from
-    ABOVE a right-hand literal's buffer ([sp, #NR]), not popped from [sp],
-    which would take the literal's first bitmap word as the left address.
-    Both literal buffers stay live until the RTL call returns and are then
-    released together with the parked slot. }
+    both operands evaluate to pointers and every operator is an RTL call.  The
+    left address is parked across the evaluation of the right operand. }
   NBytes := TSetTypeDesc(ABE.Left.ResolvedType).RawByteSize();
-  NL := JumboSetLiteralBytes(ABE.Left);
-  NR := JumboSetLiteralBytes(ABE.Right);
-
   Self.EmitExprToX0(ABE.Left);
-  EmitPushX0();                         { park A across the right eval }
+  if SetOperandNeedsCopy(ABE.Left, ABE.Right) then
+  begin
+    Slot := Self.NewSetSlot();
+    Self.Emit(#9'mov x1, x0');
+    EmitSlotAddr('x0', Slot);
+    EmitIntLiteral('x2', ABE.Left.ResolvedType.RawSize());
+    EmitCallSym('memcpy');
+    EmitSlotAddr('x0', Slot);
+  end;
+  EmitPushX0();
   Self.EmitExprToX0(ABE.Right);         { x0 = B }
-  { with no right-hand literal the parked A is on top: pop it (the common
-    shape, no separate sp adjustment); otherwise read it above the literal }
-  if NR = 0 then
-    ARef := '[sp], #16'
-  else
-    ARef := Format('[sp, #%d]', [NR]);
 
   if ABE.Op in [boEQ, boNE] then
   begin
     Self.Emit(#9'mov x1, x0');          { B }
-    Self.Emit(#9'ldr x0, ' + ARef);     { A }
+    EmitPopTo('x0');                    { A }
     EmitIntLiteral('x2', NBytes);
     EmitCallSym('_SetEqual');
     if ABE.Op = boNE then
       Self.Emit(#9'eor x0, x0, #1');
-  end
-  else if ABE.Op in [boLE, boGE] then
+    Exit;
+  end;
+  if ABE.Op in [boLE, boGE] then
   begin
     { _SetSubset(A, B) tests "A is a subset of B".  For >= the operands swap. }
     if ABE.Op = boLE then
     begin
       Self.Emit(#9'mov x1, x0');        { B }
-      Self.Emit(#9'ldr x0, ' + ARef);   { A }
+      EmitPopTo('x0');                  { A }
     end
     else
       { A becomes the B-arg; x0 (the right operand) is the A-arg }
-      Self.Emit(#9'ldr x1, ' + ARef);
+      EmitPopTo('x1');
     EmitIntLiteral('x2', NBytes);
     EmitCallSym('_SetSubset');
-  end
-  else
-  begin
-    { Union / intersection / difference produce a NEW bitmap, so they need a
-      destination buffer.  That buffer is a FIXED x29-relative FRAME slot
-      (_jset_scratch), NOT a fresh sp-lowering the way a literal does.
-
-      This distinction is the whole design, and getting it wrong is a stack
-      leak: an OPERATOR can sit inside a loop, and `sub sp` per evaluation
-      never gets an `add sp` back — measured at 16 bytes per iteration before
-      this was changed to a frame slot, i.e. 1.6 MB over a 100k-iteration
-      loop, ending in a stack overflow.  A frame slot is allocated once per
-      frame and reused, so a loop costs nothing.  It also sidesteps
-      sp-relative addressing entirely, which is what the __strtrans park-slot
-      comment in ReservePendRelSlots warns about. }
-    Self.Emit(#9'mov x2, x0');          { B }
-    Self.Emit(#9'ldr x1, ' + ARef);     { A }
-    EmitSlotAddr('x0', '_jset_scratch');  { Dest — stable, x29-relative }
-    EmitIntLiteral('x3', NBytes);
-    case ABE.Op of
-      boAdd: EmitCallSym('_SetUnion');
-      boMul: EmitCallSym('_SetInter');
-      boSub: EmitCallSym('_SetDiff');
-    else
-      { unreachable: jumbo sets combine only with + * - }
-    end;
-    EmitSlotAddr('x0', '_jset_scratch');  { the result bitmap's address }
+    Exit;
   end;
-  { drop the right literal's buffer, the parked A (unless it was popped)
-    and the left literal's buffer (x0 holds the result, untouched) }
-  if NR > 0 then
-    EmitAddSubImm('add', 'sp', 'sp', NR + 16 + NL)
-  else if NL > 0 then
-    EmitAddSubImm('add', 'sp', 'sp', NL);
+  { union, intersection and difference make a new bitmap }
+  Slot := Self.NewSetSlot();
+  Self.Emit(#9'mov x2, x0');            { B }
+  EmitPopTo('x1');                      { A }
+  EmitSlotAddr('x0', Slot);
+  EmitIntLiteral('x3', NBytes);
+  case ABE.Op of
+    boAdd: EmitCallSym('_SetUnion');
+    boMul: EmitCallSym('_SetInter');
+    boSub: EmitCallSym('_SetDiff');
+  else
+    { unreachable: jumbo sets combine only with + * - }
+  end;
+  EmitSlotAddr('x0', Slot);
 end;
 
 procedure TArm64Backend.EmitJumboSetLiteral(AExpr: TArrayLiteralExpr);
 var
-  I, NBytes: Int;
-  Elem: TASTExpr;
+  I: Int;
+  Slot: string;
 begin
-  { jumbo set literal (>64 members): materialise the bitmap in a fresh
-    16-byte-aligned stack buffer at [sp], memset 0, then _SetInclude each
-    member's ordinal.  On return x0 = the bitmap address and sp has been
-    LOWERED by NBytes — the CALLER owns the buffer and MUST restore sp
-    (add sp, sp, #NBytes) once it has consumed the address.  This keeps
-    the buffer alive across the membership/assignment read without leaking
-    the frame.  Element evaluation must not itself move sp permanently
-    (guaranteed: EmitExprToX0 balances its own brackets). }
-  NBytes := (TSetTypeDesc(AExpr.ResolvedType).RawByteSize() + 15)
-            and (not 15);
-  EmitAddSubImm('sub', 'sp', 'sp', NBytes);
-  Self.Emit(#9'mov x0, sp');
+  { jumbo set literal (>64 members): build the bitmap in a slot of its own,
+    memset 0, then _SetInclude each member's ordinal; x0 = its address }
+  Slot := Self.NewSetSlot();
+  EmitSlotAddr('x0', Slot);
   Self.Emit(#9'movz x1, #0');
-  EmitIntLiteral('x2', NBytes);
+  EmitIntLiteral('x2', SET_SLOT_BYTES);
   EmitCallSym('memset');
   for I := 0 to AExpr.Elements.Count - 1 do
   begin
-    Elem := TASTExpr(AExpr.Elements.Items[I]);
-    Self.EmitExprToX0(Elem);       { ordinal in x0 }
+    Self.EmitExprToX0(TASTExpr(AExpr.Elements.Items[I]));   { ordinal }
     Self.Emit(#9'mov x1, x0');
-    Self.Emit(#9'mov x0, sp');     { bitmap address (sp unmoved by eval) }
+    EmitSlotAddr('x0', Slot);
     EmitCallSym('_SetInclude');
   end;
-  Self.Emit(#9'mov x0, sp');       { return the bitmap address }
+  EmitSlotAddr('x0', Slot);
 end;
 
 function TArm64Backend.IsJumboSetType(AType: TTypeDesc): Boolean;
@@ -16008,15 +15920,12 @@ begin
   Result := (AType is TSetTypeDesc) and TSetTypeDesc(AType).IsJumbo();
 end;
 
-function TArm64Backend.JumboSetLiteralBytes(AExpr: TASTExpr): Int;
+function TArm64Backend.NewSetSlot: string;
 begin
-  { the sp delta EmitJumboSetLiteral consumed, for the caller's restore }
-  Result := 0;
-  if (AExpr is TArrayLiteralExpr) and (AExpr.ResolvedType <> nil) and
-     (AExpr.ResolvedType.Kind = tySet) and
-     TSetTypeDesc(AExpr.ResolvedType).IsJumbo() then
-    Result := (TSetTypeDesc(AExpr.ResolvedType).RawByteSize() + 15)
-              and (not 15);
+  Result := '_jset_' + IntToStr(FSetSlotsUsed);
+  Inc(FSetSlotsUsed);
+  if not FFrame.ContainsKey(Result) then
+    AddLocal(Result, SET_SLOT_BYTES);
 end;
 
 procedure TArm64Backend.EmitStaticElemAddr(ASub: TStringSubscriptExpr);
@@ -18716,7 +18625,6 @@ var
   JTmp: string;
   FatParTy: TTypeDesc;
   ElT: TTypeDesc;
-  JNB: Int;
   IndSlot: string;
   IntfT: TTypeDesc;
   RecH: array of Int;
@@ -19467,22 +19375,17 @@ begin
       begin
         { by-value JUMBO set arg: pass the ADDRESS of a bitmap in ONE integer
           register; the callee copies it (prologue pass 2).  The value is
-          snapshotted into a per-site frame slot first: a literal lowers sp
-          (which would break this push/pop bracket) and an operator result
-          lives in the shared _jset_scratch (which a second jumbo arg in the
-          same call would overwrite). }
+          snapshotted into a per-site frame slot first: a later argument may
+          change the variable it comes from. }
         JTmp := '__jarg_' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(JTmp) then
           AddLocal(JTmp, Arg.ResolvedType.RawSize());
-        JNB := JumboSetLiteralBytes(Arg);
         EmitInlineBytesAddr(Arg);                { source bytes address }
         Self.Emit(#9'mov x1, x0');
         EmitSlotAddr('x0', JTmp);
         EmitIntLiteral('x2', Arg.ResolvedType.RawSize());
         EmitCallSym('memcpy');
-        if JNB > 0 then
-          EmitAddSubImm('add', 'sp', 'sp', JNB); { drop the literal buffer }
         EmitSlotAddr('x0', JTmp);
         EmitPushX0();
         if (ADecl.IsVarArgs and (I >= ADecl.Params.Count)) or (NInt >= 8) then

@@ -267,7 +267,7 @@ type
       that aliases INTO the base's object graph; the base's release frees it.
       To avoid both the use-after-free (release inline) and the leak (pin the
       field forever), the base pointer is SPILLED to one of a small fixed set of
-      reserved frame slots (_pendrel_0..N, dual .bss in $main like _jset_scratch)
+      reserved frame slots (_pendrel_0..N, dual .bss in $main)
       and its release DEFERRED to the end of the enclosing leaf statement, AFTER
       the field value has been stored.  FPendingRelCount is how many slots are
       live right now; a leaf statement captures it, emits, then releases the new
@@ -392,10 +392,10 @@ type
     { Number of exc frame global slots to emit for the program main body.
       Zero when no try stmts appear in the top-level program statements. }
     FProgExcFrameCount: Int;
-    { True when the program-main body uses jumbo sets: two scratch bitmap
-      buffers (_jset_scratch_0/1) are emitted as .bss globals (main has no
-      frame, so set-op result/literal buffers live in static storage). }
-    FProgHasJumboSet: Boolean;
+    { The large-set buffers in use (NewSetSlot), and those of the frameless
+      program main or unit section being emitted; a routine's are in FFrame. }
+    FSetSlotsUsed: Int;
+    FProgSetSlots: TStringList;
     { Per-site result buffers of static-array calls used inside an expression
       (MakeA(3)[2], Show(C.GetA())).  A framed routine grows its frame; the
       frameless program main and unit init/final get static storage, listed
@@ -530,7 +530,7 @@ type
       plain module var owned by unit ua emits as 'ua_GVal'; a program var or an
       RTL/runtime var stays bare.  Names that are NOT module vars in the symbol
       table (class-var ClassVarEmitName, which is already fully mangled, and
-      internal labels such as _exc_frame_/_jset_scratch_) are returned verbatim
+      internal labels such as _exc_frame_) are returned verbatim
       so they are never double-prefixed.  This is the native counterpart to the
       QBE ResolvedOwnerUnit honouring — every module global is REGISTERED and
       REFERENCED under this canonical name, so definition and reference always
@@ -1513,6 +1513,14 @@ type
     { A scratch slot holding a threadvar's address: an indirect sret destination. }
     function TlsSretDest(const AName: string): string;
     function NewScratchOperand(ASize: Int): string;
+    { A buffer for the bitmap of a large set, the value of a literal or an
+      operator.  Each use in a statement gets its own, since an operand must
+      outlive the evaluation of the others; EmitStmt gives the buffers of a
+      statement back, so the next one uses them again. }
+    function NewSetSlot: string;
+    { The address of the bitmap of ABE's left operand -> %rax, a copy where
+      the right one may change it (SetOperandNeedsCopy). }
+    procedure EmitSetLeftOperand(ABE: TBinaryExpr);
     function PreEvalCallRecv(AMethod: TMethodDecl; AObjExpr: TASTExpr; const AObjectName: string;
       AArgs: TObjectList): string;
     procedure EmitStaticArrayCallToRax(AExpr: TASTExpr);
@@ -2159,6 +2167,7 @@ begin
   FExcFrameNext       := 0;
   FForEndNext         := 0;
   FProgExcFrameCount  := 0;
+  FProgSetSlots       := TStringList.Create();
   FProgScratch        := TStringList.Create();
   FProgScratchSz      := TList<Int>.Create();
   FScratchN           := 0;
@@ -2226,6 +2235,7 @@ begin
   FIntfSplitHalf.Free();
   FMethodPtrStackIn.Free();
   Self.ClearFrame();
+  FProgSetSlots.Free();
   FByValAggParams.Free();
   FFrameVarParams.Free();
   FMaterialisedCaps.Free();
@@ -3089,7 +3099,7 @@ begin
     Self.EmitUnwindBlock();
   Self.EmitBodyConstData();
   if (FDataGlobals.Count = 0) and (FProgExcFrameCount = 0) and
-     (not FProgHasJumboSet) and (not FProgHasPendRel) and
+     (not FProgHasPendRel) and
      (FProgScratch.Count = 0) then
   begin
     Self.EmitStrLitSection();
@@ -3107,8 +3117,8 @@ begin
       HasData := True;
   end;
   if FProgExcFrameCount > 0 then HasData := True;
-  if FProgHasJumboSet then HasData := True;
   if FProgScratch.Count > 0 then HasData := True;
+  if FProgHasPendRel then HasData := True;
   { Two passes: first .data globals, then .tbss threadvars. }
   if HasData then
     Self.Emit('.data');
@@ -3216,20 +3226,9 @@ begin
     Self.Emit('_exc_frame_' + IntToStr(I) + ':');
     Self.Emit(#9'.skip 512');
   end;
-  { Jumbo-set scratch buffers for the program-main body (32 bytes each, the
-    256-member maximum). }
-  if FProgHasJumboSet then
-  begin
-    Self.Emit('.balign 8');
-    Self.Emit('_jset_scratch_0:');
-    Self.Emit(#9'.skip 32');
-    Self.Emit('.balign 8');
-    Self.Emit('_jset_scratch_1:');
-    Self.Emit(#9'.skip 32');
-  end;
   { Deferred-release slots for the program-main body (BUG-003 native half):
     $main has no %rbp frame, so its pending-release slots are .bss globals,
-    exactly like _jset_scratch above.  Single-threaded one-shot, so sharing is
+    as the scratch buffers are.  Single-threaded one-shot, so sharing is
     fine. }
   if FProgHasPendRel then
   begin
@@ -7496,7 +7495,6 @@ var
   I, J, K, Offset, StackOff, TryCount, IntIdx2, XmmIdx2: Int;
   P:    TMethodParam;
   VD:   TVarDecl;
-  HasJumbo: Boolean;
 begin
   Self.ClearFrame();
   FFrame      := TDictionary<string, Int>.Create();
@@ -7853,26 +7851,6 @@ begin
   FTryR15Save := FFrame.ContainsKey('_exc_frame_0');
   if FTryR15Save then
     Self.AddSlot('_try_r15_save', nil, Offset);
-  { Jumbo-set scratch slots: a jumbo set literal, union, intersection, or
-    difference produces a new bitmap that must live somewhere addressable.
-    Such a value can appear deep inside any expression (e.g. 'X in [members]'
-    over a >64-member enum, which is common in the compiler's own token tests),
-    so rather than walk the whole body we reserve the two 32-byte scratch slots
-    in every function frame.  The cost is 64 bytes per frame; correctness and
-    self-host stability outweigh it.  HasJumbo is retained for future
-    refinement to a body-walk-gated reservation. }
-  HasJumbo := True;
-  if HasJumbo then
-  begin
-    Inc(Offset, 32);
-    Offset := (Offset + 7) and (-8);
-    FFrame.Add('_jset_scratch_0', -Offset);
-    FFrameTypes.Add('_jset_scratch_0', nil);
-    Inc(Offset, 32);
-    Offset := (Offset + 7) and (-8);
-    FFrame.Add('_jset_scratch_1', -Offset);
-    FFrameTypes.Add('_jset_scratch_1', nil);
-  end;
   { Statement-scoped deferred-release slots (BUG-003 native half): one 8-byte
     slot per PENDREL_SLOTS, holding a spilled owned-transient base pointer until
     its enclosing leaf statement flushes the release.  Always reserved (cheap:
@@ -7942,6 +7920,7 @@ begin
     FMaterialisedCaps.Clear();
   FFrameSize    := 0;
   FFrameBottom  := 0;
+  FProgSetSlots.Clear();
   FSretFunc     := False;
   FRecRetClass  := rcSret;
   FExcDepth     := 0;
@@ -10379,7 +10358,7 @@ var
   UnwLbl: string;
   BE:  TBinaryExpr;
   FC:  TFuncCallExpr;
-  JDest: string;
+  JDest, SetBuf: string;
   FAE: TFieldAccessExpr;
   SAE: TStringSubscriptExpr;
   MD:  TMethodDecl;
@@ -12001,7 +11980,7 @@ begin
         { Equality compares two bitmap addresses via _SetEqual. }
         if BE.Op in [boEQ, boNE] then
         begin
-          Self.EmitExprToEax(BE.Left);
+          Self.EmitSetLeftOperand(BE);
           Self.Emit(#9'pushq %rax');
           Self.EmitExprToEax(BE.Right);
           Self.Emit(#9'movq %rax, %rsi');
@@ -12017,7 +11996,7 @@ begin
           For >= the operands are swapped (B subset of A). }
         if BE.Op in [boLE, boGE] then
         begin
-          Self.EmitExprToEax(BE.Left);
+          Self.EmitSetLeftOperand(BE);
           Self.Emit(#9'pushq %rax');
           Self.EmitExprToEax(BE.Right);
           if BE.Op = boLE then
@@ -12035,17 +12014,18 @@ begin
           Self.Emit(#9'callq _SetSubset');
           Exit;
         end;
-        { Union/intersection/difference: write the result into a frame scratch
-          slot and return its address.  The _Set helper takes rdi=dest,
+        { Union/intersection/difference: write the result into a buffer of its
+          own (NewSetSlot) and return its address.  The _Set helper takes rdi=dest,
           rsi=A, rdx=B, ecx=nbytes. %r12/%r13 are callee-saved across the two
           operand evaluations and the helper call. }
-        Self.EmitExprToEax(BE.Left);
+        Self.EmitSetLeftOperand(BE);
         Self.Emit(#9'pushq %r12');
         Self.Emit(#9'pushq %r13');
         Self.Emit(#9'movq %rax, %r12');         { A addr }
         Self.EmitExprToEax(BE.Right);
         Self.Emit(#9'movq %rax, %r13');         { B addr }
-        Self.Emit(Format(#9'leaq %s, %%rdi', [Self.VarOperand('_jset_scratch_0')]));
+        SetBuf := Self.NewSetSlot();
+        Self.Emit(Format(#9'leaq %s, %%rdi', [SetBuf]));
         Self.Emit(#9'movq %r12, %rsi');
         Self.Emit(#9'movq %r13, %rdx');
         Self.Emit(Format(#9'movl $%d, %%ecx', [JumboSetNBytes(BE.Left.ResolvedType)]));
@@ -12054,7 +12034,7 @@ begin
           boMul: Self.Emit(#9'callq _SetInter');
           boSub: Self.Emit(#9'callq _SetDiff');
         end;
-        Self.Emit(Format(#9'leaq %s, %%rax', [Self.VarOperand('_jset_scratch_0')]));
+        Self.Emit(Format(#9'leaq %s, %%rax', [SetBuf]));
         Self.Emit(#9'popq %r13');
         Self.Emit(#9'popq %r12');
         Exit;
@@ -13455,13 +13435,13 @@ begin
   if (AExpr is TArrayLiteralExpr) and
      (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tySet) then
   begin
-    { Jumbo set literal: build the bitmap in the scratch_1 slot — memset 0,
+    { Jumbo set literal: build the bitmap in a buffer of its own -- memset 0,
       then _SetInclude per element (elements may be non-constant).  Return the
-      buffer address.  scratch_1 (not scratch_0) so a surrounding set-op
-      assignment, which uses scratch_0, is not clobbered. }
+      buffer address. }
     if IsJumboSet(AExpr.ResolvedType) then
     begin
-      Self.Emit(Format(#9'leaq %s, %%rdi', [Self.VarOperand('_jset_scratch_1')]));
+      SetBuf := Self.NewSetSlot();
+      Self.Emit(Format(#9'leaq %s, %%rdi', [SetBuf]));
       Self.Emit(#9'xorl %esi, %esi');
       Self.Emit(Format(#9'movl $%d, %%edx', [TSetTypeDesc(AExpr.ResolvedType).RawSize()]));
       Self.Emit(#9'callq memset');
@@ -13470,10 +13450,10 @@ begin
         SetElem := TASTExpr(TArrayLiteralExpr(AExpr).Elements.Items[SetI]);
         Self.EmitExprToEax(SetElem);
         Self.Emit(#9'movl %eax, %esi');     { ordinal }
-        Self.Emit(Format(#9'leaq %s, %%rdi', [Self.VarOperand('_jset_scratch_1')]));
+        Self.Emit(Format(#9'leaq %s, %%rdi', [SetBuf]));
         Self.Emit(#9'callq _SetInclude');
       end;
-      Self.Emit(Format(#9'leaq %s, %%rax', [Self.VarOperand('_jset_scratch_1')]));
+      Self.Emit(Format(#9'leaq %s, %%rax', [SetBuf]));
       Exit;
     end;
     { Compile-time members fold into an immediate mask; a RUNTIME member
@@ -14889,6 +14869,48 @@ begin
   Result := Self.NewScratchOperand(8);
   Self.EmitLeaqGlobal(AName, '%rax');
   Self.Emit(Format(#9'movq %%rax, %s', [Result]));
+end;
+
+function TX86_64Backend.NewSetSlot: string;
+var
+  Name: string;
+  Idx: Int;
+begin
+  Idx := FSetSlotsUsed;
+  Inc(FSetSlotsUsed);
+  if FFrame = nil then
+  begin
+    { static storage: this code runs once, on one thread }
+    while FProgSetSlots.Count <= Idx do
+      FProgSetSlots.Add(Self.NewScratchOperand(SET_SLOT_BYTES));
+    Exit(FProgSetSlots.Strings[Idx]);
+  end;
+  Name := '_jset_' + IntToStr(Idx);
+  if not FFrame.ContainsKey(Name) then
+  begin
+    { the frame-reserve subq is written after the body }
+    Inc(FFrameBottom, SET_SLOT_BYTES);
+    FFrameBottom := (FFrameBottom + 7) and (-8);
+    FFrame.Add(Name, -FFrameBottom);
+    FFrameTypes.Add(Name, nil);
+    FFrameSize := (FFrameBottom + 15) and (-16);
+  end;
+  Result := Format('%d(%%rbp)', [FFrame[Name]]);
+end;
+
+procedure TX86_64Backend.EmitSetLeftOperand(ABE: TBinaryExpr);
+var
+  Slot: string;
+begin
+  Self.EmitExprToEax(ABE.Left);
+  if not SetOperandNeedsCopy(ABE.Left, ABE.Right) then
+    Exit;
+  Slot := Self.NewSetSlot();
+  Self.Emit(#9'movq %rax, %rsi');
+  Self.Emit(Format(#9'leaq %s, %%rdi', [Slot]));
+  Self.Emit(Format(#9'movl $%d, %%edx', [ABE.Left.ResolvedType.RawSize()]));
+  Self.Emit(#9'callq memcpy');
+  Self.Emit(Format(#9'leaq %s, %%rax', [Slot]));
 end;
 
 function TX86_64Backend.NewScratchOperand(ASize: Int): string;
@@ -18740,7 +18762,7 @@ end;
 
 procedure TX86_64Backend.EmitStmt(AStmt: TASTStmt);
 var
-  Mark: Int;
+  Mark, SetMark: Int;
 begin
   { Statement-scoped deferred-release boundary (BUG-003/BUG-049).  A class
     field read on an owned transient base spills that base to a _pendrel slot
@@ -18757,7 +18779,9 @@ begin
     that call in their own emitter, since this post-body flush is dead code
     there. }
   Mark := FPendingRelCount;
+  SetMark := FSetSlotsUsed;
   Self.EmitStmtBody(AStmt);
+  FSetSlotsUsed := SetMark;
   Self.FlushNativePendingReleases(Mark);
 end;
 
@@ -26937,7 +26961,7 @@ begin
   if InMem then
   begin
     RC := rcSret;
-    RetSize := 16;
+    RetSize := AProcType.ReturnType.RawSize();
   end
   else
   begin
@@ -30327,11 +30351,6 @@ begin
   for I := 0 to AProg.Block.Stmts.Count - 1 do
     FProgExcFrameCount := FProgExcFrameCount +
       Self.CountTryStmts(TASTStmt(AProg.Block.Stmts.Items[I]));
-  { Jumbo-set scratch in main: main has no stack frame, so set literal / set-op
-    result buffers live in static .bss.  A jumbo set value can appear in any
-    expression in the program body (e.g. 'X in [members]' over a >64 enum), so
-    always reserve the two scratch buffers. }
-  FProgHasJumboSet := True;
   { Reset per-function state before emitting the program body. }
   FExcDepth     := 0;
   FExcFrameNext := 0;
@@ -30610,13 +30629,6 @@ begin
     if FSymTable <> nil then
       FSymTable.DefineOwningUnit := AUnit.Name;
     FUnitInitNames.Add(NativeMangle(AUnit.Name));
-    { A unit's initialization block is emitted frame-less, exactly like the
-      program-main body, so a jumbo-set literal or set-op inside it resolves
-      _jset_scratch_0/1 through the global path.  Reserve the .bss buffers in
-      THIS object too — without them the init code referenced scratch symbols
-      that only the program object defined, and the link failed with an
-      undefined reference to `_jset_scratch_1'. }
-    FProgHasJumboSet := True;
     Self.ClearFrame();
     FExitLabel := '';
     FExcDepth     := 0;
@@ -30661,7 +30673,6 @@ begin
     if FSymTable <> nil then
       FSymTable.DefineOwningUnit := AUnit.Name;
     FUnitFiniNames.Add(NativeMangle(AUnit.Name));
-    FProgHasJumboSet := True;
     Self.ClearFrame();
     FExitLabel := '';
     FExcDepth := 0;
