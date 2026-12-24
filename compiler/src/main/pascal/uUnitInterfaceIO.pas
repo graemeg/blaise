@@ -56,7 +56,8 @@ const
   IFACE_MAGIC   = 'BLAISE-IFACE';
   IFACE_VERSION = 48; { v48: a body carries the types it declares, so a
                           generic routine with a local type can be
-                          instantiated from a cached interface.
+                          instantiated from a cached interface; a record
+                          declared in a class or record carries IsPacked.
                         v47: an integer literal above High(Int64) is a node
                           of its own kind, 'uint', so an importer's copy (a
                           default argument, a generic body) stays unsigned;
@@ -741,6 +742,7 @@ begin
                 EncodeLpstr(ND.Name) +
                 EncodeLpstr('r') +
                 EncodeLpstr(IntToStr(Ord(ND.Visibility))) +
+                EncodeBool(TRecordTypeDef(ND.Def).IsPacked) +
                 EncodeFieldList(TRecordTypeDef(ND.Def).Fields)
     else if (ND.Def is TTypeAliasDef) and TTypeAliasDef(ND.Def).IsSubrange and
             (TTypeAliasDef(ND.Def).SubrangeLowName = '') then
@@ -2965,6 +2967,7 @@ begin
     if Kind = 'r' then
     begin
       RD := TRecordTypeDef.Create();
+      RD.IsPacked := DecodeBool(AText, APos);
       ReadFieldList(AText, APos, RD.Fields);
       ND.Def := RD;
     end

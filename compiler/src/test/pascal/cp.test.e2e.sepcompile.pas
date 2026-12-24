@@ -52,6 +52,8 @@ type
       definition — the GH #174 archive-collision guard. }
     procedure AssertNotStrongDef(const ANm, ASym, AWhere: string);
   published
+    { a record declared in a class keeps its 'packed' }
+    procedure TestNestedPackedRecord_ColdAndWarm;
     { a generic routine declares types of its own: instantiated from the
       source and from the cached interface }
     procedure TestGenericBodyTypes_ColdAndWarm;
@@ -9975,6 +9977,67 @@ begin
     Rc := RunBinary(Bin, Captured);
     AssertEquals(Format('run %d', [Pass]),
       '1045795 17 121' + #10 + '1045795 14 121' + #10 + 'ab' + #10 + '1' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestNestedPackedRecord_ColdAndWarm;
+const
+  UnitSrc =
+    '''
+    unit NpUnit;
+    interface
+    type
+      TC = class
+      public
+        type
+          TIn = packed record A: Byte; B: Int32; end;
+        var
+          Q: TIn;
+          Z: Byte;
+      end;
+    function Gap(C: TC): Int;
+    implementation
+    function Gap(C: TC): Int;
+    begin
+      Result := Int(Int64(@C.Z) - Int64(@C.Q))
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program NpProg;
+    uses NpUnit;
+    var
+      C: TC;
+      L: TC.TIn;
+    begin
+      C := TC.Create();
+      WriteLn(SizeOf(L), Gap(C), Int64(@C.Z) - Int64(@C.Q), Int64(@C.Q.B) - Int64(@C.Q.A))
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/NpUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/npprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/npprog';
+  CacheDir := FScratch + '/units-npprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '5551' + #10, Captured);
   end
 end;
 

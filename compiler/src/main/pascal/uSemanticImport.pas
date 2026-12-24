@@ -625,7 +625,11 @@ begin
     QName := AOwner.Name + '.' + ND.Name;
     Desc  := nil;
     if ND.Def is TRecordTypeDef then
-      Desc := ATable.NewRecordType(QName)
+    begin
+      NRT := ATable.NewRecordType(QName);
+      NRT.IsPacked := TRecordTypeDef(ND.Def).IsPacked;
+      Desc := NRT;
+    end
     else if ND.Def is TTypeAliasDef then
     begin
       AD := TTypeAliasDef(ND.Def);

@@ -12953,7 +12953,11 @@ begin
 
     AliasDesc := nil;
     if ND.Def is TRecordTypeDef then
-      AliasDesc := FTable.NewRecordType(QName)
+    begin
+      RT := FTable.NewRecordType(QName);
+      RT.IsPacked := TRecordTypeDef(ND.Def).IsPacked;
+      AliasDesc := RT;
+    end
     else if ND.Def is TTypeAliasDef then
     begin
       AliasDef := TTypeAliasDef(ND.Def);
