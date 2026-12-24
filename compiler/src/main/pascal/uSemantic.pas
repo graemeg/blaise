@@ -1865,6 +1865,9 @@ type
     procedure RegisterUnitSymbol(const AUnitName: string; ASym: TSymbol);
     function  DefineRoutineLastWins(ASym: TSymbol): Boolean;
     function  ShadowWinnerUnit(const AName: string): string;
+    { Drop the candidates of which another unit declares one with the same
+      parameters nearer to this code (DeclRank). }
+    procedure DropHiddenOverloads(ACands: TObjectList);
 
     { Look up a per-unit symbol by (AUnitName, ASymName).  Returns
       nil when not registered.  Used by LookupViaUsesChain to walk
@@ -13071,18 +13074,26 @@ begin
 end;
 
 { The unit whose routines answer a bare call to AName once a shadowing
-  collision has happened for that name: the owner of the flat-slot winner.
+  collision has happened for that name: the owner of the nearest one.
   '' when AName was never shadowed (every same-named routine is a candidate,
   as before). }
 function TSemanticAnalyser.ShadowWinnerUnit(const AName: string): string;
 var
-  Win: TSymbol;
+  Win, Other: TSymbol;
 begin
   Result := '';
-  if FShadowedRoutines.IndexOf(AName) < 0 then Exit;
   Win := FTable.Lookup(AName);
-  if (Win <> nil) and (Win.Decl is TMethodDecl) then
-    Result := TMethodDecl(Win.Decl).OwningUnit;
+  if (Win = nil) or not (Win.Decl is TMethodDecl) then Exit;
+  if FShadowedRoutines.IndexOf(AName) < 0 then
+  begin
+    { a routine of the implementation section has its own scope, so it took
+      no other's slot; it hides a used unit's all the same, unless both are
+      marked overload }
+    if not TMethodDecl(Win.Decl).IsImplOnly then Exit;
+    Other := Self.LookupViaUsesChain(AName);
+    if (Other = nil) or (Win.IsOverload and Other.IsOverload) then Exit;
+  end;
+  Result := TMethodDecl(Win.Decl).OwningUnit;
 end;
 
 function TSemanticAnalyser.QualifiedRecvSym(ARecv: TASTExpr): TSymbol;
@@ -24916,6 +24927,29 @@ begin
   end;
 end;
 
+procedure TSemanticAnalyser.DropHiddenOverloads(ACands: TObjectList);
+var
+  I, J: Int;
+  Cand, Other: TMethodDecl;
+  Hidden: Boolean;
+begin
+  for I := ACands.Count - 1 downto 0 do
+  begin
+    Cand := TMethodDecl(ACands.Items[I]);
+    Hidden := False;
+    for J := 0 to ACands.Count - 1 do
+    begin
+      Other := TMethodDecl(ACands.Items[J]);
+      if (J <> I) and not SameText(Cand.OwningUnit, Other.OwningUnit) and
+         (DeclRank(Other.OwningUnit) > DeclRank(Cand.OwningUnit)) and
+         (MangleParamSig(Other) = MangleParamSig(Cand)) then
+        Hidden := True;
+    end;
+    if Hidden then
+      ACands.Delete(I);
+  end;
+end;
+
 function TSemanticAnalyser.ResolveOverloadInGroup(AGrp: TObjectList;
   const AName: string; AArity: Int; AArgs: TObjectList; ALine, ACol: Int;
   const AWinUnit: string): TMethodDecl;
@@ -24963,6 +24997,8 @@ begin
             (Cand.IsVarArgs and (AArity > Cand.Params.Count))) then
           ArityMatch.Add(Cand);
       end;
+
+    Self.DropHiddenOverloads(ArityMatch);
 
     if TotalCnt = 0 then Exit;  { caller treats as "no decl found" }
 

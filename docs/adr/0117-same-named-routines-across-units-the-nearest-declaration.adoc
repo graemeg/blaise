@@ -19,6 +19,20 @@ routine first, then the last unit in the `uses` clause that exports the
 name.  A unit-qualified call, `StrUtils.PadRight(S, 10)` or `ura.Say(2)`,
 reaches the named unit's routine whatever shadows it.  Routines marked
 `overload` on both sides still form one overload set, as before.
+If two routines of such a set take the same parameters, the nearest one
+answers the call.
+
+The routines of a unit's implementation section follow the same rule: inside
+the unit they hide a used unit's routine of the name, whether the unit is
+used by the interface or the implementation section.
+
+The members of an enumeration are found by the same rule, although each
+belongs to its type.  A module's own member hides a constant, variable,
+routine, type or member of that name of a used unit, and of two used units the
+last one wins; a type or constant of the module that is declared after its use
+hides a used unit's all the same.  Where the context expects an enumeration,
+its member is taken, however far away it is declared.  A bare member that two
+enumerations of one module declare stays ambiguous.
 
 A program's or unit's own name is a valid qualifier too: `u1.F(X)` inside
 unit `u1`, `A.B.C.Twice(X)` inside unit `A.B.C`, `P.Total` inside program

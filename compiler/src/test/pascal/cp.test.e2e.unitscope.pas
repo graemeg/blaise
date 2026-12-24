@@ -46,6 +46,9 @@ type
     { generics of an implementation section }
     procedure TestRun_GenericOfTheImplementation;
     procedure TestRun_GenericInADeclarationNamesALaterRoutine;
+    { routines }
+    procedure TestRun_ImplementationRoutineHidesUsed;
+    procedure TestRun_OverloadsOfTwoUnitsAreOneSet;
     { a generic's code, instantiated by another unit }
     procedure TestRun_GenericReachesItsUnitsPrivateMembers;
   end;
@@ -392,6 +395,111 @@ begin
       WriteLn(H.B.Get());
     end.
     ''', '8' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_ImplementationRoutineHidesUsed;
+begin
+  AddUnit('ra', '''
+    unit ra;
+    interface
+    function Name: string;
+    function Twice(A: Int64): Int64;
+    function Over(A: Int64): string; overload;
+    implementation
+    function Name: string;
+    begin
+      Result := 'ra';
+    end;
+    function Twice(A: Int64): Int64;
+    begin
+      Result := A * 2;
+    end;
+    function Over(A: Int64): string; overload;
+    begin
+      Result := 'ra';
+    end;
+    end.
+    ''');
+  AddUnit('rb', '''
+    unit rb;
+    interface
+    procedure Run;
+    implementation
+    uses ra;
+    function Name: string;
+    begin
+      Result := 'rb';
+    end;
+    function Twice(A: string): string;
+    begin
+      Result := A + A;
+    end;
+    function Over(A: Int64): string; overload;
+    begin
+      Result := 'rb';
+    end;
+    procedure Run;
+    begin
+      WriteLn(Name(), ra.Name(), Twice('x'), ra.Twice(4), Over(1), ra.Over(1));
+    end;
+    end.
+    ''');
+  AssertPrints('routines', '''
+    program p;
+    uses ra, rb;
+    begin
+      Run();
+      WriteLn(Name(), Twice(3));
+    end.
+    ''', 'rbraxx8rbra' + #10 + 'ra6' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_OverloadsOfTwoUnitsAreOneSet;
+begin
+  AddUnit('oa', '''
+    unit oa;
+    interface
+    function Kind(A: Int64): string; overload;
+    function Kind(const A: string): string; overload;
+    implementation
+    function Kind(A: Int64): string; overload;
+    begin
+      Result := 'int';
+    end;
+    function Kind(const A: string): string; overload;
+    begin
+      Result := 'string';
+    end;
+    end.
+    ''');
+  AddUnit('ob', '''
+    unit ob;
+    interface
+    procedure Run;
+    implementation
+    uses oa;
+    function Kind(A: Boolean): string; overload;
+    begin
+      Result := 'boolean';
+    end;
+    function Kind(A: Int64): string; overload;
+    begin
+      Result := 'own int';
+    end;
+    procedure Run;
+    begin
+      WriteLn(Kind(True), ' ', Kind(1), ' ', Kind('a'));
+    end;
+    end.
+    ''');
+  AssertPrints('overloads', '''
+    program p;
+    uses oa, ob;
+    begin
+      Run();
+      WriteLn(Kind(1));
+    end.
+    ''', 'boolean own int string' + #10 + 'int' + #10);
 end;
 
 procedure TE2EUnitScopeTests.TestRun_GenericReachesItsUnitsPrivateMembers;
