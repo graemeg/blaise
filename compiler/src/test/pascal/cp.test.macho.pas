@@ -72,6 +72,10 @@ type
       got slot; for a symbol the image defines the load is relaxed to an
       add of the symbol itself }
     procedure TestLinker_GotLoad_ImportSlotAndLocalRelaxed;
+    { 'A - B' as Apple's assembler writes it: a SUBTRACTOR and an UNSIGNED
+      relocation, in an unwind block that describes a weak routine another
+      object defines as well (BUG-20261224-macho-subtractor) }
+    procedure TestLinker_Subtractor_OwnCopyOfAWeakRoutine;
     procedure TestEntry_LCMainNotUnixthread;
     procedure TestDylinkerAndLibSystem;
     procedure TestBuildVersion_PlatformMacOS;
@@ -580,6 +584,81 @@ begin
     AssertEquals('anchor points at _main', SMain.Value, RdU64At(Img, Off));
     AssertEquals('first block body', 287454020, Int64(RdU32At(Img, Off + 8)));
     AssertEquals('second block', 42, RdU64At(Img, Off + 16));
+  finally
+    F.Free();
+  end;
+end;
+
+procedure TMachOExecWriterTests.TestLinker_Subtractor_OwnCopyOfAWeakRoutine;
+const
+  Dup = '.text' + LineEnding + '.globl _dup' + LineEnding +
+    '.weak_definition _dup' + LineEnding + '_dup:' + LineEnding +
+    'nop' + LineEnding + 'ret' + LineEnding;
+var
+  Lk: TMachOLinker;
+  ObjB, F: TMachOFile;
+  Img: string;
+  SStart, STail: TMoSymbol;
+  Data, Unw: TMoSection;
+  Off: Int64;
+
+  procedure AddReloc(AType, AAddress, ALength: Int; const ASym: string);
+  var
+    R: TMoReloc;
+    I: Int;
+  begin
+    R := TMoReloc.Create();
+    R.RType := AType;
+    R.Address := AAddress;
+    R.Length_ := ALength;
+    R.IsExtern := True;
+    R.SymbolNum := -1;
+    for I := 0 to ObjB.Symbols.Count - 1 do
+      if ObjB.Symbols.Get(I).Name = ASym then
+        R.SymbolNum := I;
+    AssertTrue('symbol ' + ASym, R.SymbolNum >= 0);
+    Unw.Relocs.Add(R);
+  end;
+
+begin
+  { The assembler here folds a difference, so the relocations are added to the
+    parsed object by hand. }
+  ObjB := ParseMachO(AssembleArm64ToBytes(Dup +
+    '.globl _tail' + LineEnding + '_tail:' + LineEnding + 'ret' + LineEnding +
+    '.section __DATA,__blaise_unw' + LineEnding + '.p2align 3' + LineEnding +
+    '.quad 0' + LineEnding + '.quad 0' + LineEnding + '.word 4' + LineEnding +
+    '.word 77' + LineEnding), 'b.o');
+  Unw := ObjB.FindSection('__DATA', '__blaise_unw');
+  AssertTrue('unwind section', Unw <> nil);
+  AddReloc(ARM64_RELOC_SUBTRACTOR, 16, 2, '_dup');
+  AddReloc(ARM64_RELOC_UNSIGNED, 16, 2, '_tail');
+  AddReloc(ARM64_RELOC_SUBTRACTOR, 8, 3, '_tail');
+  AddReloc(ARM64_RELOC_UNSIGNED, 8, 3, '_dup');
+  AddReloc(ARM64_RELOC_UNSIGNED, 0, 3, '_dup');
+  Lk := TMachOLinker.Create();
+  try
+    Lk.AddObject(ParseMachO(AssembleArm64ToBytes(Dup +
+      '.globl _main' + LineEnding + '_main:' + LineEnding + 'bl _dup' +
+      LineEnding + 'ret' + LineEnding), 'a.o'));
+    Lk.AddObject(ObjB);
+    Img := Lk.Link('_main');
+  finally
+    Lk.Free();
+  end;
+  F := ParseMachO(Img, 'sub_exec');
+  try
+    SStart := F.FindSymbol('section$start$__DATA$__blaise_unw');
+    STail := F.FindSymbol('_tail');
+    AssertTrue('symbols', (SStart <> nil) and (STail <> nil));
+    Data := F.FindSection('__DATA', '__data');
+    Off := Data.Offset + (SStart.Value - Data.Addr);
+    AssertEquals('the anchor is this object''s copy', STail.Value - 8,
+      RdU64At(Img, Off));
+    AssertEquals('8-byte difference', -8, RdU64At(Img, Off + 8));
+    AssertEquals('4-byte difference, plus the 4 stored there', 12,
+      Int64(RdU32At(Img, Off + 16)));
+    AssertEquals('the next field is untouched', 77,
+      Int64(RdU32At(Img, Off + 20)));
   finally
     F.Free();
   end;

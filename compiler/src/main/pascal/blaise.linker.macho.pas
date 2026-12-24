@@ -109,6 +109,11 @@ type
     function BindOrdinalOf(const AName: string): Int;
     procedure PatchStream(AStream: Int; AOff: Int64; ASize: Int;
       AValue: Int64);
+    { The address of symbol ASym of object AObj in the image; AIsImport when no
+      object defines it.  AOwnText: a routine this object defines means its own
+      copy, whichever copy of a weak one the image uses. }
+    function TargetOf(AObj: Int; ASym: TMoSymbol; AOwnText: Boolean;
+      out AIsImport: Boolean): Int64;
     function ReadStream(AStream: Int; AOff: Int64;
       ASize: Int): Int64;
   public
@@ -699,6 +704,38 @@ begin
   end;
 end;
 
+function TMachOLinker.TargetOf(AObj: Int; ASym: TMoSymbol;
+  AOwnText: Boolean; out AIsImport: Boolean): Int64;
+var
+  DefIdx: Int;
+  Obj: TMachOFile;
+  Own: Boolean;
+begin
+  { An EXTERNAL symbol always binds to the one definition CollectSymbols
+    kept, even when this object defines it too: every unit carries its
+    own weak copy of e.g. _typeinfo_TObject, and binding to the local
+    copy left the program with several distinct "TObject"s -- a class
+    declared in a unit then never reached the TObject a handler or `is`
+    compared against, so `on E: TObject` matched nothing.  Only a
+    non-external (file-local) symbol resolves to its own section.
+
+    Except (AOwnText) for the text an unwind block or a distance is about:
+    that is this object's own copy.  Apple's assembler writes a file-local
+    label as the symbol before it plus an offset, and that symbol may be a
+    weak routine of which another object's copy was kept. }
+  Obj := FObjs.Get(AObj);
+  AIsImport := False;
+  Own := AOwnText and (ASym.Sect <> 0) and
+    (StreamOfSection(Obj.Sections.Get(ASym.Sect - 1)) = smText);
+  if not Own and ASym.IsExt() and FDefIndex.TryGetValue(ASym.Name, DefIdx) then
+    Exit(DefinedVm(DefIdx));
+  if ASym.Sect <> 0 then
+    Exit(SectionVm(FSecFirst.Get(AObj) + (ASym.Sect - 1))
+      + (ASym.Value - Obj.Sections.Get(ASym.Sect - 1).Addr));
+  AIsImport := True;
+  Result := 0;
+end;
+
 procedure TMachOLinker.ApplyFixups;
 var
   I, J, K, Strm, Imp: Int;
@@ -710,7 +747,9 @@ var
   SiteOff, SiteVm, Target, Addend, Delta, PageDelta: Int64;
   W: Int;
   Scale: Int;
-  IsImport: Boolean;
+  IsImport, PairImport, Paired: Boolean;
+  Pair: TMoReloc;
+  Minuend: TMoSymbol;
   StubVm, GotVm: Int64;
 begin
   { got binds: each slot binds its import at launch (non-lazy) }
@@ -748,9 +787,16 @@ begin
       Strm := FSecStream.Get(Flat);
       if Strm = smDropped then Continue;
       Addend := 0;
+      Paired := False;
       for K := 0 to Sec.Relocs.Count - 1 do
       begin
         R := Sec.Relocs.Get(K);
+        if Paired then
+        begin
+          { the second half of a difference, applied with the first }
+          Paired := False;
+          Continue;
+        end;
         if R.RType = ARM64_RELOC_ADDEND then
         begin
           { pseudo-reloc: 24-bit addend for the reloc that follows }
@@ -762,24 +808,35 @@ begin
         Sym := Obj.Symbols.Get(R.SymbolNum);
         SiteOff := FSecBase.Get(Flat) + R.Address;
         SiteVm := StreamVm(Strm) + SiteOff;
-        IsImport := False;
-        Target := 0;
-        { An EXTERNAL symbol always binds to the one definition CollectSymbols
-          kept, even when this object defines it too: every unit carries its
-          own weak copy of e.g. _typeinfo_TObject, and binding to the local
-          copy left the program with several distinct "TObject"s -- a class
-          declared in a unit then never reached the TObject a handler or `is`
-          compared against, so `on E: TObject` matched nothing.  Only a
-          non-external (file-local) symbol resolves to its own section. }
-        if Sym.IsExt() and FDefIndex.TryGetValue(Sym.Name, DefIdx) then
-          Target := DefinedVm(DefIdx)
-        else if Sym.Sect <> 0 then
-          Target := SectionVm(FSecFirst.Get(I) + (Sym.Sect - 1))
-            + (Sym.Value - Obj.Sections.Get(Sym.Sect - 1).Addr)
-        else
-          IsImport := True;
+        Target := Self.TargetOf(I, Sym,
+          (StreamOfSection(Sec) = smUnwind) or
+          (R.RType = ARM64_RELOC_SUBTRACTOR), IsImport);
 
         case R.RType of
+          ARM64_RELOC_SUBTRACTOR:
+          begin
+            { 'A - B': this one names B, and the UNSIGNED one that follows it,
+              at the same address, names A.  The field holds a constant to
+              add.  A distance does not move with the image: no rebase. }
+            if K + 1 >= Sec.Relocs.Count then
+              raise EMachOLinker.Create('macho linker: a subtractor ' +
+                'relocation without its pair (in ' + Obj.SourceName + ')');
+            Pair := Sec.Relocs.Get(K + 1);
+            if (Pair.RType <> ARM64_RELOC_UNSIGNED) or
+               (Pair.Address <> R.Address) or (Pair.Length_ <> R.Length_) or
+               not (R.Length_ in [2, 3]) then
+              raise EMachOLinker.Create('macho linker: malformed subtractor ' +
+                'relocation pair (in ' + Obj.SourceName + ')');
+            Minuend := Obj.Symbols.Get(Pair.SymbolNum);
+            Delta := Self.TargetOf(I, Minuend, True, PairImport) - Target;
+            if IsImport or PairImport then
+              raise EMachOLinker.Create('macho linker: difference of ' +
+                Minuend.Name + ' and ' + Sym.Name + ', of which one is not ' +
+                'defined (in ' + Obj.SourceName + ')');
+            PatchStream(Strm, SiteOff, 1 shl R.Length_,
+              Delta + ReadStream(Strm, SiteOff, 1 shl R.Length_));
+            Paired := True;
+          end;
           ARM64_RELOC_UNSIGNED:
           begin
             if R.Length_ <> 3 then

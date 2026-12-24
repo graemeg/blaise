@@ -232,7 +232,7 @@ uses
   cp.test.cli,
   cp.test.driver,
   cp.test.rtlnames,
-  cp.test.e2e.rtlnames,
+  cp.test.e2e.rtlnames, cp.test.e2e.assemblers,
   cp.test.e2e.inherit,
   cp.test.e2e.generics,
   cp.test.e2e.interfaces,
