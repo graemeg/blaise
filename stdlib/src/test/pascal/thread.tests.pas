@@ -975,6 +975,10 @@ begin
     Threads[I].WaitFor();
     Calls := Calls + Threads[I].Calls;
   end;
+  { a slow machine may run out of time, but the turns never stop before }
+  AssertTrue(IntToStr(GTurn.Load()) + ' turns taken',
+    (GTurn.Load() = TURN_THREADS * TURN_ROUNDS) or
+    (MonotonicNowNs() > GTurnEnd));
   AssertTrue('some turns were taken', GTurn.Load() > 0);
   Calls := Calls div GTurn.Load();
   AssertTrue(IntToStr(Calls) + ' calls for each turn',
