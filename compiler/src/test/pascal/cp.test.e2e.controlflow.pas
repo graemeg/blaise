@@ -26,6 +26,11 @@ type
       condition, also out of a try block and in nested loops; arm64 jumped
       to the top of the body and never tested it }
     procedure TestRun_ContinueInRepeat_TestsCondition;
+    { BUG-20261224-x86-case-32bit: a case selects by the whole value of its
+      selector, ordered by its own sign: x86-64 compared 32 bits, signed, so
+      4294967297 took the branch of 1 and a UInt32 above High(Int32) no
+      range }
+    procedure TestRun_CaseSelector_WholeValueAndSign;
     { BUG-20261224-signed-unsigned-compare: a signed operand beside an
       unsigned one of up to 32 bits, and enumerations with negative
       ordinals, compare by value; the bits were compared unsigned }
@@ -1680,6 +1685,93 @@ begin
     '43 text' + LE +
     '3' + LE, 0);
   AssertLeakFreeOnAll(Src, 'text');
+end;
+
+procedure TE2EControlFlowTests.TestRun_CaseSelector_WholeValueAndSign;
+const
+  Src = '''
+    program P;
+    function CI64(X: Int64): Int;
+    begin
+      case X of
+        1: Result := 1;
+        5..9: Result := 2;
+        -4..-1: Result := 3;
+        10000000000..10000000005: Result := 4;
+        Low(Int64): Result := 5;
+      else
+        Result := 0;
+      end;
+    end;
+    function CU64(X: UInt64): Int;
+    begin
+      case X of
+        1: Result := 1;
+        5..10000000000: Result := 2;
+        18446744073709551615: Result := 3;
+        9223372036854775807..9223372036854775809: Result := 4;
+      else
+        Result := 0;
+      end;
+    end;
+    function CU32(X: UInt32): Int;
+    begin
+      case X of
+        1: Result := 1;
+        5..4000000000: Result := 2;
+        4294967295: Result := 3;
+      else
+        Result := 0;
+      end;
+    end;
+    function CI32(X: Int32): Int;
+    begin
+      case X of
+        -2147483648..-1: Result := 1;
+        0..2147483647: Result := 2;
+      else
+        Result := 0;
+      end;
+    end;
+    function CI8(X: Int8): Int;
+    begin
+      case X of
+        -128..-1: Result := 1;
+        0..127: Result := 2;
+      else
+        Result := 0;
+      end;
+    end;
+    function CB(X: Byte): Int;
+    begin
+      case X of
+        0..127: Result := 1;
+        128..255: Result := 2;
+      else
+        Result := 0;
+      end;
+    end;
+    begin
+      WriteLn(CI64(1), CI64(4294967297), CI64(6), CI64(4294967302), CI64(-2),
+        CI64(4294967295), CI64(10000000003), CI64(1410065411), CI64(Low(Int64)),
+        CI64(0));
+      WriteLn(CU64(1), CU64(5), CU64(9999999999), CU64(18446744073709551615),
+        CU64(10000000001), CU64(9223372036854775808), CU64(4294967295));
+      WriteLn(CU32(1), CU32(5), CU32(3000000000), CU32(4294967295), CU32(2),
+        CU32(4000000001));
+      WriteLn(CI32(Low(Int32)), CI32(-1), CI32(0), CI32(High(Int32)));
+      WriteLn(CI8(-128), CI8(-1), CI8(0), CI8(127), CB(0), CB(127), CB(128),
+        CB(255));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1020304050' + LE +
+    '1223042' + LE +
+    '122300' + LE +
+    '1122' + LE +
+    '11221122' + LE, 0);
 end;
 
 initialization

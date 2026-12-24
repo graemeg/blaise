@@ -17835,6 +17835,7 @@ var
   I, J:         Int;
   BranchLabels: TStringList;
   CaseSelMark:  Int;
+  Below, Above: string;
 
   { The selector's last use is the dispatch: an owned string (a call result,
     a concatenation) is disposed on the way into every branch body and the
@@ -17854,11 +17855,25 @@ begin
   { Evaluate selector once, keep in %rax, save to %r10 (caller-saved scratch). }
   CaseSelMark := FPendingRelCount;
   Self.EmitExprToEax(AStmt.Selector);
+  if not AStmt.IsStringCase then
+    Self.EmitNarrowToType(AStmt.Selector.ResolvedType);
   Self.Emit(#9'movq %rax, %r10');
   { the selector may read a field off a transient; it is now safe in %r10, so
     flush its deferred base (flush clobbers %rax/%rdi, not %r10).  Evaluated
     once (BUG-049). }
   Self.FlushNativePendingReleases(CaseSelMark);
+
+  { a range is ordered with the selector's own signedness }
+  if IsUnsignedInt(AStmt.Selector.ResolvedType) then
+  begin
+    Below := 'jb ';
+    Above := 'ja ';
+  end
+  else
+  begin
+    Below := 'jl ';
+    Above := 'jg ';
+  end;
 
   EndLbl  := Self.NewLabel('csend');
   ElseLbl := Self.NewLabel('cselse');
@@ -17879,20 +17894,21 @@ begin
       NextLbl := Self.NewLabel('csnxt');
       if TASTExpr(Branch.Values.Items[J]) is TSetRangeExpr then
       begin
-        { Range label lo..hi: match when (sel >= lo) and (sel <= hi).  Signed
-          ordinal comparison; selector stays in %r10 across both bound evals. }
+        { Range label lo..hi: match when (sel >= lo) and (sel <= hi), in
+          64 bits: the selector may be an Int64 or a UInt64.  It stays in
+          %r10 across both bound evals. }
         Self.Emit(#9'pushq %r10');
         Self.EmitExprToEax(TSetRangeExpr(Branch.Values.Items[J]).LowExpr);
-        Self.Emit(#9'movl %eax, %ecx');
+        Self.Emit(#9'movq %rax, %rcx');
         Self.Emit(#9'popq %r10');
-        Self.Emit(#9'cmpl %ecx, %r10d');
-        Self.Emit(#9'jl ' + NextLbl);        { sel < lo -> no match }
+        Self.Emit(#9'cmpq %rcx, %r10');
+        Self.Emit(#9 + Below + NextLbl);     { sel < lo -> no match }
         Self.Emit(#9'pushq %r10');
         Self.EmitExprToEax(TSetRangeExpr(Branch.Values.Items[J]).HighExpr);
-        Self.Emit(#9'movl %eax, %ecx');
+        Self.Emit(#9'movq %rax, %rcx');
         Self.Emit(#9'popq %r10');
-        Self.Emit(#9'cmpl %ecx, %r10d');
-        Self.Emit(#9'jg ' + NextLbl);        { sel > hi -> no match }
+        Self.Emit(#9'cmpq %rcx, %r10');
+        Self.Emit(#9 + Above + NextLbl);     { sel > hi -> no match }
         Self.Emit(#9'jmp ' + BranchLbl);
       end
       else if AStmt.IsStringCase then
@@ -17915,9 +17931,9 @@ begin
         { Integer/enum comparison }
         Self.Emit(#9'pushq %r10');
         Self.EmitExprToEax(TASTExpr(Branch.Values.Items[J]));
-        Self.Emit(#9'movl %eax, %ecx');
+        Self.Emit(#9'movq %rax, %rcx');
         Self.Emit(#9'popq %r10');
-        Self.Emit(#9'cmpl %ecx, %r10d');
+        Self.Emit(#9'cmpq %rcx, %r10');
         Self.Emit(#9'je ' + BranchLbl);
         Self.Emit(#9'jmp ' + NextLbl);
       end;
