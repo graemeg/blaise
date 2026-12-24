@@ -2812,6 +2812,7 @@ begin
   begin
     IL := TIntLiteral.Create();
     IL.Value := TIntLiteral(AExpr).Value;
+    IL.IsUInt64 := TIntLiteral(AExpr).IsUInt64;
     Result := IL;
   end
   else if AExpr is TFloatLiteral then

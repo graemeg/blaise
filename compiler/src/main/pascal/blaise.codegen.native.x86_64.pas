@@ -1331,6 +1331,8 @@ type
       pop left → %xmm1, then addsd/subsd/mulsd/divsd. }
     procedure EmitFloatConstToXmm0(const AText: string; ASingle: Boolean);
     procedure EmitExprToXmm0(AExpr: TASTExpr);
+    procedure EmitExprToXmm0As(AExpr: TASTExpr; AWantSingle: Boolean);
+    procedure EmitRaxToXmm0(AType: TTypeDesc; ASingle: Boolean);
     function EmitFloatBuiltin(FC: TFuncCallExpr): Boolean;
     { One- and two-argument float math builtins, result in %xmm0.  Both the
       float emitter and the rax-value context dispatch through these, so a
@@ -9625,6 +9627,67 @@ begin
   Inc(FLabelCount);
 end;
 
+{ Convert the integer in %rax, of type AType, to a float in %xmm0.  The
+  instruction converts a signed value; a UInt64 from 2^63 up is halved first,
+  its lowest bit kept in the one above it so that the conversion still rounds
+  to nearest even, and doubled afterwards. }
+procedure TX86_64Backend.EmitRaxToXmm0(AType: TTypeDesc; ASingle: Boolean);
+var
+  Cvt, Dbl: string;
+  LHigh, LDone: string;
+begin
+  if ASingle then
+  begin
+    Cvt := #9'cvtsi2ssq %rax, %xmm0';
+    Dbl := #9'addss %xmm0, %xmm0';
+  end
+  else
+  begin
+    Cvt := #9'cvtsi2sdq %rax, %xmm0';
+    Dbl := #9'addsd %xmm0, %xmm0';
+  end;
+  if (AType = nil) or (AType.Kind <> tyUInt64) then
+  begin
+    Self.Emit(Cvt);
+    Exit;
+  end;
+  LHigh := Self.NewLabel('u2f');
+  LDone := Self.NewLabel('u2fe');
+  Self.Emit(#9'testq %rax, %rax');
+  Self.Emit(#9'js ' + LHigh);
+  Self.Emit(Cvt);
+  Self.Emit(#9'jmp ' + LDone);
+  Self.Emit(LHigh + ':');
+  Self.Emit(#9'movq %rax, %rcx');
+  Self.Emit(#9'shrq $1, %rax');
+  Self.Emit(#9'andq $1, %rcx');
+  Self.Emit(#9'orq %rcx, %rax');
+  Self.Emit(Cvt);
+  Self.Emit(Dbl);
+  Self.Emit(LDone + ':');
+end;
+
+{ EmitExprToXmm0 for a consumer that needs a given width.  An integer goes to
+  that width in one conversion: through Double, a wide one would be rounded
+  twice on its way to Single. }
+procedure TX86_64Backend.EmitExprToXmm0As(AExpr: TASTExpr;
+  AWantSingle: Boolean);
+const
+  ExactInDouble = Int64(9007199254740992);
+begin
+  if AWantSingle and IsIntFamily(AExpr.ResolvedType) and
+     not ((AExpr is TIntLiteral) and
+          (TIntLiteral(AExpr).Value >= -ExactInDouble) and
+          (TIntLiteral(AExpr).Value <= ExactInDouble)) then
+  begin
+    Self.EmitExprToEax(AExpr);
+    Self.EmitRaxToXmm0(AExpr.ResolvedType, True);
+    Exit;
+  end;
+  Self.EmitExprToXmm0(AExpr);
+  Self.EmitXmm0WidthAdjust(AExpr.ResolvedType, AWantSingle);
+end;
+
 procedure TX86_64Backend.EmitExprToXmm0(AExpr: TASTExpr);
 var
   FloatElem: TTypeDesc;
@@ -9679,7 +9742,11 @@ begin
     Self.Emit('.section .rodata');
     Self.Emit('.balign 8');
     Self.Emit(Format('.LF%s:', [IntToStr(FLabelCount)]));
-    Self.Emit(Format(#9'.double %d.0', [TIntLiteral(AExpr).Value]));
+    if TIntLiteral(AExpr).IsUInt64 then
+      Self.Emit(Format(#9'.double %s.0',
+        [UInt64ToStr(UInt64(TIntLiteral(AExpr).Value))]))
+    else
+      Self.Emit(Format(#9'.double %d.0', [TIntLiteral(AExpr).Value]));
     Self.Emit('.text');
     Inc(FLabelCount);
     Exit;
@@ -9690,7 +9757,7 @@ begin
   if (AExpr.ResolvedType <> nil) and IsIntFamily(AExpr.ResolvedType) then
   begin
     Self.EmitExprToEax(AExpr);
-    Self.Emit(#9'cvtsi2sdq %rax, %xmm0');
+    Self.EmitRaxToXmm0(AExpr.ResolvedType, False);
     Exit;
   end;
 
@@ -9864,15 +9931,13 @@ begin
       from the operation width (mixed Single/Double, integer operands and
       integer literals — which EmitExprToXmm0 produces as Double) are
       converted as they arrive. }
-    Self.EmitExprToXmm0(BE.Left);
-    Self.EmitXmm0WidthAdjust(BE.Left.ResolvedType, IsS);
+    Self.EmitExprToXmm0As(BE.Left, IsS);
     Self.Emit(#9'subq $8, %rsp');
     if IsS then
       Self.Emit(#9'movss %xmm0, (%rsp)')
     else
       Self.Emit(#9'movsd %xmm0, (%rsp)');
-    Self.EmitExprToXmm0(BE.Right);
-    Self.EmitXmm0WidthAdjust(BE.Right.ResolvedType, IsS);
+    Self.EmitExprToXmm0As(BE.Right, IsS);
     if BE.Op = boMod then
     begin
       { float mod is C fmod: the RTL kernel takes left in %xmm0 and right
@@ -9962,8 +10027,7 @@ begin
       integer-typed operand arrives converted (Double), so it is narrowed to
       the operation width first, as the binary arm does. }
     IsS := (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tySingle);
-    Self.EmitExprToXmm0(TNegExpr(AExpr).Expr);
-    Self.EmitXmm0WidthAdjust(TNegExpr(AExpr).Expr.ResolvedType, IsS);
+    Self.EmitExprToXmm0As(TNegExpr(AExpr).Expr, IsS);
     if IsS then
     begin
       Self.Emit(#9'movd %xmm0, %eax');
@@ -10008,25 +10072,8 @@ begin
       numeric conversion, never a bit copy. }
     if (FC.ResolvedDecl = nil) and (FC.Args.Count = 1) then
     begin
-      if (TASTExpr(FC.Args.Items[0]).ResolvedType <> nil) and
-         TASTExpr(FC.Args.Items[0]).ResolvedType.IsFloat() then
-      begin
-        Self.EmitExprToXmm0(TASTExpr(FC.Args.Items[0]));
-        if (TASTExpr(FC.Args.Items[0]).ResolvedType.Kind = tySingle) and
-           (FC.ResolvedType.Kind = tyDouble) then
-          Self.Emit(#9'cvtss2sd %xmm0, %xmm0')
-        else if (TASTExpr(FC.Args.Items[0]).ResolvedType.Kind = tyDouble) and
-                (FC.ResolvedType.Kind = tySingle) then
-          Self.Emit(#9'cvtsd2ss %xmm0, %xmm0');
-      end
-      else
-      begin
-        Self.EmitExprToEax(TASTExpr(FC.Args.Items[0]));
-        if FC.ResolvedType.Kind = tySingle then
-          Self.Emit(#9'cvtsi2ssq %rax, %xmm0')
-        else
-          Self.Emit(#9'cvtsi2sdq %rax, %xmm0');
-      end;
+      Self.EmitExprToXmm0As(TASTExpr(FC.Args.Items[0]),
+        FC.ResolvedType.Kind = tySingle);
       Exit;
     end;
     if FC.IsImplicitSelfMethod and (FC.ResolvedDecl <> nil) then
@@ -11051,8 +11098,7 @@ begin
         EmitExprToXmm0 then leaves a genuine 32-bit Single bit pattern in
         %xmm0; _DoubleToStr(V: Double) reads it via a movsd ABI, so it
         must be widened here. }
-      Self.EmitExprToXmm0(TASTExpr(FC.Args.Items[0]));
-      Self.EmitXmm0WidthAdjust(TASTExpr(FC.Args.Items[0]).ResolvedType, False);
+      Self.EmitExprToXmm0As(TASTExpr(FC.Args.Items[0]), False);
       Self.Emit(#9'callq _DoubleToStr');
       Exit;
     end;
@@ -11063,8 +11109,7 @@ begin
         Double-typed sub-expression implicitly narrowed) -- narrow to
         Single here so _SingleToStr (movss ABI) always sees a genuine
         32-bit value, not a Double bit pattern. }
-      Self.EmitExprToXmm0(TASTExpr(FC.Args.Items[0]));
-      Self.EmitXmm0WidthAdjust(TASTExpr(FC.Args.Items[0]).ResolvedType, True);
+      Self.EmitExprToXmm0As(TASTExpr(FC.Args.Items[0]), True);
       Self.Emit(#9'callq _SingleToStr');
       Exit;
     end;
@@ -11708,13 +11753,11 @@ begin
     begin
       IsS := (BE.Left.ResolvedType <> nil) and (BE.Left.ResolvedType.Kind = tySingle) and
              (BE.Right.ResolvedType <> nil) and (BE.Right.ResolvedType.Kind = tySingle);
-      Self.EmitExprToXmm0(BE.Left);
-      Self.EmitXmm0WidthAdjust(BE.Left.ResolvedType, IsS);
+      Self.EmitExprToXmm0As(BE.Left, IsS);
       Self.Emit(#9'subq $8, %rsp');
       if IsS then Self.Emit(#9'movss %xmm0, (%rsp)')
       else        Self.Emit(#9'movsd %xmm0, (%rsp)');
-      Self.EmitExprToXmm0(BE.Right);
-      Self.EmitXmm0WidthAdjust(BE.Right.ResolvedType, IsS);
+      Self.EmitExprToXmm0As(BE.Right, IsS);
       if IsS then
         Self.Emit(#9'movss (%rsp), %xmm1')
       else
@@ -14679,8 +14722,7 @@ begin
       { Float scalar argument: materialise to %xmm0 at the declared
         parameter's width and push its 8-byte bit pattern as one slot;
         EmitIntfRegArgs routes it into an xmm register. }
-      Self.EmitExprToXmm0(Arg);
-      Self.EmitXmm0WidthAdjust(Arg.ResolvedType,
+      Self.EmitExprToXmm0As(Arg,
         Self.IntfParamTypeAt(AIntf, AMethName, I, Arg).Kind = tySingle);
       Self.Emit(#9'subq $8, %rsp');
       Self.Emit(#9'movsd %xmm0, 0(%rsp)');
@@ -15051,9 +15093,7 @@ begin
       and push its 8-byte bit pattern onto the stack as one slot.  The pop loop
       (EmitPopMethodArgsToRegs) routes this slot into an xmm argument register
       per the SysV ABI instead of an integer register. }
-    Self.EmitExprToXmm0(AArg);
-    Self.EmitXmm0WidthAdjust(AArg.ResolvedType,
-      APar.ResolvedType.Kind = tySingle);
+    Self.EmitExprToXmm0As(AArg, APar.ResolvedType.Kind = tySingle);
     Self.Emit(#9'subq $8, %rsp');
     Self.Emit(#9'movsd %xmm0, 0(%rsp)');
   end
@@ -15584,9 +15624,7 @@ begin
     end
     else if Self.OverflowArgIsFloat(AParams, I) then
     begin
-      Self.EmitExprToXmm0(Arg);
-      Self.EmitXmm0WidthAdjust(Arg.ResolvedType,
-        Par.ResolvedType.Kind = tySingle);
+      Self.EmitExprToXmm0As(Arg, Par.ResolvedType.Kind = tySingle);
       Self.Emit(Format(#9'movsd %%xmm0, %d(%%rsp)', [Dest]));
     end
     else
@@ -16630,13 +16668,11 @@ begin
     begin
       IsS := (BE.Left.ResolvedType <> nil) and (BE.Left.ResolvedType.Kind = tySingle) and
              (BE.Right.ResolvedType <> nil) and (BE.Right.ResolvedType.Kind = tySingle);
-      Self.EmitExprToXmm0(BE.Left);
-      Self.EmitXmm0WidthAdjust(BE.Left.ResolvedType, IsS);
+      Self.EmitExprToXmm0As(BE.Left, IsS);
       Self.Emit(#9'subq $8, %rsp');
       if IsS then Self.Emit(#9'movss %xmm0, (%rsp)')
       else        Self.Emit(#9'movsd %xmm0, (%rsp)');
-      Self.EmitExprToXmm0(BE.Right);
-      Self.EmitXmm0WidthAdjust(BE.Right.ResolvedType, IsS);
+      Self.EmitExprToXmm0As(BE.Right, IsS);
       if IsS then
         Self.Emit(#9'movss (%rsp), %xmm1')
       else
@@ -18947,10 +18983,9 @@ begin
         { Non-managed implicit-Self field (integer, float, enum, etc.). }
         if IsFloatFamily(Asgn.ResolvedLhsType) then
         begin
-          Self.EmitExprToXmm0(Asgn.Expr);
           { Narrow a Double/integer RHS to Single before the movss store
             (see the TFieldAssignment float path). }
-          Self.EmitXmm0WidthAdjust(Asgn.Expr.ResolvedType,
+          Self.EmitExprToXmm0As(Asgn.Expr,
             Asgn.ResolvedLhsType.Kind = tySingle);
           Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('Self')]));
           if ISFld.Offset > 0 then
@@ -19589,12 +19624,10 @@ begin
     if IsFloatFamily(Asgn.ResolvedLhsType) then
     begin
       { Float assignment: value → %xmm0, then store. }
-      Self.EmitExprToXmm0(Asgn.Expr);
       { Adjust the value to the LHS width: Double/integer RHS into a Single
         LHS narrows (cvtsd2ss); a Single RHS into a Double LHS widens
         (cvtss2sd). }
-      Self.EmitXmm0WidthAdjust(Asgn.Expr.ResolvedType,
-        Asgn.ResolvedLhsType.Kind = tySingle);
+      Self.EmitExprToXmm0As(Asgn.Expr, Asgn.ResolvedLhsType.Kind = tySingle);
       { CAPTURED first (see the float read + integer arms): a captured var-param
         float must go through _cap_ with an extra deref, not the var-param arm's
         bogus Name(%rip) (BUG-20260720-capture-varparam). }
@@ -21095,9 +21128,7 @@ begin
       begin
         { a float element: its bit pattern travels through %rax (the integer
           path rejected a float literal outright) }
-        Self.EmitExprToXmm0(FA.Expr);
-        Self.EmitXmm0WidthAdjust(FA.Expr.ResolvedType,
-          DAElemType.Kind = tySingle);
+        Self.EmitExprToXmm0As(FA.Expr, DAElemType.Kind = tySingle);
         Self.Emit(#9'movq %xmm0, %rax');
       end
       else
@@ -21601,13 +21632,11 @@ begin
     end;
     if IsFloatFamily(FA.FieldInfo.TypeDesc) then
     begin
-      Self.EmitExprToXmm0(FA.Expr);
       { An integer RHS (and any Double sub-expression) lands in %xmm0 as a
         DOUBLE; a Single field needs it narrowed (cvtsd2ss) before the movss
         store, else only the low 32 bits of the double are written — garbage.
         Mirrors the QBE swtof/truncd field-store conversion. }
-      Self.EmitXmm0WidthAdjust(FA.Expr.ResolvedType,
-        FA.FieldInfo.TypeDesc.Kind = tySingle);
+      Self.EmitExprToXmm0As(FA.Expr, FA.FieldInfo.TypeDesc.Kind = tySingle);
       if FA.ObjExpr <> nil then
       begin
         Self.Emit(#9'subq $8, %rsp');
@@ -22451,9 +22480,7 @@ begin
         expression; the integer store path (movq) would store garbage. }
       if IsFloatFamily(DAElemType) then
       begin
-        Self.EmitExprToXmm0(SSA.ValueExpr);
-        Self.EmitXmm0WidthAdjust(SSA.ValueExpr.ResolvedType,
-                                 DAElemType.Kind = tySingle);
+        Self.EmitExprToXmm0As(SSA.ValueExpr, DAElemType.Kind = tySingle);
         Self.Emit(#9'movq %xmm0, %rax');
       end
       else if DAElemType.Kind in [tyByte, tyBoolean] then
@@ -22722,9 +22749,7 @@ begin
       spill through %rax (see the dyn-array float branch above). }
     if IsFloatFamily(DAElemType) then
     begin
-      Self.EmitExprToXmm0(SSA.ValueExpr);
-      Self.EmitXmm0WidthAdjust(SSA.ValueExpr.ResolvedType,
-                               DAElemType.Kind = tySingle);
+      Self.EmitExprToXmm0As(SSA.ValueExpr, DAElemType.Kind = tySingle);
       Self.Emit(#9'movq %xmm0, %rax');
     end
     else if DAElemType.Kind in [tyByte, tyBoolean] then
@@ -22964,11 +22989,10 @@ begin
     else if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
             (TPointerWriteStmt(AStmt).BaseTy.Kind = tyDouble) then
     begin
-      Self.EmitExprToXmm0(TPointerWriteStmt(AStmt).ValExpr);
       { EmitExprToXmm0 leaves a Single for a tySingle RHS; widen it to the
         Double slot (cvtss2sd) so 'PDouble^ := SomeSingle' stores the value,
         not the low 32 bits of the single bit-pattern. }
-      Self.EmitXmm0WidthAdjust(TPointerWriteStmt(AStmt).ValExpr.ResolvedType, False);
+      Self.EmitExprToXmm0As(TPointerWriteStmt(AStmt).ValExpr, False);
       Self.Emit(#9'subq $8, %rsp');
       Self.Emit(#9'movsd %xmm0, (%rsp)');
       Self.EmitExprToEax(TPointerWriteStmt(AStmt).PtrExpr);
@@ -22980,12 +23004,11 @@ begin
     else if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
             (TPointerWriteStmt(AStmt).BaseTy.Kind = tySingle) then
     begin
-      Self.EmitExprToXmm0(TPointerWriteStmt(AStmt).ValExpr);
       { EmitExprToXmm0 leaves a Double for a Double/integer RHS; narrow it to
         the Single slot (cvtsd2ss) so 'PSingle^ := SomeInteger' stores the
         value, not the low 32 bits of the double bit-pattern (which are 0 for
         small integers — the BUG-027 wrong-0). }
-      Self.EmitXmm0WidthAdjust(TPointerWriteStmt(AStmt).ValExpr.ResolvedType, True);
+      Self.EmitExprToXmm0As(TPointerWriteStmt(AStmt).ValExpr, True);
       Self.Emit(#9'subq $8, %rsp');
       Self.Emit(#9'movss %xmm0, (%rsp)');
       Self.EmitExprToEax(TPointerWriteStmt(AStmt).PtrExpr);
@@ -23153,8 +23176,7 @@ begin
       Self.EmitRecordCallSretAt(V, Dst)
     else if IsFloatFamily(Elem) then
     begin
-      Self.EmitExprToXmm0(V);
-      Self.EmitXmm0WidthAdjust(V.ResolvedType, Elem.Kind = tySingle);
+      Self.EmitExprToXmm0As(V, Elem.Kind = tySingle);
       Self.EmitStoreFloat(Dst, Elem);
     end
     else if (Elem.Kind in [tyRecord, tyStaticArray]) or IsJumboSet(Elem) or
@@ -23237,8 +23259,7 @@ begin
       { a float element is evaluated as a float -- a literal, an operator or
         a call has no integer form ([1.0, 2.0] was refused, [D * 2] stored
         garbage, [-D] stored -2D, [F(X)] stored 0) -- in the block's width }
-      Self.EmitExprToXmm0(TASTExpr(ALit.Elements.Items[I]));
-      Self.EmitXmm0WidthAdjust(TASTExpr(ALit.Elements.Items[I]).ResolvedType,
+      Self.EmitExprToXmm0As(TASTExpr(ALit.Elements.Items[I]),
         ElemType.Kind = tySingle);
       if ElemType.Kind = tySingle then
         Self.Emit(Format(#9'movss %%xmm0, %d(%%rsp)', [I * ElemSize]))
@@ -23318,10 +23339,9 @@ begin
       tyDouble, tySingle:
         begin
           Tag := 3;   { vtExtended — heap-box the double }
-          Self.EmitExprToXmm0(Elem);
           { A tySingle element leaves a SINGLE in %xmm0; the box always holds
             a Double, so widen (cvtss2sd) before the movsd (BUG-027 class). }
-          Self.EmitXmm0WidthAdjust(Elem.ResolvedType, False);
+          Self.EmitExprToXmm0As(Elem, False);
           Self.Emit(#9'subq $8, %rsp');
           Self.Emit(#9'movsd %xmm0, (%rsp)');   { stash the double }
           Self.Emit(#9'movl $8, %edi');
@@ -24353,8 +24373,7 @@ begin
     Par := TMethodParam(Callee.Params.Items[I]);
     if IsFloatFamily(Par.ResolvedType) then
     begin
-      Self.EmitExprToXmm0(TASTExpr(AArgs.Items[I]));
-      Self.EmitXmm0WidthAdjust(TASTExpr(AArgs.Items[I]).ResolvedType,
+      Self.EmitExprToXmm0As(TASTExpr(AArgs.Items[I]),
         (Par.ResolvedType <> nil) and (Par.ResolvedType.Kind = tySingle));
       Self.Emit(#9'movq %xmm0, %rax');
     end
@@ -25540,17 +25559,14 @@ begin
       end
       else if IsFloatFamily(ParamType) and not IsVar then
       begin
-        Self.EmitExprToXmm0(Arg);
         if (ParamType <> nil) and (ParamType.Kind = tySingle) then
         begin
-          if (Arg.ResolvedType = nil) or (Arg.ResolvedType.Kind <> tySingle) then
-            Self.Emit(#9'cvtsd2ss %xmm0, %xmm0');
+          Self.EmitExprToXmm0As(Arg, True);
           Self.Emit(Format(#9'movss %%xmm0, %d(%%rsp)', [SlotOff]));
         end
         else
         begin
-          if (Arg.ResolvedType <> nil) and (Arg.ResolvedType.Kind = tySingle) then
-            Self.Emit(#9'cvtss2sd %xmm0, %xmm0');
+          Self.EmitExprToXmm0As(Arg, False);
           Self.Emit(Format(#9'movsd %%xmm0, %d(%%rsp)', [SlotOff]));
         end;
         Inc(SlotOff, 8);
@@ -25948,16 +25964,12 @@ begin
       end
       else if Kinds.Get(I) = Ord(fakSingle) then
       begin
-        Self.EmitExprToXmm0(Arg);
-        if (Arg.ResolvedType = nil) or (Arg.ResolvedType.Kind <> tySingle) then
-          Self.Emit(#9'cvtsd2ss %xmm0, %xmm0');
+        Self.EmitExprToXmm0As(Arg, True);
         Self.Emit(Format(#9'movss %%xmm0, %d(%%rsp)', [Temp]));
       end
       else if Kinds.Get(I) = Ord(fakDouble) then
       begin
-        Self.EmitExprToXmm0(Arg);
-        if (Arg.ResolvedType <> nil) and (Arg.ResolvedType.Kind = tySingle) then
-          Self.Emit(#9'cvtss2sd %xmm0, %xmm0');
+        Self.EmitExprToXmm0As(Arg, False);
         Self.Emit(Format(#9'movsd %%xmm0, %d(%%rsp)', [Temp]));
       end
       else
@@ -26619,8 +26631,7 @@ begin
       { Float slot: materialise at the PARAM's width (a Single param wants
         the single bit pattern in the low 4 bytes; the 8-byte movsd
         store/reload is harmless). }
-      Self.EmitExprToXmm0(Arg);
-      Self.EmitXmm0WidthAdjust(Arg.ResolvedType,
+      Self.EmitExprToXmm0As(Arg,
         (ParamTy <> nil) and (ParamTy.Kind = tySingle));
       Self.Emit(Format(#9'movsd %%xmm0, %d(%%rsp)', [Slot * 8]));
     end
@@ -28516,8 +28527,7 @@ begin
           %xmm0, widen a Single to Double, then bit-copy the 64-bit pattern
           via movq into the value slot (matching the QBE backend's 'cast'). }
         Self.Emit(Format(#9'movq $2, %d(%%rbx)', [I * 16]));
-        Self.EmitExprToXmm0(Arg);
-        Self.EmitXmm0WidthAdjust(Arg.ResolvedType, False);
+        Self.EmitExprToXmm0As(Arg, False);
         Self.Emit(#9'movq %xmm0, %rax');
         Self.Emit(Format(#9'movq %%rax, %d(%%rbx)', [I * 16 + 8]));
         Continue;

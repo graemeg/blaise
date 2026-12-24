@@ -54,7 +54,10 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 46; { v46: a method sig carries IsAbstract after
+  IFACE_VERSION = 47; { v47: an integer literal above High(Int64) is a node
+                          of its own kind, 'uint', so an importer's copy (a
+                          default argument, a generic body) stays unsigned.
+                        v46: a method sig carries IsAbstract after
                           IsOverride, so an importer marks the vtable slot
                           abstract instead of naming a symbol no object
                           defines (BUG-20261221-cached-abstract-slot-loses-
@@ -1330,7 +1333,10 @@ function EncodeExprNode(AE: TASTExpr): string;
 begin
   if AE = nil then begin Result := EncodeLpstr('nil'); Exit; end;
 
-  if AE is TIntLiteral then
+  if (AE is TIntLiteral) and TIntLiteral(AE).IsUInt64 then
+    Result := EncodeLpstr('uint') +
+              EncodeLpstr(UInt64ToStr(UInt64(TIntLiteral(AE).Value)))
+  else if AE is TIntLiteral then
     Result := EncodeLpstr('int') +
               EncodeLpstr(IntToStr(TIntLiteral(AE).Value))
   else if AE is TFloatLiteral then
@@ -2124,6 +2130,12 @@ begin
   begin
     IL := TIntLiteral.Create();
     IL.Value := StrToInt64(ReadLpstrAt(AText, APos));
+    Result := IL;
+  end
+  else if Kind = 'uint' then
+  begin
+    IL := TIntLiteral.Create();
+    ParseIntOrUInt64Literal(ReadLpstrAt(AText, APos), IL.Value, IL.IsUInt64);
     Result := IL;
   end
   else if Kind = 'float' then

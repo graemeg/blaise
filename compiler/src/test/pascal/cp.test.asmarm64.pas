@@ -425,6 +425,10 @@ begin
   AssertWord('fcmp d0, d1', Int32($1E612000));
   AssertWord('fcmp d0, #0.0', Int32($1E602008));
   AssertWord('scvtf d0, x1', Int32($9E620020));
+  AssertWord('scvtf s0, x1', Int32($9E220020));
+  { the unsigned conversion (clang-verified) }
+  AssertWord('ucvtf d0, x1', Int32($9E630020));
+  AssertWord('ucvtf s3, x7', Int32($9E2300E3));
   AssertWord('fcvtzs x0, d1', Int32($9E780020));
   { round to nearest, ties to even -- the Round builtin (clang-verified) }
   AssertWord('fcvtns x0, d1', Int32($9E600020));

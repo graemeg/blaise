@@ -659,7 +659,10 @@ type
     { Float-context operand: floats via EmitExprToD0, integers via
       EmitExprToX0 + scvtf widening. }
     procedure EmitExprToD0OrConvert(AExpr: TASTExpr);
-    procedure EmitD0ToSinglePrecision(AOperand: TASTExpr);
+    { AExpr as a genuine Single in s0; its double image in d0 when ASingle }
+    procedure EmitExprToS0(AExpr: TASTExpr);
+    procedure EmitExprToD0As(AExpr: TASTExpr; ASingle: Boolean);
+    procedure EmitX0ToFloat(AType: TTypeDesc; ASingle: Boolean);
     procedure EmitSingleResultRounding(AExpr: TASTExpr);
     function  IsFloatExpr(AExpr: TASTExpr): Boolean;
     { Ownership of a string value in x0: ArcExprOwnsRef plus concat — this
@@ -3188,8 +3191,7 @@ begin
   end;
   if AFld.TypeDesc.Kind = tySingle then
   begin
-    Self.EmitExprToD0OrConvert(AValueExpr);
-    Self.Emit(#9'fcvt s0, d0');
+    Self.EmitExprToS0(AValueExpr);
     EmitInstBase('x9', AInstSlot, AInstVarParam, ABaseInfo);
     Self.Emit(Format(#9'str s0, [x9, #%d]', [Off]));
     Exit;
@@ -3364,8 +3366,7 @@ begin
   end;
   if AFld.TypeDesc.Kind = tySingle then
   begin
-    Self.EmitExprToD0OrConvert(AValueExpr);
-    Self.Emit(#9'fcvt s0, d0');
+    Self.EmitExprToS0(AValueExpr);
     Self.Emit(#9'ldr x9, [sp], #16');   { pop the base }
     Self.Emit(Format(#9'str s0, [x9, #%d]', [AFld.Offset]));
     Exit;
@@ -5488,7 +5489,8 @@ begin
     begin
       { static setter: the value is the FIRST argument (no Self) }
       if TPropertyInfo(AStmt.PropWriteInfo).TypeDesc.IsFloat() then
-        Self.EmitExprToD0OrConvert(AStmt.Expr)
+        Self.EmitExprToD0As(AStmt.Expr,
+          TPropertyInfo(AStmt.PropWriteInfo).TypeDesc.Kind = tySingle)
       else
         Self.EmitExprToX0(AStmt.Expr);
       Self.Emit(Format(#9'bl %s',
@@ -5498,7 +5500,8 @@ begin
     end;
     if TPropertyInfo(AStmt.PropWriteInfo).TypeDesc.IsFloat() then
     begin
-      Self.EmitExprToD0OrConvert(AStmt.Expr);
+      Self.EmitExprToD0As(AStmt.Expr,
+        TPropertyInfo(AStmt.PropWriteInfo).TypeDesc.Kind = tySingle);
       { a chained receiver is a full expression evaluation (it may call a
         getter), which can clobber d0 -- park the value across it }
       if AStmt.ObjExpr <> nil then
@@ -5696,8 +5699,7 @@ begin
   end;
   if AStmt.FieldInfo.TypeDesc.Kind = tySingle then
   begin
-    Self.EmitExprToD0OrConvert(AStmt.Expr);
-    Self.Emit(#9'fcvt s0, d0');
+    Self.EmitExprToS0(AStmt.Expr);
     EmitRecordBaseAddr('x9', AStmt.RecordName, AStmt.IsVarParam);
     Self.Emit(Format(#9'str s0, [x9, #%d]', [AStmt.FieldInfo.Offset]));
     Exit;
@@ -5966,7 +5968,7 @@ begin
   end;
   if Elem.Kind in [tyDouble, tySingle] then
   begin
-    Self.EmitExprToD0OrConvert(AStmt.Expr);
+    Self.EmitExprToD0As(AStmt.Expr, Elem.Kind = tySingle);
     Self.Emit(#9'str d0, [sp, #-16]!');        { park the value }
     EmitFieldElemAddrToX0(AStmt, Elem, IsDyn, Low);
     Self.Emit(#9'ldr d0, [sp], #16');          { restore value }
@@ -7549,8 +7551,7 @@ begin
       { _SingleToStr takes a genuine 32-bit Single in s0: narrow the Double
         the argument evaluates to (cf. GH #200 -- reading the wrong width
         printed garbage digits) }
-      Self.EmitExprToD0OrConvert(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
-      Self.Emit(#9'fcvt s0, d0');
+      Self.EmitExprToS0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
       EmitCallSym('_SingleToStr');
       Exit;
     end;
@@ -9840,10 +9841,9 @@ begin
     name resolves to a TYPE, so the node is a TFuncCallExpr with ResolvedDecl
     = nil and one argument — it is a real conversion, NEVER a call/bit copy.
     Mirrors x86-64 (:6912) and QBE (:12964).  The D0 contract is "d0 holds a
-    double", so: a float operand is materialised into d0 (already widened by
-    EmitExprToD0OrConvert), then when the cast TARGET is Single the value is
-    round-tripped through single precision (fcvt s0,d0 / fcvt d0,s0) so the
-    32-bit rounding actually happens — Double(Single(x)) must lose precision. }
+    double", so when the cast TARGET is Single the value is rounded to single
+    precision and widened again (EmitExprToD0As): the 32-bit rounding must
+    actually happen — Double(Single(x)) must lose precision. }
   if (AExpr is TFuncCallExpr) and
      (TFuncCallExpr(AExpr).ResolvedDecl = nil) and
      (not TFuncCallExpr(AExpr).IsIndirectCall) and
@@ -9854,12 +9854,8 @@ begin
        alias), and an unlowered builtin still reaches the honest NotYet }
      TFuncCallExpr(AExpr).IsTypeCast and AExpr.ResolvedType.IsFloat() then
   begin
-    Self.EmitExprToD0OrConvert(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
-    if AExpr.ResolvedType.Kind = tySingle then
-    begin
-      Self.Emit(#9'fcvt s0, d0');   { round to single precision }
-      Self.Emit(#9'fcvt d0, s0');   { re-widen — the D0 contract is a double }
-    end;
+    Self.EmitExprToD0As(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]),
+      AExpr.ResolvedType.Kind = tySingle);
     Exit;
   end;
   { Sqrt and a float Abs lower to the pure-Pascal runtime.math RTL, the
@@ -10012,13 +10008,9 @@ begin
       between the ISAs in its last bit. }
     IsS := (BE.ResolvedType <> nil) and (BE.ResolvedType.Kind = tySingle);
     { int operands convert on the way in (scvtf) — mixed int/float exprs }
-    Self.EmitExprToD0OrConvert(BE.Left);
-    if IsS then
-      Self.EmitD0ToSinglePrecision(BE.Left);
+    Self.EmitExprToD0As(BE.Left, IsS);
     Self.Emit(#9'str d0, [sp, #-16]!');
-    Self.EmitExprToD0OrConvert(BE.Right);
-    if IsS then
-      Self.EmitD0ToSinglePrecision(BE.Right);
+    Self.EmitExprToD0As(BE.Right, IsS);
     Self.Emit(#9'fmov d1, d0');
     Self.Emit(#9'ldr d0, [sp], #16');
     case BE.Op of
@@ -10094,14 +10086,49 @@ begin
   end;
 end;
 
-procedure TArm64Backend.EmitD0ToSinglePrecision(AOperand: TASTExpr);
+{ Convert the integer in x0, of type AType, to a float in s0 or d0. }
+procedure TArm64Backend.EmitX0ToFloat(AType: TTypeDesc; ASingle: Boolean);
+var
+  Mnem: string;
+begin
+  { a UInt64 has its own conversion: scvtf reads one from 2^63 up as
+    negative.  The narrower unsigned types are positive in x0. }
+  if (AType <> nil) and (AType.Kind = tyUInt64) then
+    Mnem := #9'ucvtf '
+  else
+    Mnem := #9'scvtf ';
+  if ASingle then
+    Self.Emit(Mnem + 's0, x0')
+  else
+    Self.Emit(Mnem + 'd0, x0');
+end;
+
+procedure TArm64Backend.EmitExprToS0(AExpr: TASTExpr);
+begin
+  { an integer is rounded to Single once: through Double, a wide one would
+    be rounded twice }
+  if IsFloatExpr(AExpr) then
+  begin
+    Self.EmitExprToD0(AExpr);
+    Self.Emit(#9'fcvt s0, d0');
+    Exit;
+  end;
+  Self.EmitExprToX0(AExpr);
+  Self.EmitX0ToFloat(AExpr.ResolvedType, True);
+end;
+
+procedure TArm64Backend.EmitExprToD0As(AExpr: TASTExpr; ASingle: Boolean);
 begin
   { an operand of a Single operation that is not itself a Single (an
     integer, a Double-typed literal or constant) takes Single precision
     first, as x86-64's cvtsi2ss / cvtsd2ss do; a Single value is exact }
-  if (AOperand.ResolvedType <> nil) and (AOperand.ResolvedType.Kind = tySingle) then
+  if not ASingle or
+     ((AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tySingle)) then
+  begin
+    Self.EmitExprToD0OrConvert(AExpr);
     Exit;
-  Self.Emit(#9'fcvt s0, d0');
+  end;
+  Self.EmitExprToS0(AExpr);
   Self.Emit(#9'fcvt d0, s0');
 end;
 
@@ -10112,7 +10139,7 @@ begin
   else
   begin
     Self.EmitExprToX0(AExpr);
-    Self.Emit(#9'scvtf d0, x0');
+    Self.EmitX0ToFloat(AExpr.ResolvedType, False);
   end;
 end;
 
@@ -11523,8 +11550,7 @@ begin
       { the target's address: through '_cap_' when captured, the caller's
         address a var param's slot holds, else the slot itself -- the
         same three cases as the Double store below }
-      Self.EmitExprToD0OrConvert(AAsgn.Expr);
-      Self.Emit(#9'fcvt s0, d0');
+      Self.EmitExprToS0(AAsgn.Expr);
       if IsCaptured(AAsgn.Name) then
       begin
         EmitLoadSlot('x9', '_cap_' + AAsgn.Name);
@@ -12246,8 +12272,7 @@ begin
     begin
       { a Single is written with 7 significant digits, as on x86-64 and by
         SingleToStr: narrow the (exact) widened value back to s0 }
-      Self.EmitExprToD0OrConvert(Arg);
-      Self.Emit(#9'fcvt s0, d0');
+      Self.EmitExprToS0(Arg);
       Self.Emit(FdMov);
       EmitCallSym('_SysWriteSingle');
     end
@@ -12808,8 +12833,7 @@ begin
   end
   else if Elem.Kind = tySingle then
   begin
-    Self.EmitExprToD0OrConvert(AValue);
-    Self.Emit(#9'fcvt s0, d0');
+    Self.EmitExprToS0(AValue);
     EmitRefreshParkedElemAddr(Ref, RefIdx, ESz, 0);
     Self.Emit(#9'ldr x9, [sp], #16');
     Self.Emit(#9'str s0, [x9]');
@@ -15194,7 +15218,7 @@ begin
   end;
   if AStmt.BaseTy.Kind in [tyDouble, tySingle] then
   begin
-    Self.EmitExprToD0OrConvert(AStmt.ValExpr);
+    Self.EmitExprToD0As(AStmt.ValExpr, AStmt.BaseTy.Kind = tySingle);
     Self.Emit(#9'str d0, [sp, #-16]!');
     Self.EmitExprToX0(AStmt.PtrExpr);
     Self.Emit(#9'ldr d0, [sp], #16');
@@ -18745,8 +18769,9 @@ begin
                 operator or a call has no integer form ([1.0, 2.0] was
                 refused, [D * 2] stored garbage, [-D] stored -2D) -- and
                 narrowed for a Single block }
-              Self.EmitExprToD0OrConvert(
-                TASTExpr(TArrayLiteralExpr(Arg).Elements.Items[K]));
+              Self.EmitExprToD0As(
+                TASTExpr(TArrayLiteralExpr(Arg).Elements.Items[K]),
+                ElT.Kind = tySingle);
               EmitAddSubImm('add', 'x9', 'sp',
                 PopRegs.Count * 16 + LitBase + LitOff + K * ESz);
               if ElT.Kind = tySingle then
@@ -19294,7 +19319,7 @@ begin
       else if FloatArgIsFloatClass(ADecl, I, Arg) then
       begin
         IsVariadicArg := ADecl.IsVarArgs and (I >= ADecl.Params.Count);
-        Self.EmitExprToD0OrConvert(Arg);
+        Self.EmitExprToD0As(Arg, FloatArgIsSingle(ADecl, I, Arg));
         Self.Emit(#9'fmov x0, d0');
         EmitPushX0();
         if (not IsVariadicArg) and (NFloat >= 8) and ADecl.IsExternal and

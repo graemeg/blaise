@@ -36,6 +36,10 @@ type
     procedure TestRun_Shifts_WrapAt32Bits;
     { not keeps its operand's width }
     procedure TestRun_Not_KeepsWidth;
+    { BUG-20261224-uint64-to-float: every place that converts an integer }
+    procedure TestRun_UInt64ToFloat_EveryConsumer;
+    procedure TestRun_UInt64Constant_KeepsItsSign;
+    procedure TestRun_IntegerToFloat_RoundsOnceToNearestEven;
     procedure TestRun_Abs_OfUnsignedValue_IsTheValue;
     { a mixed Int32/UInt32 pair keeps both values }
     procedure TestRun_MixedSign_Bitwise;
@@ -296,6 +300,284 @@ begin
     '4000000000' + LE +
     '18446744073709551615' + LE +
     '7' + LE, 0);
+end;
+
+procedure TE2EIntWidthTests.TestRun_UInt64ToFloat_EveryConsumer;
+const
+  Src = '''
+    program P;
+    type
+      TRec = record
+        D: Float64;
+        S: Float32;
+      end;
+      IShow = interface
+        procedure Show(D: Float64; S: Float32);
+      end;
+      TShow = class(TObject, IShow)
+        FD: Float64;
+        procedure Show(D: Float64; S: Float32);
+        property Value: Float64 read FD write FD;
+      end;
+      TProc = procedure(D: Float64; S: Float32);
+    const
+      Big = 1.8446744073709551616E19;
+    var
+      U: UInt64;
+      D: Float64;
+      S: Float32;
+      R: TRec;
+      AD: array[0..1] of Float64;
+      AS32: array of Float32;
+      PD: ^Float64;
+      Obj: TShow;
+      I: IShow;
+      Pr: TProc;
+
+    procedure Check(const AName: string; AOk: Boolean);
+    begin
+      if AOk then
+        WriteLn(AName)
+      else
+        WriteLn(AName, ' WRONG');
+    end;
+
+    procedure TShow.Show(D: Float64; S: Float32);
+    begin
+      Check('method', (D = Big) and (Float64(S) = Big));
+    end;
+
+    procedure Two(D: Float64; S: Float32);
+    begin
+      Check('call', (D = Big) and (Float64(S) = Big));
+    end;
+
+    procedure Open(const A: array of Float64);
+    begin
+      Check('open array', (A[0] = Big) and (A[1] = Big));
+    end;
+
+    procedure Many(A, B, C, D, E, F, G, H, I: Float64; J: Float32);
+    begin
+      Check('stack', (I = Big) and (Float64(J) = Big));
+    end;
+
+    function FD(): Float64;
+    begin
+      Result := U;
+    end;
+
+    function FS(): Float32;
+    begin
+      Exit(U);
+    end;
+
+    begin
+      U := 18446744073709551615;
+      D := U;
+      S := U;
+      Check('assignment', (D = Big) and (Float64(S) = Big));
+      Check('arithmetic', (U / 2 = Big / 2) and (U + 0.0 = Big) and (1.0 * U = Big));
+      Check('single', (Float64(U + S) = Big * 2) and (Float64(S - U) = 0.0));
+      Check('comparison', (U > 1.0) and (-1.0 < U) and (U = Big) and not (U < S));
+      if U < 0.5 then
+        WriteLn('branch WRONG');
+      while U < 0.5 do
+        Break;
+      Check('cast', (Float64(U) = Big) and (Float64(Float32(U)) = Big));
+      Two(U, U);
+      Pr := @Two;
+      Pr(U, U);
+      Obj := TShow.Create();
+      Obj.Show(U, U);
+      I := Obj;
+      I.Show(U, U);
+      Open([U, U]);
+      Many(U, U, U, U, U, U, U, U, U, U);
+      Check('result', (FD() = Big) and (Float64(FS()) = Big));
+      R.D := U;
+      R.S := U;
+      Check('record', (R.D = Big) and (Float64(R.S) = Big));
+      Obj.Value := U;
+      Check('property', Obj.FD = Big);
+      AD[1] := U;
+      SetLength(AS32, 2);
+      AS32[1] := U;
+      PD := @D;
+      PD^ := U;
+      Check('elements', (AD[1] = Big) and (Float64(AS32[1]) = Big) and (D = Big));
+      D := 18446744073709551615;
+      Check('literal', (D = Big) and (18446744073709551615 / 2 = Big / 2));
+      Check('Sqrt', Sqrt(U) = 4294967296.0);
+      WriteLn(U:22);
+      WriteLn((U / 2):24:1);
+      U := 5;
+      D := U;
+      WriteLn(D, ' ', U / 2);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'assignment' + LE +
+    'arithmetic' + LE +
+    'single' + LE +
+    'comparison' + LE +
+    'cast' + LE +
+    'call' + LE +
+    'call' + LE +
+    'method' + LE +
+    'method' + LE +
+    'open array' + LE +
+    'stack' + LE +
+    'result' + LE +
+    'record' + LE +
+    'property' + LE +
+    'elements' + LE +
+    'literal' + LE +
+    'Sqrt' + LE +
+    '  18446744073709551615' + LE +
+    '   9223372036854775800.0' + LE +
+    '5 2.5' + LE, 0);
+end;
+
+procedure TE2EIntWidthTests.TestRun_IntegerToFloat_RoundsOnceToNearestEven;
+const
+  Src = '''
+    program P;
+    const
+      { 2^53 + 2^29 + 1: through Float64 it would lose the last bit, become a
+        tie and round down }
+      N = 9007199791611905;
+      H = 9223372586610589697;
+      C: Float32 = N;
+      CH: Float32 = H;
+      A: array[0..2] of Float32 = (N, 9007199791611905, -9007199791611905);
+    type
+      TRec = record
+        S: Float32;
+      end;
+    const
+      R: TRec = (S: N);
+    var
+      V: Float32 = N;
+      I: Int64;
+      U: UInt64;
+      S: Float32;
+      D: Float64;
+
+    procedure Show(S: Float32);
+    begin
+      WriteLn(Float64(S) = 9007200328482816.0);
+    end;
+
+    begin
+      I := N;
+      U := H;
+      S := I;
+      Show(S);
+      Show(I);
+      Show(N);
+      Show(Float32(I));
+      Show(-Float32(-I));
+      WriteLn(Float64(Float32(U)) = 9223373136366403584.0);
+      U := 9223372586610589696;
+      WriteLn(Float64(Float32(U)) = 9223372036854775808.0);
+      { Float64: the neighbours of a tie, and the tie to even }
+      U := 9223372036854776833;
+      D := U;
+      WriteLn(D = 9223372036854777856.0);
+      U := 9223372036854776832;
+      D := U;
+      WriteLn(D = 9223372036854775808.0);
+      U := 9223372036854778880;
+      D := U;
+      WriteLn(D = 9223372036854779904.0);
+      { constants }
+      Show(C);
+      Show(V);
+      Show(A[0]);
+      Show(A[1]);
+      Show(-A[2]);
+      Show(R.S);
+      WriteLn(Float64(CH) = 9223373136366403584.0);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE +
+    'True' + LE, 0);
+end;
+
+procedure TE2EIntWidthTests.TestRun_UInt64Constant_KeepsItsSign;
+const
+  Src = '''
+    program P;
+    type
+      TRec = record
+        D: Float64;
+        S: Float32;
+      end;
+      TGen<T> = class
+        procedure Show();
+      end;
+    const
+      N = 18446744073709551615;
+      D: Float64 = 18446744073709551615;
+      S: Float32 = N;
+      R: TRec = (D: N; S: N);
+      A: array[0..2] of Float64 = (N, $FFFFFFFFFFFFFFFF, -9223372036854775808);
+    var
+      V: Float64 = 9223372036854775808;
+      G: TGen<Int32>;
+
+    procedure TGen<T>.Show();
+    begin
+      WriteLn(18446744073709551615);
+    end;
+
+    procedure Def(U: UInt64 = 18446744073709551615; D: Float64 = 18446744073709551615);
+    begin
+      WriteLn(U, ' ', D);
+    end;
+
+    begin
+      WriteLn(D);
+      WriteLn(S);
+      WriteLn(R.D, ' ', R.S);
+      WriteLn(A[0], ' ', A[1], ' ', A[2]);
+      WriteLn(V);
+      G := TGen<Int32>.Create();
+      G.Show();
+      Def();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1.84467440737096e+19' + LE +
+    '1.844674e+19' + LE +
+    '1.84467440737096e+19 1.844674e+19' + LE +
+    '1.84467440737096e+19 1.84467440737096e+19 -9.22337203685478e+18' + LE +
+    '9.22337203685478e+18' + LE +
+    '18446744073709551615' + LE +
+    '18446744073709551615 1.84467440737096e+19' + LE, 0);
 end;
 
 initialization

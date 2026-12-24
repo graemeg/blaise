@@ -28,6 +28,12 @@ Integer-family values (`Int32`, `Int64`, `UInt32`, `UInt64`, `Int16`,
   numeric conversion (never a bit reinterpretation).  Float-to-float
   casts likewise convert: `Float32(D)` narrows, `Float64(S)` widens.
 
+An integer keeps its value and its sign: a `UInt64` from 2^63 up converts to
+a positive float.  One the float type cannot hold exactly is rounded to the
+nearest, ties to even, and rounded once, directly to the target type: storing
+an integer in a `Float32` does not go through `Float64`.  A constant gives the
+value the same conversion gives at run time.
+
 == Rationale
 
 Both FPC and Delphi accept integer arguments at every float call site via

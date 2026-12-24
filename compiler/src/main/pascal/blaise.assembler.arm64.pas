@@ -1961,13 +1961,14 @@ procedure TArm64Assembler.EncodeInstr;
       EmitW(Wd);
       Exit;
     end;
-    if FL.Mnemonic = 'scvtf' then
+    if (FL.Mnemonic = 'scvtf') or (FL.Mnemonic = 'ucvtf') then
     begin
       NeedOps(2);
-      { int -> fp: scvtf dD, xN }
+      { int -> fp: scvtf dD, xN (signed), ucvtf dD, xN (unsigned) }
       Wd := Int32($1E220000) or (FA[1].Reg shl 5) or FA[0].Reg;
       if FA[0].Is64 then Wd := Wd or (1 shl 22);       { double dest }
       if FA[1].Is64 then Wd := Wd or (1 shl 31);       { 64-bit source }
+      if FL.Mnemonic = 'ucvtf' then Wd := Wd or (1 shl 16);
       EmitW(Wd);
       Exit;
     end;

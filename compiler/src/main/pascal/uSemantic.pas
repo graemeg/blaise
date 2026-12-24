@@ -779,6 +779,7 @@ type
     { Check that the folded value of CD, a typed constant or an initialiser,
       is one that a variable of type ATyp may be assigned, and cut an integer
       to that type's width. }
+    procedure ConstIntToFloat(CD: TConstDecl; AType: TTypeDesc);
     procedure FitScalarValue(CD: TConstDecl; ATyp: TTypeDesc;
       const ATypeName: string);
     function  FoldScalarInit(CD: TConstDecl; ATyp: TTypeDesc;
@@ -11332,6 +11333,9 @@ begin
       'got ''%s''', [AElem, AElemType.Name, AType.Name]), ALine, ACol);
   if (AType <> nil) and AType.IsFloat() then
     Exit(AStr);
+  if AElemType.IsFloat() then
+    Exit(IntegerAsFloatText(AInt,
+      (AType <> nil) and (AType.Kind = tyUInt64), AElemType));
   Result := IntToStr(AInt);
 end;
 
@@ -11448,6 +11452,8 @@ begin
   if (AElem[0] = '$') or (AElem[0] = '%') or (AElem[0] = '&') then
   begin
     ParseIntOrUInt64Literal(AElem, RadixVal, RadixIsU);
+    if AElemType.IsFloat() then
+      Exit(IntegerAsFloatText(RadixVal, RadixIsU, AElemType));
     Exit(IntToStr(RadixVal));
   end;
   if (Length(AElem) > 1) and (AElem[0] = '-') and
@@ -11459,6 +11465,13 @@ begin
   begin
     if AElemType.IsSubrange or (AElemType.Kind = tyEnum) then
       Self.CheckConstIntInRange(AElemType, StrToInt64(AElem), ALine, ACol);
+    if AElemType.Kind = tySingle then
+    begin
+      if AElem[0] = '-' then
+        Exit(IntegerAsFloatText(StrToInt64(AElem), False, AElemType));
+      ParseIntOrUInt64Literal(AElem, RadixVal, RadixIsU);
+      Exit(IntegerAsFloatText(RadixVal, RadixIsU, AElemType));
+    end;
     Exit;
   end;
   if ((AElem[0] >= '0') and (AElem[0] <= '9')) or (AElem[0] = '-') or
@@ -11786,6 +11799,64 @@ begin
   CD.StrVal := Resolved;
 end;
 
+{ The text of integer AValue, an unsigned one when AUnsigned, as a constant of
+  float type AType.  A Single gets the integer rounded to its 24 bits here: the
+  assembler and the back ends read the text as a Double first, which would
+  round a wide integer twice. }
+function IntegerAsFloatText(AValue: Int64; AUnsigned: Boolean;
+  AType: TTypeDesc): string;
+var
+  Mag, Rest, Half: UInt64;
+  Neg: Boolean;
+  Drop: Int;
+begin
+  Neg := (AValue < 0) and not AUnsigned;
+  Mag := UInt64(AValue);
+  if Neg then
+    Mag := UInt64(0) - Mag;
+  if AType.Kind = tySingle then
+  begin
+    Drop := 0;
+    while (Mag shr Drop) >= UInt64($1000000) do
+      Inc(Drop);
+    if Drop > 0 then
+    begin
+      Half := UInt64(1) shl (Drop - 1);
+      Rest := Mag and ((UInt64(1) shl Drop) - 1);
+      Mag := Mag shr Drop;
+      if (Rest > Half) or ((Rest = Half) and ((Mag and 1) = 1)) then
+        Mag := Mag + 1;
+      { 2^64, which rounding up may reach, has no UInt64 }
+      if (Drop = 40) and (Mag = UInt64($1000000)) then
+        Exit('18446744073709551616');
+      Mag := Mag shl Drop;
+    end;
+  end;
+  Result := UInt64ToStr(Mag);
+  if Neg then
+    Result := '-' + Result;
+end;
+
+procedure TSemanticAnalyser.ConstIntToFloat(CD: TConstDecl; AType: TTypeDesc);
+{ CD, an integer value for a constant or variable of float type AType, becomes
+  that float.  Nothing happens to any other value or type. }
+var
+  T: TTypeDesc;
+  IsUnsigned: Boolean;
+begin
+  if CD.IsFloat or CD.IsString or (AType = nil) or
+     not (AType.Kind in [tyDouble, tySingle]) then
+    Exit;
+  IsUnsigned := CD.IsUInt64;
+  if CD.IntValueExpr <> nil then
+  begin
+    T := Self.ConstExprOrdinalType(CD.IntValueExpr);
+    IsUnsigned := (T <> nil) and (T.Kind = tyUInt64);
+  end;
+  CD.StrVal := IntegerAsFloatText(CD.IntVal, IsUnsigned, AType);
+  CD.IsFloat := True;
+end;
+
 function TSemanticAnalyser.FoldScalarConst(CD: TConstDecl): TTypeDesc;
 var
   OrdType:  TTypeDesc;
@@ -11828,12 +11899,7 @@ begin
         [CD.TypeName, CD.Name]), CD.Line, CD.Col);
     Self.CheckConstEnumeration(Result, OrdType,
       Format('constant ''%s''', [CD.Name]), CD.Line, CD.Col);
-    if (not CD.IsFloat) and (not CD.IsString) and
-       (Result <> nil) and (Result.Kind in [tyDouble, tySingle]) then
-    begin
-      CD.StrVal  := IntToStr(CD.IntVal);
-      CD.IsFloat := True;
-    end;
+    Self.ConstIntToFloat(CD, Result);
     Self.FitScalarValue(CD, Result, CD.TypeName);
   end
   else if CD.IsString then
@@ -17297,12 +17363,7 @@ begin
   end
   else if CD.IntValueExpr <> nil then
     CD.IntVal := EvalConstIntExpr(CD.IntValueExpr, CD.Line, CD.Col);
-  if (not CD.IsFloat) and (not CD.IsString) and
-     (Typ.Kind in [tyDouble, tySingle]) then
-  begin
-    CD.StrVal  := IntToStr(CD.IntVal);
-    CD.IsFloat := True;
-  end;
+  Self.ConstIntToFloat(CD, Typ);
 
   if CD.IntValueExpr <> nil then
     Self.CheckConstEnumeration(Typ,
@@ -22685,6 +22746,7 @@ begin
   begin
     ILit       := TIntLiteral.Create();
     ILit.Value := TIntLiteral(ASrc).Value;
+    ILit.IsUInt64 := TIntLiteral(ASrc).IsUInt64;
     ILit.Line  := ASrc.Line;
     ILit.Col   := ASrc.Col;
     ILit.ResolvedType := ASrc.ResolvedType;
