@@ -48,6 +48,9 @@ type
 
 implementation
 
+const
+  LE = #10;
+
 procedure TE2EVarInitTests.SetUp;
 begin
   inherited SetUp();

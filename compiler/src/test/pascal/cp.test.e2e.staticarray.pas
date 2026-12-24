@@ -227,6 +227,8 @@ type
 implementation
 
 const
+  LE = #10;
+
   SrcAnonReadWrite =
     '''
     program P;
