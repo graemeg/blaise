@@ -707,6 +707,9 @@ type
     { Inside a generic instantiation: the uses-chain walk of the contexts the
       instantiation was entered from (innermost first). }
     function LookupViaOuterChains(const AName: string): TSymbol; virtual;
+    { What AUnit itself declares as AName, in either section, also when a later
+      module's declaration took the name in the global scope; nil if nothing. }
+    function FindUnitSymbol(const AUnit, AName: string): TSymbol; virtual;
     { A lookup returned a generic instance's type (AInst is its
       TGenericInstance).  The analyser makes the instance part of the unit
       being analysed, so each unit that uses an instance emits its own weak
@@ -767,6 +770,8 @@ type
       so the caller can diagnose. }
     FGenericDeclUnits: TStringList;
     FGenericRoutineDeclUnits: TStringList;
+    { The names of those that an implementation section declares. }
+    FPrivateGenerics: TStringList;
     { The generics of units that are linked from their cached objects, whether
       their interfaces are imported or not: 'T' or 'R' (type, routine) and the
       name, and in parallel the declaring unit. }
@@ -1148,6 +1153,10 @@ type
     function  LinkGeneric(const AKey, AUnit: string): string;
     { Declaring unit of generic routine AName as registered ('' if unknown). }
     function  GenericRoutineDeclUnit(const AName: string): string;
+    { The generic AName, a type or a routine, is one of its unit's
+      implementation section. }
+    procedure NotePrivateGeneric(const AName: string);
+    function  IsPrivateGeneric(const AName: string): Boolean;
     { Take ownership of a synthesised TMethodDecl produced during
       .bif import.  Lifetime tracks the symbol table; callers do
       not free.  Returns the same pointer for caller convenience. }
@@ -1274,6 +1283,11 @@ begin
 end;
 
 function TUsesChainProvider.LookupViaOuterChains(const AName: string): TSymbol;
+begin
+  Result := nil;
+end;
+
+function TUsesChainProvider.FindUnitSymbol(const AUnit, AName: string): TSymbol;
 begin
   Result := nil;
 end;
@@ -2367,6 +2381,8 @@ begin
   FGenericRoutines := TStringList.Create();
   FGenericRoutines.CaseSensitive := False;
   FGenericRoutineDeclUnits := TStringList.Create();
+  FPrivateGenerics := TStringList.Create();
+  FPrivateGenerics.CaseSensitive := False;
   FLinkedGenerics := TStringList.Create();
   FLinkedGenerics.CaseSensitive := False;
   FLinkedGenericUnits := TStringList.Create();
@@ -2802,6 +2818,8 @@ begin
     Exit;
   FGenerics.AddObject(AName, ATempl);
   FGenericDeclUnits.Add(ADeclUnit);
+  if FDefineImplPrivate then
+    Self.NotePrivateGeneric(AName);
   FGenericTemplates.Add(ATempl);
 end;
 
@@ -2880,6 +2898,16 @@ begin
     Result := FGenericRoutineDeclUnits.Strings[Idx]
   else
     Result := '';
+end;
+
+procedure TSymbolTable.NotePrivateGeneric(const AName: string);
+begin
+  FPrivateGenerics.Add(AName);
+end;
+
+function TSymbolTable.IsPrivateGeneric(const AName: string): Boolean;
+begin
+  Result := FPrivateGenerics.IndexOf(AName) >= 0;
 end;
 
 function TSymbolTable.OwnImportedDecl(ADecl: TObject): TObject;
@@ -3599,7 +3627,10 @@ begin
       Result := Sym
     else
     begin
-      Result := FUsesChainProvider.LookupViaUsesChain(AName);
+      { its own, whose name the instantiating module took }
+      Result := FUsesChainProvider.FindUnitSymbol(FGenericViewUnit, AName);
+      if Result = nil then
+        Result := FUsesChainProvider.LookupViaUsesChain(AName);
       if (Result = nil) and (Sym <> nil) and (Sym.Kind <> skModule)
          and (Sym.OwningUnit <> '')
          and FUsesChainProvider.IsUnitInViewChain(Sym.OwningUnit) then

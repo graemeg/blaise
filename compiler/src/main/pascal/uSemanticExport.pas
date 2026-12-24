@@ -750,6 +750,31 @@ end;
 { Pair interface-section generic routine declarations with their
   impl-side body, and emit TGenericBody entries for generic types
   (whose Def is TGenericTypeDef). }
+{ Adds generic routine ADecl, whose body AImpl has, to AIface. }
+procedure AddGenericRoutine(ADecl, AImpl: TMethodDecl; AIface: TUnitInterface);
+var
+  GBody: TGenericBody;
+  J: Int;
+begin
+  GBody := TGenericBody.Create();
+  GBody.Name := ADecl.Name;
+  GBody.IsType := False;
+  GBody.RoutineSig := BuildRoutineSig(ADecl, AIface, nil);
+  GBody.Body := CloneBlock(AImpl.Body);
+  { Clone the impl-side TMethodDecl (with body) so the AST template
+    is self-contained.  CloneMethodDecl owns the body it copies. }
+  GBody.MethodDecl := CloneMethodDecl(AImpl);
+  for J := 0 to ADecl.TypeParams.Count - 1 do
+  begin
+    GBody.TypeParams.Add(ADecl.TypeParams.Strings[J]);
+    if ADecl.TypeParamConstraints <> nil then
+      GBody.Constraints.Add(ADecl.TypeParamConstraints.Strings[J])
+    else
+      GBody.Constraints.Add('');
+  end;
+  AIface.AddGenericBody(GBody);
+end;
+
 procedure ExportGenericBodies(AUnit: TUnit; AIface: TUnitInterface);
 var
   I:        Int;
@@ -772,23 +797,7 @@ begin
     ImplDecl := FindImplBody(AUnit, Decl);
     if ImplDecl = nil then Continue;
 
-    GBody := TGenericBody.Create();
-    GBody.Name       := Decl.Name;
-    GBody.IsType     := False;
-    GBody.RoutineSig := BuildRoutineSig(Decl, AIface, nil);
-    GBody.Body       := CloneBlock(ImplDecl.Body);
-    { Clone the impl-side TMethodDecl (with body) so the AST template
-      is self-contained.  CloneMethodDecl owns the body it copies. }
-    GBody.MethodDecl := CloneMethodDecl(ImplDecl);
-    for J := 0 to Decl.TypeParams.Count - 1 do
-    begin
-      GBody.TypeParams.Add(Decl.TypeParams.Strings[J]);
-      if Decl.TypeParamConstraints <> nil then
-        GBody.Constraints.Add(Decl.TypeParamConstraints.Strings[J])
-      else
-        GBody.Constraints.Add('');
-    end;
-    AIface.AddGenericBody(GBody);
+    AddGenericRoutine(Decl, ImplDecl, AIface);
   end;
 
   { Generic types — Def is already cloned into the TTypeEntry; we
@@ -846,6 +855,64 @@ begin
       end;
       AIface.AddGenericBody(GBody);
     end;
+  end;
+end;
+
+{ The body of a generic is analysed where it is instantiated, and may name
+  the types and generic routines of its unit's implementation section.  Those
+  the interface's generics reach, also through one another, travel with them,
+  marked as private (AIface.ImplNames).  A name counts as reached when it
+  occurs anywhere in the text of the interface: one too many does no harm. }
+procedure ExportImplNames(AUnit: TUnit; AIface: TUnitInterface;
+                          ADeps: TObjectList; ASymbolTable: TSymbolTable);
+var
+  I: Int;
+  TDecl: TTypeDecl;
+  Decl: TMethodDecl;
+  Entry: TTypeEntry;
+  Text: string;
+  Found: Boolean;
+begin
+  if (AUnit.ImplBlock = nil) or not AIface.HasGenericBodies() then
+    Exit;
+  repeat
+    Found := False;
+    Text := LowerCase(WriteUnitInterface(AIface));
+    for I := 0 to AUnit.ImplBlock.TypeDecls.Count - 1 do
+    begin
+      TDecl := TTypeDecl(AUnit.ImplBlock.TypeDecls.Items[I]);
+      if (AIface.FindType(TDecl.Name) <> nil) or
+         (Pos(LowerCase(TDecl.Name), Text) < 0) then
+        Continue;
+      if (TDecl.Def is TClassTypeDef) and
+         IsForwardClass(TClassTypeDef(TDecl.Def)) then
+        Continue;
+      AIface.ImplNames.Add(TDecl.Name);
+      AIface.AddType(BuildTypeEntry(TDecl, AIface, ADeps, ASymbolTable));
+      Found := True;
+    end;
+    for I := 0 to AUnit.ImplBlock.ProcDecls.Count - 1 do
+    begin
+      Decl := TMethodDecl(AUnit.ImplBlock.ProcDecls.Items[I]);
+      if (Decl.TypeParams = nil) or (Decl.Body = nil) or
+         (Decl.OwnerTypeName <> '') or
+         (AIface.FindGeneric(Decl.Name) <> nil) or
+         (Pos(LowerCase(Decl.Name), Text) < 0) then
+        Continue;
+      AIface.ImplNames.Add(Decl.Name);
+      AddGenericRoutine(Decl, Decl, AIface);
+      Found := True;
+    end;
+  until not Found;
+  { in the order of their declarations, which the importer relies on }
+  for I := 0 to AUnit.ImplBlock.TypeDecls.Count - 1 do
+  begin
+    TDecl := TTypeDecl(AUnit.ImplBlock.TypeDecls.Items[I]);
+    if AIface.ImplNames.IndexOf(TDecl.Name) < 0 then
+      Continue;
+    Entry := AIface.FindType(TDecl.Name);
+    AIface.Types.Extract(Entry);
+    AIface.Types.Add(Entry);
   end;
 end;
 
@@ -937,6 +1004,7 @@ begin
 
   ExportInlineBodies (AUnit, Result);
   ExportGenericBodies(AUnit, Result);
+  ExportImplNames(AUnit, Result, ADeps, ASymbolTable);
 end;
 
 end.

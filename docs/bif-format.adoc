@@ -195,6 +195,11 @@ Fields:
   name '<name>'`). The linkers do not take them for symbols of the RTL or of
   the compiler.
 
+`ImplNames`::
+  The types and generic routines in this file that the unit declares in its
+  implementation section. The bodies of the interface's generics use them;
+  they are imported as private to the unit.
+
 A `stringlist` is encoded as `<count lpstr>` followed by `<count>`
 lpstrs back-to-back.
 
@@ -572,7 +577,7 @@ is 'blaise-0.9.0-dev+6c-N'); source unavailable to rebuild
 `ReadUnitInterface(WriteUnitInterface(I))` is structurally equal to
 `I` for every field the format encodes. **Fields the format does not
 encode** (mostly implementation-section state — initialisation blocks,
-private types, finalization order) are not part of the iface contract
+private types that no generic of the interface uses, finalization order) are not part of the iface contract
 and are not carried.
 
 The "fields encoded" list is exactly:

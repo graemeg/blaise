@@ -1326,6 +1326,7 @@ begin
            EncodeStringList(AIface.GenericDepHashes) +
            EncodeStringList(AIface.ImplicitDeps) +
            EncodeStringList(AIface.GenericNames) +
+           EncodeStringList(AIface.ImplNames) +
            EncodeLpstr(AIface.Target) +
            EncodeStringList(AIface.PrebuiltDepHashes) +
            EncodeBool(AIface.HasInitialization) +
@@ -3321,6 +3322,9 @@ begin
   C := DecodeCount(AText, APos);
   for I := 1 to C do
     AIface.GenericNames.Add(ReadLpstrAt(AText, APos));
+  C := DecodeCount(AText, APos);
+  for I := 1 to C do
+    AIface.ImplNames.Add(ReadLpstrAt(AText, APos));
   AIface.Target := ReadLpstrAt(AText, APos);
   C := DecodeCount(AText, APos);
   for I := 1 to C do

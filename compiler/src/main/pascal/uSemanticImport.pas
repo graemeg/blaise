@@ -1401,6 +1401,7 @@ begin
   for I := 0 to AIface.Types.Count - 1 do
   begin
     Entry := TTypeEntry(AIface.Types.Items[I]);
+    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
     if Entry.IsGeneric or (Entry.Def is TGenericInterfaceDef) or
        (Entry.Def is TGenericProcDef) then
       Continue;
@@ -1430,6 +1431,7 @@ begin
   for I := 0 to AIface.Types.Count - 1 do
   begin
     Entry := TTypeEntry(AIface.Types.Items[I]);
+    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
 
     if Entry.IsGeneric or (Entry.Def is TGenericInterfaceDef) or
        (Entry.Def is TGenericProcDef) then
@@ -1466,6 +1468,7 @@ begin
         'Type %s.%s: import of %s not yet implemented',
         [AIface.Name, Entry.Name, Entry.Def.ClassName]);
   end;
+  ATable.DefineImplPrivate := False;
 end;
 
 { ----- Const registration --------------------------------------- }
@@ -1835,6 +1838,8 @@ begin
       Continue;
     end;
     PrevUnit := ATable.RegisterGenericRoutine(G.Name, G.MethodDecl, AIface.Name);
+    if AIface.ImplNames.IndexOf(G.Name) >= 0 then
+      ATable.NotePrivateGeneric(G.Name);
     if PrevUnit <> '' then
       raise EImportError.Create(
         GenericCollisionMsg('Generic routine', G.Name, PrevUnit, AIface.Name));

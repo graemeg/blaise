@@ -62,6 +62,13 @@ type
     { a generic method of a generic class calls a generic of a unit that only
       its own unit uses }
     procedure TestRun_GenericMethodUsesItsUnitsGenerics;
+    { a generic of the interface uses types and generics of its unit's
+      implementation section, whatever the user calls its own }
+    procedure TestRun_GenericUsesItsUnitsPrivateTypes;
+    { two units' private types of one name, and a third unit's public one }
+    procedure TestRun_PrivateTypesOfOneName;
+    { no other unit can name what an implementation section declares }
+    procedure TestCompile_PrivateNamesAreRefused;
   end;
 
 implementation
@@ -828,6 +835,390 @@ begin
       WriteLn(Q.D<Int>(1), Q.D<string>('a'));
     end.
     ''', '1a' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_GenericUsesItsUnitsPrivateTypes;
+begin
+  AddUnit('gp', '''
+    unit gp;
+    interface
+    type
+      TBox<T> = class
+        F: T;
+        function Wrap: string;
+      end;
+      TPlain = class
+        function Go<T>(A: T): Int;
+      end;
+    implementation
+    uses SysUtils;
+    type
+      TKind = (kA, kB, kC);
+      TSub = kB..kC;
+      TKinds = set of TKind;
+      TCounts = array[TKind] of Int;
+      TDyn = array of TKind;
+      PRec = ^TRec;
+      TRec = record
+        X, Y: Int;
+        A: array[0..2] of string;
+        static function Z: Int;
+      end;
+      TTwice = reference to function(A: Int): Int;
+      ICount = interface
+        function Q: Int;
+      end;
+      TFwd = class;
+      THolder = class
+        H: TFwd;
+      end;
+      TFwd = class(TObject, ICount)
+        const C = 9;
+        static var S: Int;
+        function Q: Int;
+        procedure V; virtual;
+        property R: Int read Q;
+      end;
+      TSub2 = class(TFwd)
+        procedure V; override;
+      end;
+      TFwdClass = class of TFwd;
+      TWrap<T> = class
+        V: T;
+        K: TKind;
+        R: TRec;
+        function Up: T;
+      end;
+      TWrapR<T> = record
+        V: T;
+      end;
+    static function TRec.Z: Int;
+    begin
+      Result := 3;
+    end;
+    function TFwd.Q: Int;
+    begin
+      Result := 5 + S;
+    end;
+    procedure TFwd.V;
+    begin
+      Inc(S);
+    end;
+    procedure TSub2.V;
+    begin
+      inherited V();
+      Inc(S, 10);
+    end;
+    function TWrap<T>.Up: T;
+    begin
+      Result := V;
+    end;
+    function Help<T>(A: T): T;
+    var
+      W: TWrap<T>;
+    begin
+      W := TWrap<T>.Create();
+      W.V := A;
+      Result := W.Up();
+    end;
+    function TBox<T>.Wrap: string;
+    var
+      W: TWrap<T>;
+      WR: TWrapR<T>;
+      R: TRec;
+      P: PRec;
+      H: THolder;
+      I: ICount;
+      S: TKinds;
+      N: TCounts;
+      D: TDyn;
+      C: TFwdClass;
+      F2: TTwice;
+      K: TSub;
+    begin
+      W := TWrap<T>.Create();
+      W.V := Help<T>(F);
+      W.K := kC;
+      WR.V := F;
+      R.A[1] := 'arr';
+      R.X := TRec.Z();
+      W.R := R;
+      P := @R;
+      P^.Y := 4;
+      H := THolder.Create();
+      H.H := TSub2.Create();
+      H.H.V();
+      I := H.H;
+      S := [kA, kC];
+      N[kB] := 7;
+      SetLength(D, 2);
+      D[1] := kC;
+      C := TFwd;
+      F2 := function(A: Int): Int begin Result := A * 2; end;
+      K := kC;
+      Result := W.R.A[1] + IntToStr(R.Y + R.X) + ' ' + IntToStr(I.Q()) + ' ' +
+        IntToStr(H.H.R) + ' ' + IntToStr(N[kB]) + IntToStr(Ord(D[1])) +
+        C.ClassName + IntToStr(F2(4)) + IntToStr(TFwd.C) + IntToStr(Ord(K));
+      if W.K in S then
+        Result := Result + '!';
+    end;
+    function TPlain.Go<T>(A: T): Int;
+    var
+      K: TKind;
+    begin
+      K := kB;
+      Result := Ord(K);
+    end;
+    end.
+    ''');
+  AssertPrints('private types', '''
+    program p;
+    uses gp;
+    type
+      TKind = (kC, kD);
+    var
+      B: TBox<string>;
+      Q: TPlain;
+    begin
+      B := TBox<string>.Create();
+      WriteLn(B.Wrap());
+      Q := TPlain.Create();
+      WriteLn(Q.Go<Int>(1), Ord(kC));
+    end.
+    ''', 'arr7 16 16 72TFwd892!' + #10 +
+    '10' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PrivateTypesOfOneName;
+begin
+  AddUnit('pa', '''
+    unit pa;
+    interface
+    type
+      TBoxa<T> = class
+        function W: Int;
+      end;
+    implementation
+    type
+      TRec = record
+        Fa: Int;
+      end;
+      TKind = (fa, onlya);
+      TWrapa<T> = class
+        F: T;
+      end;
+    function Helpa<T>(A: T): T;
+    var
+      W: TWrapa<T>;
+    begin
+      W := TWrapa<T>.Create();
+      W.F := A;
+      Result := W.F;
+    end;
+    function TBoxa<T>.W: Int;
+    var
+      R: TRec;
+      K: TKind;
+    begin
+      K := onlya;
+      R.Fa := Helpa<Int>(10);
+      Result := R.Fa + Ord(K);
+    end;
+    end.
+    ''');
+  AddUnit('pb', '''
+    unit pb;
+    interface
+    type
+      TBoxb<T> = class
+        function W: Int;
+      end;
+    implementation
+    type
+      TRec = record
+        Fb: Int;
+      end;
+      TKind = (fb, onlyb);
+      TWrapb<T> = class
+        F: T;
+      end;
+    function Helpb<T>(A: T): T;
+    var
+      W: TWrapb<T>;
+    begin
+      W := TWrapb<T>.Create();
+      W.F := A;
+      Result := W.F;
+    end;
+    function TBoxb<T>.W: Int;
+    var
+      R: TRec;
+      K: TKind;
+    begin
+      K := onlyb;
+      R.Fb := Helpb<Int>(20);
+      Result := R.Fb + Ord(K);
+    end;
+    end.
+    ''');
+  AddUnit('pc', '''
+    unit pc;
+    interface
+    type
+      TRec = record
+        A: Int;
+      end;
+      TKind = (cA, cB, cMore);
+    implementation
+    end.
+    ''');
+  AssertPrints('one name', '''
+    program p;
+    uses pc, pa, pb;
+    var
+      R: TRec;
+      K: TKind;
+      A: TBoxa<string>;
+      B: TBoxb<string>;
+    begin
+      R.A := 1;
+      K := cMore;
+      A := TBoxa<string>.Create();
+      B := TBoxb<string>.Create();
+      WriteLn(R.A, Ord(K), ' ', A.W(), ' ', B.W());
+    end.
+    ''', '12 11 21' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_PrivateNamesAreRefused;
+begin
+  AddUnit('pa', '''
+    unit pa;
+    interface
+    type
+      TBoxa<T> = class
+        function W: Int;
+      end;
+    implementation
+    type
+      TRec = record
+        Fa: Int;
+      end;
+      TKind = (fa, onlya);
+      TWrapa<T> = class
+        F: T;
+      end;
+    function Helpa<T>(A: T): T;
+    var
+      W: TWrapa<T>;
+    begin
+      W := TWrapa<T>.Create();
+      W.F := A;
+      Result := W.F;
+    end;
+    function TBoxa<T>.W: Int;
+    var
+      R: TRec;
+      K: TKind;
+    begin
+      K := onlya;
+      R.Fa := Helpa<Int>(10);
+      Result := R.Fa + Ord(K);
+    end;
+    end.
+    ''');
+  AddUnit('pb', '''
+    unit pb;
+    interface
+    type
+      TBoxb<T> = class
+        function W: Int;
+      end;
+    implementation
+    type
+      TRec = record
+        Fb: Int;
+      end;
+      TKind = (fb, onlyb);
+      TWrapb<T> = class
+        F: T;
+      end;
+    function Helpb<T>(A: T): T;
+    var
+      W: TWrapb<T>;
+    begin
+      W := TWrapb<T>.Create();
+      W.F := A;
+      Result := W.F;
+    end;
+    function TBoxb<T>.W: Int;
+    var
+      R: TRec;
+      K: TKind;
+    begin
+      K := onlyb;
+      R.Fb := Helpb<Int>(20);
+      Result := R.Fb + Ord(K);
+    end;
+    end.
+    ''');
+  AddUnit('pc', '''
+    unit pc;
+    interface
+    type
+      TRec = record
+        A: Int;
+      end;
+      TKind = (cA, cB, cMore);
+    implementation
+    end.
+    ''');
+  AssertRefused('type', '''
+    program p;
+    uses pa, pb;
+    var
+      R: TRec;
+    begin
+      WriteLn(1);
+    end.
+    ''',
+    'Unknown type ''TRec''');
+  AssertRefused('qualified type', '''
+    program p;
+    uses pa, pb;
+    var
+      R: pa.TRec;
+    begin
+      WriteLn(1);
+    end.
+    ''',
+    'Unknown type ''pa.TRec''');
+  AssertRefused('member', '''
+    program p;
+    uses pa, pb;
+    begin
+      WriteLn(Ord(onlya));
+    end.
+    ''',
+    'Undeclared identifier ''onlya'' at');
+  AssertRefused('generic type', '''
+    program p;
+    uses pa, pb;
+    var
+      W: TWrapa<Int>;
+    begin
+      WriteLn(1);
+    end.
+    ''',
+    'Unknown type ''TWrapa<Int>''');
+  AssertRefused('generic routine', '''
+    program p;
+    uses pa, pb;
+    begin
+      WriteLn(Helpa<Int>(1));
+    end.
+    ''',
+    'Undeclared function ''Helpa<Int>'' at');
 end;
 
 initialization

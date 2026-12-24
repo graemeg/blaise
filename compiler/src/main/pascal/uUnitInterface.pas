@@ -234,6 +234,11 @@ type
                                     that loads this unit from its cached .bif
                                     still pulls in (and links) impl-only
                                     dependencies. }
+    ImplNames: TStringList;       { owned — the types and generic routines
+                                    here that the implementation section
+                                    declares: a generic of the interface, whose
+                                    body is analysed where it is instantiated,
+                                    uses them.  No other unit may. }
     ImplicitDeps:    TStringList; { owned — units whose symbols this one
                                     resolved WITHOUT listing them in a uses
                                     clause (BUG-20261005-unit-symbol-leak).
@@ -520,6 +525,8 @@ begin
   PrebuiltDepHashes.CaseSensitive := False;
   LinkLibs  := TStringList.Create();
   BoundNames := TStringList.Create();
+  ImplNames := TStringList.Create();
+  ImplNames.CaseSensitive := False;
 
   Types         := TObjectList.Create(True);
   Consts        := TObjectList.Create(True);
@@ -552,6 +559,7 @@ begin
 
   LinkLibs.Free();
   BoundNames.Free();
+  ImplNames.Free();
   GenericDepHashes.Free();
   PrebuiltDepHashes.Free();
   GenericNames.Free();

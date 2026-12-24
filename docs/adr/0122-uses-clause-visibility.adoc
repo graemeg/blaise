@@ -83,6 +83,11 @@ value, and the types in the headings and fields of a generic that nothing
 instantiates. The local variables of such a generic are checked when it is
 instantiated.
 
+What an implementation section declares is no other unit's, named with its unit
+or without. One exception concerns the compiler alone: the code of a generic of
+the interface section may use the types and generic routines of its unit's
+implementation section, and is analysed where it is instantiated. The unit's
+cached interface therefore carries those it uses, marked as private.
 
 A name that is not visible is also free to be declared. A declaration displaces
 another unit's symbol of any kind from the shared slot (ADR-0117); the

@@ -1899,7 +1899,7 @@ type
     { Look up a per-unit symbol by (AUnitName, ASymName).  Returns
       nil when not registered.  Used by LookupViaUsesChain to walk
       the chain without going through the flat global. }
-    function FindUnitSymbol(const AUnitName, ASymName: string): TSymbol;
+    function FindUnitSymbol(const AUnitName, ASymName: string): TSymbol; override;
 
     { Directed lookup — "look in unit AUnit for the symbol AName".
       This is THE single entry point for every unit-qualified reference
@@ -6099,6 +6099,10 @@ begin
        This is what disambiguates two units exporting the same name (a
        collision winner is evicted from the flat table but kept here). }
   Result := FindUnitSymbol(AUnit, AName);
+  if (Result <> nil) and Result.IsImplPrivate and
+     not SameText(AUnit, FCurrentUnitName) and
+     not SameText(AUnit, FTable.GenericViewUnit) then
+    Exit(nil);
   if Result <> nil then Exit;
   { 1a. A System name that a declaration displaced from the flat table:
         System.TargetOS still names System's constant. }
@@ -6406,7 +6410,10 @@ begin
         end;
       end;
 
-      if Sym = nil then Continue;
+      { a unit's implementation section is no one else's }
+      if (Sym = nil) or
+         (Sym.IsImplPrivate and not SameText(UnitName, FCurrentUnitName)) then
+        Continue;
 
       if IsVisibleFromUnit(Sym, FCurrentUnitName, FCurrentClass) then
       begin
@@ -8236,7 +8243,12 @@ begin
     where they were written. }
   if (ADeclUnit = '') or (ADeclUnit = '<program>') or
      (FGenericViews.Count > 0) or (FTable.SuppressVisibility > 0) or
-     Self.IsUnitVisible(ADeclUnit) then
+     SameText(ADeclUnit, FCurrentUnitName) then
+    Exit(False);
+  { that of another unit's implementation section is no one else's }
+  if FTable.IsPrivateGeneric(ABaseName) then
+    Exit(True);
+  if Self.IsUnitVisible(ADeclUnit) then
     Exit(False);
   FTable.NoteHidden(ABaseName, ADeclUnit);
   Result := True;
@@ -16934,7 +16946,9 @@ var
   I:        Int;
   Intf:     TMethodDecl;
   Prev:     TMethodDecl;
+  Private_: Boolean;
 begin
+  Private_ := FCurrentUnitName <> '';
   if FCurrentUnitName <> '' then
     CurUnit := FCurrentUnitName
   else
@@ -16952,8 +16966,10 @@ begin
     for I := 0 to FCurrentUnit.IntfBlock.ProcDecls.Count - 1 do
     begin
       Intf := TMethodDecl(FCurrentUnit.IntfBlock.ProcDecls.Items[I]);
-      if (Intf = ADecl) or (Intf.TypeParams = nil) or
-         not SameText(Intf.Name, ADecl.Name) then
+      if (Intf.TypeParams = nil) or not SameText(Intf.Name, ADecl.Name) then
+        Continue;
+      Private_ := False;
+      if Intf = ADecl then
         Continue;
       CompleteGenericDecl(ADecl, Intf);
       Break;
@@ -16970,6 +16986,8 @@ begin
   end;
   FGenericFuncTemplates.AddObject(ADecl.Name, ADecl);
   PrevUnit := FTable.RegisterGenericRoutine(ADecl.Name, ADecl, CurUnit);
+  if Private_ then
+    FTable.NotePrivateGeneric(ADecl.Name);
   if PrevUnit <> '' then
     SemanticError(
       GenericCollisionMsg('Generic routine', ADecl.Name, PrevUnit, CurUnit),
