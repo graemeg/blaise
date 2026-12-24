@@ -2319,7 +2319,7 @@ begin
   else if Check(tkIdent) then
     { named constant or boolean literal; marked, so a string element type
       can tell it from a string literal of the same spelling }
-    CD.ArrayElements.AddObject(Self.ReadQualifiedName(), TObject(1))
+    CD.ArrayElements.AddObject(Self.ReadQualifiedName(), TObject(cekName))
   else
   begin
     Sign := '';
@@ -2334,7 +2334,12 @@ begin
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     if (Sign <> '') and Check(tkIntLit) then
       Self.NegatedIntLiteral(FCurrent.Value);   { below Low(Int64): an error }
-    CD.ArrayElements.Add(Sign + FCurrent.Value);
+    if Check(tkStringLit) then
+      CD.ArrayElements.AddObject(Sign + FCurrent.Value, TObject(cekString))
+    else
+      { without the digit separators, which only the literal parsers read }
+      CD.ArrayElements.AddObject(Sign + StripUnderscores(FCurrent.Value),
+        TObject(cekNumber));
     Advance();
   end;
   if (Expr <> nil) and (CD.ArrayElementExprs = nil) then

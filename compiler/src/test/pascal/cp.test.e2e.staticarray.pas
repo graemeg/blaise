@@ -24,6 +24,7 @@ type
   protected
     procedure SetUp; override;
   published
+    procedure TestRun_ArrayConstant_LiteralForms;
     { GH #287: constants of inline array types assigned to variables, passed
       by value, returned and stored in fields, in every constant form; the
       copy is the variable's own }
@@ -3093,6 +3094,54 @@ const
     ''';
 begin
   AssertRunsOnAll(Src, '1' + #10 + '2 True' + #10, 0);
+end;
+
+procedure TE2EStaticArrayTests.TestRun_ArrayConstant_LiteralForms;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA, eB);
+    const
+      N = 5;
+      Zero = 0;
+      { digit separators, in each kind of number }
+      F: array[0..3] of Float64 = (1_000, 1_000.5, $F_F, -1_0);
+      I: array[0..2] of Int32 = (1_000, -$1_0, %1_1);
+      { addresses }
+      A: array[0..1] of Pointer = (N, $1_0);
+      C: array[0..1] of PChar = (0, Zero);
+      { text that looks like something else }
+      S: array[0..3] of string = ('5', '1_000', 'N', 'True');
+      E: array[0..1] of TE = (1, eA);
+    var
+      B: array[0..1] of Boolean = (True, False);
+
+    procedure Local();
+    const
+      L: array[0..1] of Boolean = (False, True);
+    begin
+      WriteLn(L[0], ' ', L[1]);
+    end;
+
+    begin
+      WriteLn(F[0], ' ', F[1], ' ', F[2], ' ', F[3]);
+      WriteLn(I[0], ' ', I[1], ' ', I[2]);
+      WriteLn(Int64(A[0]), ' ', Int64(A[1]), ' ', C[0] = nil, ' ', C[1] = nil);
+      WriteLn(S[0], ' ', S[1], ' ', S[2], ' ', S[3]);
+      WriteLn(Ord(E[0]), ' ', Ord(E[1]), ' ', B[0], ' ', B[1]);
+      Local();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1000 1000.5 255 -10' + LE +
+    '1000 -16 3' + LE +
+    '5 16 True True' + LE +
+    '5 1_000 N True' + LE +
+    '1 0 True False' + LE +
+    'False True' + LE, 0);
 end;
 
 initialization

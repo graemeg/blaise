@@ -54,6 +54,11 @@ type
       type is: a real in an integer array was an internal assembler error
       (BUG-20261224-array-constant-expressions) }
     procedure TestArrayConst_ElementOfWrongKind_Rejected;
+    { a literal in an array constant is held to its element's type as a single
+      constant is, in every form of array: 2 was a Boolean, 5 a string, 'N'
+      the constant N, and a string in a PChar array failed at link time
+      (BUG-20261224-array-constant-literals) }
+    procedure TestArrayConst_LiteralOfWrongKind_Rejected;
     { a constant's value and operands are checked as a variable's are: a
       string or real constant read as 0 in an integer, True as 1, and a
       value outside a subrange was taken
@@ -1530,6 +1535,39 @@ begin
     AssertTrue(Cases[I, 1] + ' in ' + Cases[I, 0] + ': ' + Err,
       Pos(Cases[I, 2], Err) >= 0);
   end;
+end;
+
+procedure TConstTests.TestArrayConst_LiteralOfWrongKind_Rejected;
+const
+  Head = 'program P; type TE = (eA, eB); TProc = procedure(); const N = 5; ' +
+    'S = ''x''; procedure Go(); begin end; ';
+  Num = 'Numeric initialiser is incompatible';
+  Str = 'String initialiser is incompatible';
+  Cases: array[0..14, 0..2] of string = (
+    ('Boolean', '2', Num), ('Boolean', '-1', Num), ('Boolean', '$1', Num),
+    ('string', '5', Num), ('string', '1.5', 'Real initialiser'),
+    ('PChar', '''x''', Str), ('PChar', 'S', 'Type mismatch'),
+    ('Int', '''N''', Str), ('Int', '''5''', Str), ('Byte', '''a''', Str),
+    ('Boolean', '''True''', Str), ('Float64', '''1.5''', Str),
+    ('TE', '''eB''', Str), ('Pointer', '1.5', 'Real initialiser'),
+    ('TProc', 'Go', 'is not a constant of type'));
+  Forms: array[0..4] of string = (
+    'const A: array[0..0] of %s = (%s); begin end.',
+    'var A: array[0..0] of %s = (%s); begin end.',
+    'const A: array[0..0, 0..0] of %s = ((%s)); begin end.',
+    'type T = class const A: array[0..0] of %s = (%s); end; begin end.',
+    'procedure Q(); const A: array[0..0] of %s = (%s); begin end; begin end.');
+var
+  I, J: Int;
+  Err: string;
+begin
+  for I := 0 to High(Cases) do
+    for J := 0 to High(Forms) do
+    begin
+      Err := SemanticError(Head + Format(Forms[J], [Cases[I, 0], Cases[I, 1]]));
+      AssertTrue(Format(Forms[J], [Cases[I, 0], Cases[I, 1]]) + ': ' + Err,
+        Pos(Cases[I, 2], Err) >= 0);
+    end;
 end;
 
 initialization

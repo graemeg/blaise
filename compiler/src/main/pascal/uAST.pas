@@ -865,6 +865,15 @@ type
     or const Name: array[IndexType] of ElemType = (v0, v1, ...).
     Also carries a variable initialiser (var G: T = value) — see
     TVarDecl.InitConst — which is why it is declared ahead of TVarDecl. }
+  { How an element of an array constant was written (TConstDecl.ArrayElements),
+    since a name B1, a string 'B1' and a folded value are the same text. }
+const
+  cekFolded = 0;   { a value, checked against the element type }
+  cekName = 1;     { a constant's name }
+  cekString = 2;   { a string literal }
+  cekNumber = 3;   { an integer or real literal }
+
+type
   TConstDecl = class(TASTNode)
   public
     Name:           string;
@@ -882,8 +891,8 @@ type
     ArrayIndexType: string;   { enum type name used as index, e.g. 'TWeather' }
     ArrayElemType:  string;   { element type name, e.g. 'string', 'Integer' }
     ArrayElements:  TStringList; { ordered list of raw element values (strings or int literals);
-                                   Objects[i] <> nil marks a bare identifier
-                                   (a named constant), which semantic resolves }
+                                   Objects[i] says how it was written, one of
+                                   the cek constants, until semantic folds it }
     ArrayIsRangeIndexed: Boolean; { True when index is Low..High integer range }
     ArrayLowBound:  Int;
     ArrayHighBound: Int;

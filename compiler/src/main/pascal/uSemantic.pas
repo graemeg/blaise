@@ -686,6 +686,8 @@ type
     { Fold the element texts of array constant or initialiser ACD, whose
       scalar element type is AElemType, to the values the data section
       takes. }
+    procedure CheckConstElemKind(ACD: TConstDecl; AIndex: Int;
+      AElemType: TTypeDesc);
     procedure FoldConstArrayElements(ACD: TConstDecl; AElemType: TTypeDesc);
     { Fold the elements that are expressions, each as a constant of type
       AElemType, into their text. }
@@ -11307,7 +11309,7 @@ begin
      (ACD.ArrayElements = nil) then
     Exit;
   for J := 0 to ACD.ArrayElements.Count - 1 do
-    if ACD.ArrayElements.Objects[J] <> nil then
+    if ACD.ArrayElements.Objects[J] = TObject(cekName) then
     begin
       Ref := Self.QualifiedConstRef(ACD.ArrayElements[J], ACD.Line, ACD.Col);
       if Ref <> nil then
@@ -11368,6 +11370,53 @@ begin
   ACD.ArrayElementExprs := nil;
 end;
 
+procedure TSemanticAnalyser.CheckConstElemKind(ACD: TConstDecl; AIndex: Int;
+  AElemType: TTypeDesc);
+{ A literal element takes the types a single constant written so takes
+  (FitScalarValue).  Checked once: the literal is then a folded value, which
+  has the same text for True as for 1. }
+var
+  Text, What: string;
+  Fits: Boolean;
+begin
+  Text := ACD.ArrayElements[AIndex];
+  if ACD.ArrayElements.Objects[AIndex] = TObject(cekString) then
+  begin
+    What := 'String';
+    Fits := AElemType.IsString();
+  end
+  else if ACD.ArrayElements.Objects[AIndex] = TObject(cekNumber) then
+  begin
+    if IsPlainInt(Text) or (Pos('$', Text) >= 0) or (Pos('%', Text) >= 0) or
+       (Pos('&', Text) >= 0) then
+    begin
+      What := 'Numeric';
+      Fits := AElemType.IsNumeric() or
+        (AElemType.Kind in [tyPointer, tyPChar]);
+    end
+    else
+    begin
+      What := 'Real';
+      Fits := AElemType.IsFloat();
+    end;
+  end
+  else
+  begin
+    { a routine or a class has no constant value to store }
+    if (ACD.ArrayElements.Objects[AIndex] = TObject(cekName)) and
+       not (AElemType.IsNumeric() or AElemType.IsString() or
+            (AElemType.Kind in [tyBoolean, tyPointer, tyPChar])) then
+      SemanticError(Format(
+        'Array const ''%s'' element ''%s'' is not a constant of type ''%s''',
+        [ACD.Name, Text, AElemType.Name]), ACD.Line, ACD.Col);
+    Exit;
+  end;
+  if not Fits then
+    SemanticError(Format('%s initialiser is incompatible with type ''%s''',
+      [What, AElemType.Name]), ACD.Line, ACD.Col);
+  ACD.ArrayElements.Objects[AIndex] := nil;
+end;
+
 procedure TSemanticAnalyser.FoldConstArrayElements(ACD: TConstDecl;
   AElemType: TTypeDesc);
 var
@@ -11385,10 +11434,14 @@ begin
       SemanticError(Format('An array of type ''%s'' is written (v, v, ...)',
         [AElemType.Name]), ACD.Line, ACD.Col);
   end;
+  if AElemType <> nil then
+    for J := 0 to ACD.ArrayElements.Count - 1 do
+      Self.CheckConstElemKind(ACD, J, AElemType);
   Self.FoldArrayElementExprs(ACD, AElemType);
   { names: the parser stores them verbatim, not knowing the element type }
   if (AElemType <> nil) and
-     ((AElemType.Kind = tyBoolean) or AElemType.IsNumeric()) then
+     ((AElemType.Kind in [tyBoolean, tyPointer, tyPChar]) or
+      AElemType.IsNumeric()) then
     for J := 0 to ACD.ArrayElements.Count - 1 do
       ACD.ArrayElements.Put(J, Self.ResolveConstArrayElem(
         ACD.ArrayElements[J], AElemType, ACD.Line, ACD.Col));
