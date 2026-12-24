@@ -1682,6 +1682,24 @@ type
       instance is called: its parameter types are not known before. }
     procedure CheckDefaultValues(ABlock: TBlock);
     procedure CheckDefaultsOf(ADecls: TObjectList);
+    { Check that each type named in the heading of a generic that ABlock
+      declares, instantiated or not, exists and is visible: constraints,
+      fields, parameters and results.  Its bodies are analysed per instance.
+      The methods of the block's interfaces, generic or not, too: nothing else
+      looks at them before a call. }
+    procedure CheckGenericHeadings(ABlock: TBlock);
+    procedure CheckHeadingsOf(ADecls: TObjectList; AParams: TStringList;
+      const AOwner: string);
+    procedure CheckFieldTypes(AFields: TObjectList; AParams: TStringList;
+      const AOwner: string);
+    procedure CheckConstraints(AConstraints, AParams: TStringList;
+      const AOwner: string; ALine, ACol: Int);
+    { The first name in the type spelling ATypeName that is no type and none of
+      the type parameters AParams; '' when there is none. }
+    function  UnknownTypeIn(const ATypeName: string;
+      AParams: TStringList): string;
+    procedure CheckTypeNames(const ATypeName: string; AParams: TStringList;
+      const AOwner: string; ALine, ACol: Int);
     function  CloneDefaultExprNode(ASrc: TASTExpr): TASTExpr;
     { A set-constant parameter default ([], [mShift], [lo..hi]): every element
       a literal or named constant, typed against the formal's set. }
@@ -2700,6 +2718,22 @@ begin
     FUseViewDepth := FGenericViews.Count;
 end;
 
+{ The name that AMsg, 'Undeclared <what> ''<name>''...', calls undeclared;
+  '' for any other message. }
+function UndeclaredName(const AMsg: string): string;
+var
+  P: Int;
+begin
+  Result := '';
+  P := Pos('''', AMsg);
+  if not StartsStr('Undeclared ', AMsg) or (P < 0) then
+    Exit;
+  Result := StrCopyTail(AMsg, P + 1);
+  P := Pos('''', Result);
+  if P >= 0 then
+    Result := StrHead(Result, P);
+end;
+
 { SemanticError for a position recorded under the first AViewDepth generic
   views: a template view entered since does not own it. }
 procedure TSemanticAnalyser.SemanticErrorInView(const AMsg: string;
@@ -2721,6 +2755,9 @@ begin
      and not SameText(FTable.LastHiddenUnit, 'ClassicPascalTypes') then
     Msg := Msg + Format(' (''%s'' is declared in unit ''%s'', which is not in the uses clause)',
       [FTable.LastHiddenName, FTable.LastHiddenUnit])
+  else if (FTable <> nil) and Self.IsHiddenUnitQualifier(UndeclaredName(Msg)) then
+    Msg := Msg + Format(' (unit ''%s'' is not in the uses clause)',
+      [UndeclaredName(Msg)])
   else
     Msg := Msg + ClassicTypeHint(Msg);
   { Inside a generic body the line and column belong to the unit that
@@ -2913,6 +2950,7 @@ var
   I:        Int;
   Ref:      TEnumMemberRef;
   Best:     TEnumMemberRef;
+  Hidden:   TEnumMemberRef;
   Count:    Int;
   WantEnum: TEnumTypeDesc;
 begin
@@ -2932,6 +2970,7 @@ begin
   end;
 
   Best  := nil;
+  Hidden := nil;
   Count := 0;
   for I := 0 to FEnumMemberIndex.Count - 1 do
   begin
@@ -2944,7 +2983,12 @@ begin
     if (WantEnum <> nil) and (Ref.EnumDesc = WantEnum) then
       Exit(Ref);
     { Without that, only enums visible from here are candidates. }
-    if not Self.EnumRefVisible(Ref) then Continue;
+    if not Self.EnumRefVisible(Ref) then
+    begin
+      if not Ref.ImplPrivate then
+        Hidden := Ref;
+      Continue;
+    end;
     Inc(Count);
     { Track the nearest candidate, the latest declared of those of one
       module, for the context-free fallback. }
@@ -2954,7 +2998,12 @@ begin
       Best := Ref;
   end;
 
-  if Count = 0 then Exit(nil);   { no enum has this member }
+  if Count = 0 then
+  begin
+    if Hidden <> nil then
+      FTable.NoteHidden(AName, Hidden.EnumDesc.OwningUnit);
+    Exit(nil);   { no enum visible here has this member }
+  end;
   Result := Best;
 end;
 
@@ -5093,6 +5142,8 @@ begin
     RepairEarlyGenericInstances();
     CheckDefaultValues(AUnit.IntfBlock);
     CheckDefaultValues(AUnit.ImplBlock);
+    CheckGenericHeadings(AUnit.IntfBlock);
+    CheckGenericHeadings(AUnit.ImplBlock);
 
     { Generic class method body linking already happened above, before any
       potential instantiation. }
@@ -5611,6 +5662,7 @@ begin
     end;
   end;
   CheckDefaultValues(AUnit.IntfBlock);
+  CheckGenericHeadings(AUnit.IntfBlock);
 end;
 
 procedure TSemanticAnalyser.AnalyseUnitImplPart(AUnit: TUnit);
@@ -5838,6 +5890,7 @@ begin
 
     RepairEarlyGenericInstances();
     CheckDefaultValues(AUnit.ImplBlock);
+    CheckGenericHeadings(AUnit.ImplBlock);
 
     { Analyse class method bodies — impl-only helpers now visible above.
       ImplBlock is analysed too so a class declared in the implementation
@@ -7944,6 +7997,9 @@ begin
     another scope's element type of the same name. }
   Result := Self.FindDerivedType(AName);
   if Result <> nil then Exit;
+  { FindDerivedType is the judge of 'class of TFoo': the lookup by name below
+    would find the metaclass that a unit not visible here made of its TFoo }
+  if StartsStr('class of ', AName) then Exit;
   { Unit-qualified type 'Unit.TypeName' — resolve against that specific unit's
     own exports FIRST, before the flat FindType below (which strips the
     qualifier and binds the tail through the uses chain, i.e. to the cross-unit
@@ -10012,6 +10068,7 @@ begin
     if AIsProgramTop then
       RepairEarlyGenericInstances();
     CheckDefaultValues(ABlock);
+    CheckGenericHeadings(ABlock);
     AnalyseMethodBodies(ABlock);
     AnalyseStandaloneBodies(ABlock);
     AnalyseStmts(ABlock);
@@ -23959,6 +24016,228 @@ begin
   end;
 end;
 
+function IsDigitByte(AByte: Int): Boolean;
+begin
+  Result := (AByte >= Ord('0')) and (AByte <= Ord('9'));
+end;
+
+function IsIdentStart(AByte: Int): Boolean;
+begin
+  Result := (AByte = Ord('_')) or
+    ((AByte >= Ord('a')) and (AByte <= Ord('z'))) or
+    ((AByte >= Ord('A')) and (AByte <= Ord('Z')));
+end;
+
+{ True for the words of a type's spelling that name no type. }
+function IsTypeSpellingWord(const AWord: string): Boolean;
+const
+  Words: array[0..12] of string = ('array', 'of', 'set', 'class', 'record',
+    'procedure', 'function', 'reference', 'to', 'object', 'const', 'var',
+    'out');
+var
+  I: Int;
+begin
+  for I := 0 to High(Words) do
+    if SameText(AWord, Words[I]) then
+      Exit(True);
+  Result := False;
+end;
+
+function TSemanticAnalyser.UnknownTypeIn(const ATypeName: string;
+  AParams: TStringList): string;
+var
+  I, Start, Next, Depth: Int;
+  Word: string;
+  Known: Boolean;
+begin
+  Result := '';
+  I := 0;
+  Depth := 0;
+  while I < Length(ATypeName) do
+  begin
+    if not IsIdentStart(StrAt(ATypeName, I)) then
+    begin
+      if StrAt(ATypeName, I) = Ord('[') then
+        Inc(Depth)
+      else if StrAt(ATypeName, I) = Ord(']') then
+        Dec(Depth);
+      Inc(I);
+      { the digits of a bound }
+      while (I < Length(ATypeName)) and (Depth > 0) and
+            IsDigitByte(StrAt(ATypeName, I)) do
+        Inc(I);
+      Continue;
+    end;
+    Start := I;
+    while (I < Length(ATypeName)) and
+          (IsIdentStart(StrAt(ATypeName, I)) or
+           IsDigitByte(StrAt(ATypeName, I)) or
+           ((StrAt(ATypeName, I) = Ord('.')) and (Depth = 0) and
+            (I + 1 < Length(ATypeName)) and
+            IsIdentStart(StrAt(ATypeName, I + 1)))) do
+      Inc(I);
+    { the bounds of an array are constants; an index type has its own mark }
+    if (Depth > 0) and (StrAt(ATypeName, Start - 1) <> Ord('@')) then
+      Continue;
+    Word := StrCopyFrom(ATypeName, Start, I - Start);
+    if IsTypeSpellingWord(Word) or (AParams.IndexOf(Word) >= 0) then
+      Continue;
+    Next := I;
+    while (Next < Length(ATypeName)) and (StrAt(ATypeName, Next) = Ord(' ')) do
+      Inc(Next);
+    { a parameter's name in the spelling of a procedural type }
+    if (Next < Length(ATypeName)) and (StrAt(ATypeName, Next) = Ord(':')) then
+      Continue;
+    if (Next < Length(ATypeName)) and (StrAt(ATypeName, Next) = Ord('<')) then
+    begin
+      if StrPos('.', Word) >= 0 then
+        Continue;
+      Known := (FTable.FindGeneric(Word) <> nil) and
+        not Self.HidesGeneric(Word, FTable.GenericDeclUnit(Word));
+    end
+    else
+      Known := Self.FindTypeOrInstantiate(Word) <> nil;
+    if not Known then
+      Exit(Word);
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckTypeNames(const ATypeName: string;
+  AParams: TStringList; const AOwner: string; ALine, ACol: Int);
+var
+  Unknown: string;
+begin
+  Unknown := Self.UnknownTypeIn(ATypeName, AParams);
+  if Unknown <> '' then
+    SemanticError(Format('Unknown type ''%s'' in the declaration of ''%s''',
+      [Unknown, AOwner]), ALine, ACol);
+end;
+
+procedure TSemanticAnalyser.CheckConstraints(AConstraints,
+  AParams: TStringList; const AOwner: string; ALine, ACol: Int);
+var
+  I: Int;
+begin
+  if AConstraints = nil then
+    Exit;
+  for I := 0 to AConstraints.Count - 1 do
+    Self.CheckTypeNames(AConstraints.Strings[I], AParams, AOwner, ALine, ACol);
+end;
+
+procedure TSemanticAnalyser.CheckFieldTypes(AFields: TObjectList;
+  AParams: TStringList; const AOwner: string);
+var
+  I: Int;
+  F: TFieldDecl;
+begin
+  for I := 0 to AFields.Count - 1 do
+  begin
+    F := TFieldDecl(AFields.Items[I]);
+    Self.CheckTypeNames(F.TypeName, AParams, AOwner, F.Line, F.Col);
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckHeadingsOf(ADecls: TObjectList;
+  AParams: TStringList; const AOwner: string);
+var
+  I, J: Int;
+  Decl: TMethodDecl;
+  Names: TStringList;
+  Name: string;
+begin
+  for I := 0 to ADecls.Count - 1 do
+  begin
+    Decl := TMethodDecl(ADecls.Items[I]);
+    { a routine is looked at for its own type parameters only }
+    if (AOwner = '') and (Decl.TypeParams = nil) then
+      Continue;
+    { the body of a method declared in its class }
+    if (AOwner = '') and (Decl.OwnerTypeParams <> nil) then
+      Continue;
+    Names := TStringList.Create();
+    Names.AddStrings(AParams);
+    if Decl.TypeParams <> nil then
+      Names.AddStrings(Decl.TypeParams);
+    Name := Decl.Name;
+    if AOwner <> '' then
+      Name := AOwner + '.' + Name;
+    Self.CheckConstraints(Decl.TypeParamConstraints, Names, Name, Decl.Line,
+      Decl.Col);
+    for J := 0 to Decl.Params.Count - 1 do
+      Self.CheckTypeNames(TMethodParam(Decl.Params.Items[J]).TypeName, Names,
+        Name, Decl.Line, Decl.Col);
+    Self.CheckTypeNames(Decl.ReturnTypeName, Names, Name, Decl.Line, Decl.Col);
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckGenericHeadings(ABlock: TBlock);
+var
+  I, J: Int;
+  TD: TTypeDecl;
+  Def: TASTTypeDef;
+  None: TStringList;
+  Proc: TProceduralTypeDef;
+begin
+  None := TStringList.Create();
+  Self.CheckHeadingsOf(ABlock.ProcDecls, None, '');
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    Def := TD.Def;
+    if Def is TInterfaceTypeDef then
+      Self.CheckHeadingsOf(TInterfaceTypeDef(Def).Methods, None, TD.Name)
+    else if Def is TGenericTypeDef then
+    begin
+      Self.CheckConstraints(TGenericTypeDef(Def).ParamConstraints,
+        TGenericTypeDef(Def).ParamNames, TD.Name, TD.Line, TD.Col);
+      if TGenericTypeDef(Def).ClassDef = nil then
+        Continue;
+      Self.CheckTypeNames(TGenericTypeDef(Def).ClassDef.ParentName,
+        TGenericTypeDef(Def).ParamNames, TD.Name, TD.Line, TD.Col);
+      for J := 0 to TGenericTypeDef(Def).ClassDef.ImplementsNames.Count - 1 do
+        Self.CheckTypeNames(
+          TGenericTypeDef(Def).ClassDef.ImplementsNames.Strings[J],
+          TGenericTypeDef(Def).ParamNames, TD.Name, TD.Line, TD.Col);
+      Self.CheckFieldTypes(TGenericTypeDef(Def).ClassDef.Fields,
+        TGenericTypeDef(Def).ParamNames, TD.Name);
+      Self.CheckHeadingsOf(TGenericTypeDef(Def).ClassDef.Methods,
+        TGenericTypeDef(Def).ParamNames, TD.Name);
+    end
+    else if Def is TGenericRecordDef then
+    begin
+      Self.CheckConstraints(TGenericRecordDef(Def).ParamConstraints,
+        TGenericRecordDef(Def).ParamNames, TD.Name, TD.Line, TD.Col);
+      if TGenericRecordDef(Def).RecordDef = nil then
+        Continue;
+      Self.CheckFieldTypes(TGenericRecordDef(Def).RecordDef.Fields,
+        TGenericRecordDef(Def).ParamNames, TD.Name);
+      Self.CheckHeadingsOf(TGenericRecordDef(Def).RecordDef.Methods,
+        TGenericRecordDef(Def).ParamNames, TD.Name);
+    end
+    else if Def is TGenericInterfaceDef then
+    begin
+      Self.CheckConstraints(TGenericInterfaceDef(Def).ParamConstraints,
+        TGenericInterfaceDef(Def).ParamNames, TD.Name, TD.Line, TD.Col);
+      if TGenericInterfaceDef(Def).IntfDef <> nil then
+        Self.CheckHeadingsOf(TGenericInterfaceDef(Def).IntfDef.Methods,
+          TGenericInterfaceDef(Def).ParamNames, TD.Name);
+    end
+    else if Def is TGenericProcDef then
+    begin
+      Self.CheckConstraints(TGenericProcDef(Def).ParamConstraints,
+        TGenericProcDef(Def).ParamNames, TD.Name, TD.Line, TD.Col);
+      Proc := TGenericProcDef(Def).ProcDef;
+      if Proc = nil then
+        Continue;
+      for J := 0 to Proc.Params.Count - 1 do
+        Self.CheckTypeNames(TMethodParam(Proc.Params.Items[J]).TypeName,
+          TGenericProcDef(Def).ParamNames, TD.Name, TD.Line, TD.Col);
+      Self.CheckTypeNames(Proc.ReturnTypeName, TGenericProcDef(Def).ParamNames,
+        TD.Name, TD.Line, TD.Col);
+    end;
+  end;
+end;
+
 procedure TSemanticAnalyser.AnalyseDefaultSetLiteral(APar: TMethodParam;
   AExpr: TArrayLiteralExpr; ALine, ACol: Int);
 var
@@ -25600,7 +25879,9 @@ begin
       InstantiateGenericFunc(InstName);
       Sym := FTable.Lookup(GenericFuncSymName(InstName));
       { or a cast to a generic type: TBox<Int64>(X) }
-      if Sym = nil then
+      if (Sym = nil) and
+         not Self.HidesGeneric(GenericTypeBaseName(InstName),
+           FTable.GenericDeclUnit(GenericTypeBaseName(InstName))) then
         Sym := FTable.Lookup(InstName);
     end;
   end;
@@ -26806,7 +27087,9 @@ begin
       InstantiateGenericFunc(InstName);
       Sym := FTable.Lookup(GenericFuncSymName(InstName));
       { or a cast to a generic type: TBox<Int64>(X) }
-      if Sym = nil then
+      if (Sym = nil) and
+         not Self.HidesGeneric(GenericTypeBaseName(InstName),
+           FTable.GenericDeclUnit(GenericTypeBaseName(InstName))) then
         Sym := FTable.Lookup(InstName);
     end;
   end;

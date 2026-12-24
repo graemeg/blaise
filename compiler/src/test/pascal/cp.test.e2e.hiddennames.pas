@@ -38,6 +38,8 @@ type
     procedure TestRun_EveryKindDeclaredAgainInAUnit;
     { no hidden name can be used, in a statement or in a declaration }
     procedure TestCompile_HiddenNamesAreRefused;
+    { the refusal names the unit to add }
+    procedure TestCompile_RefusalNamesTheUnit;
     { a unit's reference to another's variable survives a later unit or
       program that takes the name }
     procedure TestRun_VariableTakenByALaterUnit;
@@ -407,19 +409,28 @@ end;
 
 procedure TE2EHiddenNamesTests.TestCompile_HiddenNamesAreRefused;
 const
-  Statements: array[0..22] of string = (
+  Statements: array[0..24] of string = (
     'H0 := 1;', 'WriteLn(H0);', 'Inc(H0);', 'WriteLn(ub.H0);', 'H1 := 1;',
     'H2();', 'ub.H2();', 'WriteLn(H3());', 'H4(1);', 'H4(''a'');',
     'WriteLn(H5);', 'WriteLn(ub.H5);', 'WriteLn(H6[0]);', 'WriteLn(H7);',
     'H8.Create();', 'WriteLn(SizeOf(H9));', 'WriteLn(Ord(H10.H10b));',
     'WriteLn(Ord(H10b));', 'WriteLn(Ord(HMember));', 'H12<Int64>.Create();',
-    'ub.H12<Int64>.Create();', 'WriteLn(H13<Int64>(1));', 'WriteLn(H13(1));');
-  Declarations: array[0..14] of string = (
+    'ub.H12<Int64>.Create();', 'WriteLn(H13<Int64>(1));', 'WriteLn(H13(1));',
+    'WriteLn(H12<Int64>(TObject(nil)) = nil);',
+    'WriteLn(H12<string>(TObject(nil)) = nil);');
+  Declarations: array[0..23] of string = (
     'var V: H8;', 'var V: ub.H8;', 'var V: array of H9;', 'type T = H10;',
     'type T = set of H10;', 'var V: array[H10] of Int64;', 'const C = H5;',
     'const C = HMember;', 'var V: Int64 = H5;', 'type T = class(H8) end;',
     'type T = class of H8;', 'procedure P(A: H9); begin end;', 'var V: H11;',
-    'var V: H12<Int64>;', 'type T = class(H12<Int64>) end;');
+    'var V: H12<Int64>;', 'type T = class(H12<Int64>) end;',
+    'type T = ^H9;', 'type T<X: H8> = class F: X; end;',
+    'type T<X> = record F: H9; end;', 'type T<X> = class(H8) F: X; end;',
+    'type T<X> = interface procedure M(A: H9); end;',
+    'type T = interface procedure M(A: Int64 = H5); end;',
+    'procedure P(A: Int64 = H5); begin end;',
+    'function Q<T>(A: T): H12<T>; begin end;',
+    'function Q<T: H8>(A: T): T; begin end;');
 var
   Warm, I: Int;
   Output, What: string;
@@ -456,6 +467,29 @@ begin
         #10 + Declarations[I] + #10 + 'begin' + #10 + 'end.' + #10,
         'Semantic error');
     end;
+  end;
+end;
+
+procedure TE2EHiddenNamesTests.TestCompile_RefusalNamesTheUnit;
+const
+  Forms: array[0..5] of string = (
+    'begin WriteLn(H5);', 'begin WriteLn(ub.H5);', 'begin WriteLn(ub.H0);',
+    'begin WriteLn(Ord(HMember));', 'const C = HMember; begin',
+    'type T = ^H9; begin');
+var
+  I: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  WriteUnits();
+  for I := 0 to High(Forms) do
+  begin
+    Clean();
+    AssertRefused(Forms[I], 'program p; uses ua; ' + Forms[I] + ' end.',
+      'unit ''ub''');
   end;
 end;
 

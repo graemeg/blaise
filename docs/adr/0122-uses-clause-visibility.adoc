@@ -74,8 +74,15 @@ a `K, V` generic) keeps its outer meaning.
 
 Generic templates are kept apart from the table, by base name, so the analyser
 checks the declaring unit of a template itself before it looks up or makes an
-instance. An instance that another unit has made does not make the generic
-visible.
+instance, also for a cast (`TBox<Int>(Obj)`). An instance that another unit has
+made does not make the generic visible.
+
+A declaration is checked where it is written, not first where it is used: the
+base of a pointer or class reference type, a constraint, a parameter's default
+value, and the types in the headings and fields of a generic that nothing
+instantiates. The local variables of such a generic are checked when it is
+instantiated.
+
 
 A name that is not visible is also free to be declared. A declaration displaces
 another unit's symbol of any kind from the shared slot (ADR-0117); the
