@@ -32,7 +32,8 @@ The check applies to every constant-carrying store position:
 * an array, dynamic-array or open-array element write;
 * a value argument at a call site, including a constructor argument;
 * a parameter's default value;
-* a global variable's initialiser.
+* a global variable's initialiser;
+* a typed constant's value, and an element of an array constant.
 
 An enumeration's valid range is its *minimum to maximum declared ordinal*.
 For `TX = (xA = 5, xB = 10)` that is 5..10, so `x := 7` is accepted even

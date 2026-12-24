@@ -1693,6 +1693,7 @@ const
       E = -Low(Int8);
       G = -F;
       H = -(-3);
+      J = - -N;
       T: Int = -N;
     type
       TR = record
@@ -1706,7 +1707,7 @@ const
     end;
     begin
       WriteLn(A, ' ', B, ' ', C, ' ', D, ' ', E);
-      WriteLn(G, ' ', H, ' ', T, ' ', TR.K);
+      WriteLn(G, ' ', H, ' ', J, ' ', T, ' ', TR.K);
       Loc();
     end.
     ''';
@@ -1714,7 +1715,7 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src,
     '-4 -3 -97 -10 128' + LE +
-    '-2.5 3 -4 -8' + LE +
+    '-2.5 3 4 -4 -8' + LE +
     '-16' + LE, 0);
 end;
 
@@ -1820,6 +1821,8 @@ const
       D: UInt16 = -1;
       S: TS = [eA, eB];
       S2: TS = S;
+      None: TE = TE(-1);
+      None2: TE = None;
       Yes: TB = True;
       No: Boolean = not Yes;
       M = 7 div 2 + 0.5;
@@ -1829,7 +1832,7 @@ const
     begin
       WriteLn(A, ' ', A + 1, ' ', B, ' ', C, ' ', D, ' ', TR.K);
       WriteLn(eB in S2, ' ', eC in S2, ' ', Yes, ' ', No, ' ', TR.T);
-      WriteLn(M, ' ', H, ' ', N, ' ', Q > 1.0);
+      WriteLn(M, ' ', H, ' ', N, ' ', Q > 1.0, ' ', Ord(None), ' ', Ord(None2));
     end.
     ''';
 begin
@@ -1837,7 +1840,7 @@ begin
   AssertRunsOnAll(Src,
     '44 45 44 -56 65535 1' + LE +
     'True False True False True' + LE +
-    '3.5 1.5 5 True' + LE, 0);
+    '3.5 1.5 5 True -1 -1' + LE, 0);
 end;
 
 procedure TE2EStringOpsTests.TestRun_ArrayConstantElementExpressions;

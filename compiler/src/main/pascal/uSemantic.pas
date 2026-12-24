@@ -17347,9 +17347,11 @@ begin
       [What, ATypeName]), CD.Line, CD.Col);
   if CD.IsString or CD.IsFloat then
     Exit;
-  { a subrange or an enumeration holds only its own values; another integer
-    type keeps the low bits, as an assignment does }
-  Self.CheckConstIntInRange(ATyp, CD.IntVal, CD.Line, CD.Col);
+  { a subrange or an enumeration holds only its own values, unless a cast
+    says otherwise: TE(-1) (ADR-0135).  Another integer type keeps the low
+    bits, as an assignment does }
+  if T <> ATyp then
+    Self.CheckConstIntInRange(ATyp, CD.IntVal, CD.Line, CD.Col);
   CD.IntVal := TruncConstToOrdinal(CD.IntVal, ATyp);
 end;
 

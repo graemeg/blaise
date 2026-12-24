@@ -1406,6 +1406,18 @@ begin
     ''');
   AssertTrue('Int64 beside UInt64 refused: ' + Err,
     Pos('Type mismatch in comparison', Err) >= 0);
+  { its quotient is not that of -1 }
+  Err := SemanticError('''
+    program P;
+    const
+      Big = 18446744073709551615;
+    var
+      A: array[0..1] of Int;
+    begin
+      WriteLn(A[Big div 2])
+    end.
+    ''');
+  AssertTrue('index out of bounds: ' + Err, Pos('is out of bounds', Err) >= 0);
 end;
 
 procedure TConstTests.TestCompare_NegativeSarWithUInt64_Rejected;

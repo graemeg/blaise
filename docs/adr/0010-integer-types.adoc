@@ -153,7 +153,8 @@ warning.  All narrower integer types (`Int32`, `UInt32`, `Byte`) widen
 implicitly into both `Int64` and `UInt64`.
 
 A comparison of a signed operand with an unsigned one of up to 32 bits is
-one of values, made in `Int64`: `-1 < U` holds for every `U: UInt32`.
+one of values, made in `Int64`: `-1 < U` holds for every `U: UInt32`.  An
+enumeration, whose ordinals may be negative, is a signed operand.
 
 A compile-time constant is the exception: a non-negative integer constant
 converts to `UInt64` implicitly (`U := 1`, `F(5)` for a `UInt64`
@@ -179,7 +180,9 @@ all, in a constant (a parse error) or an expression (a type mismatch).  FPC,
 Rust and Swift all accept it.  Negating any other `UInt64` constant of 2^63
 or more has no `Int64` value and is an error; the constant folder used to
 negate the 64-bit pattern instead, so `-9223372036854775809` silently became
-`9223372036854775807`.
+`9223372036854775807`.  The rule is the same in a constant and in an
+expression, and for a named constant, a cast and `High(UInt64)`.  Negating a
+smaller `UInt64` constant wraps in `UInt64`, as for a variable.
 
 == 16-bit integer types: Int16 / UInt16
 
