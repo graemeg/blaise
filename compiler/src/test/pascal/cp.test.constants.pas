@@ -59,6 +59,9 @@ type
       the constant N, and a string in a PChar array failed at link time
       (BUG-20261224-array-constant-literals) }
     procedure TestArrayConst_LiteralOfWrongKind_Rejected;
+    { BUG-20261224-const-fold-exponential: each operator folded its operands
+      twice and more, so 40 of them never finished }
+    procedure TestConst_LongOperatorChains_FoldOnce;
     { a constant's value and operands are checked as a variable's are: a
       string or real constant read as 0 in an integer, True as 1, and a
       value outside a subrange was taken
@@ -1568,6 +1571,40 @@ begin
       AssertTrue(Format(Forms[J], [Cases[I, 0], Cases[I, 1]]) + ': ' + Err,
         Pos(Cases[I, 2], Err) >= 0);
     end;
+end;
+
+procedure TConstTests.TestConst_LongOperatorChains_FoldOnce;
+const
+  Forms: array[0..2] of string = (
+    'const X = %s; begin end.',
+    'const X: Int = %s; begin end.',
+    'const X: array[0..1] of Int = (%s, 1); begin end.');
+  Ops: array[0..4] of string = ('or', 'and', 'xor', '+', 'shl');
+var
+  I, J: Int;
+  Chain: string;
+
+  procedure Accept(const AValue: string);
+  var
+    K: Int;
+  begin
+    for K := 0 to High(Forms) do
+      AssertEquals('', SemanticError('program P; const N = 1; ' +
+        Format(Forms[K], [AValue])));
+  end;
+
+begin
+  for I := 0 to High(Ops) do
+  begin
+    Chain := 'N';
+    for J := 1 to 40 do
+      Chain := Chain + ' ' + Ops[I] + ' N';
+    Accept(Chain);
+  end;
+  Chain := '';
+  for J := 1 to 40 do
+    Chain := Chain + 'not ';
+  Accept(Chain + 'N');
 end;
 
 initialization

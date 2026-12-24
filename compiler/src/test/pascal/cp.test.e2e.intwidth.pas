@@ -604,6 +604,12 @@ const
       K10 = not (CW + CW) shr 40;
       K11 = (CI8 shr 28) + CW;
       K12 = CI shl 33;
+      C19: Int32 = 19;
+      B200: Byte = 200;
+      U1: UInt64 = 1;
+      K13 = C19 shl 31;
+      K14 = not (B200 shl 1);
+      K15 = CI sar U1;
       T: Int64 = CI8 shr 1;
       A: array[0..1] of Int64 = (CI8 shr 1, CI shr 3);
     type
@@ -632,6 +638,10 @@ const
       WriteLn(K10, ' ', not (W + W) shr 40, ' ', not (CW + CW) shr 40);
       WriteLn(K11, ' ', (I8 shr 28) + W, ' ', (CI8 shr 28) + CW);
       WriteLn(K12, ' ', I shl 33, ' ', CI shl 33);
+      I := 19;
+      W := 200;
+      WriteLn(K13, ' ', I shl 31, ' ', K14, ' ', not (Byte(W) shl 1));
+      WriteLn(K15);
       WriteLn(T, ' ', A[0], ' ', A[1], ' ', SizeOf(TBits));
     end.
     ''';
@@ -650,6 +660,8 @@ begin
     '16777215 16777215 16777215' + LE +
     '30422 30422 30422' + LE +
     '0 0 0' + LE +
+    '-2147483648 -2147483648 4294966895 4294966895' + LE +
+    '-35000' + LE +
     '2147483647 2147483647 536862162 8' + LE, 0);
 end;
 

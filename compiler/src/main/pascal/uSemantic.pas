@@ -530,15 +530,27 @@ type
       references are resolved against the symbol table, so this must run after
       the referenced consts are declared. }
     function  EvalConstIntExpr(AExpr: TASTExpr; ALine, ACol: Int): Int64;
+    { The same, with the type the value has (ConstExprOrdinalType).  Both come
+      from one walk: asking for the type at every node of a long expression
+      took time quadratic in its length. }
+    function  EvalConstOrdinal(AExpr: TASTExpr; ALine, ACol: Int;
+      out AType: TTypeDesc): Int64;
+    function  EvalConstBinary(ABin: TBinaryExpr; ALine, ACol: Int;
+      out AType: TTypeDesc): Int64;
+    { The type of constant operation AOp over operands of these types; nil for
+      one typed by magnitude. }
+    function  ConstBinaryType(AOp: TBinaryOp;
+      ALeft, ARight: TTypeDesc): TTypeDesc;
     { A named constant without an integer value (a string, a real, an array)
       in an integer constant expression is an error: it read as 0. }
     procedure CheckHasIntValue(AType: TTypeDesc; const AName: string;
       ALine, ACol: Int);
-    { AExpr is an operand, described by AWhat, of constant arithmetic: a
+    { An operand, described by AWhat, of constant arithmetic has type AType: a
       Boolean or a set is an error, as at run time. }
-    procedure CheckConstOperand(AExpr: TASTExpr; const AWhat: string;
+    procedure CheckConstOperand(AType: TTypeDesc; const AWhat: string;
       ALine, ACol: Int);
-    procedure CheckConstOperands(ABin: TBinaryExpr; ALine, ACol: Int);
+    procedure CheckConstOperands(AOp: TBinaryOp; ALeft, ARight: TTypeDesc;
+      ALine, ACol: Int);
     { High (AHigh) or Low of type AType as a compile-time value: the bound a
       subrange, enum or static array declares, else the integer kind's range.
       The same values the backends emit for High(T) / Low(T).  False when
@@ -557,6 +569,8 @@ type
     { Report a SizeOf / High / Low argument name that resolves to nothing
       typed; returns when the argument is not a plain name. }
     procedure RejectConstArgName(AFC: TFuncCallExpr; ALine, ACol: Int);
+    function  EvalConstFloatOperand(AExpr: TASTExpr; const AWhat: string;
+      ALine, ACol: Int): string;
     function  EvalConstFloatExpr(AExpr: TASTExpr; ALine, ACol: Int): string;
     function  IsFloatConstExpr(AExpr: TASTExpr): Boolean;
     function  LookupConstSym(const AName: string): TSymbol;
@@ -592,9 +606,7 @@ type
       ALine, ACol: Int);
     function  IsStringConstExpr(AExpr: TASTExpr): Boolean;
     function  EvalConstStrExpr(AExpr: TASTExpr; ALine, ACol: Int): string;
-    function  ConstExprIsUInt64(ABin: TBinaryExpr): Boolean;
     function  ShiftType(ALeft: TTypeDesc): TTypeDesc;
-    function  ConstIsBoolean(AExpr: TASTExpr): Boolean;
     function  ConstExprOrdinalType(AExpr: TASTExpr): TTypeDesc;
     function  ConstExprAwaitsTypes(AExpr: TASTExpr): Boolean;
     function  ConstAwaitsTypes(CD: TConstDecl): Boolean;
@@ -9781,26 +9793,23 @@ begin
       [AName, AType.Name]), ALine, ACol);
 end;
 
-procedure TSemanticAnalyser.CheckConstOperand(AExpr: TASTExpr;
+procedure TSemanticAnalyser.CheckConstOperand(AType: TTypeDesc;
   const AWhat: string; ALine, ACol: Int);
-var
-  T: TTypeDesc;
 begin
-  T := Self.ConstExprOrdinalType(AExpr);
-  if (T <> nil) and (T.Kind in [tyBoolean, tySet]) then
-    SemanticError(Format('%s must be numeric, got ''%s''', [AWhat, T.Name]),
-      ALine, ACol);
+  if (AType <> nil) and (AType.Kind in [tyBoolean, tySet]) then
+    SemanticError(Format('%s must be numeric, got ''%s''',
+      [AWhat, AType.Name]), ALine, ACol);
 end;
 
-procedure TSemanticAnalyser.CheckConstOperands(ABin: TBinaryExpr;
-  ALine, ACol: Int);
+procedure TSemanticAnalyser.CheckConstOperands(AOp: TBinaryOp;
+  ALeft, ARight: TTypeDesc; ALine, ACol: Int);
 var
   Op: string;
 begin
-  Op := BinaryOpName(ABin.Op);
-  Self.CheckConstOperand(ABin.Left, Format('Left operand of ''%s''', [Op]),
+  Op := BinaryOpName(AOp);
+  Self.CheckConstOperand(ALeft, Format('Left operand of ''%s''', [Op]),
     ALine, ACol);
-  Self.CheckConstOperand(ABin.Right, Format('Right operand of ''%s''', [Op]),
+  Self.CheckConstOperand(ARight, Format('Right operand of ''%s''', [Op]),
     ALine, ACol);
 end;
 
@@ -9869,18 +9878,54 @@ end;
 function TSemanticAnalyser.EvalConstIntExpr(AExpr: TASTExpr;
                                             ALine, ACol: Int): Int64;
 var
-  Bin:     TBinaryExpr;
+  T: TTypeDesc;
+begin
+  Result := Self.EvalConstOrdinal(AExpr, ALine, ACol, T);
+end;
+
+function TSemanticAnalyser.EvalConstOrdinal(AExpr: TASTExpr;
+  ALine, ACol: Int; out AType: TTypeDesc): Int64;
+var
   IdSym:   TSymbol;
   EnumRef: TEnumMemberRef;
   FC:      TFuncCallExpr;
   CastSym: TSymbol;
   ArgType: TTypeDesc;
   Str:     string;
-  L, R:    Int64;
+  L:       Int64;
 begin
   Result := 0;
+  AType := nil;
   if AExpr = nil then Exit;
 
+  if AExpr is TBinaryExpr then
+    Exit(Self.EvalConstBinary(TBinaryExpr(AExpr), ALine, ACol, AType));
+  if AExpr is TNotExpr then
+  begin
+    Result := Self.EvalConstOrdinal(TNotExpr(AExpr).Expr, ALine, ACol, AType);
+    { not of a Boolean constant is the logical not (bitwise, not 1 is -2) }
+    if (AType <> nil) and (AType.Kind = tyBoolean) then
+      Exit(Ord(Result = 0));
+    if not IsIntKindType(AType) then
+      AType := nil;
+    { of an integer it has the operand's type, as at run time (ADR-0086):
+      not Byte(200) is 55 }
+    Exit(TruncConstToOrdinal(not Result, AType));
+  end;
+  if AExpr is TNegExpr then
+  begin
+    L := Self.EvalConstOrdinal(TNegExpr(AExpr).Expr, ALine, ACol, ArgType);
+    Self.CheckConstOperand(ArgType, 'Operand of unary ''-''', ALine, ACol);
+    if (ArgType <> nil) and (ArgType.Kind = tyUInt64) then
+      AType := FTable.TypeUInt64;
+    if NegatesPastInt64Min(TNegExpr(AExpr).Expr, L) or
+       ((L < 0) and (AType <> nil)) then
+      SemanticError(SNegatedBelowInt64, ALine, ACol);
+    Exit(-L);
+  end;
+
+  { a leaf's type takes no walk }
+  AType := Self.ConstExprOrdinalType(AExpr);
   if AExpr is TIntLiteral then
     Exit(TIntLiteral(AExpr).Value);
 
@@ -9928,29 +9973,6 @@ begin
     CheckHasIntValue(AExpr.ResolvedType, TFieldAccessExpr(AExpr).FieldName,
       ALine, ACol);
     Exit(TFieldAccessExpr(AExpr).ConstValue);
-  end;
-
-  if AExpr is TNotExpr then
-  begin
-    { not of a Boolean constant is the logical not (bitwise, not 1 is -2) }
-    if Self.ConstIsBoolean(TNotExpr(AExpr).Expr) then
-      Exit(Ord(EvalConstIntExpr(TNotExpr(AExpr).Expr, ALine, ACol) = 0));
-    { of an integer it has the operand's type, as at run time (ADR-0086):
-      not Byte(200) is 55 }
-    Exit(TruncConstToOrdinal(
-      not EvalConstIntExpr(TNotExpr(AExpr).Expr, ALine, ACol),
-      Self.ConstExprOrdinalType(AExpr)));
-  end;
-  if AExpr is TNegExpr then
-  begin
-    Self.CheckConstOperand(TNegExpr(AExpr).Expr, 'Operand of unary ''-''',
-      ALine, ACol);
-    L := EvalConstIntExpr(TNegExpr(AExpr).Expr, ALine, ACol);
-    ArgType := Self.ConstExprOrdinalType(TNegExpr(AExpr).Expr);
-    if NegatesPastInt64Min(TNegExpr(AExpr).Expr, L) or
-       ((L < 0) and (ArgType <> nil) and (ArgType.Kind = tyUInt64)) then
-      SemanticError(SNegatedBelowInt64, ALine, ACol);
-    Exit(-L);
   end;
 
   { An ordinal TYPECAST — `UInt64(1)`, `Byte(300)` — parses as a one-argument
@@ -10010,55 +10032,6 @@ begin
     end;
   end;
 
-  if AExpr is TBinaryExpr then
-  begin
-    Bin := TBinaryExpr(AExpr);
-    { and, or and xor also join two Booleans }
-    if not (Self.ConstIsBoolean(Bin.Left) and Self.ConstIsBoolean(Bin.Right) and
-       (Bin.Op in [boAnd, boOr, boXor])) then
-      Self.CheckConstOperands(Bin, ALine, ACol);
-    L := EvalConstIntExpr(Bin.Left,  ALine, ACol);
-    R := EvalConstIntExpr(Bin.Right, ALine, ACol);
-    case Bin.Op of
-      boAdd: Exit(L + R);
-      boSub: Exit(L - R);
-      boMul: Exit(L * R);
-      boDiv:
-        begin
-          if R = 0 then
-          begin
-            SemanticError('Division by zero in constant expression', ALine, ACol);
-            Exit;
-          end;
-          { a UInt64 operand divides unsigned, as at run time: UInt64(-1)
-            div 2 is High(Int64), not 0 }
-          if Self.ConstExprIsUInt64(Bin) then
-            Exit(Int64(UInt64(L) div UInt64(R)));
-          Exit(L div R);
-        end;
-      boMod:
-        begin
-          if R = 0 then
-          begin
-            SemanticError('Division by zero in constant expression', ALine, ACol);
-            Exit;
-          end;
-          if Self.ConstExprIsUInt64(Bin) then
-            Exit(Int64(UInt64(L) mod UInt64(R)));
-          Exit(L mod R);
-        end;
-      boAnd: Exit(L and R);
-      boOr:  Exit(L or R);
-      boXor: Exit(L xor R);
-      boShl, boShr, boSar:
-        Exit(FoldShift(Bin.Op, L, R, Self.ConstExprOrdinalType(Bin)));
-    else
-      SemanticError(
-        'Unsupported operator in integer constant expression', ALine, ACol);
-      Exit;
-    end;
-  end;
-
   { T(X) naming no type or constant function: say so, so a classic name
     (Word, Cardinal) gets its ClassicPascalTypes hint }
   if (AExpr is TFuncCallExpr) and (FTable.Lookup(TFuncCallExpr(AExpr).Name) = nil) then
@@ -10068,6 +10041,59 @@ begin
       ALine, ACol);
   SemanticError(
     'Constant expression is not a compile-time integer', ALine, ACol);
+end;
+
+function TSemanticAnalyser.EvalConstBinary(ABin: TBinaryExpr;
+  ALine, ACol: Int; out AType: TTypeDesc): Int64;
+var
+  L, R: Int64;
+  LT, RT: TTypeDesc;
+begin
+  Result := 0;
+  L := Self.EvalConstOrdinal(ABin.Left, ALine, ACol, LT);
+  R := Self.EvalConstOrdinal(ABin.Right, ALine, ACol, RT);
+  AType := Self.ConstBinaryType(ABin.Op, LT, RT);
+  { and, or and xor also join two Booleans }
+  if (AType = nil) or (AType.Kind <> tyBoolean) then
+    Self.CheckConstOperands(ABin.Op, LT, RT, ALine, ACol);
+  case ABin.Op of
+    boAdd: Exit(L + R);
+    boSub: Exit(L - R);
+    boMul: Exit(L * R);
+    boDiv:
+      begin
+        if R = 0 then
+        begin
+          SemanticError('Division by zero in constant expression', ALine, ACol);
+          Exit;
+        end;
+        { a UInt64 operand divides unsigned, as at run time: UInt64(-1)
+          div 2 is High(Int64), not 0 }
+        if (AType <> nil) and (AType.Kind = tyUInt64) then
+          Exit(Int64(UInt64(L) div UInt64(R)));
+        Exit(L div R);
+      end;
+    boMod:
+      begin
+        if R = 0 then
+        begin
+          SemanticError('Division by zero in constant expression', ALine, ACol);
+          Exit;
+        end;
+        if (AType <> nil) and (AType.Kind = tyUInt64) then
+          Exit(Int64(UInt64(L) mod UInt64(R)));
+        Exit(L mod R);
+      end;
+    boAnd: Exit(L and R);
+    boOr:  Exit(L or R);
+    boXor: Exit(L xor R);
+    boShl, boShr, boSar:
+      Exit(FoldShift(ABin.Op, L, R, AType));
+  else
+    SemanticError(
+      'Unsupported operator in integer constant expression', ALine, ACol);
+    Exit;
+  end;
 end;
 
 { Does Type.AName(...) construct?  It does when the method it names is
@@ -10346,71 +10372,51 @@ begin
     ALine, ACol);
 end;
 
+function TSemanticAnalyser.ConstBinaryType(AOp: TBinaryOp;
+  ALeft, ARight: TTypeDesc): TTypeDesc;
+begin
+  Result := nil;
+  { a shift has its left operand's type, at least 32 bits wide; the count
+    does not make it unsigned }
+  if AOp in [boShl, boShr, boSar] then
+  begin
+    if IsIntKindType(ALeft) then
+      Result := Self.ShiftType(ALeft);
+    Exit;
+  end;
+  if not (AOp in [boAdd, boSub, boMul, boDiv, boMod, boAnd, boOr, boXor]) then
+    Exit;
+  { a UInt64 operand makes the operation a UInt64, which folds unsigned }
+  if ((ALeft <> nil) and (ALeft.Kind = tyUInt64)) or
+     ((ARight <> nil) and (ARight.Kind = tyUInt64)) then
+    Exit(FTable.TypeUInt64);
+  if (AOp in [boAnd, boOr, boXor]) and (ALeft <> nil) and (ARight <> nil) and
+     (ALeft.Kind = tyBoolean) and (ARight.Kind = tyBoolean) then
+    Result := FTable.TypeBoolean;
+end;
+
 { The type an ordinal constant expression carries over to the constant it
   initialises: a bare constant reference keeps its referent's type (an
   alias), an enum member its enum, True / False Boolean, and a typecast its
   target type.  nil -- any other integer expression is typed by magnitude. }
-{ True when a constant expression is a Boolean (True, False, a Boolean
-  constant, or a logical expression over them). }
-function TSemanticAnalyser.ConstIsBoolean(AExpr: TASTExpr): Boolean;
-var
-  T: TTypeDesc;
-begin
-  T := Self.ConstExprOrdinalType(AExpr);
-  Result := (T <> nil) and (T.Kind = tyBoolean);
-end;
-
-{ True when a constant arithmetic or bit expression has a UInt64 operand,
-  so it is a UInt64 and folds unsigned (div, mod). }
-function TSemanticAnalyser.ConstExprIsUInt64(ABin: TBinaryExpr): Boolean;
-var
-  T: TTypeDesc;
-begin
-  Result := False;
-  if not (ABin.Op in [boAdd, boSub, boMul, boDiv, boMod, boAnd, boOr, boXor,
-                      boShl, boShr, boSar]) then
-    Exit;
-  T := Self.ConstExprOrdinalType(ABin.Left);
-  if (T <> nil) and (T.Kind = tyUInt64) then
-    Exit(True);
-  { a shift count does not make the value unsigned }
-  if ABin.Op in [boShl, boShr, boSar] then
-    Exit;
-  T := Self.ConstExprOrdinalType(ABin.Right);
-  Result := (T <> nil) and (T.Kind = tyUInt64);
-end;
-
 function TSemanticAnalyser.ConstExprOrdinalType(AExpr: TASTExpr): TTypeDesc;
 var
   Sym: TSymbol;
   EnumRef: TEnumMemberRef;
 begin
   Result := nil;
-  if (AExpr is TBinaryExpr) and Self.ConstExprIsUInt64(TBinaryExpr(AExpr)) then
-    Exit(FTable.TypeUInt64);
+  if AExpr is TBinaryExpr then
+    Exit(Self.ConstBinaryType(TBinaryExpr(AExpr).Op,
+      Self.ConstExprOrdinalType(TBinaryExpr(AExpr).Left),
+      Self.ConstExprOrdinalType(TBinaryExpr(AExpr).Right)));
   if (AExpr is TIntLiteral) and TIntLiteral(AExpr).IsUInt64 then
     Exit(FTable.TypeUInt64);
-  { a shift has its left operand's type, at least 32 bits wide }
-  if (AExpr is TBinaryExpr) and
-     (TBinaryExpr(AExpr).Op in [boShl, boShr, boSar]) then
-  begin
-    Result := Self.ConstExprOrdinalType(TBinaryExpr(AExpr).Left);
-    if not IsIntKindType(Result) then
-      Exit(nil);
-    Exit(Self.ShiftType(Result));
-  end;
-  { and / or / xor / not over Boolean constants is a Boolean }
-  if ((AExpr is TBinaryExpr) and
-      (TBinaryExpr(AExpr).Op in [boAnd, boOr, boXor]) and
-      Self.ConstIsBoolean(TBinaryExpr(AExpr).Left) and
-      Self.ConstIsBoolean(TBinaryExpr(AExpr).Right)) or
-     ((AExpr is TNotExpr) and Self.ConstIsBoolean(TNotExpr(AExpr).Expr)) then
-    Exit(FTable.TypeBoolean);
   { not X has the type of X, and -X of a UInt64 is a UInt64 }
   if AExpr is TNotExpr then
   begin
     Result := Self.ConstExprOrdinalType(TNotExpr(AExpr).Expr);
-    if not IsIntKindType(Result) then
+    if (Result <> nil) and (Result.Kind <> tyBoolean) and
+       not IsIntKindType(Result) then
       Result := nil;
     Exit;
   end;
@@ -11001,6 +11007,25 @@ begin
     ALine, ACol);
 end;
 
+{ Operand AExpr, described by AWhat, of float arithmetic.  A part without a
+  real operand is an integer expression, as at run time: 7 div 2 is 3, and
+  `1.0 / (UInt64(1) shl 53)` (GH #195) needs all 64 bits, which a Double does
+  not have. }
+function TSemanticAnalyser.EvalConstFloatOperand(AExpr: TASTExpr;
+  const AWhat: string; ALine, ACol: Int): string;
+var
+  V: Int64;
+  T: TTypeDesc;
+begin
+  if Self.IsFloatConstExpr(AExpr) then
+    Exit(Self.EvalConstFloatExpr(AExpr, ALine, ACol));
+  V := Self.EvalConstOrdinal(AExpr, ALine, ACol, T);
+  Self.CheckConstOperand(T, AWhat, ALine, ACol);
+  if (T <> nil) and (T.Kind = tyUInt64) then
+    Exit(UInt64ToStr(UInt64(V)));
+  Result := IntToStr(V);
+end;
+
 function TSemanticAnalyser.EvalConstFloatExpr(AExpr: TASTExpr;
                                                ALine, ACol: Int): string;
 var
@@ -11009,26 +11034,12 @@ var
   L, R:  Float64;
   LStr:  string;
   RStr:  string;
-  V:     Int64;
-  T:     TTypeDesc;
 begin
   Result := '0';
   if AExpr = nil then Exit;
 
   if AExpr is TFloatLiteral then
     Exit(TFloatLiteral(AExpr).Value);
-
-  { A part without a real operand is an integer expression, as at run time:
-    7 div 2 is 3, and `1.0 / (UInt64(1) shl 53)` (GH #195) needs all 64
-    bits, which a Double does not have. }
-  if not Self.IsFloatConstExpr(AExpr) then
-  begin
-    V := Self.EvalConstIntExpr(AExpr, ALine, ACol);
-    T := Self.ConstExprOrdinalType(AExpr);
-    if (T <> nil) and (T.Kind = tyUInt64) then
-      Exit(UInt64ToStr(UInt64(V)));
-    Exit(IntToStr(V));
-  end;
 
   if AExpr is TIdentExpr then
   begin
@@ -11057,10 +11068,10 @@ begin
     { a bit operator takes integers only: this reports the real operand }
     if Bin.Op in [boAnd, boOr, boXor, boShl, boShr, boSar] then
       Exit(IntToStr(EvalConstIntExpr(AExpr, ALine, ACol)));
-    Self.CheckConstOperands(Bin, ALine, ACol);
-
-    LStr := EvalConstFloatExpr(Bin.Left,  ALine, ACol);
-    RStr := EvalConstFloatExpr(Bin.Right, ALine, ACol);
+    LStr := Self.EvalConstFloatOperand(Bin.Left,
+      Format('Left operand of ''%s''', [BinaryOpName(Bin.Op)]), ALine, ACol);
+    RStr := Self.EvalConstFloatOperand(Bin.Right,
+      Format('Right operand of ''%s''', [BinaryOpName(Bin.Op)]), ALine, ACol);
     L    := RawStrToDouble(LStr);
     R    := RawStrToDouble(RStr);
     case Bin.Op of
@@ -12016,12 +12027,12 @@ begin
   end
   else if CD.IntValueExpr <> nil then
   begin
-    CD.IntVal := EvalConstIntExpr(CD.IntValueExpr, CD.Line, CD.Col);
+    CD.IntVal := Self.EvalConstOrdinal(CD.IntValueExpr, CD.Line, CD.Col,
+      OrdType);
     { an untyped constant that is a shift is an Int, as other arithmetic is }
-    if not (CD.IntValueExpr is TBinaryExpr) or
-       Self.ConstExprIsUInt64(TBinaryExpr(CD.IntValueExpr)) or
-       Self.ConstIsBoolean(CD.IntValueExpr) then
-      OrdType := Self.ConstExprOrdinalType(CD.IntValueExpr);
+    if (CD.IntValueExpr is TBinaryExpr) and (OrdType <> nil) and
+       not (OrdType.Kind in [tyUInt64, tyBoolean]) then
+      OrdType := nil;
   end;
   if CD.IsSet then
     Exit(nil);
