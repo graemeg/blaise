@@ -2826,7 +2826,7 @@ begin
   if FOwnModuleVars.IndexOf(FCurrentUnitName + '|' + AName) >= 0 then Exit;
   Sym := FSymTable.Lookup(AName);
   Result := (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsThreadVar and
-            (Sym.OwningUnit <> '');
+            ((Sym.OwningUnit <> '') or (Sym.AliasOwner <> ''));
 end;
 
 function TX86_64Backend.IsWeakGlobal(const AName: string): Boolean;

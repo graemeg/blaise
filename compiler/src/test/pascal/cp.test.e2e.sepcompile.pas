@@ -2812,7 +2812,7 @@ var
 begin
   if HostTarget().OS = osMacOS then
   begin
-    if ASym = 'rtl.gh174base.GGh174' then
+    if ASym = 'rtl.platform.abi.GGh174' then
       MName := '_g_' + ASym
     else
       MName := '_' + ASym;
@@ -2837,7 +2837,7 @@ begin
 end;
 
 procedure TSepCompileTests.TestNoIncremental_RtlUnitClass_ArchiveLinks;
-{ GH #174: two rtl.* leaf units, each USING a shared rtl.* base unit that
+{ GH #174: two leaf units, each USING a shared RTL base unit that
   declares a class + a unit global, are each compiled STANDALONE with
   --no-incremental (the runtime/Makefile archive-producer path).  Because the
   base unit is inlined into both, every inlining object re-DEFINES its class
@@ -2859,7 +2859,7 @@ const
     exercised here: no RTL class today declares one.) }
   BaseSrc =
     '''
-    unit rtl.gh174base;
+    unit rtl.platform.abi;
     interface
     type
       IGh174 = interface
@@ -2876,9 +2876,9 @@ const
     ''';
   LeafASrc =
     '''
-    unit rtl.gh174a;
+    unit gh174a;
     interface
-    uses rtl.gh174base;
+    uses rtl.platform.abi;
     function MakeGh174A: TGh174Base;
     implementation
     type TGh174A = class(TGh174Base) function Kind: string; override; end;
@@ -2888,9 +2888,9 @@ const
     ''';
   LeafBSrc =
     '''
-    unit rtl.gh174b;
+    unit gh174b;
     interface
-    uses rtl.gh174base;
+    uses rtl.platform.abi;
     function MakeGh174B: TGh174Base;
     implementation
     type TGh174B = class(TGh174Base) function Kind: string; override; end;
@@ -2900,10 +2900,10 @@ const
     ''';
 
   Syms: array[0..6] of string = (
-    'typeinfo_rtl.gh174base.TGh174Base', 'vtable_rtl.gh174base.TGh174Base',
-    '_FieldCleanup_rtl.gh174base.TGh174Base',
-    'methods_rtl.gh174base.TGh174Base', 'impllist_rtl.gh174base.TGh174Base',
-    'typeinfo_rtl.gh174base.IGh174', 'rtl.gh174base.GGh174');
+    'typeinfo_rtl.platform.abi.TGh174Base', 'vtable_rtl.platform.abi.TGh174Base',
+    '_FieldCleanup_rtl.platform.abi.TGh174Base',
+    'methods_rtl.platform.abi.TGh174Base', 'impllist_rtl.platform.abi.TGh174Base',
+    'typeinfo_rtl.platform.abi.IGh174', 'rtl.platform.abi.GGh174');
 var
   BasePas, LeafAPas, LeafBPas: string;
   BaseObj, LeafAObj, LeafBObj: string;
@@ -2916,18 +2916,18 @@ begin
     Exit
   end;
 
-  BasePas  := FScratch + '/rtl.gh174base.pas';
-  LeafAPas := FScratch + '/rtl.gh174a.pas';
-  LeafBPas := FScratch + '/rtl.gh174b.pas';
+  BasePas  := FScratch + '/rtl.platform.abi.pas';
+  LeafAPas := FScratch + '/gh174a.pas';
+  LeafBPas := FScratch + '/gh174b.pas';
   { Objects go in a subdir that is NOT on --unit-path, so each leaf INLINES the
     base unit from source (--no-incremental) rather than auto-discovering a
     prebuilt base.o and importing it externally — matching runtime/Makefile,
     whose .o outputs land in target/ while --unit-path points at the sources.
     This is what makes every leaf re-define the base symbols. }
   ForceDirectories(FScratch + '/obj');
-  BaseObj  := FScratch + '/obj/rtl.gh174base.o';
-  LeafAObj := FScratch + '/obj/rtl.gh174a.o';
-  LeafBObj := FScratch + '/obj/rtl.gh174b.o';
+  BaseObj  := FScratch + '/obj/rtl.platform.abi.o';
+  LeafAObj := FScratch + '/obj/gh174a.o';
+  LeafBObj := FScratch + '/obj/gh174b.o';
 
   WriteFile(BasePas, BaseSrc);
   WriteFile(LeafAPas, LeafASrc);
@@ -2937,22 +2937,22 @@ begin
     exact recipe runtime/Makefile uses to build blaise_rtl.a members. }
   Rc := RunBlaise(['--source', BasePas, '--output', BaseObj,
                    '--backend', 'native', '--assembler', 'internal',
-                   '--no-incremental', '--unit-path', FScratch], Captured);
+                   '--no-incremental', '--rtl-src', FScratch], Captured);
   AssertEquals('compile base (out: ' + Captured + ')', 0, Rc);
   Rc := RunBlaise(['--source', LeafAPas, '--output', LeafAObj,
                    '--backend', 'native', '--assembler', 'internal',
-                   '--no-incremental', '--unit-path', FScratch], Captured);
+                   '--no-incremental', '--rtl-src', FScratch], Captured);
   AssertEquals('compile leaf A (out: ' + Captured + ')', 0, Rc);
   Rc := RunBlaise(['--source', LeafBPas, '--output', LeafBObj,
                    '--backend', 'native', '--assembler', 'internal',
-                   '--no-incremental', '--unit-path', FScratch], Captured);
+                   '--no-incremental', '--rtl-src', FScratch], Captured);
   AssertEquals('compile leaf B (out: ' + Captured + ')', 0, Rc);
 
   { arm64 names the interface without its unit }
   if HostTarget().CPU = cpuArm64 then
-    Itab := 'itab_rtl.gh174base.TGh174Base_IGh174'
+    Itab := 'itab_rtl.platform.abi.TGh174Base_IGh174'
   else
-    Itab := 'itab_rtl.gh174base.TGh174Base_rtl.gh174base.IGh174';
+    Itab := 'itab_rtl.platform.abi.TGh174Base_rtl.platform.abi.IGh174';
 
   { Both leaf objects inline the base unit, so each re-defines the base class's
     symbols and the global.  None of these may be a STRONG local
