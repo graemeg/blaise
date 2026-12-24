@@ -28651,24 +28651,18 @@ end;
   whose right operand is a count, nor for 'in'. }
 procedure TSemanticAnalyser.AdoptConstOperandType(ABin: TBinaryExpr;
   var LType, RType: TTypeDesc);
-var
-  V: Int64;
 begin
   if ABin.Op in [boShl, boShr, boSar, boIn] then Exit;
   if not (IsIntKindType(LType) and IsIntKindType(RType)) then Exit;
   if LType = RType then Exit;
   if IsSimpleIntConst(ABin.Right) and not IsSimpleIntConst(ABin.Left) and
-     Self.TryEvalConstIntExpr(ABin.Right, V) and
-     not ((ABin.Right is TIntLiteral) and TIntLiteral(ABin.Right).IsUInt64) and
-     ValueFitsIntType(V, LType) then
+     Self.ConstFitsIntType(ABin.Right, LType) then
   begin
     ABin.Right.ResolvedType := LType;
     RType := LType;
   end
   else if IsSimpleIntConst(ABin.Left) and not IsSimpleIntConst(ABin.Right) and
-     Self.TryEvalConstIntExpr(ABin.Left, V) and
-     not ((ABin.Left is TIntLiteral) and TIntLiteral(ABin.Left).IsUInt64) and
-     ValueFitsIntType(V, RType) then
+     Self.ConstFitsIntType(ABin.Left, RType) then
   begin
     ABin.Left.ResolvedType := RType;
     LType := RType;

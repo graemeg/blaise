@@ -50,6 +50,9 @@ type
       untyped (High(UInt64), a cast) or typed, and still cannot pass to an
       Int64 or narrower one (BUG-20261215-uint64-const-arg). }
     procedure TestConstArg_UInt64AboveInt64_MatchesUInt64Param;
+    { such a constant does not mix with an Int64, named as little as written
+      out (BUG-20261224-named-uint64-const-operand) }
+    procedure TestCompare_HugeNamedConstantWithInt64_Rejected;
     { an ident-led bit-op constant follows operator precedence, as a
       literal-led one does: A or 2 and 0 is A or (2 and 0) }
     procedure TestConstExpr_IdentLedBitOps_FollowPrecedence;
@@ -1367,6 +1370,25 @@ begin
       WriteLn(A + R[0, 1])
     end.
     '''));
+end;
+
+procedure TConstTests.TestCompare_HugeNamedConstantWithInt64_Rejected;
+var
+  Err: string;
+begin
+  Err := SemanticError('''
+    program P;
+    const
+      Big = 18446744073709551615;
+    var
+      I: Int64;
+    begin
+      I := -1;
+      WriteLn(I = Big)
+    end.
+    ''');
+  AssertTrue('Int64 beside UInt64 refused: ' + Err,
+    Pos('Type mismatch in comparison', Err) >= 0);
 end;
 
 initialization

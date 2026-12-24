@@ -26,6 +26,10 @@ type
       condition, also out of a try block and in nested loops; arm64 jumped
       to the top of the body and never tested it }
     procedure TestRun_ContinueInRepeat_TestsCondition;
+    { BUG-20261224-named-uint64-const-operand: a named UInt64 constant above
+      High(Int64) beside a narrower operand took its type, as the negative
+      number its bits spell: 5 < Big was False }
+    procedure TestRun_HugeNamedConstant_ComparesAsUInt64;
     { BUG-20261224-x86-case-32bit: a case selects by the whole value of its
       selector, ordered by its own sign: x86-64 compared 32 bits, signed, so
       4294967297 took the branch of 1 and a UInt32 above High(Int32) no
@@ -1772,6 +1776,40 @@ begin
     '122300' + LE +
     '1122' + LE +
     '11221122' + LE, 0);
+end;
+
+procedure TE2EControlFlowTests.TestRun_HugeNamedConstant_ComparesAsUInt64;
+const
+  Src = '''
+    program P;
+    const
+      Big = 18446744073709551615;
+      Half = 9223372036854775808;
+    var
+      I8: Int8;
+      I3: Int32;
+      U3: UInt32;
+      U6: UInt64;
+    begin
+      I8 := 5;
+      I3 := 5;
+      U3 := 4294967295;
+      U6 := 7;
+      WriteLn(I3 < Big, ' ', I3 = Big, ' ', Big > I3, ' ', I8 < Half, ' ',
+        I8 > Big);
+      WriteLn(U3 < Big, ' ', U3 = Big, ' ', U6 < Big, ' ', U6 >= Half);
+      if I3 < Half then
+        WriteLn('less');
+      WriteLn(I3 + Half);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'True False True True False' + LE +
+    'True False True False' + LE +
+    'less' + LE +
+    '9223372036854775813' + LE, 0);
 end;
 
 initialization
