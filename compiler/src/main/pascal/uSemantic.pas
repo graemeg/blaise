@@ -14758,9 +14758,11 @@ begin
     if (BaseSym = nil) or not (BaseSym.TypeDesc is TPointerTypeDesc) then Continue;
     if TPointerTypeDesc(BaseSym.TypeDesc).BaseType <> nil then Continue;
     { Base was unresolved in Pass 1 — try again now }
-    Sym := FTable.Lookup(BaseName);
-    if (Sym <> nil) and (Sym.Kind = skType) then
-      TPointerTypeDesc(BaseSym.TypeDesc).BaseType := Sym.TypeDesc;
+    SetUsePos(TD.Line, TD.Col);
+    BaseType := FindTypeOrInstantiate(BaseName);
+    if BaseType = nil then
+      SemanticError(Format('Unknown type ''%s''', [BaseName]), TD.Line, TD.Col);
+    TPointerTypeDesc(BaseSym.TypeDesc).BaseType := BaseType;
   end;
 
   { A forward declaration never completed in this scope is an error. }

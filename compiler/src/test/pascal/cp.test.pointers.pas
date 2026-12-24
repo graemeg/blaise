@@ -68,6 +68,11 @@ type
     procedure TestSemantic_SystemPointerAlias_IsCaretType;
     { A program or unit may still declare its own same-named alias. }
     procedure TestSemantic_SystemPointerAlias_Redeclarable;
+    { the base of a pointer type must exist
+      (BUG-20261220-pointer-alias-unknown-base) }
+    procedure TestSemantic_PointerAlias_UnknownBaseRejected;
+    procedure TestSemantic_PointerAlias_UnknownBaseNamesItsUnit;
+    procedure TestSemantic_PointerAlias_ForwardAndGenericBases;
 
     { ------------------------------------------------------------------ }
     { BUG-035 — unsupported memory-builtin forms must be rejected cleanly }
@@ -428,6 +433,87 @@ begin
   finally
     Prog.Free();
   end;
+end;
+
+procedure TPointerTests.TestSemantic_PointerAlias_UnknownBaseRejected;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    type
+      T = ^Nope;
+    begin
+    end.
+    ''');
+  AssertTrue(Msg, Pos('Unknown type ''Nope''', Msg) >= 0);
+  Msg := SemanticError('''
+    program P;
+    procedure R;
+    type
+      T = ^Nope;
+    begin
+    end;
+    begin
+    end.
+    ''');
+  AssertTrue('local: ' + Msg, Pos('Unknown type ''Nope''', Msg) >= 0);
+end;
+
+procedure TPointerTests.TestSemantic_PointerAlias_UnknownBaseNamesItsUnit;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+    program P;
+    type
+      T = ^PtrInt;
+    begin
+    end.
+    ''');
+  AssertTrue(Msg, Pos('PtrInt', Msg) >= 0);
+  AssertTrue(Msg, Pos('ClassicPascalTypes', Msg) >= 0);
+end;
+
+procedure TPointerTests.TestSemantic_PointerAlias_ForwardAndGenericBases;
+var
+  Prog: TProgram;
+begin
+  Prog := AnalyseSrc('''
+    program P;
+    type
+      PNode = ^TNode;
+      PPNode = ^PNode;
+      PObj = ^TObj;
+      PList = ^TBox<Int>;
+      PEnum = ^TEnum;
+      TNode = record
+        Next: PNode;
+        V: Int;
+      end;
+      TObj = class
+        F: PObj;
+      end;
+      TBox<T> = class
+        P: ^T;
+      end;
+      TEnum = (eA, eB);
+    var
+      N: TNode;
+      P1: PNode;
+      P2: PPNode;
+      E: PEnum;
+      O: PObj;
+      L: PList;
+    begin
+      P1 := @N;
+      P2 := @P1;
+      P1 := P2^;
+      P1^.Next := nil;
+    end.
+    ''');
+  AssertTrue(Prog <> nil);
+  Prog.Free();
 end;
 
 procedure TPointerTests.TestSemantic_SystemPointerAlias_Redeclarable;
