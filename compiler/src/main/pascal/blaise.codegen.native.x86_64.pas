@@ -7976,7 +7976,8 @@ begin
   { The width used to follow the left operand alone, so Integer < Int64 was
     a cmpl that dropped the Int64's upper half. }
   if IsWideCmpOperand(BE.Left.ResolvedType) or
-     IsWideCmpOperand(BE.Right.ResolvedType) then
+     IsWideCmpOperand(BE.Right.ResolvedType) or
+     CompareNeeds64Bits(BE.Left.ResolvedType, BE.Right.ResolvedType) then
   begin
     if IsNarrowCmpInt(BE.Left.ResolvedType) then
       Self.EmitNarrowToType(BE.Left.ResolvedType);
@@ -12156,11 +12157,8 @@ begin
       boEQ, boNE, boLT, boGT, boLE, boGE:
         begin
           Self.EmitCompareCmp(BE, HasImm, ImmV);
-          Unsigned := IsUnsignedInt(BE.Left.ResolvedType) or
-                      IsUnsignedInt(BE.Right.ResolvedType) or
-                      ((BE.Left.ResolvedType <> nil) and
-                       (BE.Left.ResolvedType.Kind in [tyPointer, tyClass,
-                          tyInterface, tyString, tyDynArray, tyProcedural]));
+          Unsigned := CompareIsUnsigned(BE.Left.ResolvedType,
+            BE.Right.ResolvedType);
           if Unsigned then
             case BE.Op of
               boEQ: Self.Emit(#9'sete %al');
@@ -16726,11 +16724,8 @@ begin
       { Width + signedness selection mirrors the materialising comparison
         path in EmitExprToEax — the two must stay in lockstep. }
       Self.EmitCompareCmp(BE, HasImm, ImmV);
-      Unsigned := IsUnsignedInt(BE.Left.ResolvedType) or
-                  IsUnsignedInt(BE.Right.ResolvedType) or
-                  ((BE.Left.ResolvedType <> nil) and
-                   (BE.Left.ResolvedType.Kind in [tyPointer, tyClass,
-                      tyInterface, tyString, tyDynArray, tyProcedural]));
+      Unsigned := CompareIsUnsigned(BE.Left.ResolvedType,
+        BE.Right.ResolvedType);
       if Unsigned then
         case BE.Op of
           boEQ: Self.Emit(#9'je '  + ATrueLabel);

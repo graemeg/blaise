@@ -26,6 +26,10 @@ type
       condition, also out of a try block and in nested loops; arm64 jumped
       to the top of the body and never tested it }
     procedure TestRun_ContinueInRepeat_TestsCondition;
+    { BUG-20261224-signed-unsigned-compare: a signed operand beside an
+      unsigned one of up to 32 bits, and enumerations with negative
+      ordinals, compare by value; the bits were compared unsigned }
+    procedure TestRun_SignedAgainstUnsigned_ComparesValues;
     { BUG-20261224-arm64-nested-promotion: a nested routine's variables named
       like ones of the enclosing routine, with their addresses taken: the
       nested routine took the enclosing one's choice of variables to keep in
@@ -1407,6 +1411,207 @@ begin
   AssertRunsOnAll(Src,
     '3 3' + LE +
     '2 4 4 11' + LE, 0);
+end;
+
+procedure TE2EControlFlowTests.TestRun_SignedAgainstUnsigned_ComparesValues;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA = -3, eB, eC = 5);
+    var
+      E, G: TE;
+      U: UInt32;
+      I: Int32;
+    { < <= = >= > <> as a value and as a condition }
+    procedure P0(X: Int8; Y: Byte);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P1(X: Int8; Y: UInt16);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P2(X: Int8; Y: UInt32);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P3(X: Int16; Y: Byte);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P4(X: Int16; Y: UInt16);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P5(X: Int16; Y: UInt32);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P6(X: Int32; Y: Byte);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P7(X: Int32; Y: UInt16);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P8(X: Int32; Y: UInt32);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P9(X: Int64; Y: Byte);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P10(X: Int64; Y: UInt16);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    procedure P11(X: Int64; Y: UInt32);
+    var N: Int;
+    begin
+      N := Ord(X < Y) + 2 * Ord(X <= Y) + 4 * Ord(X = Y) + 8 * Ord(X >= Y) +
+        16 * Ord(X > Y) + 32 * Ord(X <> Y);
+      if Y > X then N := N + 100;
+      if Y >= X then N := N + 200;
+      if X = Y then N := N + 400;
+      while Y < X do begin N := N + 800; Break end;
+      Write(N, ' ');
+    end;
+    begin
+      P0(-1, 5); P0(7, 5); P0(5, 5); P0(-1, 255);
+      WriteLn();
+      P1(-1, 5); P1(7, 5); P1(5, 5); P1(-1, 65535);
+      WriteLn();
+      P2(-1, 5); P2(7, 5); P2(5, 5); P2(-1, 4294967295);
+      WriteLn();
+      P3(-1, 5); P3(7, 5); P3(5, 5); P3(-1, 255);
+      WriteLn();
+      P4(-1, 5); P4(7, 5); P4(5, 5); P4(-1, 65535);
+      WriteLn();
+      P5(-1, 5); P5(7, 5); P5(5, 5); P5(-1, 4294967295);
+      WriteLn();
+      P6(-1, 5); P6(7, 5); P6(5, 5); P6(-1, 255);
+      WriteLn();
+      P7(-1, 5); P7(7, 5); P7(5, 5); P7(-1, 65535);
+      WriteLn();
+      P8(-1, 5); P8(7, 5); P8(5, 5); P8(-1, 4294967295);
+      WriteLn();
+      P9(-1, 5); P9(7, 5); P9(5, 5); P9(-1, 255);
+      WriteLn();
+      P10(-1, 5); P10(7, 5); P10(5, 5); P10(-1, 65535);
+      WriteLn();
+      P11(-1, 5); P11(7, 5); P11(5, 5); P11(-1, 4294967295);
+      WriteLn();
+      E := eA;
+      G := eC;
+      U := 7;
+      I := -2;
+      WriteLn(E < G, ' ', G > E, ' ', U > -1, ' ', -1 < U, ' ', I < U);
+      while I < U do
+        Inc(I);
+      WriteLn(I);
+      U := 4000000000;
+      I := 5;
+      WriteLn(U > I, ' ', U > 3000000000, ' ', U > 5);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    '335 856 614 335 ' + LE +
+    'True True True True True' + LE +
+    '7' + LE +
+    'True True True' + LE, 0);
 end;
 
 procedure TE2EControlFlowTests.TestRun_NestedLocalsNamedLikeOuterOnes;

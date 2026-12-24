@@ -417,6 +417,16 @@ function ArcIsOwnedClassCompare(AExpr: TASTExpr): Boolean;
   string per note per poll via FileAge(AbsPathOf(Id))). }
 function ArcBuiltinStrArgOwnsRef(AExpr: TASTExpr): Boolean;
 
+{ How two ordinals, or two pointers, are compared: True when the order of
+  their bits as unsigned numbers is that of their values.  A signed operand
+  beside an unsigned one of up to 32 bits compares signed, in 64 bits when
+  the other has 32 (CompareNeeds64Bits), since both then fit an Int64. }
+function CompareIsUnsigned(ALeft, ARight: TTypeDesc): Boolean;
+
+{ True when a 32-bit comparison of the two would be wrong although neither
+  has 64 bits: a signed operand beside a UInt32. }
+function CompareNeeds64Bits(ALeft, ARight: TTypeDesc): Boolean;
+
 { Mangle a Blaise symbol name into an assembler-legal identifier, shared by
   both ISA backends (formerly QBEMangle / NativeMangle).  Replaces the generic/
   overload metacharacters '<' ',' ' ' -> '_', drops '>', and maps the type-code
@@ -1287,6 +1297,37 @@ begin
   if AExpr.ResolvedType = nil then Exit;
   if not AExpr.ResolvedType.IsString() then Exit;
   Result := ArcExprOwnsRef(AExpr) or ArcExprIsUnownedStrTransient(AExpr);
+end;
+
+function IsSignedOrdinal(AType: TTypeDesc): Boolean;
+begin
+  { an enumeration's ordinals may be negative }
+  Result := (AType <> nil) and
+    (AType.Kind in [tyInt8, tySmallInt, tyInteger, tyInt64, tyEnum]);
+end;
+
+function CompareIsUnsigned(ALeft, ARight: TTypeDesc): Boolean;
+begin
+  if (ALeft <> nil) and (ALeft.Kind in [tyPointer, tyClass, tyInterface,
+    tyString, tyPChar, tyDynArray, tyProcedural, tyUInt64, tySet]) then
+    Exit(True);
+  if (ARight <> nil) and (ARight.Kind in [tyUInt64, tySet]) then
+    Exit(True);
+  if IsSignedOrdinal(ALeft) or IsSignedOrdinal(ARight) then
+    Exit(False);
+  Result :=
+    ((ALeft <> nil) and
+     (ALeft.Kind in [tyByte, tyBoolean, tyWord, tyUInt32])) or
+    ((ARight <> nil) and
+     (ARight.Kind in [tyByte, tyBoolean, tyWord, tyUInt32]));
+end;
+
+function CompareNeeds64Bits(ALeft, ARight: TTypeDesc): Boolean;
+begin
+  if (ALeft = nil) or (ARight = nil) then
+    Exit(False);
+  Result := ((ALeft.Kind = tyUInt32) and IsSignedOrdinal(ARight)) or
+    ((ARight.Kind = tyUInt32) and IsSignedOrdinal(ALeft));
 end;
 
 function CodegenMangle(const AName: string): string;

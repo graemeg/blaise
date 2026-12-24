@@ -8619,14 +8619,8 @@ begin
       end;
       boEQ, boNE, boLT, boGT, boLE, boGE:
       begin
-        { Unsigned when EITHER operand is an unsigned integer, or the left
-          is pointer-like -- the x86-64 rule (setb/seta), so both backends
-          agree.  Always-signed conditions made MaxUInt64 > 1 false. }
-        CmpUnsigned := IsUnsignedIntA64(BE.Left.ResolvedType) or
-                       IsUnsignedIntA64(BE.Right.ResolvedType) or
-                       ((BE.Left.ResolvedType <> nil) and
-                        (BE.Left.ResolvedType.Kind in [tyPointer, tyClass,
-                           tyInterface, tyString, tyDynArray, tyProcedural]));
+        CmpUnsigned := CompareIsUnsigned(BE.Left.ResolvedType,
+          BE.Right.ResolvedType);
         case BE.Op of
           boEQ: CondName := 'eq';
           boNE: CondName := 'ne';
@@ -8641,7 +8635,9 @@ begin
           zero-extended), so a 64-bit cmp of two such values can be wrong.
           Int64/UInt64/pointer operands stay 64-bit (`x`). }
         if IsNarrow32Ord(BE.Left.ResolvedType) and
-           IsNarrow32Ord(BE.Right.ResolvedType) then
+           IsNarrow32Ord(BE.Right.ResolvedType) and
+           not CompareNeeds64Bits(BE.Left.ResolvedType,
+             BE.Right.ResolvedType) then
           Self.Emit(Format(#9'cmp w%s, w%s',
             [Copy(LReg, 1, Length(LReg) - 1), Copy(RReg, 1, Length(RReg) - 1)]))
         else

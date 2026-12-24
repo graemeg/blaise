@@ -328,7 +328,7 @@ const
     ''';
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
-  AssertRunsOnAll(Src, '6' + LE + '-239996779061' + LE, 0);
+  AssertRunsOnAll(Src, '6' + LE + '-239996779039' + LE, 0);
 end;
 
 procedure TE2EPromoTests.TestRun_CounterAfterLoop_AndArithmeticIntoRegisters;

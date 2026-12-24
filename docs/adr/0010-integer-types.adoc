@@ -152,6 +152,9 @@ negative `Int64` becomes a huge `UInt64` (or vice versa) without
 warning.  All narrower integer types (`Int32`, `UInt32`, `Byte`) widen
 implicitly into both `Int64` and `UInt64`.
 
+A comparison of a signed operand with an unsigned one of up to 32 bits is
+one of values, made in `Int64`: `-1 < U` holds for every `U: UInt32`.
+
 A compile-time constant is the exception: a non-negative integer constant
 converts to `UInt64` implicitly (`U := 1`, `F(5)` for a `UInt64`
 parameter, `V and (Buckets - 1)`), because its value is known to fit.
