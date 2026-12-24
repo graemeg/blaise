@@ -1649,6 +1649,11 @@ type
       them, not as the calling unit does. }
     procedure AnalyseDefaultInDeclUnit(APar: TMethodParam;
       const ADeclUnit, AContext: string; ALine, ACol: Int);
+    { Check the defaults of the routines, methods and interface methods that
+      ABlock declares, called or not.  A generic one is checked when an
+      instance is called: its parameter types are not known before. }
+    procedure CheckDefaultValues(ABlock: TBlock);
+    procedure CheckDefaultsOf(ADecls: TObjectList);
     function  CloneDefaultExprNode(ASrc: TASTExpr): TASTExpr;
     { A set-constant parameter default ([], [mShift], [lo..hi]): every element
       a literal or named constant, typed against the formal's set. }
@@ -4948,6 +4953,9 @@ begin
       end;
     end;
 
+    CheckDefaultValues(AUnit.IntfBlock);
+    CheckDefaultValues(AUnit.ImplBlock);
+
     { Generic class method body linking already happened above, before any
       potential instantiation. }
 
@@ -5464,6 +5472,7 @@ begin
           MDecl.Line, MDecl.Col);
     end;
   end;
+  CheckDefaultValues(AUnit.IntfBlock);
 end;
 
 procedure TSemanticAnalyser.AnalyseUnitImplPart(AUnit: TUnit);
@@ -5686,6 +5695,8 @@ begin
         end;
       end;
     end;
+
+    CheckDefaultValues(AUnit.ImplBlock);
 
     { Analyse class method bodies — impl-only helpers now visible above.
       ImplBlock is analysed too so a class declared in the implementation
@@ -9857,6 +9868,7 @@ begin
       The same applies inside nested function/procedure blocks: locals must be
       in scope before any method body declared in this block is analysed. }
     AnalyseVarDecls(ABlock);
+    CheckDefaultValues(ABlock);
     AnalyseMethodBodies(ABlock);
     AnalyseStandaloneBodies(ABlock);
     AnalyseStmts(ABlock);
@@ -23655,6 +23667,62 @@ begin
   finally
     if Viewed then
       Self.LeaveGenericView();
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckDefaultsOf(ADecls: TObjectList);
+var
+  I, J: Int;
+  Decl: TMethodDecl;
+  Par: TMethodParam;
+  Default: TASTExpr;
+  ParType: TTypeDesc;
+begin
+  if ADecls = nil then Exit;
+  for I := 0 to ADecls.Count - 1 do
+  begin
+    Decl := TMethodDecl(ADecls.Items[I]);
+    if (Decl.TypeParams <> nil) or (Decl.OwnerTypeParams <> nil) then
+      Continue;
+    for J := 0 to Decl.Params.Count - 1 do
+    begin
+      Par := TMethodParam(Decl.Params.Items[J]);
+      Default := Par.DefaultValue;
+      if (Default = nil) or (Default.ResolvedType <> nil) then
+        Continue;
+      { a copy is analysed: the first call that omits the argument resolves
+        the declaration's own, and the unit's interface keeps it as written }
+      ParType := Par.ResolvedType;
+      if ParType = nil then
+        Par.ResolvedType := ResolveParamType(Par, Decl.Line, Decl.Col);
+      Par.DefaultValue := CloneExpr(Default);
+      FXrefSuspended := FXrefSuspended + 1;
+      try
+        Self.AnalyseDefaultValueExpr(Par, Decl.Name, Decl.Line, Decl.Col);
+      finally
+        FXrefSuspended := FXrefSuspended - 1;
+        Par.DefaultValue := Default;
+        Par.ResolvedType := ParType;
+      end;
+    end;
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckDefaultValues(ABlock: TBlock);
+var
+  I: Int;
+  Def: TASTTypeDef;
+begin
+  CheckDefaultsOf(ABlock.ProcDecls);
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    Def := TTypeDecl(ABlock.TypeDecls.Items[I]).Def;
+    if Def is TClassTypeDef then
+      CheckDefaultsOf(TClassTypeDef(Def).Methods)
+    else if Def is TRecordTypeDef then
+      CheckDefaultsOf(TRecordTypeDef(Def).Methods)
+    else if Def is TInterfaceTypeDef then
+      CheckDefaultsOf(TInterfaceTypeDef(Def).Methods);
   end;
 end;
 

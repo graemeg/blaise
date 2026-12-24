@@ -37,6 +37,10 @@ type
       is not, since the literal is substituted at every call site }
     procedure TestSemantic_SetDefault_ConstantsAccepted;
     procedure TestSemantic_SetDefault_VariableElementRejected;
+    { an undeclared name in a default is an error where the routine is
+      declared, not at the first call that leaves the argument out }
+    procedure TestSemantic_UndeclaredDefaultRejected;
+    procedure TestSemantic_DefaultMayNameALaterDeclaration;
     { [Weak] on a generic class field whose instance type is not a class or
       interface is rejected at instantiation, at the field's position }
     procedure TestSemantic_WeakGenericField_NonClassInstanceRejected;
@@ -117,6 +121,44 @@ const
     ''';
 begin
   AssertEquals('accepted', '', SemanticError(Src));
+end;
+
+procedure TDefaultArgsTests.TestSemantic_UndeclaredDefaultRejected;
+const
+  Decls: array[0..3] of string = (
+    'procedure R(A: Int64 = Nada); begin end;',
+    'type TC = class procedure M(A: Int64 = Nada); virtual; abstract; end;',
+    'type TR = record procedure M(A: Int64 = Nada); end; procedure TR.M(A: Int64); begin end;',
+    'type IT = interface procedure M(A: Int64 = Nada); end;');
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Decls) do
+  begin
+    Msg := SemanticError('program P; ' + Decls[I] + ' begin end.');
+    AssertTrue(Decls[I] + ': ' + Msg,
+      Pos('Undeclared identifier ''Nada''', Msg) >= 0);
+  end;
+end;
+
+procedure TDefaultArgsTests.TestSemantic_DefaultMayNameALaterDeclaration;
+begin
+  AssertEquals('', SemanticError('''
+    program P;
+    type
+      TC = class
+        procedure M(A: Int64 = Limit; B: TMode = mB);
+      end;
+      TMode = (mA, mB);
+    const
+      Limit = 3;
+    procedure TC.M(A: Int64; B: TMode);
+    begin
+    end;
+    begin
+    end.
+    '''));
 end;
 
 procedure TDefaultArgsTests.TestSemantic_SetDefault_VariableElementRejected;
