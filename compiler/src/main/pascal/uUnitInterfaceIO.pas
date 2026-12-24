@@ -54,7 +54,10 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 50; { v50: META carries GenericNames after ImplicitDeps,
+  IFACE_VERSION = 51; { v51: a generic record template carries its
+                          properties after its constants; an importer's
+                          instances had none.
+                        v50: META carries GenericNames after ImplicitDeps,
                           so a clash with a generic of a unit that is linked
                           but not imported is refused
                           (BUG-20261005-unit-symbol-leak).
@@ -1000,7 +1003,8 @@ begin
       M := TMethodDecl(RecordDef.Methods.Items[J]);
       Result := Result + EncodeBlock(M.Body);
     end;
-    Result := Result + EncodeConstDeclList(RecordDef.ConstDecls);
+    Result := Result + EncodeConstDeclList(RecordDef.ConstDecls) +
+      EncodePropertyList(RecordDef.Properties);
   end
   else
     { Defensive, mirroring the generic-class writer: a false has-body flag so
@@ -3481,6 +3485,7 @@ begin
     ReadMethodList(AText, APos, AEntry.Methods);
     ReadTemplateMethodDecls(AText, APos, AEntry, RecordDef.Methods, AUnitName);
     ReadConstDeclList(AText, APos, RecordDef.ConstDecls);
+    ReadPropertyList(AText, APos, RecordDef.Properties);
   end
   else
   begin

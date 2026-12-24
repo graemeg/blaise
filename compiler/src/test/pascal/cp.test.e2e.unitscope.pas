@@ -51,6 +51,7 @@ type
     procedure TestRun_OverloadsOfTwoUnitsAreOneSet;
     { a generic's code, instantiated by another unit }
     procedure TestRun_GenericReachesItsUnitsPrivateMembers;
+    procedure TestRun_PropertyOfAnImportedGenericRecord;
   end;
 
 implementation
@@ -542,6 +543,31 @@ begin
       A.FP := 1;
     end.
     ''', 'is not accessible');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PropertyOfAnImportedGenericRecord;
+begin
+  AddUnit('ux', '''
+    unit ux;
+    interface
+    type
+      TGR<T> = record
+        FV: T;
+        property V: T read FV write FV;
+      end;
+    implementation
+    end.
+    ''');
+  AssertPrints('property', '''
+    program p;
+    uses ux;
+    var
+      R: TGR<Int>;
+    begin
+      R.V := 3;
+      WriteLn(R.V);
+    end.
+    ''', '3' + #10);
 end;
 
 initialization
