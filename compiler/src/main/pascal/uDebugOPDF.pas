@@ -762,12 +762,15 @@ begin
     Result := AName;
 end;
 
-{ The user-facing name of an emitted symbol: AsmSym undone. }
+{ The user-facing name of an emitted symbol: AsmSym and ProgramSymName
+  undone. }
 function TOPDFEmitter.DisplayName(const ASymbol: string): string;
 begin
   Result := ASymbol;
   if FDarwinSymbols and (Length(ASymbol) > 1) and (Copy(ASymbol, 0, 1) = '_') then
     Result := Copy(ASymbol, 1, Length(ASymbol) - 1);
+  if Copy(Result, 0, 8) = 'program.' then
+    Result := Copy(Result, 8, Length(Result) - 8);
 end;
 
 function TOPDFEmitter.ProgramHasRoutine(const AName: string): Boolean;
