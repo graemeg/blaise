@@ -171,6 +171,12 @@ const
     '_MemAbandonedArenaCount', '_MemArenaCount', '_MemRefuse',
     '_StaticThreadExitRun', '_UnwindLastWalk', '_sys_read', '_sys_write');
 
+  { the names the errno routines get next: a compiler has to know a name before
+    the RTL it builds can use it }
+  RTL_NEXT: array[0..5] of string = (
+    '_ConnectPending', '_FdExhausted', '_GetOsErrno', '_Interrupted',
+    '_OsErrorOf', '_WouldBlock');
+
   { the system libraries' names: on the freestanding targets the runtime.*
     units define them, elsewhere the RTL and the standard library import them }
   SYSTEM_NAMES: array[0..223] of string = (
@@ -290,6 +296,8 @@ var
   I: Int;
 begin
   AddRtlDefinedNames(ANames);
+  for I := 0 to High(RTL_NEXT) do
+    ANames.Add(RTL_NEXT[I]);
   for I := 0 to High(SYSTEM_NAMES) do
     ANames.Add(SYSTEM_NAMES[I]);
 end;
@@ -493,5 +501,6 @@ initialization
   AddNames(RTL_CALLED);
   AddNames(RTL_BOUND);
   AddNames(RTL_OTHER);
+  AddNames(RTL_NEXT);
   AddNames(SYSTEM_NAMES);
 end.
