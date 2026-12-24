@@ -581,7 +581,8 @@ MethodDirective
 
 (* Inline-assembler body.  The lexer captures everything between ASM and the
  * matching END as one opaque token (verbatim GNU/AT&T assembly text); the front
- * end never tokenises the contents.  Used for the runtime's startup/setjmp/
+ * end never tokenises the contents; only conditional directives ({$IFDEF})
+ * choose its text, as they choose Pascal code.  Used for the runtime's startup/setjmp/
  * atomic routines.  Requires the native backend.  See
  * docs/inline-asm-design.adoc. *)
 AsmBlock

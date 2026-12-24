@@ -180,6 +180,9 @@ type
     procedure SkipToElseOrEndif;
     procedure SkipToEndif;
     procedure RejectUnsupportedDirective(const AName: string; ALine, ACol: Int);
+    { The effect of directive AName, whose token is AText, on what is read
+      next: a condition that fails skips the source up to its ELSE or ENDIF. }
+    procedure ApplyDirective(const AName, AText: string; ALine, ACol: Int);
     function ReadAsmBody: string;
   public
     constructor Create(const ASource: string; const AFilename: string = '');
@@ -943,16 +946,20 @@ end;
 { Called immediately after the 'asm' keyword token was produced (FTok.Token is
   that keyword).  Drives the tokeniser forward to the matching 'end' keyword and
   returns the verbatim source text between the two — assembly is not Pascal, so
-  nothing in the block is re-interpreted.  Only a standalone 'end' KEYWORD token
+  nothing in the block is re-interpreted but the directives, which choose its
+  text as they choose Pascal code (ADR-0115).  Only a standalone 'end' KEYWORD token
   terminates the block (an 'end' inside an asm '#' line comment is a comment
   token, never a keyword, so it is ignored).  The terminating 'end' token is
   consumed; normal tokenising resumes after it. }
 function TLexer.ReadAsmBody: string;
 var
   raw:        TFpgPasToken;
-  BlockStart: Int;   { 1-based source index of the first char after 'asm' }
+  dname:      string;
+  BlockStart: Int;   { 1-based source index of the first char not yet copied }
   EndStart:   Int;   { 1-based source index of the terminating 'end' }
+  I:          Int;
 begin
+  Result := '';
   { FTok.Token is the 'asm' keyword; the body begins right after it. }
   BlockStart := FTok.Token.TextStart + FTok.Token.Len;
   EndStart := -1;
@@ -970,10 +977,22 @@ begin
       EndStart := FTok.Token.TextStart;
       Break;
     end;
+    if raw.Kind <> fptkDirective then Continue;
+    dname := DirectiveName(FTok.TokenText());
+    { embedded data is no assembly text: left to the assembler to refuse }
+    if (dname = 'EMBED') or (dname = 'EMBEDSTR') then Continue;
+    EndStart := FTok.Token.TextStart;
+    Result := Result + Copy(FTok.Source, BlockStart - 1, EndStart - BlockStart);
+    Self.ApplyDirective(dname, FTok.TokenText(), raw.Line, raw.Column);
+    { what follows keeps its line within the block }
+    BlockStart := FTok.Token.TextStart + FTok.Token.Len;
+    for I := EndStart - 1 to BlockStart - 2 do
+      if (I < Length(FTok.Source)) and (OrdAt(FTok.Source, I) = 10) then
+        Result := Result + #10;
   end;
   { Slice [BlockStart, EndStart) — Copy is 0-based, so subtract 1 from the
     1-based start; length is EndStart - BlockStart. }
-  Result := Copy(FTok.Source, BlockStart - 1, EndStart - BlockStart);
+  Result := Result + Copy(FTok.Source, BlockStart - 1, EndStart - BlockStart);
 end;
 
 { A directive that would change which code is compiled, and that Blaise does
@@ -1004,6 +1023,35 @@ begin
   raise Exception.Create(Format(
     '''{$%s}'' is not supported in Blaise: %s at line %d col %d in %s',
     [AName, Advice, ALine, ACol, FFilename]));
+end;
+
+procedure TLexer.ApplyDirective(const AName, AText: string;
+  ALine, ACol: Int);
+begin
+  if AName = 'DEFINE' then
+    Self.DefineSymbol(DirectiveArg(AText))
+  else if AName = 'UNDEF' then
+    Self.UndefSymbol(DirectiveArg(AText))
+  else if AName = 'IFDEF' then
+  begin
+    { Keep the body when the symbol is defined; otherwise skip to the
+      matching ELSE/ENDIF. }
+    if not Self.TestCondition(DirectiveArg(AText)) then
+      SkipToElseOrEndif();
+  end
+  else if AName = 'IFNDEF' then
+  begin
+    { Keep the body when the symbol is NOT defined. }
+    if Self.TestCondition(DirectiveArg(AText)) then
+      SkipToElseOrEndif();
+  end
+  else if AName = 'ELSE' then
+    { Reaching an ELSE in normal token flow means the preceding IFDEF/IFNDEF
+      branch was taken (we only get here from inside an active branch), so
+      skip the else body to the matching ENDIF. }
+    SkipToEndif()
+  else
+    Self.RejectUnsupportedDirective(AName, ALine, ACol);
 end;
 
 function TLexer.Next: TToken;
@@ -1058,30 +1106,8 @@ begin
         Result := Self.Next();
         Exit;
       end
-      else if dname = 'DEFINE' then
-        Self.DefineSymbol(DirectiveArg(text))
-      else if dname = 'UNDEF' then
-        Self.UndefSymbol(DirectiveArg(text))
-      else if dname = 'IFDEF' then
-      begin
-        { Keep the body when the symbol is defined; otherwise skip to the
-          matching ELSE/ENDIF. }
-        if not Self.TestCondition(DirectiveArg(text)) then
-          SkipToElseOrEndif();
-      end
-      else if dname = 'IFNDEF' then
-      begin
-        { Keep the body when the symbol is NOT defined. }
-        if Self.TestCondition(DirectiveArg(text)) then
-          SkipToElseOrEndif();
-      end
-      else if dname = 'ELSE' then
-        { Reaching an ELSE in normal token flow means the preceding IFDEF/IFNDEF
-          branch was taken (we only get here from inside an active branch), so
-          skip the else body to the matching ENDIF. }
-        SkipToEndif()
       else
-        Self.RejectUnsupportedDirective(dname, raw.Line, raw.Column);
+        Self.ApplyDirective(dname, text, raw.Line, raw.Column);
       { ENDIF and all other directives (e.g. H+, mode ...): silently
         consumed. }
       Continue;

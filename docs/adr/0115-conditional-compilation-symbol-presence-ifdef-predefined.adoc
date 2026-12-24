@@ -70,3 +70,8 @@ and a `{$IF}` nested in a skipped `{$IFDEF}` branch ended the skip at its own
 +
 The expression form remains deferred, and adding it later still breaks no
 `{$IFDEF}`.
+
+2026-12-24:: Conditional directives also choose the text of an `asm` block.
+They were left in the text for the assembler, which refused them, so a routine
+for two processors needed two whole bodies.  Lines of the block keep their
+numbers.

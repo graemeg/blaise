@@ -48,6 +48,10 @@ type
     procedure TestAsmBlock_CapturesRawText;
     procedure TestAsmBlock_EndMentionedInComment_NotTerminator;
     procedure TestAsmBlock_FollowedByDecl_StopsAtEnd;
+    { conditional directives choose the text of the block (ADR-0115); the
+      other lines keep their numbers }
+    procedure TestAsmBlock_Conditionals;
+    procedure TestAsmBlock_UnsupportedConditionalRejected;
 
     { Identifiers }
     procedure TestIdent_Simple;
@@ -363,6 +367,57 @@ begin
   AssertEquals('Kind', Ord(tkAsmBlock), Ord(tok.Kind));
   AssertTrue('comment text preserved', Pos('this ends the block', tok.Value) >= 0);
   AssertTrue('has ret', Pos('ret', tok.Value) >= 0);
+end;
+
+procedure TLexerTests.TestAsmBlock_Conditionals;
+
+  function Body(const AText: string): string;
+  var
+    Tok: TToken;
+  begin
+    SetLexer('asm' + AText + 'end; after');
+    Tok := FLexer.Next();
+    AssertEquals('kind', Ord(tkAsmBlock), Ord(Tok.Kind));
+    Result := Tok.Value;
+    AssertEquals('semicolon', Ord(tkSemicolon), Ord(FLexer.Next().Kind));
+    AssertEquals('after', 'after', FLexer.Next().Value);
+  end;
+
+begin
+  AssertEquals('taken', ' a  b  c ',
+    Body(' a {$IFDEF BLAISE} b {$ENDIF} c '));
+  AssertEquals('skipped', ' a  c ',
+    Body(' a {$IFNDEF BLAISE} b {$ENDIF} c '));
+  AssertEquals('else of a taken branch', ' x  z ',
+    Body('{$IFDEF BLAISE} x {$ELSE} y {$ENDIF} z '));
+  AssertEquals('else of a skipped branch', ' y  z ',
+    Body('{$IFDEF NOPE} x {$ELSE} y {$ENDIF} z '));
+  AssertEquals('nested', ' b  d ',
+    Body('{$IFDEF BLAISE}{$IFDEF NOPE} a {$ELSE} b {$ENDIF}{$ELSE}' +
+      '{$IFDEF BLAISE} c {$ENDIF}{$ENDIF} d '));
+  AssertEquals('an end in a skipped branch', '  c ',
+    Body(' {$IFDEF NOPE} end; {$ENDIF} c '));
+  AssertEquals('lines', #10 + #10 + #10 + #10 + ' b' + #10 + #10 + ' c' + #10,
+    Body(#10 + '{$IFDEF NOPE}' + #10 + ' a' + #10 + '{$ELSE}' + #10 +
+      ' b' + #10 + '{$ENDIF}' + #10 + ' c' + #10));
+  AssertEquals('defined in the block', ' x ',
+    Body('{$DEFINE LOCALLY}{$IFDEF LOCALLY} x {$ENDIF}'));
+  AssertEquals('other braces', ' {%k1} {z} ', Body(' {%k1} {z} '));
+end;
+
+procedure TLexerTests.TestAsmBlock_UnsupportedConditionalRejected;
+var
+  Msg: string;
+begin
+  Msg := '';
+  SetLexer('asm {$IF 1} nop {$IFEND} end');
+  try
+    FLexer.Next();
+  except
+    on E: Exception do
+      Msg := E.Message;
+  end;
+  AssertTrue(Msg, Pos('is not supported in Blaise', Msg) >= 0);
 end;
 
 procedure TLexerTests.TestAsmBlock_FollowedByDecl_StopsAtEnd;
