@@ -733,6 +733,9 @@ type
       such a label as a global even when the var's owning unit is another
       translation unit (arm64 refused a cross-unit TFoo.StaticVar) }
     FClassVarEmits: TStringList;
+    { of those, label to declaring unit; not the static vars of generic
+      instances, which every instantiating object defines }
+    FClassVarOwners: TDictionary<string, string>;
     FAllTypes:   TObjectList;   { owned TTypeDesc }
     FGenerics:   TStringList;   { base name → template object (in FGenericTemplates) }
     { Owns a strong reference to every registered generic template.  The
@@ -890,8 +893,11 @@ type
     { A new type descriptor of AKind named AName, owned by the table; the
       analyser makes subrange aliases with it. }
     function NewType(AKind: TTypeKind; const AName: string): TTypeDesc;
-    { Note AName as a static var's mangled data label (see FClassVarEmits). }
-    procedure NoteClassVarEmit(const AName: string);
+    { Note AName as a static var's mangled data label (see FClassVarEmits);
+      AOwner is the unit whose object defines it, if there is just one. }
+    procedure NoteClassVarEmit(const AName: string; const AOwner: string = '');
+    { The unit whose object defines the static var's label AName, or ''. }
+    function  ClassVarOwner(const AName: string): string;
     function  IsClassVarEmit(const AName: string): Boolean;
     constructor Create;
     destructor Destroy; override;
@@ -2306,10 +2312,20 @@ end;
 { TSymbolTable                                                        }
 { ------------------------------------------------------------------ }
 
-procedure TSymbolTable.NoteClassVarEmit(const AName: string);
+procedure TSymbolTable.NoteClassVarEmit(const AName: string;
+  const AOwner: string);
 begin
-  if (AName <> '') and (FClassVarEmits.IndexOf(AName) < 0) then
-    FClassVarEmits.Add(AName);
+  if (AName = '') or (FClassVarEmits.IndexOf(AName) >= 0) then
+    Exit;
+  FClassVarEmits.Add(AName);
+  if AOwner <> '' then
+    FClassVarOwners.Add(AName, AOwner);
+end;
+
+function TSymbolTable.ClassVarOwner(const AName: string): string;
+begin
+  if not FClassVarOwners.TryGetValue(AName, Result) then
+    Result := '';
 end;
 
 function TSymbolTable.IsClassVarEmit(const AName: string): Boolean;
@@ -2323,6 +2339,7 @@ var
 begin
   inherited Create();
   FClassVarEmits := TStringList.Create();
+  FClassVarOwners := TDictionary<string, string>.Create();
   FScopeStack := TObjectList.Create(True);
   FAllTypes   := TObjectList.Create(True);
   FGenerics   := TStringList.Create();

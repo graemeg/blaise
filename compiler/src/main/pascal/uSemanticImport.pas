@@ -455,7 +455,7 @@ var
   Sym: TSymbol;
 begin
   FldName := AField.Names.Strings[0];
-  ATable.NoteClassVarEmit(AField.ClassVarEmitName);
+  ATable.NoteClassVarEmit(AField.ClassVarEmitName, AUnitName);
   { Bare name — usable unqualified inside the type's own methods. }
   Sym := TSymbol.Create(FldName, skVariable, AFieldType);
   Sym.IsGlobal       := True;

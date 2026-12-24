@@ -2579,6 +2579,10 @@ begin
       if Sym.AliasOwner <> '' then
         Owner := Sym.AliasOwner;
     end;
+    { a static var belongs to the unit of its class; the symbol of its label,
+      if any, to the one that refers to it }
+    if FSymTable.ClassVarOwner(AName) <> '' then
+      Owner := FSymTable.ClassVarOwner(AName);
   end;
   if not FGlobalOwners.ContainsKey(Key) then
     FGlobalOwners.Add(Key, Owner);
@@ -3810,6 +3814,8 @@ var
   I, J: Int;
   VD:   TVarDecl;
   Name: string;
+  Statics: TObjectList;
+  F: TFieldDecl;
 begin
   if ABlock = nil then Exit;
   for I := 0 to ABlock.Decls.Count - 1 do
@@ -3825,6 +3831,14 @@ begin
       Self.EmitGlobalReleaseOne(Name, VD.ResolvedType);
       FFiniReleased.Add(Name);
     end;
+  end;
+  Statics := TObjectList.Create(False);
+  CollectManagedStatics(ABlock, Statics);
+  for I := 0 to Statics.Count - 1 do
+  begin
+    F := TFieldDecl(Statics.Items[I]);
+    Self.EmitGlobalReleaseOne(F.ClassVarEmitName, F.ResolvedType);
+    FFiniReleased.Add(F.ClassVarEmitName);
   end;
 end;
 

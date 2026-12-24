@@ -352,8 +352,14 @@ function ArcScopeExitReleaseKind(AType: TTypeDesc): TArcReleaseKind;
   covers.  [Weak] declarations count — the weak slot must be _WeakClear'd. }
 function UnitBlockHasManagedGlobals(ABlock: TBlock): Boolean;
 
+{ Add to ADest the static vars (TFieldDecl) that the classes and records of
+  ABlock declare and a unit's teardown releases, by the same rule as its
+  module-level variables. }
+procedure CollectManagedStatics(ABlock: TBlock; ADest: TObjectList);
+
 { True when AUnit must export a <Unit>_fini procedure: it has a user
-  `finalization` section and/or managed module-level globals to release.
+  `finalization` section and/or managed module-level globals or static vars
+  to release.
   This is THE shared predicate for per-unit ARC teardown — the unit's own
   translation unit emits the fini exactly when it is True, and the driver
   registers a fini CALL for a dependency unit under the same predicate
@@ -737,6 +743,35 @@ begin
   end;
 end;
 
+procedure CollectManagedStatics(ABlock: TBlock; ADest: TObjectList);
+var
+  I, J: Int;
+  Def: TASTTypeDef;
+  Fields: TObjectList;
+  F: TFieldDecl;
+begin
+  if ABlock = nil then Exit;
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    Def := TTypeDecl(ABlock.TypeDecls.Items[I]).Def;
+    if Def is TClassTypeDef then
+      Fields := TClassTypeDef(Def).Fields
+    else if Def is TRecordTypeDef then
+      Fields := TRecordTypeDef(Def).Fields
+    else
+      Continue;
+    if Fields = nil then Continue;
+    for J := 0 to Fields.Count - 1 do
+    begin
+      F := TFieldDecl(Fields.Items[J]);
+      if F.IsClassVar and (F.ClassVarEmitName <> '') and
+         (F.ResolvedType <> nil) and not F.IsUnretained and
+         (ArcScopeExitReleaseKind(F.ResolvedType) <> arkNone) then
+        ADest.Add(F);
+    end;
+  end;
+end;
+
 function GenericStaticNeedsRelease(AField: TFieldDecl): Boolean;
 begin
   Result := AField.IsClassVar and (AField.ClassVarEmitName <> '') and
@@ -783,10 +818,17 @@ begin
 end;
 
 function UnitNeedsFini(AUnit: TUnit): Boolean;
+var
+  Statics: TObjectList;
 begin
   Result := ((AUnit.FinalStmts <> nil) and (AUnit.FinalStmts.Count > 0))
     or UnitBlockHasManagedGlobals(AUnit.IntfBlock)
     or UnitBlockHasManagedGlobals(AUnit.ImplBlock);
+  if Result then Exit;
+  Statics := TObjectList.Create(False);
+  CollectManagedStatics(AUnit.IntfBlock, Statics);
+  CollectManagedStatics(AUnit.ImplBlock, Statics);
+  Result := Statics.Count > 0;
 end;
 
 function ArcIsArrayElemSlot(AExpr: TASTExpr): Boolean;

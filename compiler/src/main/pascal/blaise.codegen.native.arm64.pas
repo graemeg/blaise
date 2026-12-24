@@ -1069,6 +1069,8 @@ type
     procedure EmitUnitInit(AUnit: TUnit);
     procedure EmitUnitSection(AUnit: TUnit; AStmts: TObjectList;
       const ASym: string; ARegistry: TStringList; AReleaseUnit: TUnit);
+    procedure EmitUnitGlobalRelease(const AName: string; ATy: TTypeDesc;
+      AIsWeak: Boolean);
     procedure EmitUnitGlobalReleases(ABlock: TBlock);
     { The program's teardown routine (PROG_TEARDOWN_SYM), in REVERSE
       initialisation order: the main thread's threadvars, the program's
@@ -23381,6 +23383,49 @@ begin
   FFrameSize := 0;
 end;
 
+{ Release one global of a unit, in its teardown: the slot AName, of type ATy. }
+procedure TArm64Backend.EmitUnitGlobalRelease(const AName: string;
+  ATy: TTypeDesc; AIsWeak: Boolean);
+begin
+  case ArcScopeExitReleaseKind(ATy) of
+    arkString:
+      begin
+        EmitArcClearSlot(AName, '_StringRelease');
+      end;
+    arkClass, arkIntf:
+      if AIsWeak then
+      begin
+        EmitSlotAddr('x0', AName);
+        EmitCallSym('_WeakClear');
+      end
+      else
+      begin
+        EmitArcClearSlot(AName, '_ClassRelease');
+      end;
+    arkDynArray:
+      begin
+        EmitArcClearSlot(AName, '_DynArrayRelease');
+      end;
+    arkRefEnv:
+      begin
+        EmitSlotAddr('x9', AName);
+        Self.Emit(#9'ldr x0, [x9, #8]');
+        Self.Emit(#9'stp xzr, xzr, [x9]');
+        EmitCallSym('_ClassRelease');
+      end;
+    arkAggregate:
+      begin
+        Self.Emit(#9'str x19, [sp, #-16]!');
+        EmitSlotAddr('x19', AName);
+        Self.EmitManagedReleaseAt(ATy, 'x19', True);
+        Self.Emit(#9'ldr x19, [sp], #16');
+      end;
+  else
+    { arkNone: an unmanaged global needs no release }
+  end;
+  FFiniReleased.Add(AName);
+end;
+
 { Release one unit's ARC-managed module globals -- the body of the unit's
   teardown in <unit>_final.  Dispatches on the shared ArcScopeExitReleaseKind
   classifier and skips exactly what UnitBlockHasManagedGlobals skips (thread
@@ -23393,6 +23438,8 @@ var
   I, J: Int;
   VD: TVarDecl;
   N: string;
+  Statics: TObjectList;
+  F: TFieldDecl;
 begin
   if ABlock = nil then Exit;
   for I := 0 to ABlock.Decls.Count - 1 do
@@ -23405,44 +23452,15 @@ begin
     for J := 0 to VD.Names.Count - 1 do
     begin
       N := GlobalSym(VD.Names.Strings[J]);
-      case ArcScopeExitReleaseKind(VD.ResolvedType) of
-        arkString:
-          begin
-            EmitArcClearSlot(N, '_StringRelease');
-          end;
-        arkClass, arkIntf:
-          if VD.IsWeak then
-          begin
-            EmitSlotAddr('x0', N);
-            EmitCallSym('_WeakClear');
-          end
-          else
-          begin
-            EmitArcClearSlot(N, '_ClassRelease');
-          end;
-        arkDynArray:
-          begin
-            EmitArcClearSlot(N, '_DynArrayRelease');
-          end;
-        arkRefEnv:
-          begin
-            EmitSlotAddr('x9', N);
-            Self.Emit(#9'ldr x0, [x9, #8]');
-            Self.Emit(#9'stp xzr, xzr, [x9]');
-            EmitCallSym('_ClassRelease');
-          end;
-        arkAggregate:
-          begin
-            Self.Emit(#9'str x19, [sp, #-16]!');
-            EmitSlotAddr('x19', N);
-            Self.EmitManagedReleaseAt(VD.ResolvedType, 'x19', True);
-            Self.Emit(#9'ldr x19, [sp], #16');
-          end;
-      else
-        { arkNone: an unmanaged global needs no release }
-      end;
-      FFiniReleased.Add(N);
+      EmitUnitGlobalRelease(N, VD.ResolvedType, VD.IsWeak);
     end;
+  end;
+  Statics := TObjectList.Create(False);
+  CollectManagedStatics(ABlock, Statics);
+  for I := 0 to Statics.Count - 1 do
+  begin
+    F := TFieldDecl(Statics.Items[I]);
+    EmitUnitGlobalRelease(F.ClassVarEmitName, F.ResolvedType, F.IsWeak);
   end;
 end;
 

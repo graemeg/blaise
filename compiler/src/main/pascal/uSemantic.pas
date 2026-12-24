@@ -14332,7 +14332,7 @@ begin
             generic; native teardown already dispatched by type). }
           ClassVarEmit := OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
             FldName);
-          FTable.NoteClassVarEmit(ClassVarEmit);
+          FTable.NoteClassVarEmit(ClassVarEmit, FCurrentUnitName);
           { Single source of truth for codegen: stash the mangled label on the
             field decl (used by both backends to emit the data slot, even for a
             read-only static var that no assignment auto-registers). }

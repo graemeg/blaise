@@ -81,6 +81,9 @@ type
       a closure called directly, and `inherited GetT();` for an interface
       result.  x86-64 read the static record as a pointer and crashed. }
     procedure TestRun_StaticAggregateMembers;
+    { the managed static vars of a used unit are released at exit by that unit,
+      once each, whether or not the program refers to them }
+    procedure TestRun_StaticVarsOfAUnit_ReleasedAtExit;
     procedure TestRun_StaticVar_ReleasedAtExit_AndIntfFirstArg;
     procedure TestRun_StaticMethod_NoSelf;
     procedure TestRun_StaticVar_SharedAcrossCalls;
@@ -1346,6 +1349,90 @@ begin
     CompileAndRunWithUnit('CProps', USrc, Src, RunOut, Code));
   AssertEquals('exit code', 0, Code);
   AssertEquals('stdout', '5 nx' + LE, RunOut);
+end;
+
+procedure TE2EStaticMembersTests.TestRun_StaticVarsOfAUnit_ReleasedAtExit;
+const
+  USrc = '''
+    unit CStat;
+    interface
+    type
+      TNode = class
+        N: string;
+        destructor Destroy; override;
+      end;
+      INode = interface
+        procedure P;
+      end;
+      TINode = class(INode)
+        procedure P;
+        destructor Destroy; override;
+      end;
+      TReg = class
+        static var Root: TNode;
+        static var Mine: TNode;
+        static var Intf: INode;
+        [Weak] static var Seen: TNode;
+      end;
+      TRec = record
+        static var Kept: array of TNode;
+      end;
+    function Mk(const S: string): TNode;
+    procedure Fill;
+    implementation
+    type
+      THidden = class
+        static var H: TNode;
+      end;
+    destructor TNode.Destroy;
+    begin
+      WriteLn('gone ', N);
+      inherited Destroy();
+    end;
+    destructor TINode.Destroy;
+    begin
+      WriteLn('gone intf');
+      inherited Destroy();
+    end;
+    procedure TINode.P;
+    begin
+    end;
+    function Mk(const S: string): TNode;
+    begin
+      Result := TNode.Create();
+      Result.N := S;
+    end;
+    procedure Fill;
+    begin
+      TReg.Mine := Mk('mine');
+      TReg.Seen := TReg.Mine;
+      TReg.Intf := TINode.Create();
+      THidden.H := Mk('hidden');
+      SetLength(TRec.Kept, 1);
+      TRec.Kept[0] := Mk('kept');
+    end;
+    end.
+    ''';
+  Src = '''
+    program P;
+    uses CStat;
+    begin
+      Fill();
+      TReg.Root := Mk('root');
+      WriteLn(TReg.Seen.N);
+    end.
+    ''';
+var
+  RunOut: string;
+  Code: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run: ' + RunOut,
+    CompileAndRunWithUnit('CStat', USrc, Src, RunOut, Code));
+  AssertEquals('exit code: ' + RunOut, 0, Code);
+  AssertEquals('stdout', 'mine' + LineEnding + 'gone root' + LineEnding +
+    'gone mine' + LineEnding + 'gone intf' + LineEnding + 'gone kept' +
+    LineEnding + 'gone hidden' + LineEnding, RunOut);
 end;
 
 procedure TE2EStaticMembersTests.TestRun_ProcStaticVar_QualifiedCallAndCopy_NoLeak;
