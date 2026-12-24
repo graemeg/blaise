@@ -132,6 +132,13 @@ type
       small (<=64-bit) and the jumbo (ordinal >= 64) representations. }
     procedure TestRun_SetOfExplicitOrdinalEnum_Membership;
     procedure TestRun_SetOfExplicitOrdinalEnum_JumboOrdinal;
+    { BUG-20261224-member-set-constant: a set constant of a class or a record
+      was an Int32, and one of more than 64 values had no data }
+    procedure TestRun_SetConstantAsMember;
+    { BUG-20261224-set-constant-exprs: a set constant initialises whatever
+      has a set type of the same members, and +, - and * fold for sets of
+      every size; the sum of two was that of their bit masks, or an error }
+    procedure TestRun_SetConstantExpressions;
   end;
 
 implementation
@@ -1663,6 +1670,136 @@ begin
     end.
     ''', '0 2 .' + LE + '2 3 .' + LE + '3 .' + LE + '2 .' + LE +
     'True False' + LE, 0);
+end;
+
+procedure TE2ESetOpsTests.TestRun_SetConstantExpressions;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA, eB, eC);
+      TS = set of TE;
+      TS2 = set of TE;
+      TB = set of Byte;
+      TR = record S: TS; N: Int; end;
+    const
+      X = [eA];
+      Y: TS = X;
+      Y2: TS2 = Y;
+      Sum: TS = Y + [eA, eB];
+      Dif = Sum - Y;
+      Mul = Sum * Y + [eC];
+      Lit: TS = [eA..eC] - Y;
+      Big: TB = [1, 200..210];
+      Big2: TB = Big + [255] - [205];
+      Big3 = Big2 * Big;
+      None: TB = Big - Big;
+      R: TR = (S: Y + [eC]; N: 5);
+    var
+      V: TS = X;
+      W: TB = Big + [2];
+
+    procedure Show(S: TS);
+    begin
+      WriteLn(Ord(eA in S), Ord(eB in S), Ord(eC in S));
+    end;
+
+    procedure Local();
+    const
+      L = Sum + [eC];
+      M = Big2 + [7];
+    begin
+      Show(L);
+      WriteLn(Ord(7 in M), Ord(255 in M), Ord(205 in M));
+    end;
+
+    begin
+      Show(X); Show(Y); Show(Y2); Show(Sum); Show(Dif); Show(Mul); Show(Lit);
+      WriteLn(Ord(1 in Big2), Ord(205 in Big2), Ord(210 in Big2), Ord(255 in Big2));
+      WriteLn(Ord(255 in Big3), Ord(210 in Big3), Ord(1 in None));
+      Show(R.S); Show(V);
+      WriteLn(Ord(2 in W), Ord(200 in W), Ord(3 in W));
+      Local();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '100' + LE +
+    '100' + LE +
+    '100' + LE +
+    '110' + LE +
+    '010' + LE +
+    '101' + LE +
+    '011' + LE +
+    '1011' + LE +
+    '010' + LE +
+    '101' + LE +
+    '100' + LE +
+    '110' + LE +
+    '111' + LE +
+    '110' + LE, 0);
+end;
+
+procedure TE2ESetOpsTests.TestRun_SetConstantAsMember;
+const
+  Src = '''
+    program P;
+    type
+      TE = (eA, eB, eC);
+      TS = set of TE;
+      TB = set of Byte;
+      T = class
+      public const
+        S = [eA, eB];
+        U: TS = [eC];
+        J: TB = [3, 100];
+        K = J + [7];
+        procedure Go();
+      end;
+      TR = record
+        N: Int;
+        const Q = [eB];
+      end;
+      TG<X> = class
+      public const
+        S = [eA, eC];
+        procedure Go();
+      end;
+    const
+      Z: TB = T.J + [9];
+    var
+      B: TB;
+      O: T;
+
+    procedure T.Go();
+    begin
+      WriteLn(Ord(eA in S), Ord(eC in U), Ord(100 in J), Ord(7 in K), Ord(9 in K));
+    end;
+
+    procedure TG<X>.Go();
+    begin
+      WriteLn(Ord(eA in S), Ord(eB in S), Ord(eC in S));
+    end;
+
+    begin
+      WriteLn(Ord(eA in T.S), Ord(eC in T.S), Ord(eC in T.U), Ord(eB in TR.Q));
+      WriteLn(Ord(3 in T.J), Ord(4 in T.J), Ord(7 in T.K), Ord(9 in Z));
+      B := T.J + [5];
+      O := T.Create();
+      WriteLn(Ord(5 in B), Ord(100 in B), Ord(100 in O.J), Ord(eB in O.S));
+      O.Go();
+      TG<Int32>.Create().Go();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1011' + LE +
+    '1011' + LE +
+    '1111' + LE +
+    '11110' + LE +
+    '101' + LE, 0);
 end;
 
 initialization

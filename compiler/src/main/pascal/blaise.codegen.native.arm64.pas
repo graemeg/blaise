@@ -20216,8 +20216,12 @@ begin
     for J := 0 to MemberConsts.Count - 1 do
     begin
       CD := TConstDecl(MemberConsts.Items[J]);
-      if not CD.IsArrayConst then Continue;
-      Lbl := CodegenMangle(CD.ResolvedEmitName);
+      if CD.ConstSetBytes <> nil then
+        Lbl := CodegenMangle(CD.ResolvedSetEmitName)
+      else if CD.IsArrayConst then
+        Lbl := CodegenMangle(CD.ResolvedEmitName)
+      else
+        Continue;
       if not CD.IsExportedConst then
         Self.Emit(Format('.globl %s', [Lbl]));
       EmitOne(CD, Lbl);

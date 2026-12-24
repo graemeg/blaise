@@ -520,7 +520,7 @@ begin
       Typing every member const Int32 lost a Float64 one's value (0). }
     Par := nil;
     if CD.TypeName <> '' then
-      Par := ResolveTypeName(CD.TypeName, ATable);
+      Par := ResolveImportTypeName(CD.TypeName, ATable, ASemantic);
     if Par = nil then
     begin
       if CD.IsString then
@@ -543,6 +543,13 @@ begin
     Sym := TSymbol.Create(AOwner.Name + '.' + CD.Name, skConstant, Par);
     Sym.ConstValue  := CD.IntVal;
     Sym.ConstString := CD.StrVal;
+    if CD.ConstSetBytes <> nil then
+    begin
+      Sym.ConstSetLabel := CD.ResolvedSetEmitName;
+      Sym.ConstSetBytes := TStringList.Create();
+      for K := 0 to CD.ConstSetBytes.Count - 1 do
+        Sym.ConstSetBytes.Add(CD.ConstSetBytes.Strings[K]);
+    end;
     Sym.Visibility := CD.Visibility;
     Sym.OwnerTypeName := AOwner.Name;
     Sym.OwningUnit := AUnitName;

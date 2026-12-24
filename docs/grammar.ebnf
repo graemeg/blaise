@@ -897,7 +897,20 @@ ConstExpr
     = ConstArithExpr
     | ( StrLit | QualifiedConst ) { PLUS ( StrLit | QualifiedConst ) }
                                (* string constant, with concatenation *)
+    | ConstSetExpr
     | QualifiedConst           (* named constant / enum member, e.g. True *)
+    ;
+
+(* A set constant: a set literal, a named set constant, or a union (+),
+ * difference (-) or intersection ( * ) of them, with parentheses. *)
+ConstSetExpr
+    = ConstSetOperand { ( PLUS | MINUS | STAR ) ConstSetOperand }
+    ;
+
+ConstSetOperand
+    = SetLiteral
+    | QualifiedConst
+    | LPAREN ConstSetExpr RPAREN
     ;
 
 (* A constant or enum member, optionally qualified by its type and its unit:
@@ -956,7 +969,8 @@ ConstArithFactor
  * either the annotated set type or the inferred 'set of <Enum>'.  The empty
  * set [] requires a set-type annotation (there is no member to infer from).
  * The bitmask is folded at compile time and the const is emitted like any
- * integer set value.
+ * integer set value.  The value may also be an expression of set constants and
+ * set literals joined by + - *, e.g. Both + [dSouth].
  *
  * Array-typed constants accept either an enum type name or an integer
  * range as the index.  The element count in the value list must exactly

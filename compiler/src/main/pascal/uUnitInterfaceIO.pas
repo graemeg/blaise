@@ -469,6 +469,15 @@ begin
             EncodeStringList(ADecl.ConstSetBytes);
 end;
 
+{ v47: the members of a member constant that is a set literal, which a generic
+  template folds per instance; a presence flag, then the member texts. }
+function EncodeSetElements(ADecl: TConstDecl): string;
+begin
+  Result := EncodeBool(ADecl.IsSet);
+  if ADecl.IsSet then
+    Result := Result + EncodeStringList(ADecl.SetElements);
+end;
+
 function WriteConsts(AIface: TUnitInterface): string;
 var
   I:  Int;
@@ -688,7 +697,8 @@ begin
     else
       Parts := EncodeCount(0);
     Result := Result + EncodeBool(C.ConstParts <> nil) + Parts +
-      EncodeArrayConstTail(C);
+      EncodeArrayConstTail(C) + EncodeSetConstTail(C) +
+      EncodeSetElements(C);
   end;
 end;
 
@@ -2718,6 +2728,13 @@ begin
         CD.ConstParts.Add(PartStr);
     end;
     ReadArrayConstTail(AText, APos, CD);
+    ReadSetConstTail(AText, APos, CD);
+    CD.IsSet := DecodeBool(AText, APos);
+    if CD.IsSet then
+    begin
+      CD.SetElements := TStringList.Create();
+      ReadStringListBlock(AText, APos, CD.SetElements);
+    end;
     ATarget.Add(CD);
   end;
 end;

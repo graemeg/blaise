@@ -1495,10 +1495,10 @@ const
     ('X: PChar = ''abc'';', Kind), ('X: Int = Sm;', Kind),
     ('X = S * 2;', Value), ('X = -S;', Value), ('X = S or 2;', Value),
     ('X = D or 1;', Value), ('X = 1 shl D;', Value), ('X = Byte(D);', Value),
-    ('X = Arr;', Value), ('X = La;', Value),
+    ('X = Arr;', Value), ('X = Byte(La);', Value),
     ('X = 5 and True;', Operand), ('X = 4 + True;', Operand),
     ('X = -True;', Operand), ('X = 1.5 + True;', Operand),
-    ('X = Sm or 1;', Operand),
+    ('X = Sm or 1;', 'is not supported'),
     ('X: TSub = 11;', Range), ('X: TSub = 5 + 6;', Range),
     ('X: TEn = 7;', Range));
 var

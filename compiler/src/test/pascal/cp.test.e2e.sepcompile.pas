@@ -584,6 +584,9 @@ type
       default argument and of a generic body, also from the cache
       (BUG-20261224-uint64-to-float). }
     procedure TestUInt64Literal_StaysUnsigned_ColdAndWarm;
+    { set constants of an interface, a class and a generic class read the same
+      from the cached unit }
+    procedure TestSetConstants_ColdAndWarm;
     { The consumer's type argument shares its name with a type the generic's
       declaring unit can see: the instance must use the CONSUMER's type. }
     procedure TestGenericBody_TypeArgShadowsDeclaringUnitName;
@@ -9411,6 +9414,73 @@ begin
     AssertEquals(Format('run %d', [Pass]),
       '18446744073709551615 True -5' + #10 + '18446744073709551614' + #10,
       Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestSetConstants_ColdAndWarm;
+const
+  UnitSrc =
+    '''
+    unit ScUnit;
+    interface
+    type
+      TE = (eA, eB, eC);
+      TB = set of Byte;
+      TC = class
+      public const
+        S = [eA, eC];
+        J: TB = [3, 100];
+      end;
+      TG<T> = class
+      public const
+        S = [eB];
+        procedure Show();
+      end;
+    const
+      U = [eA] + TC.S;
+      V: TB = TC.J + [200];
+    implementation
+    procedure TG<T>.Show();
+    begin
+      WriteLn(Ord(eA in S), Ord(eB in S))
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program ScProg;
+    uses ScUnit;
+    const
+      W: TB = V + TC.J - [3];
+    begin
+      WriteLn(Ord(eA in TC.S), Ord(eB in TC.S), Ord(eC in U));
+      WriteLn(Ord(100 in TC.J), Ord(200 in V), Ord(3 in W), Ord(200 in W));
+      TG<Int32>.Create().Show()
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/ScUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/scprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/scprog';
+  CacheDir := FScratch + '/units-sc';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '101' + #10 + '1101' + #10 + '01' + #10, Captured);
   end
 end;
 

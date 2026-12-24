@@ -27,6 +27,9 @@ uses
 type
   ESemanticError = class(Exception);
 
+  { which ordinals a set constant has }
+  TSetMembers = array[0..255] of Boolean;
+
   { One entry in the enum-member reverse index: the enum type a member
     belongs to, the member's ordinal value, and a monotonic declaration
     rank (higher = declared later, wins the context-free ambiguity
@@ -495,6 +498,20 @@ type
     procedure FoldStringParts(CD: TConstDecl);
     function FoldScalarConst(CD: TConstDecl): TTypeDesc;
     procedure AnalyseConstDecls(ABlock: TBlock);
+    { True when constant expression AExpr is a set: a set constant, a bracket
+      literal, or an operator with one of them for an operand. }
+    function  IsSetConstExpr(AExpr: TASTExpr): Boolean;
+    { Fold set constant expression AExpr into AMembers.  A bracket literal
+      takes the set type AHint, that of its context.  The result is the type
+      of the set. }
+    function  EvalConstSet(AExpr: TASTExpr; AHint: TSetTypeDesc;
+      var AMembers: TSetMembers; ALine, ACol: Int): TSetTypeDesc;
+    procedure EvalConstSetLiteral(ALit: TArrayLiteralExpr; AType: TSetTypeDesc;
+      var AMembers: TSetMembers);
+    { When the value of CD is a set constant expression, make it the literal
+      of its members, for a set of type AType, or of the expression's own type
+      when AType is nil, and return that type.  Nil for any other value. }
+    function  FoldSetExpr(CD: TConstDecl; AType: TTypeDesc): TSetTypeDesc;
     { Resolve a set-valued const decl (IsSet): fold the member bitmask into
       CD.IntVal and register the const symbol with its tySet type. }
     procedure AnalyseSetConstDecl(ACD: TConstDecl; AIsInterface: Boolean = False);
@@ -3432,8 +3449,10 @@ begin
         finally
           FConstOwner := OldOwner;
         end;
-        if CT = nil then
-          CT := FTable.TypeInteger;   { a set member const }
+        if CDCopy.ConstSetBytes <> nil then
+          SemanticError(Format('Set constant ''%s'' of more than 64 values ' +
+            'in generic ''%s'' is not supported yet', [CD.Name, AInstName]),
+            CD.Line, CD.Col);
         Sym := TSymbol.Create(AInstName + '.' + CD.Name, skConstant, CT);
         Sym.ConstValue := CDCopy.IntVal;
         Sym.ConstString := CDCopy.StrVal;
@@ -11708,6 +11727,181 @@ begin
   Result := Int(Ref.Ordinal);
 end;
 
+function TSemanticAnalyser.IsSetConstExpr(AExpr: TASTExpr): Boolean;
+var
+  Sym: TSymbol;
+begin
+  if AExpr is TBinaryExpr then
+    Exit(Self.IsSetConstExpr(TBinaryExpr(AExpr).Left) or
+         Self.IsSetConstExpr(TBinaryExpr(AExpr).Right));
+  if AExpr is TArrayLiteralExpr then
+    Exit(True);
+  if AExpr is TIdentExpr then
+  begin
+    Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
+    Exit((Sym <> nil) and (Sym.Kind = skConstant) and
+         (Sym.TypeDesc is TSetTypeDesc));
+  end;
+  Result := (AExpr is TFieldAccessExpr) and
+    (Self.IsConstMember(AExpr) or (TFieldAccessExpr(AExpr).ConstSet <> nil)) and
+    (AExpr.ResolvedType is TSetTypeDesc);
+end;
+
+procedure TSemanticAnalyser.EvalConstSetLiteral(ALit: TArrayLiteralExpr;
+  AType: TSetTypeDesc; var AMembers: TSetMembers);
+var
+  I, K: Int;
+  Elem: TASTExpr;
+  Lo, Hi: Int64;
+
+  function Bound(AExpr: TASTExpr): Int64;
+  var
+    T: TTypeDesc;
+  begin
+    if AExpr is TStringLiteral then
+    begin
+      CoerceToCharOrd(TStringLiteral(AExpr));
+      Exit(TStringLiteral(AExpr).CharOrdValue);
+    end;
+    Self.HintConstMember(AExpr, AType.BaseType);
+    Result := Self.EvalConstOrdinal(AExpr, AExpr.Line, AExpr.Col, T);
+    Self.CheckConstEnumeration(AType.BaseType, T, 'set member',
+      AExpr.Line, AExpr.Col);
+  end;
+
+begin
+  for I := 0 to ALit.Elements.Count - 1 do
+  begin
+    Elem := TASTExpr(ALit.Elements.Items[I]);
+    if Elem is TSetRangeExpr then
+    begin
+      Lo := Bound(TSetRangeExpr(Elem).LowExpr);
+      Hi := Bound(TSetRangeExpr(Elem).HighExpr);
+      if Hi < Lo then
+        SemanticError(Format('Set range %d..%d is descending', [Lo, Hi]),
+          Elem.Line, Elem.Col);
+    end
+    else
+    begin
+      Lo := Bound(Elem);
+      Hi := Lo;
+    end;
+    if (Lo < 0) or (Hi >= AType.BitCount) then
+      SemanticError(Format('Set member is outside ''%s'' (0..%d)',
+        [AType.Name, AType.BitCount - 1]), Elem.Line, Elem.Col);
+    for K := Int(Lo) to Int(Hi) do
+      AMembers[K] := True;
+  end;
+end;
+
+function TSemanticAnalyser.EvalConstSet(AExpr: TASTExpr; AHint: TSetTypeDesc;
+  var AMembers: TSetMembers; ALine, ACol: Int): TSetTypeDesc;
+var
+  Bin: TBinaryExpr;
+  RT: TSetTypeDesc;
+  Other: TSetMembers;
+  Sym: TSymbol;
+  Bytes: TStringList;
+  Mask: Int64;
+  I: Int;
+begin
+  Result := nil;
+  if not (AExpr is TBinaryExpr) then
+    for I := 0 to High(AMembers) do
+      AMembers[I] := False;
+  if AExpr is TArrayLiteralExpr then
+  begin
+    if AHint = nil then
+      SemanticError('The type of a set literal is not known here: name a set ' +
+        'type in the constant', ALine, ACol);
+    Self.EvalConstSetLiteral(TArrayLiteralExpr(AExpr), AHint, AMembers);
+    Exit(AHint);
+  end;
+  if AExpr is TBinaryExpr then
+  begin
+    Bin := TBinaryExpr(AExpr);
+    if not (Bin.Op in [boAdd, boSub, boMul]) then
+      SemanticError(Format('Operator ''%s'' of sets is not supported in a ' +
+        'constant expression', [BinaryOpName(Bin.Op)]), ALine, ACol);
+    { a literal takes the type of the other operand }
+    if Bin.Left is TArrayLiteralExpr then
+    begin
+      RT := Self.EvalConstSet(Bin.Right, AHint, Other, ALine, ACol);
+      Result := Self.EvalConstSet(Bin.Left, RT, AMembers, ALine, ACol);
+    end
+    else
+    begin
+      Result := Self.EvalConstSet(Bin.Left, AHint, AMembers, ALine, ACol);
+      RT := Self.EvalConstSet(Bin.Right, Result, Other, ALine, ACol);
+    end;
+    if Result <> RT then
+      SemanticError(Format('Incompatible set types in ''%s'': ''%s'' vs ''%s''',
+        [BinaryOpName(Bin.Op), Result.Name, RT.Name]), ALine, ACol);
+    for I := 0 to High(AMembers) do
+      case Bin.Op of
+        boAdd: AMembers[I] := AMembers[I] or Other[I];
+        boSub: AMembers[I] := AMembers[I] and not Other[I];
+        boMul: AMembers[I] := AMembers[I] and Other[I];
+      end;
+    Exit;
+  end;
+  if not Self.IsSetConstExpr(AExpr) then
+    SemanticError('Operand of a set operator is not a set constant',
+      ALine, ACol);
+  if AExpr is TIdentExpr then
+  begin
+    Sym := Self.ConstIdentSym(TIdentExpr(AExpr));
+    Result := TSetTypeDesc(Sym.TypeDesc);
+    Bytes := Sym.ConstSetBytes;
+    Mask := Sym.ConstValue;
+  end
+  else
+  begin
+    Result := TSetTypeDesc(AExpr.ResolvedType);
+    Bytes := TFieldAccessExpr(AExpr).ConstSet;
+    Mask := TFieldAccessExpr(AExpr).ConstValue;
+  end;
+  if Bytes = nil then
+  begin
+    for I := 0 to 63 do
+      AMembers[I] := ((Mask shr I) and 1) = 1;
+    Exit;
+  end;
+  for I := 0 to Bytes.Count * 8 - 1 do
+    AMembers[I] := ((StrToInt(Bytes[I div 8]) shr (I mod 8)) and 1) = 1;
+end;
+
+function TSemanticAnalyser.FoldSetExpr(CD: TConstDecl;
+  AType: TTypeDesc): TSetTypeDesc;
+var
+  Members: TSetMembers;
+  SetType, Hint: TSetTypeDesc;
+  I: Int;
+begin
+  Result := nil;
+  if not Self.IsSetConstExpr(CD.IntValueExpr) then
+    Exit;
+  Hint := nil;
+  if AType is TSetTypeDesc then
+    Hint := TSetTypeDesc(AType);
+  SetType := Self.EvalConstSet(CD.IntValueExpr, Hint, Members, CD.Line, CD.Col);
+  { sets of one base type are assignable to each other, whatever the names of
+    their types (CheckTypesMatch) }
+  if (AType <> nil) and
+     ((Hint = nil) or (Hint.BaseType <> SetType.BaseType)) then
+    SemanticError(Format('%s initialiser is incompatible with type ''%s''',
+      [SetType.Name, AType.Name]), CD.Line, CD.Col);
+  CD.SetElements := TStringList.Create();
+  for I := 0 to High(Members) do
+    if Members[I] then
+      CD.SetElements.Add(IntToStr(I));
+  CD.IsSet := True;
+  CD.IntValueExpr := nil;
+  Result := Hint;
+  if Hint = nil then
+    Result := SetType;
+end;
+
 { The value of set literal ACD: resolve its members, settle its set type --
   AVarSet (a variable's declared set type), else the constant's written
   type, else the canonical set of the members' enum -- and store the bitmask
@@ -11736,6 +11930,9 @@ begin
   Written  := AVarSet;
   if (Written = nil) and (ACD.TypeName <> '') then
     Written := LookupDeclaredType(ACD.TypeName);
+  SetDesc := Self.FoldSetExpr(ACD, Written);
+  if AVarSet = nil then
+    AVarSet := SetDesc;
 
   { Resolve each member to an enum constant; record its ordinal and pin down
     the shared base enum.  The bitmask (small set) or byte bitmap (jumbo set)
@@ -11819,6 +12016,14 @@ begin
     for I := 0 to Ords.Count - 1 do
       Self.CheckConstIntInRange(SetDesc.BaseType, StrToInt(Ords.Strings[I]),
         ACD.Line, ACD.Col);
+  for I := 0 to Ords.Count - 1 do
+  begin
+    Ord := StrToInt(Ords.Strings[I]);
+    if (Ord < 0) or (Ord >= SetDesc.BitCount) then
+      SemanticError(Format('Member %d of set constant ''%s'' is outside ''%s'' ' +
+        '(0..%d)', [Ord, ACD.Name, SetDesc.Name, SetDesc.BitCount - 1]),
+        ACD.Line, ACD.Col);
+  end;
 
   if SetDesc.IsJumbo() then
   begin
@@ -11970,7 +12175,9 @@ begin
     written type of a typed constant, else String / Double / an integer type
     wide enough for the value.  Shared by unit-level and member consts, so
     a member const is typed and valued exactly like a unit-level one.  A
-    set constant is resolved later (AnalyseArrayConstDecls): nil. }
+    unit-level set constant does not come here (AnalyseSetConstDecl). }
+  if CD.IsSet or Self.IsSetConstExpr(CD.IntValueExpr) then
+    Exit(Self.ResolveSetConstValue(CD, False, nil));
   Result := nil;
   Self.FoldStringParts(CD);
   OrdType := nil;
@@ -11997,8 +12204,6 @@ begin
        not (OrdType.Kind in [tyUInt64, tyBoolean]) then
       OrdType := nil;
   end;
-  if CD.IsSet then
-    Exit(nil);
   if CD.TypeName <> '' then
   begin
     Result := LookupDeclaredType(CD.TypeName);
@@ -12044,6 +12249,7 @@ begin
       FDeferredConsts.Add(CD);
       Continue;
     end;
+    if Self.IsSetConstExpr(CD.IntValueExpr) then Continue;
     TD := Self.FoldScalarConst(CD);
     Self.DefineScalarConst(ABlock, I, CD, TD);
   end;
@@ -12443,12 +12649,15 @@ begin
     if FDeferredConsts.IndexOf(CD) >= 0 then
     begin
       FDeferredConsts.Remove(CD);
-      Self.DefineScalarConst(ABlock, I, CD, Self.FoldScalarConst(CD));
-      Continue;
+      if not Self.IsSetConstExpr(CD.IntValueExpr) then
+      begin
+        Self.DefineScalarConst(ABlock, I, CD, Self.FoldScalarConst(CD));
+        Continue;
+      end;
     end;
     { Set-valued constants are resolved here too — enum members are now in
       scope (AnalyseTypeDecls ran before this pass). }
-    if CD.IsSet then
+    if CD.IsSet or Self.IsSetConstExpr(CD.IntValueExpr) then
     begin
       AnalyseSetConstDecl(CD, AIsInterface);
       Continue;
@@ -13943,8 +14152,6 @@ begin
           finally
             FConstOwner := '';
           end;
-          if ParType = nil then
-            ParType := FTable.TypeInteger;   { a set member const }
           { Record the folded type on an untyped constant, as DefineScalarConst
             does for a unit-level one, so the cached .bif re-types it the
             same (RegisterImportedTypeConsts typed every member const Int32,
@@ -13959,6 +14166,16 @@ begin
           Sym := TSymbol.Create(TD.Name + '.' + CD.Name, skConstant, ParType);
           Sym.ConstValue  := CD.IntVal;
           Sym.ConstString := CD.StrVal;
+          if CD.ConstSetBytes <> nil then
+          begin
+            { a large set lies in the data section, as a member array does }
+            CD.ResolvedSetEmitName := CurrentUnitPrefix() + TD.Name + '_' +
+              CD.Name;
+            Sym.ConstSetLabel := CD.ResolvedSetEmitName;
+            Sym.ConstSetBytes := TStringList.Create();
+            for K := 0 to CD.ConstSetBytes.Count - 1 do
+              Sym.ConstSetBytes.Add(CD.ConstSetBytes[K]);
+          end;
           Sym.Visibility := CD.Visibility;
           Sym.OwnerTypeName := TD.Name;
           Sym.OwningUnit := FCurrentUnitName;
@@ -17453,6 +17670,7 @@ begin
       'A record of type ''%s'' is initialised with (Field: value; ...)',
       [ATypeName]), CD.Line, CD.Col);
 
+  Self.FoldSetExpr(CD, Typ);
   { Set initialiser: the value a set constant would have (ResolveSetConstValue,
     without defining a constant symbol, which would clash with the variable);
     the folded bitmask / byte bitmap becomes the variable's initial data. }
@@ -27470,6 +27688,8 @@ begin
           blob's data label exactly as a block-level array const does }
         if Sym.ConstArrayLabel <> '' then
           TIdentExpr(AExpr).ConstArraySymbol := Sym.ConstArrayLabel;
+        if Sym.ConstSetLabel <> '' then
+          TIdentExpr(AExpr).ConstArraySymbol := Sym.ConstSetLabel;
         Result := Sym.TypeDesc;
         AExpr.ResolvedType := Result;
         Exit;
@@ -28193,6 +28413,11 @@ begin
         AAccess.IsConstant := True;
         AAccess.ConstValue := Sym.ConstValue;
         AAccess.ConstString := Sym.ConstString;
+        if Sym.ConstSetBytes <> nil then
+        begin
+          AAccess.ConstArraySymbol := Sym.ConstSetLabel;
+          AAccess.ConstSet := Sym.ConstSetBytes;
+        end;
         if Sym.ConstArray <> nil then
         begin
           AAccess.ConstArraySymbol := Sym.ConstArrayLabel;
@@ -28482,6 +28707,11 @@ begin
         AAccess.IsConstant  := True;
         AAccess.ConstValue  := Sym.ConstValue;
         AAccess.ConstString := Sym.ConstString;
+        if Sym.ConstSetBytes <> nil then
+        begin
+          AAccess.ConstArraySymbol := Sym.ConstSetLabel;
+          AAccess.ConstSet := Sym.ConstSetBytes;
+        end;
         if Sym.ConstArray <> nil then
         begin
           AAccess.ConstArraySymbol := Sym.ConstArrayLabel;
@@ -28749,6 +28979,11 @@ begin
       AAccess.IsConstant := True;
       AAccess.ConstValue := Sym.ConstValue;
       AAccess.ConstString := Sym.ConstString;
+      if Sym.ConstSetBytes <> nil then
+      begin
+        AAccess.ConstArraySymbol := Sym.ConstSetLabel;
+        AAccess.ConstSet := Sym.ConstSetBytes;
+      end;
       if Sym.ConstArray <> nil then
       begin
         AAccess.ConstArraySymbol := Sym.ConstArrayLabel;

@@ -190,6 +190,8 @@ type
     { The integer literal S, negated when ANegative }
     function  SignedIntLiteral(const S: string; ANegative: Boolean): Int64;
     function  IsConstExprOp(AKind: TTokenKind): Boolean;
+    { At the '[' of a set literal that an operator follows, as in [a] + X. }
+    function  SetLiteralIsOperand: Boolean;
     function  ConstRhsStartsIntExpr: Boolean;
     function  IsConstIntTypecastName(const AName: string): Boolean;
     { True when the array constant element at the current token is an
@@ -1961,6 +1963,20 @@ begin
     Result := True;
 end;
 
+function TParser.SetLiteralIsOperand: Boolean;
+var
+  N: Int;
+begin
+  if not Check(tkLBracket) then
+    Exit(False);
+  { a set constant's members have no brackets of their own }
+  N := 1;
+  while not (PeekKindAt(N) in [tkRBracket, tkSemicolon, tkEOF]) do
+    N := N + 1;
+  Result := (PeekKindAt(N) = tkRBracket) and
+    Self.IsConstExprOp(PeekKindAt(N + 1));
+end;
+
 function TParser.ArrayElementIsExpr: Boolean;
 var
   N: Int;
@@ -2478,7 +2494,7 @@ begin
       expression AST and folded by the semantic pass (EvalConstIntExpr),
       which also resolves any named-constant references.  A bare literal
       without a trailing operator skips this and uses the fast path below. }
-    if Self.ConstRhsStartsIntExpr() then
+    if Self.ConstRhsStartsIntExpr() or Self.SetLiteralIsOperand() then
     begin
       CD.IsString    := False;
       CD.IntValueExpr := Self.ParseExpr();

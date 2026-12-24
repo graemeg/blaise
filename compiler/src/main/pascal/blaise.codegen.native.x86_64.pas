@@ -3809,7 +3809,8 @@ begin
   end;
 end;
 
-{ Emit the .data blobs for a class's or record's member const arrays.  The
+{ Emit the .data blobs for a class's or record's member const arrays and sets
+  too large for a value.  The
   label is the one uSemantic gave the const, which is also the
   ConstArraySymbol of every reference. }
 procedure TX86_64Backend.EmitMemberConstBlobs(AConstDecls: TObjectList);
@@ -3823,6 +3824,17 @@ begin
   for J := 0 to AConstDecls.Count - 1 do
   begin
     CD := TConstDecl(AConstDecls.Items[J]);
+    if CD.ConstSetBytes <> nil then
+    begin
+      Lbl := NativeMangle(CD.ResolvedSetEmitName);
+      Self.Emit('.data');
+      Self.Emit('.balign 8');
+      Self.Emit('.globl ' + Lbl);
+      Self.Emit(Lbl + ':');
+      for K := 0 to CD.ConstSetBytes.Count - 1 do
+        Self.Emit(#9'.byte ' + CD.ConstSetBytes[K]);
+      Continue;
+    end;
     if not CD.IsArrayConst then Continue;
     if (CD.ArrayElements = nil) or (CD.ArrayElements.Count = 0) then Continue;
     Lbl := CD.ResolvedEmitName;

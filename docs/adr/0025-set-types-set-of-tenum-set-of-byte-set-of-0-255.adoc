@@ -204,6 +204,23 @@ The empty set `[]` is only allowed with a type annotation: with no members and
 no declared type there is nothing to infer the base enum from, so
 `const Bad = [];` is a semantic error.
 
+The value may also be an expression over set constants: another set constant,
+or `+` (union), `-` (difference) and `*` (intersection) of sets, with
+parentheses.  A literal takes the set type of the other operand or of the
+declaration, and two named operands must have the same type, as at run time:
+
+[source,pascal]
+----
+const
+  Vertical : TDirSet = [dNorth, dSouth];
+  Most     : TDirSet = Vertical + [dEast];
+  Alias              = Most - Vertical;
+----
+
+Sets of every size fold, a `set of Byte` as well as a small enumeration's, and
+a set constant may be a member of a class or a record.  In a generic class or
+record it is limited to 64 values.  Comparisons and `in` do not fold.
+
 Set-const resolution runs in the second constant-analysis pass (alongside
 array constants), after enum types and their members have been registered —
 the member identifiers are not in scope during the first pass.

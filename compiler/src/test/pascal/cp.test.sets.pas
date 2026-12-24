@@ -29,6 +29,8 @@ type
     { lo..hi in a set literal outside an assignment: the operand / argument
       is analysed before its set context is known }
     procedure TestSemantic_SetRangeLiteral_AcceptedInEveryContext;
+    { what a set constant cannot be made of says so }
+    procedure TestSetConstantExpression_Rejected;
     { WriteLn/Write of a set is rejected, as in FPC and Delphi: there is no
       text form (x86-64 printed the raw bitmask, arm64 refused to lower it) }
     procedure TestSemantic_WriteOfSet_Rejected;
@@ -1748,6 +1750,32 @@ begin
     ''');
   AssertTrue('Write of a jumbo set reported: ' + Msg,
     Pos('to ''Write''', Msg) >= 0);
+end;
+
+procedure TSetTests.TestSetConstantExpression_Rejected;
+const
+  Head = 'program P; type TE = (eA, eB); TF = (fA, fB); TS = set of TE; ' +
+    'TS2 = set of TE; TF1 = set of TF; T7 = set of 0..7; ' +
+    'const X: TS = [eA]; Y: TS2 = [eB]; ';
+  Cases: array[0..8, 0..1] of string = (
+    ('Z: TF1 = X;', 'incompatible with type ''TF1'''),
+    ('Z: Int = X;', 'incompatible with type'),
+    ('Z = X + Y;', 'Incompatible set types'),
+    ('Z = X + [fA];', 'Type mismatch in set member'),
+    ('Z = X or X;', 'is not supported in a constant expression'),
+    ('Z = X = X;', 'is not supported in a constant expression'),
+    ('Z = X + 1;', 'is not a set constant'),
+    ('Z = [1] + [2];', 'type of a set literal is not known'),
+    ('Z: T7 = [9];', 'is outside ''T7'''));
+var
+  I: Int;
+  Err: string;
+begin
+  for I := 0 to High(Cases) do
+  begin
+    Err := SemanticError(Head + Cases[I, 0] + ' begin end.');
+    AssertTrue(Cases[I, 0] + ': ' + Err, Pos(Cases[I, 1], Err) >= 0);
+  end;
 end;
 
 initialization

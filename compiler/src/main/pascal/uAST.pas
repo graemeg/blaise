@@ -163,6 +163,8 @@ type
     ConstValue:        Int64;         { valid when IsConstant = True }
     ConstString:       string;        { valid when IsConstant = True and type is tyString }
     ConstArraySymbol:  string;        { non-empty for class-level array const — global data label }
+    [Unretained] ConstSet:          TStringList;   { the bitmap of a member set constant too large
+                                                      for ConstValue (TSymbol.ConstSetBytes) }
     [Unretained] ConstArrayType:    TObject;       { TStaticArrayTypeDesc — not owned; set when ConstArraySymbol is set }
     IsConstructorCall: Boolean;       { set by uSemantic — TypeName.Create }
     IsClassAccess:     Boolean;       { set by uSemantic — pointer deref needed }
