@@ -344,6 +344,8 @@ type
     ReadMethod:     string;      { '' if field-backed read }
     WriteField:     string;      { '' if method-backed write or read-only }
     WriteMethod:    string;      { '' if field-backed write or read-only }
+    ReadIsStaticVar:  Boolean;   { ReadField names a static var of the type }
+    WriteIsStaticVar: Boolean;   { WriteField names a static var of the type }
     IndexParamName: string;  { '' = non-indexed property }
     [Unretained] IndexTypeDesc: TTypeDesc;  { not owned; non-nil when IndexParamName <> '' }
     IsDefault:      Boolean; { declared with the `default` directive (Obj[I] sugar) }
@@ -351,6 +353,10 @@ type
     Visibility:     TMemberVisibility; { access scope; default mvPublic }
     DeclaringUnit:  string;  { unit that declares the owning type — privacy boundary }
     DeclaringType:  string;  { class/record that DECLARED this property (ancestor for inherited) }
+    { The access needs no instance, even through one: the property is static,
+      or this accessor is a static var. }
+    function ReadsWithoutSelf(): Boolean;
+    function WritesWithoutSelf(): Boolean;
   end;
 
   { Type descriptor for zero-GUID interface types (Phase 3). }
@@ -3376,6 +3382,16 @@ begin
     Result := TScope(FScopeStack.Items[0])
   else
     Result := TScope(FScopeStack.Items[FScopeStack.Count - 1]);
+end;
+
+function TPropertyInfo.ReadsWithoutSelf(): Boolean;
+begin
+  Result := IsStatic or ReadIsStaticVar;
+end;
+
+function TPropertyInfo.WritesWithoutSelf(): Boolean;
+begin
+  Result := IsStatic or WriteIsStaticVar;
 end;
 
 function TSymbolTable.ScopeIndexOf(ASym: TSymbol): Int;

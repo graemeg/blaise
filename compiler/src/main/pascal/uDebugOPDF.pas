@@ -1334,7 +1334,9 @@ begin
       PropTypeID := 0;
 
     { Determine read accessor type }
-    if PI.ReadField <> '' then
+    if PI.ReadIsStaticVar then
+      ReadType := PAT_NONE   { not in the instance }
+    else if PI.ReadField <> '' then
       ReadType := PAT_FIELD
     else if PI.ReadMethod <> '' then
       ReadType := PAT_METHOD
@@ -1342,7 +1344,9 @@ begin
       ReadType := PAT_NONE;
 
     { Determine write accessor type }
-    if PI.WriteField <> '' then
+    if PI.WriteIsStaticVar then
+      WriteType := PAT_NONE
+    else if PI.WriteField <> '' then
       WriteType := PAT_FIELD
     else if PI.WriteMethod <> '' then
       WriteType := PAT_METHOD

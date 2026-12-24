@@ -49,6 +49,10 @@ type
     { routines }
     procedure TestRun_ImplementationRoutineHidesUsed;
     procedure TestRun_OverloadsOfTwoUnitsAreOneSet;
+    { properties over static variables }
+    procedure TestRun_PropertyOverStaticVar;
+    procedure TestRun_PropertyOverStaticVar_Subscripted;
+    procedure TestCompile_PropertyOverStaticVar_TypeChecked;
     { a generic's code, instantiated by another unit }
     procedure TestRun_GenericReachesItsUnitsPrivateMembers;
     procedure TestRun_PropertyOfAnImportedGenericRecord;
@@ -501,6 +505,132 @@ begin
       WriteLn(Kind(1));
     end.
     ''', 'boolean own int string' + #10 + 'int' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PropertyOverStaticVar;
+begin
+  AddUnit('us', '''
+    unit us;
+    interface
+    type
+      TV = class(TObject)
+      private
+        static var FCount: Int;
+        static var FName: string;
+        static var FArr: array[0..2] of Int;
+        FOwn: Int;
+      public
+        property Count: Int read FCount write FCount;
+        property Name: string read FName write FName;
+        property Half: Int read FCount write FOwn;
+        static property SC: Int read FCount write FCount;
+        procedure Bump();
+        static function Tot(): Int;
+        function Loc(): Int;
+      end;
+      TW = class(TV)
+      public
+        property Count2: Int read FCount write FCount;
+      end;
+      TG<T> = class
+      private
+        static var FV: T;
+      public
+        property V: T read FV write FV;
+        static property SV: T read FV write FV;
+        function Get(): T;
+        procedure Put(A: T);
+      end;
+      TGR<T> = record
+        static var FV: T;
+        property V: T read FV write FV;
+      end;
+      TSub = class(TG<Int>)
+        property V2: Int read FV write FV;
+      end;
+    implementation
+    procedure TV.Bump(); begin Count := Count + 1; Self.Count := Self.Count + 1; Inc(Count) end;
+    static function TV.Tot(): Int; begin Result := FCount * 100 end;
+    function TV.Loc(): Int; var FCount: Int; begin FCount := 50; Count := 7; Result := FCount + Count end;
+    function TG<T>.Get(): T; begin Result := V end;
+    procedure TG<T>.Put(A: T); begin V := A end;
+    end.
+    ''');
+  AssertPrints('imported', '''
+    program p;
+    uses us;
+    type TH = class V: TV; end;
+    var A, B: TV; W: TW; G: TG<Int>; GS: TG<string>; R: TGR<Int>; S: TSub; H: TH;
+    begin
+      A := TV.Create(); B := TV.Create(); W := TW.Create();
+      A.Count := 3; B.Bump(); Inc(A.Count); 
+      WriteLn(A.Count, ' ', B.Count, ' ', W.Count, ' ', W.Count2, ' ', TV.Tot(), ' ', TV.SC);
+      W.Count2 := 20; A.Name := 'n' + 'm'; A.Name := A.Name + 'x'; B.Half := 4; W.Name := W.Name + 'y';
+      WriteLn(A.Count, ' ', B.Name, ' ', B.Half);
+      H := TH.Create(); H.V := A; H.V.Count := 9; WriteLn(H.V.Count, ' ', A.Loc(), ' ', A.Count, ' ', Length(H.V.Name));
+      G := TG<Int>.Create(); G.V := 5; G.Put(G.V + 1); GS := TG<string>.Create(); GS.V := 'gs'; GS.Put(GS.Get() + '!');
+      R.V := 8; S := TSub.Create(); S.V2 := S.V2 + 10;
+      WriteLn(G.V, ' ', GS.V, ' ', R.V, ' ', S.V, ' ', TG<Int>.SV);
+      TG<Int>.SV := 77; WriteLn(G.V);
+    end.
+    ''', '''
+    7 7 7 7 700 7
+    20 nmxy 20
+    9 57 7 4
+    16 gs! 8 16 16
+    77
+    ''');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PropertyOverStaticVar_Subscripted;
+begin
+  AssertPrints('subscripts', '''
+    program p;
+    type
+      TA = array[0..2] of Int;
+      TC = class
+        static var FArr: TA;
+        static var FS: string;
+        static function GetS(): string;
+        static property A: TA read FArr;
+        static property S: string read FS write FS;
+        static property G: string read GetS;
+        property IA: TA read FArr;
+        property IS_: string read FS;
+        procedure M();
+        static procedure N();
+      end;
+    static function TC.GetS(): string; begin Result := 'xyz' end;
+    procedure TC.M(); begin WriteLn(A[1], S[1], G[1], Self.A[1], Self.S[1], Self.G[1]) end;
+    static procedure TC.N(); begin WriteLn(A[1], S[1], G[1]) end;
+    var C: TC;
+    begin
+      C := TC.Create(); TC.FArr[1] := 4; TC.S := 'abc';
+      WriteLn(TC.A[1], TC.S[1], TC.G[1], ' ', C.A[1], C.S[1], C.G[1], C.IA[1], C.IS_[2]); C.M(); TC.N();
+    end.
+    ''', '''
+    498121 498121499
+    498121498121
+    498121
+    ''');
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_PropertyOverStaticVar_TypeChecked;
+begin
+  AssertRefused('another type', '''
+    program p;
+    type
+      TC = class
+        static var FCount: Int64;
+        property Count: string read FCount;
+      end;
+    var
+      C: TC;
+    begin
+      C := TC.Create();
+      WriteLn(C.Count);
+    end.
+    ''', 'Property ''Count''');
 end;
 
 procedure TE2EUnitScopeTests.TestRun_GenericReachesItsUnitsPrivateMembers;

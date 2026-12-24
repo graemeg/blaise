@@ -929,7 +929,9 @@ type
       inside a generic instance body, a mark on the routine (so the error
       comes only if it is called) and a rewrite to a constant False. }
     function  RejectComparison(ABin: TBinaryExpr; const AMsg: string): TTypeDesc;
-    procedure AnalyseAssignment(AAssign: TAssignment);
+    { ATarget, when given, is the static var assigned, whatever AAssign.Name
+      means here. }
+    procedure AnalyseAssignment(AAssign: TAssignment; ATarget: TSymbol = nil);
     procedure AnalyseFieldAssignment(AAssign: TFieldAssignment);
     { Refuses AValue, the value an assignment stores, when it is a pointer
       cast of a string or class transient: the transient is released at the
@@ -1378,6 +1380,13 @@ type
       ALine, ACol: Int): TASTExpr;
     function  StorageName(ASym: TSymbol; ALine, ACol: Int;
       AQualified: Boolean = False): string;
+    { The accessor AName of AProp, a property of ART, is a field or a static
+      var of the type (its own or an inherited one): note it.  False when it
+      names neither, so it is a method. }
+    function  SetReadField(AProp: TPropertyInfo; ART: TRecordTypeDesc;
+      const AName: string): Boolean;
+    function  SetWriteField(AProp: TPropertyInfo; ART: TRecordTypeDesc;
+      const AName: string): Boolean;
     function  IsStaticVarOf(AType: TTypeDesc; const AName: string): Boolean;
     function  BuildStaticSetterCall(AOwner: TRecordTypeDesc; AProp: TPropertyInfo;
       AIndex, AValue: TASTExpr; ANode: TASTNode): TASTStmt;
@@ -8646,6 +8655,7 @@ begin
       NewPDecl.IndexParamName := PDecl.IndexParamName;
       NewPDecl.IndexTypeName  := SubstTypeParam(PDecl.IndexTypeName, Templ.ParamNames, Args);
       NewPDecl.IsDefault      := PDecl.IsDefault;
+      NewPDecl.IsStatic       := PDecl.IsStatic;
       NewPDecl.Visibility     := PDecl.Visibility;
       ClonedCD.Properties.Add(NewPDecl);
     end;
@@ -8864,16 +8874,12 @@ begin
       PropInfo.TypeDesc := PropType;
       if NewPDecl.ReadName <> '' then
       begin
-        if RT.FindField(NewPDecl.ReadName) <> nil then
-          PropInfo.ReadField := NewPDecl.ReadName
-        else
+        if not Self.SetReadField(PropInfo, RT, NewPDecl.ReadName) then
           PropInfo.ReadMethod := NewPDecl.ReadName;
       end;
       if NewPDecl.WriteName <> '' then
       begin
-        if RT.FindField(NewPDecl.WriteName) <> nil then
-          PropInfo.WriteField := NewPDecl.WriteName
-        else
+        if not Self.SetWriteField(PropInfo, RT, NewPDecl.WriteName) then
           PropInfo.WriteMethod := NewPDecl.WriteName;
       end;
       PropInfo.IndexParamName := NewPDecl.IndexParamName;
@@ -9180,16 +9186,12 @@ begin
       RPInfo.TypeDesc := RPType;
       if RPDecl.ReadName <> '' then
       begin
-        if RT.FindField(RPDecl.ReadName) <> nil then
-          RPInfo.ReadField := RPDecl.ReadName
-        else
+        if not Self.SetReadField(RPInfo, RT, RPDecl.ReadName) then
           RPInfo.ReadMethod := DeclaredMethodCase(ClonedRD.Methods, RPDecl.ReadName);
       end;
       if RPDecl.WriteName <> '' then
       begin
-        if RT.FindField(RPDecl.WriteName) <> nil then
-          RPInfo.WriteField := RPDecl.WriteName
-        else
+        if not Self.SetWriteField(RPInfo, RT, RPDecl.WriteName) then
           RPInfo.WriteMethod := DeclaredMethodCase(ClonedRD.Methods, RPDecl.WriteName);
       end;
       RPInfo.IndexParamName := RPDecl.IndexParamName;
@@ -14724,27 +14726,15 @@ begin
         PropInfo := TPropertyInfo.Create();
         PropInfo.Name := PropDecl.Name;
         PropInfo.TypeDesc := PropType;
-        { a STATIC property may read / write a static var of its type
-          (static property P: T read FP write FP, FP a static var): that is
-          a field accessor too, reached as the static var TFoo.FP -- it was
-          taken for a method named FP and failed to link }
         if PropDecl.ReadName <> '' then
         begin
-          if (RT.FindField(PropDecl.ReadName) <> nil) or
-             (PropDecl.IsStatic and
-              IsStaticVarOf(RT, PropDecl.ReadName)) then
-            PropInfo.ReadField := PropDecl.ReadName
-          else
+          if not Self.SetReadField(PropInfo, RT, PropDecl.ReadName) then
             PropInfo.ReadMethod := DeclaredMethodCase(
               PropMethods, PropDecl.ReadName);
         end;
         if PropDecl.WriteName <> '' then
         begin
-          if (RT.FindField(PropDecl.WriteName) <> nil) or
-             (PropDecl.IsStatic and
-              IsStaticVarOf(RT, PropDecl.WriteName)) then
-            PropInfo.WriteField := PropDecl.WriteName
-          else
+          if not Self.SetWriteField(PropInfo, RT, PropDecl.WriteName) then
             PropInfo.WriteMethod := DeclaredMethodCase(
               PropMethods, PropDecl.WriteName);
         end;
@@ -15240,15 +15230,26 @@ procedure TSemanticAnalyser.CheckPropertyAccessors(AOwner: TRecordTypeDesc;
   procedure CheckField(const AFieldName: string);
   var
     Fld: TFieldInfo;
+    Kind: string;
+    Typ: TTypeDesc;
   begin
     Fld := AOwner.FindField(AFieldName);
-    { a static var of the type is checked where it is used }
-    if (Fld = nil) or AccessorTypeMatches(AProp.TypeDesc, Fld.TypeDesc) then
+    if Fld <> nil then
+    begin
+      Kind := 'field';
+      Typ := Fld.TypeDesc;
+    end
+    else
+    begin
+      Kind := 'static var';
+      Typ := Self.InheritedMember(AOwner, AFieldName).TypeDesc;
+    end;
+    if AccessorTypeMatches(AProp.TypeDesc, Typ) then
       Exit;
     SemanticError(Format(
-      'Property ''%s'' is ''%s'' but its field ''%s'' is ''%s''',
-      [AProp.Name, ShownTypeName(AProp.TypeDesc), AFieldName,
-       ShownTypeName(Fld.TypeDesc)]), ALine, ACol);
+      'Property ''%s'' is ''%s'' but its %s ''%s'' is ''%s''',
+      [AProp.Name, ShownTypeName(AProp.TypeDesc), Kind, AFieldName,
+       ShownTypeName(Typ)]), ALine, ACol);
   end;
 
 begin
@@ -15784,6 +15785,26 @@ begin
   Result := (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsClassVar;
 end;
 
+function TSemanticAnalyser.SetReadField(AProp: TPropertyInfo;
+  ART: TRecordTypeDesc; const AName: string): Boolean;
+begin
+  AProp.ReadIsStaticVar := (ART.FindField(AName) = nil) and
+    Self.IsStaticVarOf(ART, AName);
+  Result := AProp.ReadIsStaticVar or (ART.FindField(AName) <> nil);
+  if Result then
+    AProp.ReadField := AName;
+end;
+
+function TSemanticAnalyser.SetWriteField(AProp: TPropertyInfo;
+  ART: TRecordTypeDesc; const AName: string): Boolean;
+begin
+  AProp.WriteIsStaticVar := (ART.FindField(AName) = nil) and
+    Self.IsStaticVarOf(ART, AName);
+  Result := AProp.WriteIsStaticVar or (ART.FindField(AName) <> nil);
+  if Result then
+    AProp.WriteField := AName;
+end;
+
 { Recv.SetX([Index,] Value) for a property write whose receiver is a CLASS
   instance: the ordinary method-call statement, so the value and receiver are
   marshalled exactly as for an explicit call -- an interface value as its
@@ -15929,13 +15950,8 @@ begin
         AAssign.Line, AAssign.Col);
     AAssign.FieldName := AProp.WriteField;
     Self.TargetStaticVar(AAssign, Sym);
-    InferArrowFromTarget(AAssign.Expr, Sym.TypeDesc);
     ResolveDiamond(AAssign.Expr, Sym.TypeDesc);
-    ValType := Self.AnalyseExprHinted(AAssign.Expr, Sym.TypeDesc);
-    Self.CheckConstValueInRange(Sym.TypeDesc, AAssign.Expr,
-      AAssign.Line, AAssign.Col);
-    CheckTypesMatch(Sym.TypeDesc, ValType, 'property assignment',
-      AAssign.Line, AAssign.Col);
+    Self.AnalyseFieldStoreValue(AAssign, Sym.TypeDesc);
     Exit;
   end;
   if AProp.WriteMethod = '' then
@@ -15980,7 +15996,7 @@ var
   Owner: TRecordTypeDesc;
 begin
   Result := False;
-  if (AProp = nil) or not AProp.IsStatic then
+  if (AProp = nil) or not AProp.WritesWithoutSelf() then
     Exit;
   Owner := Self.PropDeclaringType(ARecvType, AProp);
   if AAssign.ObjExpr <> nil then
@@ -16003,11 +16019,18 @@ procedure TSemanticAnalyser.LowerBareStaticPropWrite(AAssign: TAssignment;
   AOwner: TRecordTypeDesc; AProp: TPropertyInfo);
 var
   ExprType: TTypeDesc;
+  Sym: TSymbol;
 begin
   if AProp.WriteField <> '' then
   begin
-    AAssign.Name := AProp.WriteField;
-    Self.AnalyseAssignment(AAssign);
+    { the static var itself, even when a local of the routine shares its name }
+    Sym := Self.InheritedMember(Self.PropDeclaringType(AOwner, AProp),
+      AProp.WriteField);
+    if (Sym = nil) or not Sym.IsClassVar then
+      SemanticError(Format('Static property ''%s.%s'' writes ''%s'', which ' +
+        'is not a static var of the type', [AOwner.Name, AProp.Name,
+        AProp.WriteField]), AAssign.Line, AAssign.Col);
+    Self.AnalyseAssignment(AAssign, Sym);
     Exit;
   end;
   if AProp.WriteMethod = '' then
@@ -21370,7 +21393,8 @@ begin
   end;
 end;
 
-procedure TSemanticAnalyser.AnalyseAssignment(AAssign: TAssignment);
+procedure TSemanticAnalyser.AnalyseAssignment(AAssign: TAssignment;
+  ATarget: TSymbol);
 var
   VarSym:  TSymbol;
   FldInfo: TFieldInfo;
@@ -21386,7 +21410,9 @@ begin
   NoteThreadAssignment(AAssign);
   { 'Unit.Var := ...' resolves against that unit's own exports, as a
     qualified read does; a bare target goes through the uses chain. }
-  if AAssign.QualifierUnit <> '' then
+  if ATarget <> nil then
+    VarSym := ATarget
+  else if AAssign.QualifierUnit <> '' then
   begin
     VarSym := ResolveQualified(AAssign.QualifierUnit, AAssign.Name);
     if VarSym = nil then
@@ -21430,7 +21456,8 @@ begin
     only match found is not a local: a global variable, or a routine such
     as the built-in Pos (SelfMemberShadows).  A unit-qualified target
     names the unit's variable, whatever member shares its name. }
-  if (AAssign.QualifierUnit = '') and Self.SelfMemberShadows(VarSym) then
+  if (AAssign.QualifierUnit = '') and (ATarget = nil) and
+     Self.SelfMemberShadows(VarSym) then
   begin
     FldInfo := FCurrentClass.FindField(AAssign.Name);
     if FldInfo = nil then
@@ -21438,7 +21465,7 @@ begin
       { Prop := V, Prop written straight to a field of Self: that field, even
         when a local of the routine shares its name }
       PropInfo := FCurrentClass.FindProperty(AAssign.Name);
-      if (PropInfo <> nil) and not PropInfo.IsStatic and
+      if (PropInfo <> nil) and not PropInfo.WritesWithoutSelf() and
          (PropInfo.IndexParamName = '') and (PropInfo.WriteField <> '') then
       begin
         FldInfo := FCurrentClass.FindField(PropInfo.WriteField);
@@ -21489,7 +21516,7 @@ begin
       method-backed one becomes the call Self.SetProp(V). }
     PropInfo := FCurrentClass.FindProperty(AAssign.Name);
     { a bare STATIC property (SP := V inside an instance method) }
-    if (PropInfo <> nil) and PropInfo.IsStatic and
+    if (PropInfo <> nil) and PropInfo.WritesWithoutSelf() and
        (PropInfo.IndexParamName = '') then
     begin
       Self.LowerBareStaticPropWrite(AAssign, FCurrentClass, PropInfo);
@@ -21548,7 +21575,7 @@ begin
       AAssign.Line, AAssign.Col);
   end;
   if not (VarSym.Kind in [skVariable, skVarParameter, skParameter]) or
-     ((AAssign.QualifierUnit = '') and
+     ((AAssign.QualifierUnit = '') and (ATarget = nil) and
       Self.EnumMemberHides(AAssign.Name, VarSym)) then
     SemanticError(
       Format('''%s'' is not a variable', [AAssign.Name]),
@@ -21570,9 +21597,10 @@ begin
     unit initialization/finalization section (FCurrentClass = nil), is rejected. }
   if VarSym.IsClassVar and (VarSym.GlobalEmitName <> '') then
   begin
-    AssertStaticVarVisible(VarSym.Visibility, VarSym.OwningUnit,
-                           VarSym.OwnerTypeName, VarSym.Name,
-                         AAssign.Line, AAssign.Col);
+    { a property's own visibility governs the write of its static var }
+    if ATarget = nil then
+      AssertStaticVarVisible(VarSym.Visibility, VarSym.OwningUnit,
+        VarSym.OwnerTypeName, VarSym.Name, AAssign.Line, AAssign.Col);
     AAssign.Name := VarSym.GlobalEmitName;
   end;
   AAssign.IsVarParam      := (VarSym.Kind = skVarParameter);
@@ -28544,7 +28572,7 @@ begin
       PropInfo := FCurrentClass.FindProperty(TIdentExpr(AExpr).Name);
       if PropInfo <> nil then
         NotePropertyXref(AExpr.Line, AExpr.Col, TIdentExpr(AExpr).Name, PropInfo);
-      if (PropInfo <> nil) and PropInfo.IsStatic then
+      if (PropInfo <> nil) and PropInfo.ReadsWithoutSelf() then
       begin
         Result := Self.LowerBareStaticPropRead(TIdentExpr(AExpr), FCurrentClass);
         if Result <> nil then
@@ -28943,6 +28971,10 @@ var
   Owner: TRecordTypeDesc;
   MDecl: TMethodDecl;
 begin
+  { SP[I], SP not indexed: a subscript of its value }
+  Result := TryLowerPropertyValueIndex(AAccess, AProp);
+  if Result <> nil then
+    Exit;
   Owner := Self.PropDeclaringType(ARecvType, AProp);
   if AProp.ReadField <> '' then
   begin
@@ -28970,6 +29002,8 @@ begin
     AAccess.IsClassVarRead   := True;
     AAccess.IsGlobal         := True;
     AAccess.ClassVarEmitName := Sym.GlobalEmitName;
+    { a second analysis of this node must not check the static var }
+    AAccess.BackingFieldRedirect := True;
     AAccess.ClassVarSym := Sym;
     AAccess.IsWeakRef := Sym.IsWeak;
     AAccess.ResolvedType     := Sym.TypeDesc;
@@ -29007,8 +29041,9 @@ var
 begin
   Result := nil;
   PropInfo := AOwner.FindProperty(AIdent.Name);
-  if (PropInfo = nil) or not PropInfo.IsStatic or
-     (PropInfo.IndexParamName <> '') then
+  if (PropInfo = nil) or (PropInfo.IndexParamName <> '') or
+     not (PropInfo.IsStatic or
+      ((FCurrentClass <> nil) and PropInfo.ReadIsStaticVar)) then
     Exit;
   FA := TFieldAccessExpr.Create();
   FA.Line       := AIdent.Line;
@@ -29016,7 +29051,10 @@ begin
   FA.RecordName := AOwner.Name;
   FA.FieldName  := PropInfo.Name;
   E := FA;
-  Result := Self.AnalyseExprSlot(E);
+  if PropInfo.ReadIsStaticVar then
+    Result := Self.LowerStaticPropRead(FA, AOwner, PropInfo)
+  else
+    Result := Self.AnalyseExprSlot(E);
   AIdent.LoweredExpr  := E;
   AIdent.ResolvedType := Result;
 end;
@@ -29165,9 +29203,9 @@ begin
       Sym := Self.InheritedMember(RT, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsClassVar then
       begin
-        AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
-                               Sym.OwnerTypeName, AAccess.FieldName,
-                               AAccess.Line, AAccess.Col);
+        if not AAccess.BackingFieldRedirect then
+          AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
+            Sym.OwnerTypeName, AAccess.FieldName, AAccess.Line, AAccess.Col);
         Result := Self.TryLowerStaticVarIndex(AAccess);
         if Result <> nil then
           Exit;
@@ -29185,6 +29223,9 @@ begin
         Exit(Self.LowerStaticPropRead(AAccess, RT, PropInfo));
       if (PropInfo <> nil) and PropInfo.IsStatic then
       begin
+        Result := TryLowerPropertyValueIndex(AAccess, PropInfo);
+        if Result <> nil then
+          Exit;
         if PropInfo.ReadMethod = '' then
           SemanticError(
             Format('Static property ''%s.%s'' has no readable static getter',
@@ -29282,7 +29323,7 @@ begin
     if FldInfo = nil then
     begin
       PropInfo := RT.FindProperty(AAccess.FieldName);
-      if (PropInfo <> nil) and PropInfo.IsStatic then
+      if (PropInfo <> nil) and PropInfo.ReadsWithoutSelf() then
         Exit(Self.LowerStaticPropRead(AAccess, RT, PropInfo));
       if PropInfo <> nil then
         AssertMemberVisibleV(PropInfo.Visibility, PropInfo.DeclaringUnit,
@@ -29343,9 +29384,9 @@ begin
       Sym := Self.InheritedMember(BaseType, AAccess.FieldName);
       if (Sym <> nil) and (Sym.Kind = skConstant) then
       begin
-        AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
-                               Sym.OwnerTypeName, AAccess.FieldName,
-                               AAccess.Line, AAccess.Col);
+        if not AAccess.BackingFieldRedirect then
+          AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
+            Sym.OwnerTypeName, AAccess.FieldName, AAccess.Line, AAccess.Col);
         AAccess.IsConstant := True;
         AAccess.ConstValue := Sym.ConstValue;
         AAccess.ConstString := Sym.ConstString;
@@ -29449,7 +29490,7 @@ begin
         begin
           { Field-backed property on the implicit-Self field's type }
           PropInfo := RT.FindProperty(AAccess.FieldName);
-          if (PropInfo <> nil) and PropInfo.IsStatic then
+          if (PropInfo <> nil) and PropInfo.ReadsWithoutSelf() then
             Exit(Self.LowerStaticPropRead(AAccess, RT, PropInfo));
           if PropInfo <> nil then
           begin
@@ -29637,9 +29678,9 @@ begin
           private const is unreachable outside its declaring unit, a strict
           private one outside its declaring type (GH #175 Stage 0). }
         if Sym.OwnerTypeName <> '' then
-          AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
-                                 Sym.OwnerTypeName, AAccess.FieldName,
-                                 AAccess.Line, AAccess.Col);
+          if not AAccess.BackingFieldRedirect then
+            AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
+              Sym.OwnerTypeName, AAccess.FieldName, AAccess.Line, AAccess.Col);
         AAccess.IsConstant  := True;
         AAccess.ConstValue  := Sym.ConstValue;
         AAccess.ConstString := Sym.ConstString;
@@ -29678,9 +29719,9 @@ begin
         qualified form from a context that may not see it is rejected. }
       if (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsClassVar then
       begin
-        AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
-                               Sym.OwnerTypeName, AAccess.FieldName,
-                             AAccess.Line, AAccess.Col);
+        if not AAccess.BackingFieldRedirect then
+          AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
+            Sym.OwnerTypeName, AAccess.FieldName, AAccess.Line, AAccess.Col);
         Result := Self.TryLowerStaticVarIndex(AAccess);
         if Result <> nil then
           Exit;
@@ -29703,6 +29744,9 @@ begin
           TRecordTypeDesc(RecSym.TypeDesc), PropInfo));
       if (PropInfo <> nil) and PropInfo.IsStatic then
       begin
+        Result := TryLowerPropertyValueIndex(AAccess, PropInfo);
+        if Result <> nil then
+          Exit;
         if PropInfo.ReadMethod = '' then
           SemanticError(
             Format('Static property ''%s.%s'' has no readable static getter',
@@ -29857,7 +29901,7 @@ begin
         AAccess.Line, AAccess.Col);
     { Check if this is a property access }
     PropInfo := RT.FindProperty(AAccess.FieldName);
-    if (PropInfo <> nil) and PropInfo.IsStatic then
+    if (PropInfo <> nil) and PropInfo.ReadsWithoutSelf() then
       Exit(Self.LowerStaticPropRead(AAccess, RT, PropInfo));
     if PropInfo <> nil then
     begin
@@ -29909,9 +29953,9 @@ begin
     Sym := Self.InheritedMember(RT, AAccess.FieldName);
     if (Sym <> nil) and (Sym.Kind = skConstant) then
     begin
-      AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
-                             Sym.OwnerTypeName, AAccess.FieldName,
-                             AAccess.Line, AAccess.Col);
+      if not AAccess.BackingFieldRedirect then
+        AssertStaticVarVisible(Sym.Visibility, Sym.OwningUnit,
+          Sym.OwnerTypeName, AAccess.FieldName, AAccess.Line, AAccess.Col);
       AAccess.IsConstant := True;
       AAccess.ConstValue := Sym.ConstValue;
       AAccess.ConstString := Sym.ConstString;

@@ -684,7 +684,9 @@ PropertyDecl
 (* An accessor is a field or a method of the type or an ancestor, of the
  * property's own types: the field's type and the getter's result type are the
  * property's, and the parameters are the index, if any, and for a setter the
- * value.  None is a var parameter.  An overloaded method is not accepted. *)
+ * value.  None is a var parameter.  An overloaded method is not accepted.
+ * An accessor of any property may also be a static var of the type or an
+ * ancestor; every instance then reads or writes that one variable. *)
 
 (* "property", "read", "write" are contextual soft keywords; they may be used
  * as identifiers outside a class body. *)

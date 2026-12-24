@@ -882,21 +882,29 @@ begin
   end;
 end;
 
-{ True when AName is a static var of type ATypeName (registered under the
-  qualified key 'TFoo.Name' by RegisterImportedClassVar). }
-function IsImportedStaticVar(ATable: TSymbolTable;
+{ True when AName is a static var of the type RT, named ATypeName, or of an
+  ancestor (registered under the qualified key 'TFoo.Name' by
+  RegisterImportedClassVar). }
+function IsImportedStaticVar(ATable: TSymbolTable; RT: TRecordTypeDesc;
   const ATypeName, AName: string): Boolean;
 var
   Sym: TSymbol;
+  Walk: TRecordTypeDesc;
 begin
   Sym := ATable.Lookup(ATypeName + '.' + AName);
+  Walk := RT.Parent;
+  while (Sym = nil) and (Walk <> nil) do
+  begin
+    Sym := ATable.Lookup(Walk.Name + '.' + AName);
+    Walk := Walk.Parent;
+  end;
   Result := (Sym <> nil) and (Sym.Kind = skVariable) and Sym.IsClassVar;
 end;
 
 { Register the properties AProps of the class or record ATypeName (methods
   AMethods) on RT -- the cached-interface twin of the property pass in
-  uSemantic.AnalyseTypeDecls.  A static property's accessor may be a static
-  var of its type (a field accessor, as there). }
+  uSemantic.AnalyseTypeDecls.  An accessor may be a static var of the type (a
+  field accessor, as there). }
 procedure ImportProperties(RT: TRecordTypeDesc; AProps, AMethods: TObjectList;
   ATable: TSymbolTable; const AUnitName, ATypeName: string);
 var
@@ -922,9 +930,10 @@ begin
     end;
     if PropDecl.ReadName <> '' then
     begin
-      if (RT.FindField(PropDecl.ReadName) <> nil) or
-         (PropDecl.IsStatic and IsImportedStaticVar(ATable, ATypeName,
-            PropDecl.ReadName)) then
+      PropInfo.ReadIsStaticVar := (RT.FindField(PropDecl.ReadName) = nil) and
+        IsImportedStaticVar(ATable, RT, ATypeName, PropDecl.ReadName);
+      if PropInfo.ReadIsStaticVar or
+         (RT.FindField(PropDecl.ReadName) <> nil) then
         PropInfo.ReadField := PropDecl.ReadName
       else
         PropInfo.ReadMethod :=
@@ -932,9 +941,10 @@ begin
     end;
     if PropDecl.WriteName <> '' then
     begin
-      if (RT.FindField(PropDecl.WriteName) <> nil) or
-         (PropDecl.IsStatic and IsImportedStaticVar(ATable, ATypeName,
-            PropDecl.WriteName)) then
+      PropInfo.WriteIsStaticVar := (RT.FindField(PropDecl.WriteName) = nil) and
+        IsImportedStaticVar(ATable, RT, ATypeName, PropDecl.WriteName);
+      if PropInfo.WriteIsStaticVar or
+         (RT.FindField(PropDecl.WriteName) <> nil) then
         PropInfo.WriteField := PropDecl.WriteName
       else
         PropInfo.WriteMethod :=
