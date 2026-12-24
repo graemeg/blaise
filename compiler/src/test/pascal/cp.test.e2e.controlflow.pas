@@ -39,6 +39,9 @@ type
       unsigned one of up to 32 bits, and enumerations with negative
       ordinals, compare by value; the bits were compared unsigned }
     procedure TestRun_SignedAgainstUnsigned_ComparesValues;
+    { BUG-20261224-uint64-signed-compare: a UInt64 beside a narrower signed
+      value was compared as bits, so -1 equalled High(UInt64) }
+    procedure TestRun_SignedAgainstUInt64_ComparesValues;
     { BUG-20261224-arm64-for-bound-width: on arm64 the end of a loop kept
       bits its counter does not have, and the loop never ended }
     procedure TestRun_For_BoundWiderThanCounter;
@@ -1859,6 +1862,135 @@ begin
     'True True True True True True' + LE +
     'True True False True True' + LE +
     '18446744073709551615' + LE, 0);
+end;
+
+procedure TE2EControlFlowTests.TestRun_SignedAgainstUInt64_ComparesValues;
+const
+  Src = '''
+    program P;
+    type
+      TEn = (eNeg = -1, eZero, eOne);
+    const
+      Neg: Int32 = -1;
+      Two: Int32 = 2;
+      Huge: UInt64 = 18446744073709551615;
+    var
+      U: UInt64;
+      I: Int32;
+      S: Int8;
+      E: TEn;
+      N: Int;
+
+    procedure Six(A, B, C, D, F, G: Boolean);
+    begin
+      WriteLn(Ord(A), Ord(B), Ord(C), Ord(D), Ord(F), Ord(G));
+    end;
+
+    procedure Values(X: Int32; Y: UInt64);
+    begin
+      Six(X = Y, X <> Y, X < Y, X <= Y, X > Y, X >= Y);
+      Six(Y = X, Y <> X, Y < X, Y <= X, Y > X, Y >= X);
+    end;
+
+    procedure Branches(X: Int8; Y: UInt64);
+    var
+      T: string;
+      K: Int;
+    begin
+      T := '';
+      if X = Y then T := T + 'eq ';
+      if X < Y then T := T + 'lt ';
+      if Y > X then T := T + 'gt ';
+      if Y <= X then T := T + 'le ';
+      K := 0;
+      while X >= Y do
+      begin
+        Inc(K);
+        if K = 2 then Break;
+      end;
+      T := T + IntToStr(K);
+      repeat
+        Inc(K);
+      until (X < Y) or (K > 5);
+      WriteLn(T, ' ', K);
+    end;
+
+    begin
+      Values(-1, 18446744073709551615);
+      Values(-1, 0);
+      Values(5, 5);
+      Values(2147483647, 9223372036854775808);
+      Branches(-1, 18446744073709551615);
+      Branches(7, 7);
+      Branches(-128, 0);
+      { constants on either side }
+      U := 18446744073709551615;
+      I := -1;
+      S := -1;
+      E := eNeg;
+      WriteLn(U = Neg, ' ', U > Neg, ' ', Two < U, ' ', U = Two);
+      WriteLn(I = Huge, ' ', I < Huge, ' ', S = 18446744073709551615, ' ',
+        18446744073709551615 > S);
+      WriteLn(E = U, ' ', E < U, ' ', eNeg = U, ' ', U > eNeg);
+      { case }
+      case U of
+        Neg: WriteLn('one');
+        Neg..5: WriteLn('range');
+      else
+        WriteLn('none');
+      end;
+      U := 3;
+      case U of
+        Neg..5: WriteLn('range');
+      else
+        WriteLn('none');
+      end;
+      case S of
+        Huge: WriteLn('one');
+        0..Huge: WriteLn('range');
+      else
+        WriteLn('none');
+      end;
+      { a negative upper bound of an unsigned counter }
+      N := 0;
+      for U := 0 to I do
+      begin
+        Inc(N);
+        if N >= 3 then Break;
+      end;
+      for U := I downto 0 do
+      begin
+        Inc(N);
+        if N >= 3 then Break;
+      end;
+      Write(N, ' ');
+      I := 2;
+      for U := 0 to I do Inc(N);
+      for U := I downto 0 do Inc(N);
+      WriteLn(N);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '011100' + LE +
+    '010011' + LE +
+    '011100' + LE +
+    '010011' + LE +
+    '100101' + LE +
+    '100101' + LE +
+    '011100' + LE +
+    '010011' + LE +
+    'lt gt 0 1' + LE +
+    'eq le 2 6' + LE +
+    'lt gt 0 1' + LE +
+    'False True True False' + LE +
+    'False True False True' + LE +
+    'False True False True' + LE +
+    'none' + LE +
+    'range' + LE +
+    'none' + LE +
+    '0 6' + LE, 0);
 end;
 
 procedure TE2EControlFlowTests.TestRun_For_BoundWiderThanCounter;

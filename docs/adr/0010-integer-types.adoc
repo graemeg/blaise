@@ -136,7 +136,8 @@ cycle, because each one changes the meaning of existing code:
   `for I := Count - 1 downto 0` cannot underflow — the reason Go made
   `len()` signed.  `UInt` and the unsigned fixed-width names are for bit
   manipulation, hashes and formats defined as unsigned, and a `downto 0`
-  loop over an unsigned variable is warned about (Phase 4.1).
+  loop over an unsigned variable from an unsigned start is warned about
+  (Phase 4.1).
 
 `docs/type-standardisation-design.adoc` records how each phase was carried
 out, and what was found and fixed on the way.
@@ -152,9 +153,13 @@ negative `Int64` becomes a huge `UInt64` (or vice versa) without
 warning.  All narrower integer types (`Int32`, `UInt32`, `Byte`) widen
 implicitly into both `Int64` and `UInt64`.
 
-A comparison of a signed operand with an unsigned one of up to 32 bits is
-one of values, made in `Int64`: `-1 < U` holds for every `U: UInt32`.  An
-enumeration, whose ordinals may be negative, is a signed operand.
+*Comparisons of integers are of values*, whatever the widths and signs of
+the two operands: with `I: Int32` holding -1, `I < U` holds and `I = U` does
+not for every `U` of an unsigned type, `UInt64` included.  An enumeration,
+whose ordinals may be negative, is a signed operand.  The labels of a `case`
+statement compare with its selector in the same way.  `Int64` beside
+`UInt64` stays an error, as above: the programmer says by a cast which of
+the two is meant.
 
 A compile-time constant is the exception: a non-negative integer constant
 converts to `UInt64` implicitly (`U := 1`, `F(5)` for a `UInt64`

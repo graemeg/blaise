@@ -1363,6 +1363,7 @@ type
       64-bit or pointer-like, after re-extending a narrower integer operand
       from its own type; otherwise 32-bit. }
     procedure EmitCompareCmp(BE: TBinaryExpr; AHasImm: Boolean; AImm: Int64);
+    procedure EmitClampToInt64(const AReg: string);
     { Inc(x)/Dec(x) with support for simple variables, implicit-Self fields,
       var params, and field-access expressions. }
     procedure EmitLValueSlotAddr(AExpr: TASTExpr);
@@ -7972,6 +7973,17 @@ begin
     (AType.Kind in [tyInteger, tyUInt32, tySmallInt, tyWord, tyInt8, tyByte]);
 end;
 
+{ The smaller of the UInt64 in AReg (not %rdx) and High(Int64): every bit is
+  set when the top one is, then the top one cleared. }
+procedure TX86_64Backend.EmitClampToInt64(const AReg: string);
+begin
+  Self.Emit(Format(#9'movq %s, %%rdx', [AReg]));
+  Self.Emit(#9'sarq $63, %rdx');
+  Self.Emit(Format(#9'orq %%rdx, %s', [AReg]));
+  Self.Emit(Format(#9'shlq $1, %s', [AReg]));
+  Self.Emit(Format(#9'shrq $1, %s', [AReg]));
+end;
+
 procedure TX86_64Backend.EmitCompareCmp(BE: TBinaryExpr; AHasImm: Boolean;
   AImm: Int64);
 var
@@ -7996,6 +8008,10 @@ begin
         if IsUnsignedInt(RT) then Self.Emit(#9'movl %ecx, %ecx')
         else Self.Emit(#9'movslq %ecx, %rcx');
       end;
+    if ClampsForCompare(BE.Left, BE.Right) then
+      Self.EmitClampToInt64('%rax');
+    if ClampsForCompare(BE.Right, BE.Left) then
+      Self.EmitClampToInt64('%rcx');
     if AHasImm then
       Self.Emit(#9'cmpq $' + IntToStr(AImm) + ', %rax')
     else
@@ -12056,7 +12072,8 @@ begin
               (ImmV >= -2147483648) and (ImmV <= 2147483647) and
               (BE.Op in [boAdd, boSub, boMul, boAnd, boOr, boXor,
                          boShl, boShr, boSar,
-                         boEQ, boNE, boLT, boGT, boLE, boGE]);
+                         boEQ, boNE, boLT, boGT, boLE, boGE]) and
+              not ClampsForCompare(BE.Right, BE.Left);
     if (not HasImm) and (not Self.TryEmitOperandToRcx(BE.Right)) then
     begin
       if FPromoActive and FPromoPinOk and (FPinDepth = 0) then
@@ -12205,8 +12222,7 @@ begin
       boEQ, boNE, boLT, boGT, boLE, boGE:
         begin
           Self.EmitCompareCmp(BE, HasImm, ImmV);
-          Unsigned := CompareIsUnsigned(BE.Left.ResolvedType,
-            BE.Right.ResolvedType);
+          Unsigned := CompareIsUnsigned(BE.Left, BE.Right);
           if Unsigned then
             case BE.Op of
               boEQ: Self.Emit(#9'sete %al');
@@ -16732,7 +16748,8 @@ begin
          (BE.Left.ResolvedType.Kind = tyInterface) then
         Self.Emit(#9'movq (%rax), %rax');
       HasImm := Self.TryGetImmValue(BE.Right, ImmV) and
-                (ImmV >= -2147483648) and (ImmV <= 2147483647);
+                (ImmV >= -2147483648) and (ImmV <= 2147483647) and
+                not ClampsForCompare(BE.Right, BE.Left);
       if (not HasImm) and (not Self.TryEmitOperandToRcx(BE.Right)) then
       begin
         if FPromoActive and FPromoPinOk and (FPinDepth = 0) then
@@ -16765,8 +16782,7 @@ begin
       { Width + signedness selection mirrors the materialising comparison
         path in EmitExprToEax — the two must stay in lockstep. }
       Self.EmitCompareCmp(BE, HasImm, ImmV);
-      Unsigned := CompareIsUnsigned(BE.Left.ResolvedType,
-        BE.Right.ResolvedType);
+      Unsigned := CompareIsUnsigned(BE.Left, BE.Right);
       if Unsigned then
         case BE.Op of
           boEQ: Self.Emit(#9'je '  + ATrueLabel);
@@ -16999,6 +17015,16 @@ var
   LBody, LNext, LLast, LEnd:   string;
   VarType:                     TTypeDesc;
   FForBoundMark:               Int;
+  Tested:                      TASTExpr;
+
+  { %rax holds the bound whose sign is tested before the loop }
+  procedure KeepTested;
+  begin
+    Self.EmitNarrowToType(Tested.ResolvedType);
+    Self.Emit(#9'subq $16, %rsp');
+    Self.Emit(#9'movq %rax, (%rsp)');
+  end;
+
 begin
   if Self.IsLocal(AFor.VarName) then
     VarType := Self.LocalType(AFor.VarName)
@@ -17033,23 +17059,33 @@ begin
     behind its '_cap_' pointer slot — route every counter access through it
     so closures and the loop agree on ONE storage location. }
   FForBoundMark := FPendingRelCount;
+  Tested := ForBoundToTest(AFor, VarType);
+  Self.EmitExprToEax(AFor.StartExpr);
+  if Tested = AFor.StartExpr then
+    KeepTested();
   if Self.IsCaptured(AFor.VarName) then
   begin
-    Self.EmitExprToEax(AFor.StartExpr);
     Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + AFor.VarName)]));
     Self.EmitStoreVar('(%rcx)', VarType);
   end
   else
-  begin
-    Self.EmitExprToEax(AFor.StartExpr);
     Self.EmitStoreVar(VarOp, VarType);
-  end;
   Self.EmitExprToEax(AFor.EndExpr);
   Self.EmitStoreVar(EndSlot, VarType);
+  if Tested = AFor.EndExpr then
+    KeepTested();
   { start/end bounds may read a field off a transient; both are now stored to
     slots (%rax free), and the per-iteration test only RELOADS the slots, so a
     single flush of their deferred bases suffices (BUG-049). }
   Self.FlushNativePendingReleases(FForBoundMark);
+  if Tested <> nil then
+  begin
+    { a negative bound of an unsigned counter: the range is empty }
+    Self.Emit(#9'movq (%rsp), %rax');
+    Self.Emit(#9'addq $16, %rsp');
+    Self.Emit(#9'testq %rax, %rax');
+    Self.Emit(#9'js ' + LEnd);
+  end;
 
   { The loop leaves when the counter EQUALS the end, tested BEFORE the
     step: stepping first and then comparing with the end overflowed the
@@ -17874,7 +17910,7 @@ var
   I, J:         Int;
   BranchLabels: TStringList;
   CaseSelMark:  Int;
-  Below, Above: string;
+  Lab: TASTExpr;
 
   { The selector's last use is the dispatch: an owned string (a call result,
     a concatenation) is disposed on the way into every branch body and the
@@ -17890,6 +17926,26 @@ var
     Self.Emit(#9'addq $16, %rsp');
   end;
 
+  { Compare the selector, which stays in %r10, with a label by value, in 64
+    bits.  Clobbers %rax, %rcx and %rdx. }
+  procedure CompareLabel(ALabel: TASTExpr);
+  begin
+    Self.Emit(#9'pushq %r10');
+    Self.EmitExprToEax(ALabel);
+    Self.Emit(#9'movq %rax, %rcx');
+    Self.Emit(#9'popq %r10');
+    if ClampsForCompare(AStmt.Selector, ALabel) then
+    begin
+      Self.Emit(#9'movq %r10, %rax');
+      Self.EmitClampToInt64('%rax');
+      Self.Emit(#9'cmpq %rcx, %rax');
+      Exit;
+    end;
+    if ClampsForCompare(ALabel, AStmt.Selector) then
+      Self.EmitClampToInt64('%rcx');
+    Self.Emit(#9'cmpq %rcx, %r10');
+  end;
+
 begin
   { Evaluate selector once, keep in %rax, save to %r10 (caller-saved scratch). }
   CaseSelMark := FPendingRelCount;
@@ -17901,18 +17957,6 @@ begin
     flush its deferred base (flush clobbers %rax/%rdi, not %r10).  Evaluated
     once (BUG-049). }
   Self.FlushNativePendingReleases(CaseSelMark);
-
-  { a range is ordered with the selector's own signedness }
-  if IsUnsignedInt(AStmt.Selector.ResolvedType) then
-  begin
-    Below := 'jb ';
-    Above := 'ja ';
-  end
-  else
-  begin
-    Below := 'jl ';
-    Above := 'jg ';
-  end;
 
   EndLbl  := Self.NewLabel('csend');
   ElseLbl := Self.NewLabel('cselse');
@@ -17936,18 +17980,20 @@ begin
         { Range label lo..hi: match when (sel >= lo) and (sel <= hi), in
           64 bits: the selector may be an Int64 or a UInt64.  It stays in
           %r10 across both bound evals. }
-        Self.Emit(#9'pushq %r10');
-        Self.EmitExprToEax(TSetRangeExpr(Branch.Values.Items[J]).LowExpr);
-        Self.Emit(#9'movq %rax, %rcx');
-        Self.Emit(#9'popq %r10');
-        Self.Emit(#9'cmpq %rcx, %r10');
-        Self.Emit(#9 + Below + NextLbl);     { sel < lo -> no match }
-        Self.Emit(#9'pushq %r10');
-        Self.EmitExprToEax(TSetRangeExpr(Branch.Values.Items[J]).HighExpr);
-        Self.Emit(#9'movq %rax, %rcx');
-        Self.Emit(#9'popq %r10');
-        Self.Emit(#9'cmpq %rcx, %r10');
-        Self.Emit(#9 + Above + NextLbl);     { sel > hi -> no match }
+        Lab := TSetRangeExpr(Branch.Values.Items[J]).LowExpr;
+        CompareLabel(Lab);
+        { sel < lo -> no match }
+        if CompareIsUnsigned(AStmt.Selector, Lab) then
+          Self.Emit(#9'jb ' + NextLbl)
+        else
+          Self.Emit(#9'jl ' + NextLbl);
+        Lab := TSetRangeExpr(Branch.Values.Items[J]).HighExpr;
+        CompareLabel(Lab);
+        { sel > hi -> no match }
+        if CompareIsUnsigned(AStmt.Selector, Lab) then
+          Self.Emit(#9'ja ' + NextLbl)
+        else
+          Self.Emit(#9'jg ' + NextLbl);
         Self.Emit(#9'jmp ' + BranchLbl);
       end
       else if AStmt.IsStringCase then
@@ -17968,11 +18014,7 @@ begin
       else
       begin
         { Integer/enum comparison }
-        Self.Emit(#9'pushq %r10');
-        Self.EmitExprToEax(TASTExpr(Branch.Values.Items[J]));
-        Self.Emit(#9'movq %rax, %rcx');
-        Self.Emit(#9'popq %r10');
-        Self.Emit(#9'cmpq %rcx, %r10');
+        CompareLabel(TASTExpr(Branch.Values.Items[J]));
         Self.Emit(#9'je ' + BranchLbl);
         Self.Emit(#9'jmp ' + NextLbl);
       end;

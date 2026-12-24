@@ -30,6 +30,8 @@ type
     { Lexer                                                                }
     { ------------------------------------------------------------------ }
     procedure TestLexer_For_Keyword;
+    { a constant known not to be negative costs a UInt64 comparison nothing }
+    procedure TestUInt64Compare_ClampsOnlyWhatMayBeNegative;
     procedure TestLexer_To_Keyword;
     procedure TestLexer_Downto_Keyword;
 
@@ -54,10 +56,11 @@ type
     procedure TestSemantic_For_StartTypeMismatch_RaisesError;
     procedure TestSemantic_For_EndTypeMismatch_RaisesError;
     { D6 (type standardisation): `downto 0` over an unsigned counter from a
-      non-constant start wraps when the start is -1 (Count - 1 on an empty
-      collection), and the loop then runs High(T) + 1 times }
+      computed unsigned start wraps when N - 1 is taken of 0, and the loop
+      then runs High(T) + 1 times; a signed start of -1 makes it empty }
     procedure TestSemantic_ForDownto0_UnsignedVar_Warns;
     procedure TestSemantic_ForDownto0_ConstStart_NoWarning;
+    procedure TestSemantic_ForDownto0_SignedStart_NoWarning;
     procedure TestSemantic_ForDownto0_SignedVar_NoWarning;
     procedure TestSemantic_ForTo0_UnsignedVar_NoWarning;
     procedure TestSemantic_ForDownto1_UnsignedVar_NoWarning;
@@ -628,17 +631,17 @@ begin
 end;
 
 const
-  DowntoHead = 'program P; var U: UInt32; W: UInt16; I, C: Int; ' +
+  DowntoHead = 'program P; var U: UInt32; W: UInt16; N: UInt64; I, C: Int; ' +
     'begin C := 0; ';
 
 procedure TForTests.TestSemantic_ForDownto0_UnsignedVar_Warns;
 var
   W: string;
 begin
-  W := SemanticWarnings(DowntoHead + 'for U := C - 1 downto 0 do I := 1 end.');
+  W := SemanticWarnings(DowntoHead + 'for U := N - 1 downto 0 do I := 1 end.');
   AssertTrue('warns: ' + W, Pos('unsigned', W) >= 0);
   AssertTrue('names the variable: ' + W, Pos(#39 + 'U' + #39, W) >= 0);
-  W := SemanticWarnings(DowntoHead + 'for W := C downto 0 do I := 1 end.');
+  W := SemanticWarnings(DowntoHead + 'for W := N downto 0 do I := 1 end.');
   AssertTrue('UInt16 as well: ' + W, Pos('unsigned', W) >= 0);
 end;
 
@@ -657,15 +660,46 @@ end;
 procedure TForTests.TestSemantic_ForTo0_UnsignedVar_NoWarning;
 begin
   AssertEquals('', SemanticWarnings(DowntoHead +
-    'for U := C to 0 do I := 1 end.'));
+    'for U := N to 0 do I := 1 end.'));
 end;
 
 procedure TForTests.TestSemantic_ForDownto1_UnsignedVar_NoWarning;
 begin
   AssertEquals('', SemanticWarnings(DowntoHead +
-    'for U := C downto 1 do I := 1 end.'));
+    'for U := N downto 1 do I := 1 end.'));
 end;
 
+procedure TForTests.TestUInt64Compare_ClampsOnlyWhatMayBeNegative;
+
+  function Code(const ACond, ATarget: string): string;
+  begin
+    Result := GenAsm('program P; const Two: Int32 = 2; ' +
+      'var U: UInt64; I: Int32; B: Byte; ' +
+      'begin if ' + ACond + ' then U := 1; end.', ATarget);
+  end;
+
+  procedure Check(const ACond: string; AClamps: Boolean);
+  begin
+    AssertEquals(ACond + ' on arm64', AClamps,
+      Pos('asr x9, ', Code(ACond, TargetArm64)) >= 0);
+    AssertEquals(ACond + ' on x86-64', AClamps,
+      Pos('sarq $63', Code(ACond, TargetX86_64)) >= 0);
+  end;
+
+begin
+  Check('U > I', True);
+  Check('I = U', True);
+  Check('U > 5', False);
+  Check('U = Two', False);
+  Check('Two < U', False);
+  Check('U > B', False);
+end;
+
+procedure TForTests.TestSemantic_ForDownto0_SignedStart_NoWarning;
+begin
+  AssertEquals('a signed start of -1 makes the loop empty', '',
+    SemanticWarnings(DowntoHead + 'for U := C - 1 downto 0 do I := 1 end.'));
+end;
 
 initialization
   RegisterTest(TForTests);

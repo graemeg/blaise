@@ -43,6 +43,12 @@ holds after the loop is part of the language, not left undefined:
 | `Start`; the body does not run
 |===
 
+`Start` and `End` are converted to the counter's type, as in an assignment,
+with one exception: when the counter is unsigned and the upper bound (`End`
+for `to`, `Start` for `downto`) is negative, the loop is empty.  No value of
+the counter's type lies in such a range, so `for U := 0 to Count - 1` runs
+zero times for a `Count` of 0 with a `U` of any type.
+
 A closure made in the loop body that captures the counter shares the one
 variable (see <<Capture semantics (Phase 2)>>), so after a completed loop
 every such closure sees `End + 1` (`End - 1` for `downto`).

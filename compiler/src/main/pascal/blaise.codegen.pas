@@ -420,8 +420,22 @@ function ArcBuiltinStrArgOwnsRef(AExpr: TASTExpr): Boolean;
 { How two ordinals, or two pointers, are compared: True when the order of
   their bits as unsigned numbers is that of their values.  A signed operand
   beside an unsigned one of up to 32 bits compares signed, in 64 bits when
-  the other has 32 (CompareNeeds64Bits), since both then fit an Int64. }
-function CompareIsUnsigned(ALeft, ARight: TTypeDesc): Boolean;
+  the other has 32 (CompareNeeds64Bits), since both then fit an Int64.
+  Beside a UInt64 it compares signed too, the UInt64 clamped first
+  (ClampsForCompare), unless the signed operand is a constant that is not
+  negative: the bits then order as the values do. }
+function CompareIsUnsigned(ALeft, ARight: TASTExpr): Boolean;
+
+{ The upper bound of AFor (the end of 'to', the start of 'downto') when the
+  counter is unsigned and the bound may be negative, else nil.  The range of a
+  negative one holds no value of the counter's type, so the loop is empty;
+  converted to that type the bound would be a huge one. }
+function ForBoundToTest(AFor: TForStmt; AVarType: TTypeDesc): TASTExpr;
+
+{ True when AExpr is a UInt64 that must be cut to High(Int64) before it is
+  compared with AOther, a narrower signed value.  Both then fit an Int64, and
+  the order is kept, since AOther is below High(Int64). }
+function ClampsForCompare(AExpr, AOther: TASTExpr): Boolean;
 
 { True when a 32-bit comparison of the two would be wrong although neither
   has 64 bits: a signed operand beside a UInt32. }
@@ -1306,7 +1320,51 @@ begin
     (AType.Kind in [tyInt8, tySmallInt, tyInteger, tyInt64, tyEnum]);
 end;
 
-function CompareIsUnsigned(ALeft, ARight: TTypeDesc): Boolean;
+{ True for an integer constant whose 64 bits read as a signed number are not
+  negative. }
+function IsNonNegativeConst(AExpr: TASTExpr): Boolean;
+begin
+  if AExpr is TIntLiteral then
+    Exit(TIntLiteral(AExpr).Value >= 0);
+  if AExpr is TIdentExpr then
+    Exit(TIdentExpr(AExpr).IsConstant and (TIdentExpr(AExpr).ConstValue >= 0));
+  Result := (AExpr is TFieldAccessExpr) and
+    TFieldAccessExpr(AExpr).IsConstant and
+    (TFieldAccessExpr(AExpr).ConstArraySymbol = '') and
+    (TFieldAccessExpr(AExpr).ConstValue >= 0);
+end;
+
+{ True when AExpr is a UInt64 and AOther a narrower signed value that may be
+  negative. }
+function IsUInt64BesideSigned(AExpr, AOther: TASTExpr): Boolean;
+begin
+  Result := (AExpr.ResolvedType <> nil) and
+    (AExpr.ResolvedType.Kind = tyUInt64) and
+    IsSignedOrdinal(AOther.ResolvedType) and
+    (AOther.ResolvedType.Kind <> tyInt64) and not IsNonNegativeConst(AOther);
+end;
+
+function ClampsForCompare(AExpr, AOther: TASTExpr): Boolean;
+begin
+  Result := IsUInt64BesideSigned(AExpr, AOther) and
+    not IsNonNegativeConst(AExpr);
+end;
+
+function ForBoundToTest(AFor: TForStmt; AVarType: TTypeDesc): TASTExpr;
+begin
+  Result := nil;
+  if (AVarType = nil) or
+     not (AVarType.Kind in [tyByte, tyWord, tyUInt32, tyUInt64]) then
+    Exit;
+  if AFor.IsDownTo then
+    Result := AFor.StartExpr
+  else
+    Result := AFor.EndExpr;
+  if not IsSignedOrdinal(Result.ResolvedType) or IsNonNegativeConst(Result) then
+    Result := nil;
+end;
+
+function TypesCompareUnsigned(ALeft, ARight: TTypeDesc): Boolean;
 begin
   if (ALeft <> nil) and (ALeft.Kind in [tyPointer, tyClass, tyInterface,
     tyString, tyPChar, tyDynArray, tyProcedural, tyUInt64, tySet]) then
@@ -1320,6 +1378,13 @@ begin
      (ALeft.Kind in [tyByte, tyBoolean, tyWord, tyUInt32])) or
     ((ARight <> nil) and
      (ARight.Kind in [tyByte, tyBoolean, tyWord, tyUInt32]));
+end;
+
+function CompareIsUnsigned(ALeft, ARight: TASTExpr): Boolean;
+begin
+  Result := not IsUInt64BesideSigned(ALeft, ARight) and
+    not IsUInt64BesideSigned(ARight, ALeft) and
+    TypesCompareUnsigned(ALeft.ResolvedType, ARight.ResolvedType);
 end;
 
 function CompareNeeds64Bits(ALeft, ARight: TTypeDesc): Boolean;

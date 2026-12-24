@@ -2631,10 +2631,11 @@ begin
       ATD.Line, ATD.Col);
 end;
 
-{ D6 of the type standardisation: `for U := Count - 1 downto 0` with an
-  unsigned U does not end when Count is 0 -- the start wraps to High(T), and
-  the loop runs High(T) + 1 times.  A constant start is never negative, so
-  only a computed one warns. }
+{ D6 of the type standardisation: `for U := N - 1 downto 0` with an unsigned
+  U and a UInt64 N runs away when N is 0 -- the start wraps to High(T), and
+  the loop runs High(T) + 1 times.  A constant start is never negative, and
+  a signed one that is makes an empty loop (ADR-0142), so only a computed
+  unsigned start warns. }
 procedure TSemanticAnalyser.WarnIfUnsignedDowntoZero(AFor: TForStmt;
   AVarType: TTypeDesc);
 var
@@ -2646,9 +2647,12 @@ begin
     Exit;
   if not Self.TryEvalConstIntExpr(AFor.EndExpr, V) or (V <> 0) then Exit;
   if Self.TryEvalConstIntExpr(AFor.StartExpr, V) then Exit;
+  if not (AFor.StartExpr.ResolvedType.Kind in
+     [tyByte, tyWord, tyUInt32, tyUInt64]) then
+    Exit;
   SemanticWarning(Format(
-    'loop variable ''%s'' is unsigned (''%s''): ''downto 0'' from a start '
-    + 'of -1 (Count - 1 on an empty collection) wraps to High(%s) and the '
+    'loop variable ''%s'' is unsigned (''%s''): ''downto 0'' from an '
+    + 'unsigned start below 0 (N - 1 with N = 0) wraps to High(%s) and the '
     + 'loop runs High(%s) + 1 times; declare it as Int',
     [AFor.VarName, AVarType.Name, AVarType.Name, AVarType.Name]),
     AFor.Line, AFor.Col);

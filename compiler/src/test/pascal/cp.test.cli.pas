@@ -901,7 +901,7 @@ var
 begin
   if not CompilerAvailable() then begin Ignore('<toolchain-missing>'); Exit; end;
   Src := WriteScratchSource('program chk_warn;' + LineEnding + 'var I: UInt32;' + LineEnding +
-    '  N: Int;' + LineEnding + 'begin' + LineEnding + '  N := 0;' + LineEnding +
+    '  N: UInt64;' + LineEnding + 'begin' + LineEnding + '  N := 0;' + LineEnding +
     '  for I := N - 1 downto 0 do' + LineEnding + '    WriteLn(I)' + LineEnding + 'end.');
   EC := RunCompiler(['--check', '--diagnostics=json', '--source', Src,
     '--unit-path', FRTLPath, '--unit-path', FStdlibPath], Out_);

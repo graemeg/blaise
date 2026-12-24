@@ -662,6 +662,7 @@ type
     { AExpr as a genuine Single in s0; its double image in d0 when ASingle }
     procedure EmitExprToS0(AExpr: TASTExpr);
     procedure EmitExprToD0As(AExpr: TASTExpr; ASingle: Boolean);
+    procedure EmitClampToInt64(const AReg: string);
     procedure EmitX0ToFloat(AType: TTypeDesc; ASingle: Boolean);
     procedure EmitSingleResultRounding(AExpr: TASTExpr);
     function  IsFloatExpr(AExpr: TASTExpr): Boolean;
@@ -8623,8 +8624,7 @@ begin
       end;
       boEQ, boNE, boLT, boGT, boLE, boGE:
       begin
-        CmpUnsigned := CompareIsUnsigned(BE.Left.ResolvedType,
-          BE.Right.ResolvedType);
+        CmpUnsigned := CompareIsUnsigned(BE.Left, BE.Right);
         case BE.Op of
           boEQ: CondName := 'eq';
           boNE: CondName := 'ne';
@@ -8655,6 +8655,16 @@ begin
             Self.EmitNarrowX0(BE.Left.ResolvedType);
           if IsNarrowCmpIntA64(BE.Right.ResolvedType) then
             Self.EmitExtendX1(BE.Right.ResolvedType);
+          if ClampsForCompare(BE.Left, BE.Right) then
+          begin
+            OperandsToX0X1();
+            Self.EmitClampToInt64('x0');
+          end;
+          if ClampsForCompare(BE.Right, BE.Left) then
+          begin
+            OperandsToX0X1();
+            Self.EmitClampToInt64('x1');
+          end;
           Self.Emit(Format(#9'cmp %s, %s', [LReg, RReg]));
         end;
         Self.Emit(Format(#9'cset x0, %s', [CondName]));
@@ -10085,6 +10095,16 @@ begin
     Self.Emit(#9'fcvt s0, d0');
     Self.Emit(#9'fcvt d0, s0');
   end;
+end;
+
+{ The smaller of the UInt64 in AReg (not x9) and High(Int64). }
+procedure TArm64Backend.EmitClampToInt64(const AReg: string);
+begin
+  { set every bit when the top one is, then clear the top one }
+  Self.Emit(Format(#9'asr x9, %s, #63', [AReg]));
+  Self.Emit(Format(#9'orr %s, %s, x9', [AReg, AReg]));
+  Self.Emit(Format(#9'lsl %s, %s, #1', [AReg, AReg]));
+  Self.Emit(Format(#9'lsr %s, %s, #1', [AReg, AReg]));
 end;
 
 { Convert the integer in x0, of type AType, to a float in s0 or d0. }
@@ -13578,6 +13598,17 @@ var
       Self.Emit(#9'add sp, sp, #16');
   end;
 
+  { compare the selector, in x0, with a label by value }
+  procedure CompareLabel(ALabel: TASTExpr);
+  begin
+    Self.EmitExprToX0Aux(ALabel);
+    if ClampsForCompare(AStmt.Selector, ALabel) then
+      Self.EmitClampToInt64('x0');
+    if ClampsForCompare(ALabel, AStmt.Selector) then
+      Self.EmitClampToInt64('x1');
+    Self.Emit(#9'cmp x0, x1');
+  end;
+
 begin
   { chained compares — selector evaluated ONCE and kept on the stack
     across the branch tests (a value expression can be a call).  Ordinal
@@ -13609,20 +13640,20 @@ begin
       end
       else if TASTExpr(Br.Values.Items[J]) is TSetRangeExpr then
       begin
-        { `lo..hi:` -- an inclusive range test, ordered with the selector's
-          own signedness (unsigned conditions for an unsigned selector, as
-          for any comparison) }
+        { `lo..hi:` -- an inclusive range test, each bound compared by
+          value as in any comparison }
         SkipL := NewLabel('crng');
         Self.Emit(#9'ldr x0, [sp]');
-        Self.EmitExprToX0Aux(TSetRangeExpr(Br.Values.Items[J]).LowExpr);
-        Self.Emit(#9'cmp x0, x1');
-        if IsUnsignedIntA64(AStmt.Selector.ResolvedType) then
+        CompareLabel(TSetRangeExpr(Br.Values.Items[J]).LowExpr);
+        if CompareIsUnsigned(AStmt.Selector,
+             TSetRangeExpr(Br.Values.Items[J]).LowExpr) then
           Self.Emit(Format(#9'b.lo %s', [SkipL]))
         else
           Self.Emit(Format(#9'b.lt %s', [SkipL]));
-        Self.EmitExprToX0Aux(TSetRangeExpr(Br.Values.Items[J]).HighExpr);
-        Self.Emit(#9'cmp x0, x1');
-        if IsUnsignedIntA64(AStmt.Selector.ResolvedType) then
+        Self.Emit(#9'ldr x0, [sp]');
+        CompareLabel(TSetRangeExpr(Br.Values.Items[J]).HighExpr);
+        if CompareIsUnsigned(AStmt.Selector,
+             TSetRangeExpr(Br.Values.Items[J]).HighExpr) then
           Self.Emit(Format(#9'b.ls %s', [BodyL]))
         else
           Self.Emit(Format(#9'b.le %s', [BodyL]));
@@ -13631,8 +13662,7 @@ begin
       else
       begin
         Self.Emit(#9'ldr x0, [sp]');
-        Self.EmitExprToX0Aux(TASTExpr(Br.Values.Items[J]));
-        Self.Emit(#9'cmp x0, x1');
+        CompareLabel(TASTExpr(Br.Values.Items[J]));
         Self.Emit(Format(#9'b.eq %s', [BodyL]));
       end;
     end;
@@ -13705,6 +13735,14 @@ var
   TopL, EndL, ContL, LastL: string;
   EndSlot: string;
   ForMark: Int;
+  Tested: TASTExpr;
+
+  { x0 holds the bound whose sign is tested before the loop }
+  procedure KeepTested;
+  begin
+    EmitNarrowX0(Tested.ResolvedType);
+    EmitPushX0();
+  end;
 
   { the counter is a plain slot, unless a closure or nested routine captured
     it: then it lives behind its '_cap_' pointer (in a packed env, at its
@@ -13819,9 +13857,14 @@ begin
   ContL := NewLabel('fcont');
   LastL := NewLabel('flast');
   ForMark := FPendingRelCount;
+  Tested := ForBoundToTest(AStmt, AStmt.VarType);
   Self.EmitExprToX0(AStmt.StartExpr);
+  if Tested = AStmt.StartExpr then
+    KeepTested();
   StoreCounter();
   Self.EmitExprToX0(AStmt.EndExpr);      { bound evaluated ONCE }
+  if Tested = AStmt.EndExpr then
+    KeepTested();
   { the bound has the counter's type, as the start has: a Byte counter never
     equals 300 }
   if IsIntFam(AStmt.VarType) then
@@ -13834,6 +13877,13 @@ begin
     slots (x0 free), so flush their deferred bases once — the per-iteration
     test only RELOADS the slots, so a single flush suffices (BUG-049). }
   FlushNativePendingReleases(ForMark);
+  if Tested <> nil then
+  begin
+    { a negative bound of an unsigned counter: the range is empty }
+    EmitPopTo('x0');
+    Self.Emit(#9'cmp x0, #0');
+    Self.Emit(Format(#9'b.lt %s', [EndL]));
+  end;
   { The loop leaves when the counter EQUALS the end, tested BEFORE the
     step: stepping first and then comparing overflowed a counter whose end
     is its type's limit -- High(Int64) + 1, or a captured counter stored
