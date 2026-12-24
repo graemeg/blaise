@@ -1,0 +1,132 @@
+[#adr-0154]
+= ADR-0154: The Runtime's Symbols Carry a Prefix No Program Can Spell
+:status: Accepted
+:date: 2026-12-24
+:area: Toolchain
+
+== Status
+
+Accepted, 2026-12-24.
+
+== Context
+
+The units of the runtime library (`System`, `runtime.*` and `rtl.*`) are
+linked into every program, whether the program uses them or not. Their
+definitions are bound weak, because several objects of one program may contain
+the same runtime routine.
+
+The symbols of these units used to be the bare names of their declarations. The
+symbols of a program's own routines and variables are bare names as well, and
+are bound strong. A program that declared a name which the runtime uses
+privately therefore replaced the runtime's definition, without a diagnostic. A
+program with a function `WriteDecimal` printed nothing for `WriteLn(12345)`; one
+with a variable `Locks` crashed or hung. The author of a program cannot know
+these names, and a new release may add others. Two runtime units with private
+helpers of the same name were bound to one another in the same way.
+
+The labels that the compiler makes for its own use, such as
+`typeinfo_TFoo`, and the hidden variables of a routine, such as `__sret`, were
+spelt like identifiers too, and a declaration could coincide with them.
+
+== Decision
+
+. A routine, variable or type of a runtime unit has the symbol
+  `<unit>.<name>`, with the unit's name in lower case:
+  `runtime.str.WriteDecimal`. This applies to the interface section and the
+  implementation section alike.
+. The exceptions are listed one by one in `uRtlNames.pas`. They are the names
+  that something reaches by their bare spelling: the code the backends emit, an
+  `external name` clause, an `asm` block, or the linker. The names of the system
+  libraries that the runtime and the standard library bind are listed with them.
+  `TObject` and `TCustomAttribute` of `System` stay bare as well.
+. `TRtlNamesTests` keeps the list complete. It compares the list with the
+  `external` clauses and `asm` blocks of the runtime's sources, with the names
+  in the backends, and with the symbols of the runtime's objects for every
+  target. It also reports entries that nothing uses any more.
+. A program may declare any name. If the finished symbol of one of its
+  declarations is on the list, the symbol becomes `program.<name>`, for example
+  `program.write`. The rule covers symbols composed of several names, such as
+  the method `join` of a class `pthread`, and the program's own `asm` blocks.
+  The rule changes no other symbol of a program.
+. Every label the compiler makes contains a dot (`typeinfo.TFoo`,
+  `Classes.init`), and so does every hidden variable or slot (`__sret.`,
+  `A.high`).
+. A unit belongs to the runtime if its name is `System` or is in the list of
+  shipped units in `uRtlNames.pas`. Any other unit named `runtime.*` or `rtl.*`
+  is an ordinary unit.
+. A link fails instead of binding a symbol to something else:
+.. The compiler's own linkers refuse two strong definitions of one symbol.
+.. The compiler's own ELF linker does not look in the C library for a missing
+   symbol that only the compiler or the runtime can define. For a name that the
+   runtime defines behind its prefix, the message gives the full symbol.
+.. A name that a program binds with `external '<library>' name '<name>'` is
+   exempt from that check, whatever it looks like.
+. On ELF targets the symbols of programs and units are hidden, except for the
+  listed names and those with a dot. A shared library cannot bind to them.
+
+`docs/name-mangling.adoc` describes the scheme in full, with the table of labels
+and the procedure for adding a bare name.
+
+== Rationale
+
+A Pascal identifier has no dot in it. A prefix that ends in a dot, or a label
+that contains one, therefore cannot coincide with a declaration, whatever a
+program declares and whatever a later release adds. A collision is excluded by
+the spelling and needs no check.
+
+The names that must stay bare are few and change seldom. Listing each of them
+makes an omission visible: the symbol is then undefined when a program is
+linked, and the tests find it earlier.
+
+== Alternatives rejected
+
+* *Refuse a program the names on the list.* A program could then not declare
+  `write`, `send` or `Sleep`, and a name added to the runtime could break a
+  program that compiled before.
+* *Give the runtime's private routines local symbols.* A whole-program build
+  compiles the runtime into every object that imports it, and relies on weak
+  definitions to merge the copies. Interface names, which a program can declare
+  as well, would not be covered.
+* *Use the prefix of ordinary units, `runtime_str_`.* A program can declare a
+  name that starts like that.
+* *Prefix every symbol of a program instead.* Private helpers of two runtime
+  units would still collide, and every symbol of a program would differ from its
+  declared name.
+* *Recognise the compiler's labels by prefixes with underscores.* `attrs_get`
+  and `methods_count` are plausible names of C functions and of Pascal routines,
+  and cannot be told from labels.
+
+== Consequences
+
+* Code outside the runtime that binds an unlisted internal routine by its bare
+  name, as in `external name 'WriteDecimal'`, no longer links. The routine has
+  to be added to the list, or the code has to use a public interface.
+* A program may declare a routine with the name of a C function, `malloc` for
+  example, and link the C library: the library keeps using its own. On ELF
+  targets a program therefore cannot replace a function of the C library by
+  declaring a routine of its name.
+* The debug records of Blaise (OPDF) give the names as declared. Tools that read
+  the symbol table show the symbols, `program.write` for example.
+* The format version of cached interfaces is 52. Objects made by earlier
+  compilers refer to the earlier symbols and are compiled again. Adding a name
+  to the list that had a prefix before requires a new version.
+* The following limits remain:
+** The listed names are bare and, in the runtime, bound weak. A foreign object
+   file that defines one of them and is linked in replaces the runtime's
+   definition.
+** Ordinary units have prefixes that end in an underscore. A program's routine
+   `SysUtils_GetEnvironmentString` has the symbol of that routine in `SysUtils`.
+   The link then fails with a duplicate symbol; it does not choose one.
+** A unit whose name is exactly that of a shipped runtime unit is taken for it.
+
+== References
+
+* `docs/name-mangling.adoc`: the scheme in full
+* `uRtlNames.pas`: the lists, `ProgramSymName`, `IsRtlUnitName`;
+  `uSymbolTable.pas`: `MangleUnitPrefix`, `UnitSymName`
+* `TRtlNamesTests`: the lists against the sources and the objects, the symbols
+  of composed names, the debug records, and what the ELF linker refuses and
+  accepts
+* `TE2ERtlNamesTests`: programs that declare routines, variables and classes
+  under every listed name, names like the compiler's labels and hidden slots,
+  units named like the runtime's, and an own `malloc` beside the C library

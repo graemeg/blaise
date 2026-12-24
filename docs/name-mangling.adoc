@@ -122,6 +122,9 @@ the code the backends emit (`_StringRelease`, `_ClassAlloc`), in an
 `uRtlNames.pas`, with the names of the system libraries that the RTL and the
 standard library bind (`write`, `memcpy`, `ReadFile`).
 
+The decision and its reasons are recorded in
+xref:adr/0154-the-runtimes-symbols-carry-a-prefix-no-program-can-spell.adoc[ADR-0154].
+
 `UnitSymName(Unit, Name)` applies the rule: bare for a listed name of an RTL
 unit, prefixed otherwise.
 

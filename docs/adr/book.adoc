@@ -44,6 +44,8 @@ include::0130-embedded-resources-embed-embedstr-not-fpc-s-r.adoc[leveloffset=+2]
 
 include::0146-the-migration-analyser-rewrites-only-what-keeps-its-meaning.adoc[leveloffset=+2]
 
+include::0154-the-runtimes-symbols-carry-a-prefix-no-program-can-spell.adoc[leveloffset=+2]
+
 == Units and programs
 
 include::0053-unit-initialization-initialization-only-no-bare-begin-block.adoc[leveloffset=+2]
