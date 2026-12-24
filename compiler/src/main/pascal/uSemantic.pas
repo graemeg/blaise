@@ -8421,6 +8421,9 @@ begin
   Templ := TMethodDecl(AOwner.FindGenericMethod(GenericTypeBaseName(AInstName)));
   if Templ <> nil then
     DeclUnit := Templ.OwningUnit;
+  { the copy that an instance of a generic class has names no unit }
+  if (DeclUnit = '') and (StrPos('<', AOwner.Name) >= 0) then
+    DeclUnit := FTable.GenericDeclUnit(GenericTypeBaseName(AOwner.Name));
   Viewed := EnterGenericView(DeclUnit, AInstName, True, Hidden);
   if Hidden then
     Exit(nil);

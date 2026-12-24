@@ -56,6 +56,9 @@ type
     { a generic's code, instantiated by another unit }
     procedure TestRun_GenericReachesItsUnitsPrivateMembers;
     procedure TestRun_PropertyOfAnImportedGenericRecord;
+    { a generic method of a generic class calls a generic of a unit that only
+      its own unit uses }
+    procedure TestRun_GenericMethodUsesItsUnitsGenerics;
   end;
 
 implementation
@@ -698,6 +701,46 @@ begin
       WriteLn(R.V);
     end.
     ''', '3' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_GenericMethodUsesItsUnitsGenerics;
+begin
+  AddUnit('ga', '''
+    unit ga;
+    interface
+    function Id<T>(A: T): T;
+    implementation
+    function Id<T>(A: T): T;
+    begin
+      Result := A;
+    end;
+    end.
+    ''');
+  AddUnit('gb', '''
+    unit gb;
+    interface
+    uses ga;
+    type
+      TQ<T> = class
+        function D<U>(A: U): U;
+      end;
+    implementation
+    function TQ<T>.D<U>(A: U): U;
+    begin
+      Result := Id<U>(A);
+    end;
+    end.
+    ''');
+  AssertPrints('method', '''
+    program p;
+    uses gb;
+    var
+      Q: TQ<string>;
+    begin
+      Q := TQ<string>.Create();
+      WriteLn(Q.D<Int>(1), Q.D<string>('a'));
+    end.
+    ''', '1a' + #10);
 end;
 
 initialization
