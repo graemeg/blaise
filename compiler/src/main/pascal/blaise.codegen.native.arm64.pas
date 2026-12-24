@@ -150,6 +150,9 @@ type
       the per-kind global lists (RegisterGenericStatics) }
     FGenStatic: TStringList;
     FGenStaticEmitted: TStringList;  { release routines already emitted }
+    { The constants with data that the routine bodies emitted so far declare
+      (NoteBodyConsts), for EmitBodyConstData. }
+    FBodyConsts:  TObjectList;
     FStrLits:     TStringList;
     FLabelN:      Int;
     FProgramName: string;
@@ -910,6 +913,10 @@ type
       register choice is this leaf's per-CPU step. }
     function  TypeinfoSymFor(const ATypeName: string): string;
     procedure EmitArrayConstData(ABlock: TBlock);
+    { The data of one array or large set constant, under label ALbl. }
+    procedure EmitConstBlob(ACD: TConstDecl; const ALbl: string);
+    { The data of the constants in FBodyConsts, which it empties. }
+    procedure EmitBodyConstData;
     procedure EmitAttrTables(ACD: TClassTypeDef; const ACSym: string;
       out AAttrsRef, AMethAttrsRef: string);
     { methods_<C>: the PUBLISHED-method table referenced by typeinfo[3] —
@@ -1349,6 +1356,7 @@ begin
   FGlobalNames := TStringList.Create();
   FGenStatic := TStringList.Create();
   FGenStaticEmitted := TStringList.Create();
+  FBodyConsts  := TObjectList.Create(False);
   FStrLits     := TStringList.Create();
   FBreakLbls   := TStringList.Create();
   FContLbls    := TStringList.Create();
@@ -1466,6 +1474,7 @@ begin
   FFloatLits.Free();
   FContLbls.Free();
   FBreakLbls.Free();
+  FBodyConsts.Free();
   FStrLits.Free();
   FGlobalNames.Free();
   FGenStatic.Free();
@@ -17504,6 +17513,7 @@ var
   UnwFirst, Failure: string;
   Choice: TStringList;
 begin
+  NoteBodyConsts(ADecl.Body, FBodyConsts);
   Self.EmitNestedRoutines(ADecl, AWeakBind);
   Mark := Self.AsmMark();
   UnwFirst := '';
@@ -20084,107 +20094,99 @@ begin
   end;
 end;
 
+procedure TArm64Backend.EmitConstBlob(ACD: TConstDecl; const ALbl: string);
+var
+  E: Int;
+  Dir: string;
+  IsFloat: Boolean;
+begin
+  { A unit's INTERFACE-section const is referenced from other separately-
+    compiled .o files under incremental compilation and must be exported;
+    an implementation- or program-level const is never referenced across
+    a .o boundary and stays local (its mangled label is only unique within
+    one compile — see NewArrayConstLabel). }
+  if ACD.IsExportedConst then
+    Self.Emit(Format('.globl %s', [ALbl]));
+  { jumbo-set byte blobs share this pass }
+  if (ACD.ConstSetBytes <> nil) and (ACD.ConstSetBytes.Count > 0) then
+  begin
+    Self.Emit(SecRodata());
+    Self.Emit('.balign 8');
+    Self.Emit(ALbl + ':');
+    for E := 0 to ACD.ConstSetBytes.Count - 1 do
+      Self.Emit(Format(#9'.byte %s', [ACD.ConstSetBytes.Strings[E]]));
+    Exit;
+  end;
+  if not ACD.IsArrayConst then Exit;
+  if (ACD.ArrayElements = nil) or (ACD.ArrayElements.Count = 0) then Exit;
+  if SameText(ACD.ArrayElemType, 'string') then
+  begin
+    { per-element immortal blobs, label-at-data (.quad takes bare
+      symbols only) — same scheme as string-initialised globals.
+      The POINTER TABLE goes to .data: dyld must rebase each entry
+      (PIE), and rebases in a read-only segment are impossible —
+      the Mach-O linker rejects them.  The character blobs are
+      pointer-free and stay in .rodata. }
+    Self.Emit(SecData());
+    Self.Emit('.balign 8');
+    Self.Emit(ALbl + ':');
+    for E := 0 to ACD.ArrayElements.Count - 1 do
+      Self.Emit(Format(#9'.quad __bce_%s_%d', [ALbl, E]));
+    Self.Emit(SecRodata());
+    for E := 0 to ACD.ArrayElements.Count - 1 do
+    begin
+      Self.Emit('.balign 8');
+      Self.Emit(Format('__bce_%s_%d_h:', [ALbl, E]));
+      Self.EmitStrLitHeader(Length(ACD.ArrayElements.Strings[E]));
+      Self.Emit(Format('__bce_%s_%d:', [ALbl, E]));
+      if Length(ACD.ArrayElements.Strings[E]) > 0 then
+        Self.Emit(Format(#9'.ascii "%s"',
+          [AsmEscape(ACD.ArrayElements.Strings[E])]));
+      Self.Emit(#9'.byte 0');
+    end;
+    Exit;
+  end;
+  Self.Emit(SecRodata());
+  Self.Emit('.balign 8');
+  Self.Emit(ALbl + ':');
+  case Self.ConstElemSize(ACD.ArrayElemType, IsFloat) of
+    1: Dir := #9'.byte ';
+    2: Dir := #9'.hword ';
+    8: if IsFloat then Dir := #9'.double ' else Dir := #9'.quad ';
+  else
+    if IsFloat then Dir := #9'.float ' else Dir := #9'.word ';
+  end;
+  for E := 0 to ACD.ArrayElements.Count - 1 do
+    Self.Emit(Dir + ACD.ArrayElements.Strings[E]);
+end;
+
+procedure TArm64Backend.EmitBodyConstData;
+var
+  I: Int;
+  CD: TConstDecl;
+begin
+  for I := 0 to FBodyConsts.Count - 1 do
+  begin
+    CD := TConstDecl(FBodyConsts.Items[I]);
+    if CD.ConstSetBytes <> nil then
+      Self.EmitConstBlob(CD, CodegenMangle(CD.ResolvedSetEmitName))
+    else
+      Self.EmitConstBlob(CD, CodegenMangle(CD.ResolvedEmitName));
+  end;
+  FBodyConsts.Clear();
+end;
+
 procedure TArm64Backend.EmitArrayConstData(ABlock: TBlock);
 var
   I, J: Int;
   CD: TConstDecl;
-  Decl: TMethodDecl;
-  Lbl, Dir: string;
+  Lbl: string;
   MemberConsts: TObjectList;
-
-  procedure EmitOne(ACD: TConstDecl; const ALbl: string);
-  var
-    E: Int;
-    IsFloat: Boolean;
-  begin
-    { A unit's INTERFACE-section const is referenced from other separately-
-      compiled .o files under incremental compilation and must be exported;
-      an implementation- or program-level const is never referenced across
-      a .o boundary and stays local (its mangled label is only unique within
-      one compile — see NewArrayConstLabel). }
-    if ACD.IsExportedConst then
-      Self.Emit(Format('.globl %s', [ALbl]));
-    { jumbo-set byte blobs share this pass }
-    if (ACD.ConstSetBytes <> nil) and (ACD.ConstSetBytes.Count > 0) then
-    begin
-      Self.Emit(SecRodata());
-      Self.Emit('.balign 8');
-      Self.Emit(ALbl + ':');
-      for E := 0 to ACD.ConstSetBytes.Count - 1 do
-        Self.Emit(Format(#9'.byte %s', [ACD.ConstSetBytes.Strings[E]]));
-      Exit;
-    end;
-    if not ACD.IsArrayConst then Exit;
-    if (ACD.ArrayElements = nil) or (ACD.ArrayElements.Count = 0) then Exit;
-    if SameText(ACD.ArrayElemType, 'string') then
-    begin
-      { per-element immortal blobs, label-at-data (.quad takes bare
-        symbols only) — same scheme as string-initialised globals.
-        The POINTER TABLE goes to .data: dyld must rebase each entry
-        (PIE), and rebases in a read-only segment are impossible —
-        the Mach-O linker rejects them.  The character blobs are
-        pointer-free and stay in .rodata. }
-      Self.Emit(SecData());
-      Self.Emit('.balign 8');
-      Self.Emit(ALbl + ':');
-      for E := 0 to ACD.ArrayElements.Count - 1 do
-        Self.Emit(Format(#9'.quad __bce_%s_%d', [ALbl, E]));
-      Self.Emit(SecRodata());
-      for E := 0 to ACD.ArrayElements.Count - 1 do
-      begin
-        Self.Emit('.balign 8');
-        Self.Emit(Format('__bce_%s_%d_h:', [ALbl, E]));
-        Self.EmitStrLitHeader(Length(ACD.ArrayElements.Strings[E]));
-        Self.Emit(Format('__bce_%s_%d:', [ALbl, E]));
-        if Length(ACD.ArrayElements.Strings[E]) > 0 then
-          Self.Emit(Format(#9'.ascii "%s"',
-            [AsmEscape(ACD.ArrayElements.Strings[E])]));
-        Self.Emit(#9'.byte 0');
-      end;
-      Exit;
-    end;
-    Self.Emit(SecRodata());
-    Self.Emit('.balign 8');
-    Self.Emit(ALbl + ':');
-    case Self.ConstElemSize(ACD.ArrayElemType, IsFloat) of
-      1: Dir := #9'.byte ';
-      2: Dir := #9'.hword ';
-      8: if IsFloat then Dir := #9'.double ' else Dir := #9'.quad ';
-    else
-      if IsFloat then Dir := #9'.float ' else Dir := #9'.word ';
-    end;
-    for E := 0 to ACD.ArrayElements.Count - 1 do
-      Self.Emit(Dir + ACD.ArrayElements.Strings[E]);
-  end;
-
-  { The local consts of routine body ABody, and of the routines nested in
-    it, however deep: each is referenced by its own mangled label
-    (NewArrayConstLabel) and must be defined. }
-  procedure EmitBodyConsts(ABody: TBlock);
-  var
-    N: Int;
-    BCD: TConstDecl;
-  begin
-    if ABody = nil then
-      Exit;
-    for N := 0 to ABody.ConstDecls.Count - 1 do
-    begin
-      BCD := TConstDecl(ABody.ConstDecls.Items[N]);
-      if BCD.ResolvedEmitName <> '' then
-        EmitOne(BCD, CodegenMangle(BCD.ResolvedEmitName))
-      else if BCD.ResolvedSetEmitName <> '' then
-        EmitOne(BCD, CodegenMangle(BCD.ResolvedSetEmitName))
-      else
-        EmitOne(BCD, CodegenMangle(BCD.Name));
-    end;
-    for N := 0 to ABody.ProcDecls.Count - 1 do
-      EmitBodyConsts(TMethodDecl(ABody.ProcDecls.Items[N]).Body);
-  end;
 
 begin
   { array-typed (and jumbo-set) constants become .rodata blobs so subscripts
-    resolve their ConstArraySymbol labels.  Covers block-level consts and
-    local consts inside routine bodies. }
+    resolve their ConstArraySymbol labels.  The consts of a routine body are
+    emitted by EmitBodyConstData. }
   if ABlock = nil then Exit;
   for I := 0 to ABlock.ConstDecls.Count - 1 do
   begin
@@ -20195,10 +20197,8 @@ begin
       Lbl := CodegenMangle(CD.ResolvedSetEmitName)
     else
       Lbl := CodegenMangle(CD.Name);
-    EmitOne(CD, Lbl);
+    Self.EmitConstBlob(CD, Lbl);
   end;
-  for I := 0 to ABlock.ProcDecls.Count - 1 do
-    EmitBodyConsts(TMethodDecl(ABlock.ProcDecls.Items[I]).Body);
   { MEMBER const arrays of this block's classes and records: the semantic
     pass mints every reference as <TypeName>_<ConstName> (ConstArraySymbol on
     the field-access node).  Always exported, as on x86-64 -- a unit's class
@@ -20224,21 +20224,7 @@ begin
         Continue;
       if not CD.IsExportedConst then
         Self.Emit(Format('.globl %s', [Lbl]));
-      EmitOne(CD, Lbl);
-    end;
-  end;
-  { class-method bodies carry local consts too — walk THIS block's class
-    decls (not FClassDecls, which spans blocks and would double-emit) }
-  for I := 0 to ABlock.TypeDecls.Count - 1 do
-  begin
-    if not (TTypeDecl(ABlock.TypeDecls.Items[I]).Def is TClassTypeDef) then
-      Continue;
-    for J := 0 to TClassTypeDef(
-      TTypeDecl(ABlock.TypeDecls.Items[I]).Def).Methods.Count - 1 do
-    begin
-      Decl := TMethodDecl(TClassTypeDef(
-        TTypeDecl(ABlock.TypeDecls.Items[I]).Def).Methods.Items[J]);
-      EmitBodyConsts(Decl.Body);
+      Self.EmitConstBlob(CD, Lbl);
     end;
   end;
 end;
@@ -22666,6 +22652,7 @@ begin
   EmitDynElemHooks();
   EmitUnwindBlock();
   EmitArrayConstData(AProg.Block);
+  EmitBodyConstData();
   EmitStrLitSection();
   EmitFloatLitSection();
   EmitGlobalsSection();
@@ -23696,6 +23683,7 @@ begin
     EmitClassCleanupFns();
   EmitDynElemHooks();
   EmitUnwindBlock();
+  EmitBodyConstData();
   EmitStrLitSection();
   EmitFloatLitSection();
   EmitGlobalsSection();

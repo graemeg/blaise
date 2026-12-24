@@ -587,6 +587,10 @@ type
     { set constants of an interface, a class and a generic class read the same
       from the cached unit }
     procedure TestSetConstants_ColdAndWarm;
+    { BUG-20261224-body-constant-data, BUG-20261224-cached-body-constants:
+      the constants of a routine in a generic, or of a record's method, have
+      their data, and with its nested routines they survive the unit cache }
+    procedure TestGenericBodyConstants_ColdAndWarm;
     { The consumer's type argument shares its name with a type the generic's
       declaring unit can see: the instance must use the CONSUMER's type. }
     procedure TestGenericBody_TypeArgShadowsDeclaringUnitName;
@@ -9481,6 +9485,109 @@ begin
     Rc := RunBinary(Bin, Captured);
     AssertEquals(Format('run %d', [Pass]),
       '101' + #10 + '1101' + #10 + '01' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestGenericBodyConstants_ColdAndWarm;
+const
+  UnitSrc =
+    '''
+    unit GcUnit;
+    interface
+    type
+      TE = (eA, eB, eC);
+      TB = set of Byte;
+      TP = record X: Int; Y: string; L: array[0..1] of Byte; end;
+      TG<T> = class
+        procedure P();
+        procedure Q();
+      end;
+      TGR<T> = record
+        V: T;
+        procedure P();
+      end;
+    function F<T>(X: T): Int;
+    implementation
+    procedure TG<T>.P();
+    const K = 7; S = 'hi'; R = 2.5; Z = SizeOf(T); KK = K * 3 + 1; U = 18446744073709551615; SS = S + '!';
+    A: array[0..2] of Int = (4, 5, K * 2);
+    B: array[TE] of string = ('x', S, '');
+    M: array[0..1, 0..1] of Byte = ((1, 2), (3, 300));
+    PT: TP = (X: K + 1; Y: 'y'; L: (3, 4));
+    E = [eA, eC]; J: TB = [3, 100]; C = J + [7..9];
+    begin WriteLn(K, S, R, ' ', Z, ' ', KK, ' ', U, SS);
+    WriteLn(A[2], B[eB], M[1, 0], M[1, 1], Ord(eC in E), Ord(100 in J), Ord(8 in C),
+      PT.X, PT.Y, PT.L[1]) end;
+    procedure TG<T>.Q();
+    var N: Int;
+      function Fwd(I: Int): Int; forward;
+      procedure Inner(D: Int);
+      const L: array[0..1] of Int = (40, 50);
+      begin N := N + L[D]; if D > 0 then N := N + Fwd(D) end;
+      function Fwd(I: Int): Int;
+      begin Result := SizeOf(T) + I end;
+    begin N := 1; Inner(1); WriteLn(N) end;
+    procedure TGR<T>.P();
+    const L: array[0..1] of Int = (40, 50);
+    begin WriteLn(L[1]) end;
+    function F<T>(X: T): Int;
+    const K = 9; L: array[0..1] of Int = (40, 50);
+    begin Result := K + L[1] end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program GcProg;
+    uses GcUnit;
+    type
+      TR = record
+        N: Int;
+        procedure Show();
+      end;
+    procedure TR.Show();
+    const
+      A: array[0..2] of string = ('a', 'b', 'c');
+    begin
+      WriteLn(A[N])
+    end;
+    var
+      G: TGR<Int32>;
+      R: TR;
+    begin
+      TG<Int32>.Create().P();
+      TG<Byte>.Create().P();
+      TG<Byte>.Create().Q();
+      G.P();
+      R.N := 2;
+      R.Show();
+      WriteLn(F<Int32>(1))
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/GcUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/gcprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/gcprog';
+  CacheDir := FScratch + '/units-gc';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '7hi2.5 4 22 18446744073709551615hi!' + #10 + '14hi3441118y4' + #10 +
+      '7hi2.5 1 22 18446744073709551615hi!' + #10 + '14hi3441118y4' + #10 +
+      '53' + #10 + '50' + #10 + 'c' + #10 + '59' + #10, Captured);
   end
 end;
 

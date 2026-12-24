@@ -56,7 +56,9 @@ const
   IFACE_MAGIC   = 'BLAISE-IFACE';
   IFACE_VERSION = 47; { v47: an integer literal above High(Int64) is a node
                           of its own kind, 'uint', so an importer's copy (a
-                          default argument, a generic body) stays unsigned.
+                          default argument, a generic body) stays unsigned;
+                          a body carries its constants and nested routines,
+                          and a constant the members of its set.
                         v46: a method sig carries IsAbstract after
                           IsOverride, so an importer marks the vtable slot
                           abstract instead of naming a symbol no object
@@ -1619,6 +1621,70 @@ begin
     Result := Result + EncodeCount(AStmt.Line) + EncodeCount(AStmt.Col);
 end;
 
+{ v47: a string list that may be nil, with the marks of its entries. }
+function EncodeMarkedList(AList: TStringList): string;
+var
+  I: Int;
+begin
+  Result := EncodeBool(AList <> nil);
+  if AList = nil then
+    Exit;
+  Result := Result + EncodeCount(AList.Count);
+  for I := 0 to AList.Count - 1 do
+    Result := Result + EncodeLpstr(AList.Strings[I]) +
+              EncodeLpstr(IntToStr(Int(Pointer(AList.Objects[I]))));
+end;
+
+{ v47: the constants of a generic routine's body as they were written: each
+  instance folds them, since a type argument may take part.  First what a
+  member constant has (EncodeConstDeclList), then, for each, its position, the
+  fields of a record and the parts of an array. }
+function EncodeBodyConsts(AConsts: TObjectList): string;
+var
+  I, J: Int;
+  C: TConstDecl;
+begin
+  Result := EncodeConstDeclList(AConsts);
+  for I := 0 to AConsts.Count - 1 do
+  begin
+    C := TConstDecl(AConsts.Items[I]);
+    Result := Result + EncodeCount(C.Line) + EncodeCount(C.Col) +
+              EncodeBool(C.IsRecordConst) + EncodeBool(C.IsValueList) +
+              EncodeBool(C.Items <> nil);
+    if C.Items <> nil then
+      Result := Result + EncodeBodyConsts(C.Items);
+    if not C.IsArrayConst then
+      Continue;
+    Result := Result +
+              EncodeLpstr(C.ArrayIndexType) +
+              EncodeLpstr(C.ArrayElemType) +
+              EncodeBool(C.ArrayIsRangeIndexed) +
+              EncodeLpstr(IntToStr(C.ArrayLowBound)) +
+              EncodeLpstr(IntToStr(C.ArrayHighBound)) +
+              EncodeBool(C.ArrayBoundsFromValue) +
+              EncodeMarkedList(C.ArrayDimLows) +
+              EncodeMarkedList(C.ArrayDimHighs) +
+              EncodeMarkedList(C.ArrayElements) +
+              EncodeBool(C.ArrayElementExprs <> nil);
+    if C.ArrayElementExprs <> nil then
+      Result := Result + EncodeExprList(C.ArrayElementExprs);
+  end;
+end;
+
+{ v47: the initialiser of a variable, which may be nil; a record constant is
+  such a variable.  Without it the constant read as zero. }
+function EncodeOptConst(AConst: TConstDecl): string;
+var
+  One: TObjectList;
+begin
+  Result := EncodeBool(AConst <> nil);
+  if AConst = nil then
+    Exit;
+  One := TObjectList.Create(False);
+  One.Add(AConst);
+  Result := Result + EncodeBodyConsts(One);
+end;
+
 { Block payload: flag, then a flattened list of statements.  Local
   decls (type/const/var/proc) inside the block are NOT serialised
   yet — bodies of generic free routines typically don't declare
@@ -1645,16 +1711,28 @@ begin
     VD := TVarDecl(AB.Decls.Items[I]);
     for J := 0 to VD.Names.Count - 1 do
       Result := Result + EncodeLpstr(VD.Names.Strings[J]) +
-                         EncodeLpstr(VD.TypeName);
+                         EncodeLpstr(VD.TypeName) +
+                         EncodeStringList(VD.Attributes) +
+                         EncodeBool(VD.IsTypedConst) +
+                         EncodeOptConst(VD.InitConst);
   end;
 end;
 
 function EncodeBlock(AB: TBlock): string;
+var
+  I: Int;
+  M: TMethodDecl;
 begin
   if AB = nil then
   begin Result := EncodeLpstr('nil'); Exit; end;
   Result := EncodeLpstr('block') + EncodeStmtList(AB.Stmts) +
-            EncodeBlockVarDecls(AB);
+            EncodeBlockVarDecls(AB) + EncodeBodyConsts(AB.ConstDecls) +
+            EncodeCount(AB.ProcDecls.Count);
+  for I := 0 to AB.ProcDecls.Count - 1 do
+  begin
+    M := TMethodDecl(AB.ProcDecls.Items[I]);
+    Result := Result + EncodeMethodDecl(M) + EncodeBlock(M.Body);
+  end;
 end;
 
 { Emit only generic free routines.  Generic class/interface
@@ -2062,6 +2140,8 @@ function ReadExpr(const AText: string; var APos: Int): TASTExpr; forward;
 function ReadStmt(const AText: string; var APos: Int): TASTStmt; forward;
 function ReadBlock(const AText: string; var APos: Int): TBlock; forward;
 function ReadMethodDecl(const AText: string; var APos: Int): TMethodDecl; forward;
+procedure ReadConstDeclList(const AText: string; var APos: Int;
+                            ATarget: TObjectList); forward;
 
 procedure ReadExprList(const AText: string; var APos: Int;
                        ATarget: TObjectList);
@@ -2552,8 +2632,79 @@ begin
   end;
 end;
 
+{ Inverse of EncodeMarkedList. }
+function ReadMarkedList(const AText: string; var APos: Int): TStringList;
+var
+  C, I: Int;
+  S: string;
+begin
+  Result := nil;
+  if not DecodeBool(AText, APos) then
+    Exit;
+  Result := TStringList.Create();
+  C := DecodeCount(AText, APos);
+  for I := 1 to C do
+  begin
+    S := ReadLpstrAt(AText, APos);
+    Result.AddObject(S, TObject(StrToInt(ReadLpstrAt(AText, APos))));
+  end;
+end;
+
+{ Inverse of EncodeBodyConsts. }
+procedure ReadBodyConsts(const AText: string; var APos: Int;
+                         ATarget: TObjectList);
+var
+  I: Int;
+  CD: TConstDecl;
+begin
+  ReadConstDeclList(AText, APos, ATarget);
+  for I := 0 to ATarget.Count - 1 do
+  begin
+    CD := TConstDecl(ATarget.Items[I]);
+    CD.Line := DecodeCount(AText, APos);
+    CD.Col := DecodeCount(AText, APos);
+    CD.IsRecordConst := DecodeBool(AText, APos);
+    CD.IsValueList := DecodeBool(AText, APos);
+    if DecodeBool(AText, APos) then
+    begin
+      CD.Items := TObjectList.Create(True);
+      ReadBodyConsts(AText, APos, CD.Items);
+    end;
+    if not CD.IsArrayConst then
+      Continue;
+    CD.ArrayIndexType := ReadLpstrAt(AText, APos);
+    CD.ArrayElemType := ReadLpstrAt(AText, APos);
+    CD.ArrayIsRangeIndexed := DecodeBool(AText, APos);
+    CD.ArrayLowBound := StrToInt(ReadLpstrAt(AText, APos));
+    CD.ArrayHighBound := StrToInt(ReadLpstrAt(AText, APos));
+    CD.ArrayBoundsFromValue := DecodeBool(AText, APos);
+    CD.ArrayDimLows := ReadMarkedList(AText, APos);
+    CD.ArrayDimHighs := ReadMarkedList(AText, APos);
+    CD.ArrayElements := ReadMarkedList(AText, APos);
+    if DecodeBool(AText, APos) then
+    begin
+      CD.ArrayElementExprs := TObjectList.Create(True);
+      ReadExprList(AText, APos, CD.ArrayElementExprs);
+    end;
+  end;
+end;
+
+{ Inverse of EncodeOptConst. }
+function ReadOptConst(const AText: string; var APos: Int): TConstDecl;
+var
+  One: TObjectList;
+begin
+  Result := nil;
+  if not DecodeBool(AText, APos) then
+    Exit;
+  One := TObjectList.Create(False);
+  ReadBodyConsts(AText, APos, One);
+  Result := TConstDecl(One.Items[0]);
+end;
+
 function ReadBlock(const AText: string; var APos: Int): TBlock;
 var
+  M:       TMethodDecl;
   Kind:    string;
   C, I:    Int;
   VarName: string;
@@ -2575,7 +2726,19 @@ begin
     VD := TVarDecl.Create();
     VD.Names.Add(VarName);
     VD.TypeName := VarType;
+    ReadStringListBlock(AText, APos, VD.Attributes);
+    VD.IsTypedConst := DecodeBool(AText, APos);
+    VD.InitConst := ReadOptConst(AText, APos);
     Result.Decls.Add(VD);
+  end;
+  ReadBodyConsts(AText, APos, Result.ConstDecls);
+  C := DecodeCount(AText, APos);
+  for I := 1 to C do
+  begin
+    M := ReadMethodDecl(AText, APos);
+    M.Body := ReadBlock(AText, APos);
+    M.OwnBody := True;
+    Result.ProcDecls.Add(M);
   end;
 end;
 

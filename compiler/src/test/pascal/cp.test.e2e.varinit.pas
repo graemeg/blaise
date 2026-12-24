@@ -44,6 +44,9 @@ type
     procedure TestRun_FloatConstFold_Parens;
     procedure TestRun_FloatConstFold_NegativeMul;
     procedure TestRun_Float32Initialiser_StoredAsFloat32;
+    { BUG-20261224-body-constant-data: an array or a large set constant of a
+      generic routine, a generic's method or a record's method has its data }
+    procedure TestRun_BodyConstants_OfGenericsAndRecords;
     { BUG-20261224-array-constant-wide-literal: a literal that does not fit
       the element type is cut to it, as in a single constant; it stopped the
       assembler, and -$8000000000000000 the compiler }
@@ -507,6 +510,72 @@ begin
     '18446744073709551615 9223372036854775808 18446744073709551615' + LE +
     '44 255 44 44' + LE +
     '-9223372036854775808 -9223372036854775808 -25536 -1' + LE, 0);
+end;
+
+procedure TE2EVarInitTests.TestRun_BodyConstants_OfGenericsAndRecords;
+const
+  Src = '''
+    program P;
+    type
+      TB = set of Byte;
+      TR = record
+        N: Int;
+        procedure Show();
+      end;
+      TG<T> = class
+        procedure Show();
+      end;
+
+    procedure TR.Show();
+    const
+      A: array[0..1] of Int = (4, 5);
+    begin
+      WriteLn(A[N]);
+    end;
+
+    procedure TG<T>.Show();
+    const
+      A: array[0..1] of string = ('a', 'b');
+      S: TB = [100];
+
+      procedure Inner();
+      const
+        L: array[0..1] of Byte = (7, 8);
+      begin
+        WriteLn(L[1]);
+      end;
+
+    begin
+      WriteLn(A[1], Ord(100 in S), Ord(7 in S));
+      Inner();
+    end;
+
+    function F<T>(X: T): Int;
+    const
+      A: array[0..1] of Int = (40, 50);
+    begin
+      Result := A[1] + SizeOf(T);
+    end;
+
+    var
+      R: TR;
+    begin
+      R.N := 1;
+      R.Show();
+      TG<Int32>.Create().Show();
+      TG<Byte>.Create().Show();
+      WriteLn(F<Int32>(1), ' ', F<Byte>(1));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '5' + LE +
+    'b10' + LE +
+    '8' + LE +
+    'b10' + LE +
+    '8' + LE +
+    '54 51' + LE, 0);
 end;
 
 initialization

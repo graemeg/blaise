@@ -12006,6 +12006,9 @@ begin
   else
   begin
     { Empty set with no type annotation: nothing to infer the base enum from. }
+    if ACD.SetElements.Count > 0 then
+      SemanticError(Format('Set constant ''%s'' of integers needs an explicit ' +
+        'set type', [ACD.Name]), ACD.Line, ACD.Col);
     SemanticError(Format(
       'Empty set constant ''%s'' needs an explicit set type (const %s: TSet = [])',
       [ACD.Name, ACD.Name]), ACD.Line, ACD.Col);

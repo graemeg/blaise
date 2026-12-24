@@ -417,6 +417,12 @@ function ArcIsOwnedClassCompare(AExpr: TASTExpr): Boolean;
   string per note per poll via FileAge(AbsPathOf(Id))). }
 function ArcBuiltinStrArgOwnsRef(AExpr: TASTExpr): Boolean;
 
+{ Add to AList the constants of routine body ABody that lie in the data
+  section: arrays, and sets too large for a value.  A back end calls it for
+  each body it emits -- a generic's, a record's, a nested routine's -- so that
+  no reference is without its data (BUG-20261224-body-constant-data). }
+procedure NoteBodyConsts(ABody: TBlock; AList: TObjectList);
+
 { How two ordinals, or two pointers, are compared: True when the order of
   their bits as unsigned numbers is that of their values.  A signed operand
   beside an unsigned one of up to 32 bits compares signed, in 64 bits when
@@ -1378,6 +1384,23 @@ begin
      (ALeft.Kind in [tyByte, tyBoolean, tyWord, tyUInt32])) or
     ((ARight <> nil) and
      (ARight.Kind in [tyByte, tyBoolean, tyWord, tyUInt32]));
+end;
+
+procedure NoteBodyConsts(ABody: TBlock; AList: TObjectList);
+var
+  I: Int;
+  CD: TConstDecl;
+begin
+  if ABody = nil then
+    Exit;
+  for I := 0 to ABody.ConstDecls.Count - 1 do
+  begin
+    CD := TConstDecl(ABody.ConstDecls.Items[I]);
+    if (CD.ConstSetBytes <> nil) or
+       (CD.IsArrayConst and (CD.ArrayElements <> nil) and
+        (CD.ArrayElements.Count > 0)) then
+      AList.Add(CD);
+  end;
 end;
 
 function CompareIsUnsigned(ALeft, ARight: TASTExpr): Boolean;

@@ -231,6 +231,9 @@ type
     { String literal pool: unique string values in encounter order.  Each gets
       a __sN label in .rodata (12-byte ARC header + data + NUL).  The data
       pointer (str_ptr convention) is header+12. }
+    { The constants with data that the routine bodies emitted so far declare
+      (NoteBodyConsts), for EmitBodyConstData. }
+    FBodyConsts: TObjectList;
     FStrLits: TStringList;
 
     { Current function's stack frame: maps a local name (param, var, or Result)
@@ -575,6 +578,8 @@ type
     function ConstElemAsmDir(const AElemType: string): string;
     procedure EmitMemberConstBlobs(AConstDecls: TObjectList);
     procedure EmitArrayConstData(ABlock: TBlock; const APrefix: string);
+    { The data of the constants in FBodyConsts, which it empties. }
+    procedure EmitBodyConstData;
     { Escape a Pascal string for use inside an AS .ascii directive. }
     function AsmEscapeString(const AStr: string): string;
     { Emit a leaq __sN+STR_LIT_HDR(%rip), %rax for the string literal AValue,
@@ -2099,6 +2104,7 @@ begin
   FWeakGlobals         := TDictionary<string, Boolean>.Create();
   FUnretainedGlobals := TDictionary<string, Boolean>.Create();
   FClassNameEmitted    := TDictionary<string, Boolean>.Create();
+  FBodyConsts          := TObjectList.Create(False);
   FStrLits             := TStringList.Create();
   FBreakLabels        := TStack<string>.Create();
   FContinueLabels     := TStack<string>.Create();
@@ -2218,6 +2224,7 @@ begin
   FContinueLabels.Free();
   FBreakLabels.Free();
   FClassNameEmitted.Free();
+  FBodyConsts.Free();
   FStrLits.Free();
   FWeakGlobals.Free();
   FUnretainedGlobals.Free();
@@ -3056,6 +3063,7 @@ begin
   Self.EmitDynElemHooks();
   if not FUnwBlockLater then
     Self.EmitUnwindBlock();
+  Self.EmitBodyConstData();
   if (FDataGlobals.Count = 0) and (FProgExcFrameCount = 0) and
      (not FProgHasJumboSet) and (not FProgHasPendRel) and
      (FProgScratch.Count = 0) then
@@ -3866,78 +3874,50 @@ begin
   end;
 end;
 
+procedure TX86_64Backend.EmitBodyConstData;
+var
+  I, E: Int;
+  CD: TConstDecl;
+begin
+  for I := 0 to FBodyConsts.Count - 1 do
+  begin
+    CD := TConstDecl(FBodyConsts.Items[I]);
+    Self.Emit('.data');
+    Self.Emit('.balign 8');
+    { local labels: a routine's constant is never read from another object }
+    if CD.ConstSetBytes <> nil then
+    begin
+      Self.Emit(NativeMangle(CD.ResolvedSetEmitName) + ':');
+      for E := 0 to CD.ConstSetBytes.Count - 1 do
+        Self.Emit(#9'.byte ' + CD.ConstSetBytes[E]);
+      Continue;
+    end;
+    Self.Emit(NativeMangle(CD.ResolvedEmitName) + ':');
+    if SameText(CD.ArrayElemType, 'string') then
+      for E := 0 to CD.ArrayElements.Count - 1 do
+      begin
+        if FStrLits.IndexOf(CD.ArrayElements[E]) < 0 then
+          FStrLits.Add(CD.ArrayElements[E]);
+        Self.Emit(Format(#9'.quad __s%d + %d',
+          [FStrLits.IndexOf(CD.ArrayElements[E]), STR_LIT_HDR]));
+      end
+    else
+      for E := 0 to CD.ArrayElements.Count - 1 do
+        Self.Emit(Format('%s %s',
+          [Self.ConstElemAsmDir(CD.ArrayElemType), CD.ArrayElements[E]]));
+  end;
+  FBodyConsts.Clear();
+end;
+
 procedure TX86_64Backend.EmitArrayConstData(ABlock: TBlock;
   const APrefix: string);
 var
   I, J: Int;
   CD:   TConstDecl;
   TD:   TTypeDecl;
-  Decl: TMethodDecl;
   Lbl:  string;
   Idx:  Int;
   IsStr: Boolean;
-
-  { The local array consts of routine body ABody, and of the routines
-    nested in it, however deep: each is referenced by its own mangled label
-    (NewArrayConstLabel) and must be defined. }
-  procedure EmitBodyConsts(ABody: TBlock);
-  var
-    N, E: Int;
-    BCD: TConstDecl;
-    BLbl: string;
-    Nested: TMethodDecl;
-  begin
-    if ABody = nil then
-      Exit;
-    for N := 0 to ABody.ConstDecls.Count - 1 do
-    begin
-      BCD := TConstDecl(ABody.ConstDecls.Items[N]);
-      { A jumbo set constant's bitmap, under the label its references name
-        (ResolvedSetEmitName).  Local, as at program level: never referenced
-        across a .o boundary.  Without this the label was referenced but
-        never defined (BUG-20261130-x86-local-jumbo-set-const). }
-      if (BCD.ConstSetBytes <> nil) and (BCD.ConstSetBytes.Count > 0) then
-      begin
-        if BCD.ResolvedSetEmitName <> '' then
-          BLbl := NativeMangle(BCD.ResolvedSetEmitName)
-        else
-          BLbl := BCD.Name;
-        Self.Emit('.data');
-        Self.Emit('.balign 8');
-        Self.Emit(BLbl + ':');
-        for E := 0 to BCD.ConstSetBytes.Count - 1 do
-          Self.Emit(Format(#9'.byte %s', [BCD.ConstSetBytes[E]]));
-        Continue;
-      end;
-      if not BCD.IsArrayConst then Continue;
-      if (BCD.ArrayElements = nil) or (BCD.ArrayElements.Count = 0) then Continue;
-      if BCD.ResolvedEmitName <> '' then
-        BLbl := NativeMangle(BCD.ResolvedEmitName)
-      else
-        BLbl := BCD.Name;
-      Self.Emit('.data');
-      Self.Emit('.balign 8');
-      Self.Emit(BLbl + ':');
-      if SameText(BCD.ArrayElemType, 'string') then
-      begin
-        for E := 0 to BCD.ArrayElements.Count - 1 do
-          if FStrLits.IndexOf(BCD.ArrayElements[E]) < 0 then
-            FStrLits.Add(BCD.ArrayElements[E]);
-        for E := 0 to BCD.ArrayElements.Count - 1 do
-          Self.Emit(Format(#9'.quad __s%d + %d',
-            [FStrLits.IndexOf(BCD.ArrayElements[E]), STR_LIT_HDR]));
-      end
-      else
-        for E := 0 to BCD.ArrayElements.Count - 1 do
-          Self.Emit(Format('%s %s',
-            [Self.ConstElemAsmDir(BCD.ArrayElemType), BCD.ArrayElements[E]]));
-    end;
-    for N := 0 to ABody.ProcDecls.Count - 1 do
-    begin
-      Nested := TMethodDecl(ABody.ProcDecls.Items[N]);
-      EmitBodyConsts(Nested.Body);
-    end;
-  end;
 
 begin
   if ABlock = nil then Exit;
@@ -4006,8 +3986,6 @@ begin
           [Self.ConstElemAsmDir(CD.ArrayElemType), CD.ArrayElements[J]]));
     end;
   end;
-  for I := 0 to ABlock.ProcDecls.Count - 1 do
-    EmitBodyConsts(TMethodDecl(ABlock.ProcDecls.Items[I]).Body);
   { Static (class-level) variables: register one shared global per IsClassVar
     field so EmitDataSection emits a zero-initialised slot under the mangled
     label (ClassVarEmitName).  Done for BOTH class and record types, and
@@ -4033,11 +4011,6 @@ begin
       Self.EmitMemberConstBlobs(TRecordTypeDef(TD.Def).ConstDecls);
     if not (TD.Def is TClassTypeDef) then Continue;
     Self.EmitMemberConstBlobs(TClassTypeDef(TD.Def).ConstDecls);
-    for J := 0 to TClassTypeDef(TD.Def).Methods.Count - 1 do
-    begin
-      Decl := TMethodDecl(TClassTypeDef(TD.Def).Methods.Items[J]);
-      EmitBodyConsts(Decl.Body);
-    end;
   end;
 end;
 
@@ -28678,6 +28651,7 @@ begin
   { Generic templates (routine- or method-level type params) are never
     emitted — call sites emit monomorphised instances. }
   if ADecl.TypeParams <> nil then Exit;
+  NoteBodyConsts(ADecl.Body, FBodyConsts);
   { Emit any nested procedures declared inside this function's body before
     emitting this function itself.  Each nested proc gets a mangled name
     OuterName_InnerName to avoid global symbol collisions.  FDbgOuterDecl
@@ -30233,7 +30207,7 @@ begin
 
   { Array-typed constants — emit data sections so const arrays are defined
     as assembly labels before being referenced in code.  Covers block-level
-    consts and local consts inside procedure bodies. }
+    consts; those of routine bodies come with the data (EmitBodyConstData). }
   Self.EmitArrayConstData(AProg.Block, '');
   Self.RegisterGenericStatics(AProg.GenericInstances,
     AProg.GenericRecordInstances);
