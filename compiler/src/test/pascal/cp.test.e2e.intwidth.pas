@@ -36,6 +36,7 @@ type
     procedure TestRun_Shifts_WrapAt32Bits;
     { not keeps its operand's width }
     procedure TestRun_Not_KeepsWidth;
+    procedure TestRun_Abs_OfUnsignedValue_IsTheValue;
     { a mixed Int32/UInt32 pair keeps both values }
     procedure TestRun_MixedSign_Bitwise;
     { overload resolution follows the promoted type }
@@ -270,6 +271,31 @@ begin
     'True False True' + #10 +
     'True True True True' + #10 +
     'True False False True' + #10, 0);
+end;
+
+procedure TE2EIntWidthTests.TestRun_Abs_OfUnsignedValue_IsTheValue;
+const
+  Src = '''
+    program P;
+    var
+      U: UInt32;
+      Q: UInt64;
+      I: Int32;
+    begin
+      U := 4000000000;
+      Q := 18446744073709551615;
+      I := -7;
+      WriteLn(Abs(U));
+      WriteLn(Abs(Q));
+      WriteLn(Abs(I));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '4000000000' + LE +
+    '18446744073709551615' + LE +
+    '7' + LE, 0);
 end;
 
 initialization

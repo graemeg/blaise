@@ -7559,9 +7559,12 @@ begin
        not IsFloatExpr(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])) then
     begin
       { integer Abs: negate when negative.  An Integer is held sign-extended
-        in x0, so the 64-bit test and negate are exact for every width. }
-      Lit := NewLabel('absok');
+        in x0, so the 64-bit test and negate are exact for every width.  An
+        unsigned value is its own Abs. }
       Self.EmitExprToX0(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
+      if IsUnsignedIntA64(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]).ResolvedType) then
+        Exit;
+      Lit := NewLabel('absok');
       Self.Emit(#9'cmp x0, #0');
       Self.Emit(Format(#9'b.ge %s', [Lit]));
       Self.Emit(#9'mvn x0, x0');

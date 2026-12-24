@@ -11016,8 +11016,11 @@ begin
     if IsBuiltinCall(FC, 'Abs') and (FC.Args.Count = 1) then
     begin
       Self.EmitExprToEax(TASTExpr(FC.Args.Items[0]));
+      { an unsigned value is its own Abs }
+      if IsUnsignedInt(TASTExpr(FC.Args.Items[0]).ResolvedType) then
+        Exit;
       if (TASTExpr(FC.Args.Items[0]).ResolvedType <> nil) and
-         (TASTExpr(FC.Args.Items[0]).ResolvedType.Kind in [tyInt64, tyUInt64]) then
+         (TASTExpr(FC.Args.Items[0]).ResolvedType.Kind = tyInt64) then
       begin
         Self.Emit(#9'cqto');
         Self.Emit(#9'xorq %rdx, %rax');
