@@ -28018,9 +28018,6 @@ var
   I:      Int;
   MD:     TMethodDecl;
   FSym:   string;
-  Arg:    TASTExpr;
-  ArgCnt: Int;
-  Par:    TMethodParam;
   HD:     TList<Int>;
   HK:     TList<Int>;
   HTotal: Int;
@@ -28041,7 +28038,6 @@ begin
   end;
   MD := TMethodDecl(ACall.ResolvedDecl);
   FSym := FuncSymbolOf(ACall);
-  ArgCnt := ACall.Args.Count;
   if not ACall.IsImplicitSelfMethod then
   begin
     { A free function: the zeroed pair at (%rsp), its address saved below it
@@ -28071,30 +28067,10 @@ begin
   Self.Emit(#9'movq $0, 8(%rsp)');
   if ACall.IsImplicitSelfMethod then
   begin
-    { Open-array literal args raise in EmitMethodArgPush — unsupported for
-      interface-sret calls. }
     Pushed := 0;
-    for I := 0 to ArgCnt - 1 do
-    begin
-      Par := TMethodParam(MD.Params.Items[I]);
-      Arg := TASTExpr(ACall.Args.Items[I]);
-      if HK.Get(I) >= akRecCall then
-      begin
-        Self.Emit(Format(#9'movq %d(%%rsp), %%rax',
-          [16 + HTotal - HD.Get(I) + Pushed]));
-        Self.Emit(#9'pushq %rax');
-        Pushed := Pushed + 8;
-      end
-      else
-      begin
-        Self.EmitMethodArgPush(Par, Arg);
-        if Par.IsOpenArray or
-           ((Par.ResolvedType <> nil) and (Par.ResolvedType.Kind = tyInterface)) then
-          Pushed := Pushed + 16
-        else
-          Pushed := Pushed + 8;
-      end;
-    end;
+    for I := 0 to ACall.Args.Count - 1 do
+      Self.EmitArgPush(TMethodParam(MD.Params.Items[I]),
+        TASTExpr(ACall.Args.Items[I]), 16 + HTotal, HD.Get(I), HK.Get(I), Pushed);
     Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand('Self')]));
     { Consume args (base 2: %rdi = sret buffer, %rsi = Self); spill overflow. }
     OverflowBytes := Self.EmitMethodRegArgs(MD.Params, ACall.Args, 2);
@@ -28387,8 +28363,6 @@ var
   I: Int;
   MD: TMethodDecl;
   Sym: string;
-  Arg: TASTExpr;
-  Par: TMethodParam;
   HD: TList<Int>;
   HK: TList<Int>;
   HTotal: Int;
@@ -28421,26 +28395,8 @@ begin
     Self.Emit(#9'movq $0, 8(%rsp)');
     Pushed := 0;
     for I := 0 to ACall.Args.Count - 1 do
-    begin
-      Par := TMethodParam(MD.Params.Items[I]);
-      Arg := TASTExpr(ACall.Args.Items[I]);
-      if HK.Get(I) >= akRecCall then
-      begin
-        Self.Emit(Format(#9'movq %d(%%rsp), %%rax',
-          [16 + HTotal - HD.Get(I) + Pushed]));
-        Self.Emit(#9'pushq %rax');
-        Pushed := Pushed + 8;
-      end
-      else
-      begin
-        Self.EmitMethodArgPush(Par, Arg);
-        if Par.IsOpenArray or
-           ((Par.ResolvedType <> nil) and (Par.ResolvedType.Kind = tyInterface)) then
-          Pushed := Pushed + 16
-        else
-          Pushed := Pushed + 8;
-      end;
-    end;
+      Self.EmitArgPush(TMethodParam(MD.Params.Items[I]),
+        TASTExpr(ACall.Args.Items[I]), 16 + HTotal, HD.Get(I), HK.Get(I), Pushed);
     { Base 1: %rdi = sret buffer, user args from %rsi; no Self register. }
     OverflowBytes := Self.EmitMethodRegArgs(MD.Params, ACall.Args, 1);
     Self.Emit(#9'movq %rsp, %rdi');
@@ -28468,26 +28424,8 @@ begin
   Self.Emit(#9'movq $0, 8(%rsp)');
   Pushed := 0;
   for I := 0 to ACall.Args.Count - 1 do
-  begin
-    Par := TMethodParam(MD.Params.Items[I]);
-    Arg := TASTExpr(ACall.Args.Items[I]);
-    if HK.Get(I) >= akRecCall then
-    begin
-      Self.Emit(Format(#9'movq %d(%%rsp), %%rax',
-        [16 + HTotal - HD.Get(I) + Pushed]));
-      Self.Emit(#9'pushq %rax');
-      Pushed := Pushed + 8;
-    end
-    else
-    begin
-      Self.EmitMethodArgPush(Par, Arg);
-      if Par.IsOpenArray or
-         ((Par.ResolvedType <> nil) and (Par.ResolvedType.Kind = tyInterface)) then
-        Pushed := Pushed + 16
-      else
-        Pushed := Pushed + 8;
-    end;
-  end;
+    Self.EmitArgPush(TMethodParam(MD.Params.Items[I]),
+      TASTExpr(ACall.Args.Items[I]), 16 + HTotal, HD.Get(I), HK.Get(I), Pushed);
   { Receiver into %r10 — mirrors EmitMethodCallExpr's resolution for
     class-typed receivers. }
   if ACall.ObjectName <> '' then

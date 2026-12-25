@@ -32,6 +32,7 @@ type
       filled: the callee read whatever the registers held, so a
       StartTimer(Ms, Proc) whose ARepeat defaults to False repeated }
     procedure TestRun_IntfCall_DefaultArgsFilled;
+    procedure TestRun_IntfResult_EveryArgumentShape;
     { enumeration and set defaults, and a generic interface instance's }
     procedure TestRun_IntfCall_EnumSetGenericDefaults;
     procedure TestRun_PropertyHidesInheritedMethod_BareRead;
@@ -3498,6 +3499,86 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRunsOnAll(Src, 'GA' + LE + 'GBase' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_IntfResult_EveryArgumentShape;
+const
+  Src = '''
+    program IntfResultArgs;
+    type
+      IRef = interface
+        function Pass(A: Int; I: IRef; const O: array of Int; B: Int): IRef;
+        function Id(): Int;
+      end;
+      TRef = class(TObject, IRef)
+        FId: Int;
+        constructor Create(AId: Int);
+        destructor Destroy(); override;
+        function Pass(A: Int; I: IRef; const O: array of Int; B: Int): IRef;
+        function Id(): Int;
+        function Twice(A: Int): IRef;
+        static function Made(I: IRef; const O: array of Int): IRef;
+      end;
+    constructor TRef.Create(AId: Int);
+    begin
+      FId := AId
+    end;
+    destructor TRef.Destroy();
+    begin
+      WriteLn('free ', FId)
+    end;
+    function TRef.Id(): Int;
+    begin
+      Result := FId
+    end;
+    function Make(AId: Int): IRef;
+    begin
+      Result := TRef.Create(AId)
+    end;
+    function TRef.Pass(A: Int; I: IRef; const O: array of Int; B: Int): IRef;
+    begin
+      WriteLn(A, ' ', I.Id(), ' ', Length(O), ' ', O[High(O)], ' ', B);
+      Result := I
+    end;
+    function TRef.Twice(A: Int): IRef;
+    begin
+      Result := Pass(A, Make(A + 1), [A, A * 2], A + 2)
+    end;
+    function TRef.Made(I: IRef; const O: array of Int): IRef;
+    begin
+      WriteLn(I.Id(), ' ', Length(O), ' ', O[High(O)]);
+      Result := I
+    end;
+    procedure Run();
+    var
+      C: TRef;
+      R: IRef;
+    begin
+      C := TRef.Create(1);
+      R := C.Pass(2, Make(3), [4, 5], 6);
+      WriteLn(R.Id());
+      R := C.Twice(7);
+      WriteLn(R.Id());
+      R := TRef.Made(Make(10), [11, 12, 13]);
+      WriteLn(R.Id())
+    end;
+    begin
+      Run()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '2 3 2 5 6' + LE +
+    '3' + LE +
+    '7 8 2 14 9' + LE +
+    'free 3' + LE +
+    '8' + LE +
+    '10 3 13' + LE +
+    'free 8' + LE +
+    '10' + LE +
+    'free 1' + LE +
+    'free 10' + LE, 0);
 end;
 
 initialization
