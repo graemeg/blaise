@@ -14750,8 +14750,7 @@ begin
         begin
           { STATIC (class-level) variable: not an instance field — do NOT call
             AddField (that would advance the instance layout).  Register a single
-            shared global instead, under a mangled emit label, reachable by both
-            the bare name (inside methods) and the qualified 'TFoo.Name' form.
+            shared global instead, under a mangled emit label.
             Class-, interface-, string-, and dynamic-array-typed static vars are
             supported: a single shared pointer slot, zero-initialised to nil,
             with assignment through the normal managed-global store ARC (retain
@@ -14767,17 +14766,8 @@ begin
             read-only static var that no assignment auto-registers). }
           if FDecl.Names.Count = 1 then
             FDecl.ClassVarEmitName := ClassVarEmit;
-          { Bare name — usable unqualified inside the class's own methods. }
-          Sym := TSymbol.Create(FldName, skVariable, FldType);
-          Sym.IsGlobal       := True;
-          Sym.IsClassVar     := True;
-          Sym.IsWeak := FDecl.IsWeak;
-          Sym.IsUnretained := FDecl.IsUnretained;
-          Sym.GlobalEmitName := ClassVarEmit;
-          Sym.Visibility     := FDecl.Visibility;
-          Sym.OwnerTypeName  := TD.Name;
-          if not FTable.Define(Sym) then Sym.Free();
-          { Qualified name — usable as TFoo.Name from anywhere. }
+          { The qualified name, TFoo.Name.  The bare one is in scope in the
+            type's own methods only, where BindTypeStaticVars defines it. }
           Sym := TSymbol.Create(TD.Name + '.' + FldName, skVariable, FldType);
           Sym.IsGlobal       := True;
           Sym.IsClassVar     := True;

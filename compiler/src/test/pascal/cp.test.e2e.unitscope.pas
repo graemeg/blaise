@@ -115,6 +115,9 @@ type
     procedure TestCompile_HiddenRoutineAndMetaclass;
     { the private types of a generic's body depend on one another }
     procedure TestRun_PrivateTypesOfAGenericInOrder;
+    { a static variable's bare name is in scope in its class only }
+    procedure TestCompile_BareStaticVarOutsideItsClass;
+    procedure TestRun_BareStaticVarInItsClass;
   end;
 
 implementation
@@ -4172,6 +4175,138 @@ begin
     end.
     ''',
     '7 7');
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_BareStaticVarOutsideItsClass;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertRefused('in the program', '''
+    program prg;
+    type
+      V = class
+        static var L: Int;
+      end;
+    begin
+      L := 4;
+      Write(L);
+    end.
+    ''',
+    'Undeclared variable ''L''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      V = class
+        static var L: Int;
+      end;
+    implementation
+    end.
+    ''');
+  AssertRefused('of a used unit', '''
+    program prg;
+    uses ua;
+    begin
+      L := 4;
+      Write(L);
+    end.
+    ''',
+    'Undeclared variable ''L''');
+  AssertRefused('of a record', '''
+    program prg;
+    type
+      R = record
+        static var L: Int;
+      end;
+    procedure P;
+    begin
+      L := 4;
+    end;
+    begin
+      P();
+      Write(R.L);
+    end.
+    ''',
+    'Undeclared variable ''L''');
+  AssertRefused('in another class', '''
+    program prg;
+    type
+      V = class
+        static var L: Int;
+      end;
+      W = class
+        procedure M;
+      end;
+    procedure W.M;
+    begin
+      L := 4;
+    end;
+    begin
+      W.Create().M();
+      Write(V.L);
+    end.
+    ''',
+    'Undeclared variable ''L''');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_BareStaticVarInItsClass;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('beside a global of the name', '''
+    program prg;
+    type
+      V = class
+        static var L: Int;
+        procedure M;
+        static procedure S;
+      end;
+      W = class(V)
+        procedure N;
+      end;
+    var
+      L: Int;
+    procedure V.M;
+    begin
+      Write(L, ' ');
+    end;
+    procedure V.S;
+    begin
+      Write(L, ' ');
+    end;
+    procedure W.N;
+    begin
+      Write(L);
+    end;
+    begin
+      L := 9;
+      V.L := 4;
+      Write(L, ' ');
+      V.Create().M();
+      V.S();
+      W.Create().N();
+    end.
+    ''',
+    '9 4 4 4');
+  AssertPrints('beside an enumeration member', '''
+    program prg;
+    type
+      E = (L, K);
+      V = class
+        static var K: Int;
+      end;
+    begin
+      V.K := 2;
+      Write(Ord(K), ' ', V.K);
+    end.
+    ''',
+    '1 2');
 end;
 
 initialization

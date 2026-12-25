@@ -437,8 +437,7 @@ end;
 { Register the shared globals for a `static var` (class variable) imported
   from a .bif.  Mirrors uSemantic.AnalyseTypeDecls (the IsClassVar branch):
   a static var is NOT an instance field, so it must not advance the type
-  layout — instead it becomes one shared global reachable both bare (inside
-  the type's own methods) and qualified ('TFoo.Name' from anywhere).
+  layout — instead it becomes one shared global, 'TFoo.Name'.
 
   CRITICAL: ClassVarEmitName is the mangled label computed at the DEFINING
   unit's export time and serialised verbatim.  The importer must use the
@@ -456,18 +455,8 @@ var
 begin
   FldName := AField.Names.Strings[0];
   ATable.NoteClassVarEmit(AField.ClassVarEmitName, AUnitName);
-  { Bare name — usable unqualified inside the type's own methods. }
-  Sym := TSymbol.Create(FldName, skVariable, AFieldType);
-  Sym.IsGlobal       := True;
-  Sym.IsClassVar     := True;
-  Sym.IsWeak := AField.IsWeak;
-  Sym.IsUnretained := AField.IsUnretained;
-  Sym.GlobalEmitName := AField.ClassVarEmitName;
-  Sym.Visibility     := AField.Visibility;
-  Sym.OwnerTypeName  := AOwner.Name;
-  Sym.OwningUnit     := AUnitName;
-  if not ATable.Define(Sym) then Sym.Free();
-  { Qualified name — usable as TFoo.Name from anywhere. }
+  { The qualified name only, as in uSemantic.AnalyseTypeDecls: the bare one is
+    in scope in the type's own methods. }
   Sym := TSymbol.Create(AOwner.Name + '.' + FldName, skVariable, AFieldType);
   Sym.IsGlobal       := True;
   Sym.IsClassVar     := True;

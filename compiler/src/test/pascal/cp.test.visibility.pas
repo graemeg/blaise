@@ -97,7 +97,7 @@ type
     { strict composes with static }
     procedure TestSem_StrictPrivateStaticVar_OwnMethod_OK;
     procedure TestSem_StrictPrivateStaticVar_CrossType_Rejected;
-    { bare (unqualified) static-var access is visibility-checked too }
+    { bare (unqualified) in another type, and qualified outside any }
     procedure TestSem_StrictPrivateStaticVar_BareFromOtherType_Rejected;
     procedure TestSem_StrictPrivateStaticVar_FromProgramBody_Rejected;
     procedure TestSem_PrivateStaticVar_FromUnitInit_OK;
@@ -1245,8 +1245,7 @@ end;
 
 procedure TVisibilitySemTests.TestSem_StrictPrivateStaticVar_BareFromOtherType_Rejected;
 const
-  { The BARE (unqualified) form resolves to the same shared global; it must be
-    visibility-checked too, not just the qualified TS.FInst form. }
+  { the bare name is in scope in TS's own methods only }
   Src =
     '''
         program P;
@@ -1266,7 +1265,7 @@ const
         begin end.
         ''';
 begin
-  AnalyseExpectReject(Src, 'not accessible');
+  AnalyseExpectReject(Src, 'Undeclared variable ''FInst''');
 end;
 
 procedure TVisibilitySemTests.TestSem_StrictPrivateStaticVar_FromProgramBody_Rejected;
@@ -1282,7 +1281,7 @@ const
             FInst: Int;
           end;
         begin
-          FInst := 1;
+          TS.FInst := 1;
         end.
         ''';
 begin
@@ -1302,7 +1301,7 @@ const
             FInst: Int;
           end;
         begin
-          FInst := 7;
+          TS.FInst := 7;
         end.
         ''';
 begin
