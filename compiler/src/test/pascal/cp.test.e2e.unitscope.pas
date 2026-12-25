@@ -86,6 +86,12 @@ type
     procedure TestRun_MemberBesideAComposedName;
     { a static variable of a floating-point type }
     procedure TestRun_FloatStaticVar;
+    { the receiver of a property over a static variable is evaluated once, as
+      over a field: with every type of value, and released }
+    procedure TestRun_PropertyOverStaticVar_Receiver;
+    procedure TestRun_PropertyOverStaticVar_ReceiverValues;
+    procedure TestRun_PropertyOverStaticVar_ReceiverReleased;
+    procedure TestRun_PropertyOverStaticVar_WrittenThrough;
   end;
 
 implementation
@@ -2034,6 +2040,585 @@ begin
     end.
     ''',
     '1.5 5.0' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PropertyOverStaticVar_Receiver;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('calls and an index', '''
+    program p;
+    type
+      T = class
+        static var F: Int;
+        V: Int;
+        destructor Destroy; override;
+        property P: Int read F write F;
+      end;
+    destructor T.Destroy;
+    begin
+      Inc(F, 0);
+      inherited Destroy();
+    end;
+    var
+      G: T;
+      A: array[0..1] of T;
+    function Mk: T;
+    begin
+      WriteLn('mk');
+      Result := G;
+    end;
+    function Ix: Int;
+    begin
+      WriteLn('ix');
+      Result := 0;
+    end;
+    begin
+      G := T.Create();
+      A[0] := G;
+      T.F := 4;
+      WriteLn(Mk().P);
+      Mk().P := 7;
+      WriteLn(T.F);
+      A[Ix()].P := 8;
+      WriteLn(T.F);
+      Inc(Mk().P);
+      WriteLn(T.F);
+      WriteLn(Mk().P);
+      WriteLn('free');
+    end.
+    ''',
+    'mk' + #10 +
+    '4' + #10 +
+    'mk' + #10 +
+    '7' + #10 +
+    'ix' + #10 +
+    '8' + #10 +
+    'mk' + #10 +
+    '9' + #10 +
+    'mk' + #10 +
+    '9' + #10 +
+    'free' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PropertyOverStaticVar_ReceiverValues;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('each type', '''
+    program prg;
+    uses SysUtils, ClassicPascalTypes;
+    type
+      T = class;
+      TArr = array of string;
+      TBig = set of 0..200;
+      TSmall = set of 0..7;
+      TRec = record
+        A, B: Int;
+        S: string;
+        function Tw: Int;
+      end;
+      TCb = reference to function(X: Int): Int;
+      TM = function(X: Int): Int;
+      TFix = array[0..2] of Int;
+      TC = class of T;
+      T = class
+        N: Int;
+        static var FD: Double;
+        static var FG: Single;
+        static var FA: TArr;
+        static var FX: TFix;
+        static var FR: TRec;
+        static var FB: TBig;
+        static var FM: TSmall;
+        static var FC: TCb;
+        static var FP: TM;
+        static var FE: Byte;
+        static var FK: TC;
+        static var FO: T;
+        [Weak] static var FW: T;
+        property D: Double read FD write FD;
+        property G: Single read FG write FG;
+        property A: TArr read FA write FA;
+        property X: TFix read FX write FX;
+        property R: TRec read FR write FR;
+        property B: TBig read FB write FB;
+        property M: TSmall read FM write FM;
+        property C: TCb read FC write FC;
+        property P: TM read FP write FP;
+        property E: Byte read FE write FE;
+        property K: TC read FK write FK;
+        property O: T read FO write FO;
+        property W: T read FW write FW;
+        destructor Destroy; override;
+      end;
+      TS = record
+        S: string;
+        N: Int;
+        static var F: Int;
+        property P: Int read F write F;
+      end;
+    var
+      G: T;
+    function TRec.Tw: Int;
+    begin
+      Result := A * 2;
+    end;
+    destructor T.Destroy;
+    begin
+      Write('~', N, ' ');
+      inherited Destroy();
+    end;
+    function Mk: T;
+    begin
+      Write('mk ');
+      Result := G;
+    end;
+    function MkS: TS;
+    begin
+      Write('mks ');
+      Result.S := 'long' + IntToStr(G.N);
+    end;
+    function Dbl(X: Int): Int;
+    begin
+      Result := X * 2;
+    end;
+    procedure ByV(R: TRec);
+    begin
+      Write(R.S, R.A, ' ');
+    end;
+    procedure ByC(const R: TRec);
+    begin
+      Write(R.S, R.A, ' ');
+    end;
+    procedure OpenA(const A: array of string);
+    begin
+      Write(Length(A), ' ');
+    end;
+    procedure FixA(const A: TFix);
+    begin
+      Write(A[1], ' ');
+    end;
+    var
+      Z: TArr;
+      L: TRec;
+      F: TFix;
+      S: string;
+      Q: T;
+      C2: TCb;
+      P2: TM;
+    begin
+      G := T.Create();
+      G.N := 1;
+      Mk().D := 1.5;
+      WriteLn(Mk().D:0:2);
+      WriteLn((Mk().D * 2):0:1);
+      if Mk().D > 1 then WriteLn('gt');
+      Mk().G := 2.5;
+      WriteLn(Mk().G:0:2);
+      Z := ['x', 'y', 'z'];
+      Mk().A := Z;
+      for S in Mk().A do Write(S);
+      WriteLn();
+      WriteLn(High(Mk().A), Mk().A[2]);
+      OpenA(Mk().A);
+      WriteLn();
+      Mk().A[1] := 'yy';
+      WriteLn(G.A[1]);
+      F[1] := 9;
+      Mk().X := F;
+      WriteLn(Mk().X[1]);
+      FixA(Mk().X);
+      WriteLn();
+      F := Mk().X;
+      WriteLn(F[1]);
+      L.A := 4;
+      L.S := 'ls';
+      Mk().R := L;
+      ByV(Mk().R);
+      ByC(Mk().R);
+      WriteLn(Mk().R.Tw());
+      Mk().B := [3, 150];
+      WriteLn(150 in Mk().B, 151 in Mk().B, (Mk().B * [3]) = [3]);
+      Mk().M := [3];
+      WriteLn(3 in Mk().M, Mk().M = [3]);
+      Mk().C := function(X: Int): Int
+      begin
+        Result := X + 1;
+      end;
+      C2 := Mk().C;
+      WriteLn(C2(4));
+      Mk().P := @Dbl;
+      P2 := Mk().P;
+      WriteLn(P2(4));
+      WriteLn(Assigned(Mk().P));
+      Mk().E := 200;
+      Inc(Mk().E, 50);
+      WriteLn(Mk().E);
+      Mk().K := T;
+      Q := Mk().K.Create();
+      Q.N := 7;
+      WriteLn(Mk().K.ClassName);
+      Mk().O := Q;
+      Mk().W := Q;
+      WriteLn(Mk().W.N, Mk().W = Q, Mk().W <> nil);
+      Mk().O.N := 8;
+      WriteLn(Mk().O.N);
+      Mk().O := nil;
+      Q := nil;
+      WriteLn(Mk().W = nil);
+      WriteLn(MkS().P * 0);
+      WriteLn('.');
+      WriteLn('s' + Mk().A[0] + Mk().R.S);
+      case Mk().E of
+        0..10: WriteLn('a');
+        250: WriteLn('b');
+      end;
+      G.C := nil;
+      C2 := nil;
+      Mk().A := nil;
+      WriteLn('end');
+    end.
+    ''',
+    'mk mk 1.50' + #10 +
+    'mk 3.0' + #10 +
+    'mk gt' + #10 +
+    'mk mk 2.50' + #10 +
+    'mk mk xyz' + #10 +
+    'mk 2mk z' + #10 +
+    'mk 3 ' + #10 +
+    'mk yy' + #10 +
+    'mk mk 9' + #10 +
+    'mk 9 ' + #10 +
+    'mk 9' + #10 +
+    'mk mk ls4 mk ls4 mk 8' + #10 +
+    'mk mk Truemk Falsemk True' + #10 +
+    'mk mk Truemk True' + #10 +
+    'mk mk 5' + #10 +
+    'mk mk 8' + #10 +
+    'mk True' + #10 +
+    'mk mk mk 250' + #10 +
+    'mk mk mk T' + #10 +
+    'mk mk mk 7mk Truemk True' + #10 +
+    'mk mk 8' + #10 +
+    'mk ~8 mk True' + #10 +
+    'mks 0' + #10 +
+    '.' + #10 +
+    'mk mk sxls' + #10 +
+    'mk b' + #10 +
+    'mk end' + #10 +
+    '~1 ');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PropertyOverStaticVar_ReceiverReleased;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('a new object', '''
+    program prg;
+    uses SysUtils;
+    type
+      T = class;
+      TArr = array of string;
+      IFoo = interface
+        function Id: Int;
+      end;
+      TImp = class(IFoo)
+        function Id: Int;
+      end;
+      TRec = record
+        A, B: Int;
+        S: string;
+      end;
+      TCb = reference to function: Int;
+      T = class
+        N: Int;
+        static var F: Int;
+        static var FS: string;
+        static var FA: TArr;
+        static var FT: array[0..2] of Int;
+        static var FR: TRec;
+        static var FI: IFoo;
+        static var FO: T;
+        destructor Destroy; override;
+        property P: Int read F write F;
+        property S: string read FS write FS;
+        property A: TArr read FA write FA;
+        property R: TRec read FR write FR;
+        property I: IFoo read FI write FI;
+        property O: T read FO write FO;
+      end;
+      R2 = record
+        N: Int;
+        static var F: Int;
+        property P: Int read F write F;
+      end;
+    var
+      G: T;
+      Arr: array[0..1] of T;
+      RG: R2;
+      RA: array[0..1] of R2;
+      Shared: T;
+    destructor T.Destroy;
+    begin
+      Write('~', N, ' ');
+      inherited Destroy();
+    end;
+    function TImp.Id: Int;
+    begin
+      Result := 42;
+    end;
+    function Mk: T;
+    begin
+      Write('mk ');
+      Result := G;
+    end;
+    function Fresh: T;
+    begin
+      Result := T.Create();
+      Result.N := 5;
+      Write('new ');
+    end;
+    function Ix: Int;
+    begin
+      Write('ix ');
+      Result := 0;
+    end;
+    function MkR: R2;
+    begin
+      Write('mkr ');
+      Result := RG;
+    end;
+    function V: Int;
+    begin
+      Write('v ');
+      Result := 6;
+    end;
+    function VS: string;
+    begin
+      Write('vs ');
+      Result := 'q' + IntToStr(6);
+    end;
+    function VA: TArr;
+    begin
+      Write('va ');
+      Result := ['a', 'b'];
+    end;
+    function VR: TRec;
+    begin
+      Write('vr ');
+      Result.A := 2;
+      Result.S := 'r';
+    end;
+    function VI: IFoo;
+    begin
+      Write('vi ');
+      Result := TImp.Create();
+    end;
+    function VO: T;
+    begin
+      Write('vo ');
+      Result := G;
+    end;
+    procedure VarP(var X: Int);
+    begin
+      X := X + 1;
+    end;
+    procedure Show(const X: string);
+    begin
+      Write('[', X, '] ');
+    end;
+    procedure Boom;
+    begin
+      raise Exception.Create('x');
+    end;
+    var
+      Z: TArr;
+      L: TRec;
+      C: TCb;
+      K: Int;
+    begin
+      G := T.Create();
+      G.N := 1;
+      Arr[0] := G;
+      Arr[1] := G;
+      Mk().P := 7;
+      WriteLn(Mk().P);
+      Arr[Ix()].P := 8;
+      WriteLn(Arr[Ix()].P);
+      Inc(Mk().P);
+      WriteLn(G.P);
+      Mk().S := 'abc';
+      WriteLn(Mk().S);
+      Show(Mk().S + 'd');
+      WriteLn(Length(Mk().S));
+      Z := ['x', 'y'];
+      Mk().A := Z;
+      WriteLn(Mk().A[1], Length(Mk().A));
+      L.A := 3;
+      L.S := 'rec';
+      Mk().R := L;
+      WriteLn(Mk().R.S, Mk().R.A);
+      L := Mk().R;
+      WriteLn(L.S);
+      Mk().I := TImp.Create();
+      WriteLn(Mk().I.Id());
+      Mk().O := G;
+      WriteLn(Mk().O.N);
+      Mk().O := nil;
+      WriteLn(Mk().O = nil);
+      WriteLn(Fresh().P * 0);
+      WriteLn('after');
+      Fresh().S := 'zz';
+      WriteLn('after2');
+      K := Fresh().N + Fresh().P * 0;
+      WriteLn(K);
+      Show(Fresh().S);
+      WriteLn('after3');
+      if (Mk().P > 100) and (Fresh().P > 0) then WriteLn('no') else WriteLn('short');
+      while Mk().P < 0 do WriteLn('no');
+      for K := 0 to 1 do Write(Fresh().P * 0);
+      WriteLn();
+      RA[Ix()].P := 4;
+      WriteLn(RA[Ix()].P);
+      WriteLn(MkR().P * 0);
+      C := function: Int
+      begin
+        Result := Mk().P * 0;
+      end;
+      WriteLn(C());
+      case Mk().P of
+        9: WriteLn('nine');
+        else WriteLn('other');
+      end;
+      try
+        Fresh().S := 'a' + IntToStr(1 div (Ix() * 0));
+      except
+        on E: Exception do WriteLn('caught');
+      end;
+      Mk().P := V();
+      Mk().S := VS();
+      Mk().A := VA();
+      Mk().R := VR();
+      Mk().I := VI();
+      Mk().O := VO();
+      Arr[Ix()].P := V();
+      RA[Ix()].P := V();
+      WriteLn();
+      Fresh().P := V();
+      WriteLn('.');
+      Fresh().S := VS();
+      WriteLn('.');
+      Fresh().A := VA();
+      WriteLn('.');
+      Fresh().R := VR();
+      WriteLn('.');
+      Fresh().I := VI();
+      WriteLn('.');
+      Fresh().O := VO();
+      WriteLn('.');
+      G.O := nil;
+      G.I := nil;
+      WriteLn('end');
+    end.
+    ''',
+    'mk mk 7' + #10 +
+    'ix ix 8' + #10 +
+    'mk 9' + #10 +
+    'mk mk abc' + #10 +
+    'mk [abcd] mk 3' + #10 +
+    'mk mk ymk 2' + #10 +
+    'mk mk recmk 3' + #10 +
+    'mk rec' + #10 +
+    'mk mk 42' + #10 +
+    'mk mk 1' + #10 +
+    'mk mk True' + #10 +
+    'new 0' + #10 +
+    '~5 after' + #10 +
+    'new ~5 after2' + #10 +
+    'new new ~5 ~5 5' + #10 +
+    'new [zz] ~5 after3' + #10 +
+    'mk short' + #10 +
+    'mk new 0~5 new 0~5 ' + #10 +
+    'ix ix 4' + #10 +
+    'mkr 0' + #10 +
+    'mk 0' + #10 +
+    'mk nine' + #10 +
+    'new ix ~5 caught' + #10 +
+    'mk v mk vs mk va mk vr mk vi mk vo ix v ix v ' + #10 +
+    'new v ~5 .' + #10 +
+    'new vs ~5 .' + #10 +
+    'new va ~5 .' + #10 +
+    'new vr ~5 .' + #10 +
+    'new vi ~5 .' + #10 +
+    'new vo ~5 .' + #10 +
+    'end' + #10 +
+    '~1 ');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PropertyOverStaticVar_WrittenThrough;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('elements and a default property', '''
+    program p;
+    uses SysUtils, Generics.Collections;
+    type
+      TArr = array of Int;
+      T = class
+        static var FA: TArr;
+        static var FS: string;
+        static var FL: TList<Int>;
+        property A: TArr read FA;
+        property S: string read FS write FS;
+        property L: TList<Int> read FL write FL;
+        static property SA: TArr read FA write FA;
+      end;
+    var
+      G: T;
+    function Mk: T;
+    begin
+      Write('mk ');
+      Result := G;
+    end;
+    function Ix: Int;
+    begin
+      Write('ix ');
+      Result := 1;
+    end;
+    begin
+      G := T.Create();
+      T.FA := [1, 2, 3];
+      T.FS := 'abq';
+      T.FL := TList<Int>.Create();
+      T.FL.Add(4);
+      Write(Chr(Mk().S[2]), ' ');
+      Mk().A[Ix()] := 7;
+      Write(T.FA[1], ' ', G.A[1], ' ');
+      Mk().S[0] := Ord('z');
+      Write(Copy(T.FS, 0, 1));
+      T.SA[0] := 8;
+      G.SA[2] := 3;
+      Write(T.FA[0], ' ');
+      Mk().L[0] := 5;
+      Write(G.L[0], ' ');
+      G.L[0] := 9;
+      Write(T.FL[0], ' ', T.FA[2], ' ');
+    end.
+    ''',
+    'mk q mk ix 7 7 mk z8 mk 5 9 3 ');
 end;
 
 initialization

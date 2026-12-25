@@ -1261,6 +1261,10 @@ begin
     if (FA.Base <> nil) and FA.IsClassAccess and (FA.FieldInfo <> nil) and
        (not FA.IsConstant) and ArcExprOwnsRef(FA.Base) then
       Exit(True);
+    { a static var read through a property: its receiver, evaluated only for
+      its effects, is released at the statement end }
+    if FA.IsClassVarRead and (FA.Base <> nil) and ArcExprOwnsRef(FA.Base) then
+      Exit(True);
     { a getter or a parenless method call holds its receiver unless that is
       Self itself (a bare Prop inside a method) }
     if FA.IsMethodCall or

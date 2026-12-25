@@ -1394,6 +1394,11 @@ type
       AOwner: TRecordTypeDesc; AProp: TPropertyInfo);
     function  RetargetStaticPropWrite(AAssign: TFieldAssignment;
       ARecvType: TRecordTypeDesc; AProp: TPropertyInfo): Boolean;
+    { What must still be evaluated of ARecv, the receiver of AProp, although
+      a static var or method of the type answers the access: ARecv itself for
+      an instance property whose receiver is more than a name, else nil (ARecv
+      is then freed).  A static property's receiver only names the type. }
+    function  KeptStaticRecv(ARecv: TASTExpr; AProp: TPropertyInfo): TASTExpr;
     function  LowerStaticPropRead(AAccess: TFieldAccessExpr;
       ARecvType: TRecordTypeDesc; AProp: TPropertyInfo): TTypeDesc;
     function  LowerBareStaticPropRead(AIdent: TIdentExpr;
@@ -16050,6 +16055,19 @@ var
   ValType: TTypeDesc;
   Sym: TSymbol;
 begin
+  if Self.ElemWriteThroughProp(AProp, AAssign) then
+  begin
+    { TFoo.SP[I] := V, SP not indexed: the element lives in the static var
+      that SP reads }
+    Sym := Self.InheritedMember(AOwner, AProp.ReadField);
+    if (Sym <> nil) and Sym.IsClassVar then
+    begin
+      AAssign.FieldName := AProp.ReadField;
+      Self.TryAnalyseFieldElemWrite(AAssign, Sym.TypeDesc);
+      Self.TargetStaticVar(AAssign, Sym);
+      Exit;
+    end;
+  end;
   if AProp.WriteField <> '' then
   begin
     { the store to the static var itself -- annotated here rather than
@@ -16099,26 +16117,46 @@ begin
       [AOwner.Name, AProp.Name]), AAssign.Line, AAssign.Col);
 end;
 
+function TSemanticAnalyser.KeptStaticRecv(ARecv: TASTExpr;
+  AProp: TPropertyInfo): TASTExpr;
+begin
+  Result := ARecv;
+  if ARecv = nil then
+    Exit;
+  if AProp.IsStatic or ((ARecv is TIdentExpr) and
+     (TIdentExpr(ARecv).LoweredExpr = nil) and
+     not TIdentExpr(ARecv).IsImplicitSelfMethod) then
+  begin
+    ARecv.Free();
+    Result := nil;
+  end;
+end;
+
 { R.SP := V / R.SP[I] := V where SP is a STATIC property of R's type: the
   receiver only names the type, so the write is TFoo.SP := V on SP's
   declaring type (a field-backed SP then reaches its static var, which
   exists under the declaring type's name only).  False, and nothing done,
-  for a non-static property.  The receiver expression is dropped, as for a
-  static method called through an instance. }
+  for a property that needs an instance.  The receiver expression is dropped,
+  as for a static method called through an instance; that of an INSTANCE
+  property over a static var is evaluated before the store (KeptStaticRecv). }
 function TSemanticAnalyser.RetargetStaticPropWrite(AAssign: TFieldAssignment;
   ARecvType: TRecordTypeDesc; AProp: TPropertyInfo): Boolean;
 var
   Owner: TRecordTypeDesc;
 begin
   Result := False;
-  if (AProp = nil) or not AProp.WritesWithoutSelf() then
+  if AProp = nil then
     Exit;
+  if not AProp.WritesWithoutSelf() and not (AProp.ReadIsStaticVar and
+     Self.ElemWriteThroughProp(AProp, AAssign)) then
+    Exit;
+  { R.SP[I] := V, SP not indexed but an object with a default property: a
+    write through that, SP being read }
+  if (AProp.IndexParamName = '') and
+     Self.TryLowerDefaultPropertyWrite(AAssign, AProp.TypeDesc) then
+    Exit(True);
   Owner := Self.PropDeclaringType(ARecvType, AProp);
-  if AAssign.ObjExpr <> nil then
-  begin
-    AAssign.ObjExpr.Free();
-    AAssign.ObjExpr := nil;
-  end;
+  AAssign.ObjExpr          := Self.KeptStaticRecv(AAssign.ObjExpr, AProp);
   AAssign.RecordName       := Owner.Name;
   AAssign.IsImplicitSelf   := False;
   AAssign.ImplicitBaseInfo := nil;
@@ -29342,11 +29380,7 @@ begin
       SemanticError(Format('Static property ''%s.%s'' reads ''%s'', which ' +
         'is not a static var of the type', [Owner.Name, AProp.Name,
         AProp.ReadField]), AAccess.Line, AAccess.Col);
-    if AAccess.Base <> nil then
-    begin
-      AAccess.Base.Free();
-      AAccess.Base := nil;
-    end;
+    AAccess.Base           := Self.KeptStaticRecv(AAccess.Base, AProp);
     AAccess.RecordName     := Owner.Name;
     AAccess.QualifierUnit  := '';
     AAccess.FieldName      := AProp.ReadField;
@@ -29529,6 +29563,10 @@ begin
     node no slot helper has swapped out yet). }
   if AAccess.LoweredSubscript <> nil then
     Exit(AAccess.LoweredSubscript.ResolvedType);
+  { An instance property already lowered to its static var, with a receiver
+    kept for its effects (KeptStaticRecv) }
+  if AAccess.IsClassVarRead and (AAccess.Base <> nil) then
+    Exit(AAccess.ResolvedType);
   { W.F on a [Weak] W: the base is read through _WeakLoad }
   if (AAccess.Base = nil) and (AAccess.RecordName <> '') then
   begin

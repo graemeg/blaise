@@ -1447,6 +1447,9 @@ type
       releases every deferred base whose slot index is >= AMark and resets the
       count, called by EmitStmt at leaf-statement boundaries AFTER the store. }
     function  DeferNativeClassRelease: Boolean;
+    { Evaluates ARecv (nil: nothing) for its effects only: the receiver of an
+      instance property over a static var.  Clobbers what a call does. }
+    procedure EmitDroppedRecv(ARecv: TASTExpr);
     function  DeferNativeRelease(const AReleaseSym: string): Boolean;
     procedure DeferOwnedDynArrayBase(ABase: TASTExpr);
     { The string or object a PChar()/Pointer() cast reinterprets, in %rax,
@@ -8401,6 +8404,7 @@ begin
       precede the FieldInfo requirement below. }
     if FAE.IsClassVarRead then
     begin
+      Self.EmitDroppedRecv(FAE.Base);
       Self.Emit(Format(#9'leaq %s(%%rip), %%rdx',
         [NativeMangle(FAE.ClassVarEmitName)]));
       Exit;
@@ -9227,6 +9231,7 @@ begin
     FAE := TFieldAccessExpr(AExpr);
     if FAE.IsClassVarRead then
     begin
+      Self.EmitDroppedRecv(FAE.Base);
       { TFoo.StaticVar: a borrow of the shared global, retained so the
         consumer sees the same owned pair as from a call }
       Self.Emit(Format(#9'pushq %s',
@@ -9421,6 +9426,27 @@ begin
       TInheritedCallExpr(AExpr).Name, ADest, AIndirect)
   else
     Self.EmitFuncCallSret(TFuncCallExpr(AExpr), ADest, AIndirect);
+end;
+
+procedure TX86_64Backend.EmitDroppedRecv(ARecv: TASTExpr);
+begin
+  if ARecv = nil then
+    Exit;
+  if Self.IsNativeRecordCall(ARecv) then
+  begin
+    { the result's buffer goes at once, with what it owns }
+    Self.Emit(Format(#9'subq $%d, %%rsp', [Self.RecArgBufBytes(ARecv)]));
+    Self.EmitRecordCallSretAt(ARecv, '(%rsp)');
+    Self.Emit(#9'xorl %eax, %eax');
+    Self.EmitRecCallBufFieldReadCleanup(ARecv.ResolvedType,
+      FSymTable.TypeInteger, False);
+    Self.Emit(Format(#9'addq $%d, %%rsp', [Self.RecArgBufBytes(ARecv)]));
+    Exit;
+  end;
+  Self.EmitExprToEax(ARecv);
+  if (ARecv.ResolvedType <> nil) and (ARecv.ResolvedType.Kind = tyClass) and
+     NativeExprOwnsRef(ARecv) then
+    Self.DeferNativeClassRelease();
 end;
 
 function TX86_64Backend.DeferNativeClassRelease: Boolean;
@@ -12792,6 +12818,7 @@ begin
   if (AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsClassVarRead then
   begin
     FAE := TFieldAccessExpr(AExpr);
+    Self.EmitDroppedRecv(FAE.Base);
     if (FAE.ResolvedType <> nil) and
        ((FAE.ResolvedType.Kind in [tyRecord, tyStaticArray]) or
         IsJumboSet(FAE.ResolvedType)) then
@@ -13354,6 +13381,7 @@ begin
     if (AOE.Expr is TFieldAccessExpr) and
        TFieldAccessExpr(AOE.Expr).IsClassVarRead then
     begin
+      Self.EmitDroppedRecv(TFieldAccessExpr(AOE.Expr).Base);
       Self.Emit(Format(#9'leaq %s(%%rip), %%rax',
         [NativeMangle(TFieldAccessExpr(AOE.Expr).ClassVarEmitName)]));
       Exit;
@@ -14830,6 +14858,7 @@ begin
       Has no FieldInfo, so this must precede the guard below. }
     if FAE.IsClassVarRead then
     begin
+      Self.EmitDroppedRecv(FAE.Base);
       Self.Emit(Format(#9'leaq %s(%%rip), %%rax',
         [NativeMangle(FAE.ClassVarEmitName)]));
       Exit;
@@ -21266,6 +21295,8 @@ begin
   if AStmt is TFieldAssignment then
   begin
     FA := TFieldAssignment(AStmt);
+    if FA.IsClassVarWrite then
+      Self.EmitDroppedRecv(FA.ObjExpr);
     { TFoo.StaticVar[I] := V: an element write into the shared global array,
       through a borrowed subscript-write node }
     if FA.IsClassVarWrite and FA.IsElemWrite then

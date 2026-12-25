@@ -587,6 +587,9 @@ type
       or with a folded subscript (PropIndexExpr) the element's address }
     procedure EmitMemberConstArrayAddrToX0(AFA: TFieldAccessExpr);
     procedure EmitRecAddrToX0(AExpr: TASTExpr);
+    { Evaluates ARecv (nil: nothing) for its effects only: the receiver of an
+      instance property over a static var.  Clobbers what a call does. }
+    procedure EmitDroppedRecv(ARecv: TASTExpr);
     procedure EmitRecCallToRret(AExpr: TASTExpr);
     function EmitRecCallToRretSlot(AExpr: TASTExpr): string;
     { a record-result scratch of ASize bytes for the statement being
@@ -3243,6 +3246,7 @@ begin
   if AFA.IsClassVarRead then
   begin
     { TFoo.StaticVar.F: the record is the one shared global }
+    EmitDroppedRecv(AFA.Base);
     EmitSlotAddr('x0', AFA.ClassVarEmitName);
     Exit;
   end;
@@ -3677,6 +3681,20 @@ begin
     'Self', False);
 end;
 
+procedure TArm64Backend.EmitDroppedRecv(ARecv: TASTExpr);
+begin
+  if ARecv = nil then
+    Exit;
+  if (ARecv.ResolvedType <> nil) and (ARecv.ResolvedType.Kind = tyRecord) then
+    EmitRecAddrToX0(ARecv)
+  else
+  begin
+    Self.EmitExprToX0(ARecv);
+    if ArcExprOwnsRef(ARecv) then
+      DeferNativeClassRelease();
+  end;
+end;
+
 procedure TArm64Backend.EmitRecAddrToX0(AExpr: TASTExpr);
 begin
   { x0 := address of a record VALUE — every lvalue-ish record shape the
@@ -3730,6 +3748,7 @@ begin
   end;
   if (AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsClassVarRead then
   begin
+    EmitDroppedRecv(TFieldAccessExpr(AExpr).Base);
     EmitSlotAddr('x0', TFieldAccessExpr(AExpr).ClassVarEmitName);
     Exit;
   end;
@@ -5724,6 +5743,8 @@ var
   ShadowTop, ShadowH: Int;
 begin
   RelStr := False;
+  if AStmt.IsClassVarWrite then
+    EmitDroppedRecv(AStmt.ObjExpr);
   if AStmt.IsClassVarWrite and AStmt.IsElemWrite then
   begin
     { TFoo.StaticVar[I] := V: an element write into the shared global array,
@@ -7137,6 +7158,7 @@ begin
   begin
     { TFoo.StaticVar: the shared global's value -- or, for an inline
       aggregate (record, static array, jumbo set), its address }
+    EmitDroppedRecv(TFieldAccessExpr(AExpr).Base);
     if (AExpr.ResolvedType <> nil) and
        ((AExpr.ResolvedType.Kind in [tyRecord, tyStaticArray]) or
         IsJumboSetType(AExpr.ResolvedType)) then
@@ -9327,6 +9349,7 @@ begin
      TFieldAccessExpr(TAddrOfExpr(AExpr).Expr).IsClassVarRead then
   begin
     { @TFoo.StaticVar: its storage IS the shared global slot }
+    EmitDroppedRecv(TFieldAccessExpr(TAddrOfExpr(AExpr).Expr).Base);
     EmitSlotAddr('x0', TFieldAccessExpr(TAddrOfExpr(AExpr).Expr).ClassVarEmitName);
     Exit;
   end;
@@ -11189,6 +11212,7 @@ begin
     begin
       { TFoo.StaticVar: a shared global, its two halves in separate slots
         like any interface global -- a borrow }
+      EmitDroppedRecv(FA.Base);
       EmitLoadSlot('x1', FA.ClassVarEmitName + '.itab');
       EmitLoadSlot('x0', FA.ClassVarEmitName);
       Exit;
@@ -20880,8 +20904,11 @@ begin
       a plain local/global slot.  Mirrors x86-64 EmitVarArgAddrToRax. }
     EmitRecIdentAddr('x0', TIdentExpr(Arg))
   else if (Arg is TFieldAccessExpr) and TFieldAccessExpr(Arg).IsClassVarRead then
+  begin
     { a static var passed by reference: the shared global slot }
-    EmitSlotAddr('x0', TFieldAccessExpr(Arg).ClassVarEmitName)
+    EmitDroppedRecv(TFieldAccessExpr(Arg).Base);
+    EmitSlotAddr('x0', TFieldAccessExpr(Arg).ClassVarEmitName);
+  end
   else if (Arg is TFieldAccessExpr) and
           (TFieldAccessExpr(Arg).FieldInfo <> nil) then
     { (an owned transient base is kept alive to the statement boundary by
@@ -21975,6 +22002,7 @@ begin
        TFieldAccessExpr(AStmt.ObjExpr).IsClassVarRead then
     begin
       { TFoo.StaticVar.Free(): release AND nil the shared global slot }
+      EmitDroppedRecv(TFieldAccessExpr(AStmt.ObjExpr).Base);
       EmitArcClearSlot(TFieldAccessExpr(AStmt.ObjExpr).ClassVarEmitName,
         '_ClassRelease');
       Exit;
