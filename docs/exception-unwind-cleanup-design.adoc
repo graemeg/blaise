@@ -115,7 +115,10 @@ Both backends release at a single exit label (`FExitLabel`), which `Exit`,
 | the same
 |===
 
-The epilogue does not store nil into the slots it releases.
+The epilogue stores nil into each slot before releasing it (aggregates
+release with their fields zeroed), so a destructor that raises during the
+epilogue leaves the slots not yet released to the unwind (see
+<<coverage-epilogue>>).
 
 === Frame layout facts
 
@@ -233,12 +236,14 @@ leakcheck test in the step that covers it.
   only class locals (r2: A1 and A3).
 . *The nil store does not make re-raise safe; coverage bounds do.*  A
   re-raise never revisits frames an earlier walk cleaned.  What can release a
-  slot twice is a raise from a destructor that the *epilogue* runs: the
-  epilogue does not nil slots, so a walk passing that frame would release
-  them again.  Each routine's coverage therefore ends at `FExitLabel`; a
-  return address in the epilogue gets no slot cleanup.  Nil-before-release is
-  kept inside the unwinder for a different case: a destructor that raises
-  while the unwinder itself is releasing.
+  slot twice is a raise from a destructor that the *epilogue* runs.
+  [[coverage-epilogue]]The epilogue clears each slot before its release, and
+  each routine's coverage runs to a label after its last release: a walk
+  passing a frame whose epilogue raised releases the slots not yet released
+  and finds the released ones nil.  (Until 2026-12-25 the epilogue did not
+  nil its slots and coverage ended at `FExitLabel`, so the slots after the
+  raising one leaked.)  Nil-before-release is also kept inside the unwinder,
+  for a destructor that raises while the unwinder itself is releasing.
 . *Coverage must also start late.*  Slots are not all zero at the first
   instruction (prologue order above); coverage starts after the last
   prologue zeroing.
@@ -453,7 +458,10 @@ procedure _UnwindCleanup(ATarget: Pointer);
 `CleanFrame` releases, in this order:
 
 . every Range with `Lo <= Off < Hi`, where `Off = PC - Anchor - Rtn.Start`,
-  except a `SPANS_TRY` range in the target frame;
+  except, in the target frame, a `SPANS_TRY` range that also contains the
+  catching `try` (the offset of its `setjmp` call, from the return address
+  saved in the target's jump buffer); a range that spans only another `try`
+  of the frame belongs to a statement that was left, and is released;
 . when the frame is *not* the target and `CovLo <= Off < CovHi`, every Slot,
   in table order (which mirrors the backend's epilogue order).
 
@@ -960,7 +968,14 @@ note, and this document.
   the destructor's own walk stopped there (the block now closes the
   program's code); the aggregate hooks zero a field before releasing it,
   so a walk that re-enters a hook releases each field once; the replaced
-  exception is released (D1).
+  exception is released (D1).  Later (2026-12-25): an instance whose
+  destructor raises is freed, its fields released, and the exception
+  propagates (`_ClassRelease` runs the cleanup under `_CleanupGuarded`, then
+  again with fields only if the destructor raised); a dynamic array whose
+  element's destructor raises is finished and freed
+  (`_ElemsReleaseGuarded`); an exception a `finally` body replaces is
+  released; an epilogue that raises leaves the rest of its frame to the
+  unwind.
 
 | 14 (benchmark)
 | macOS arm64, a raise caught 50 frames up, each frame holding a string:
