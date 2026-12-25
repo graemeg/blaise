@@ -24079,6 +24079,11 @@ begin
         Inc(Depth)
       else if StrAt(ATypeName, I) = Ord(']') then
         Dec(Depth);
+      { `set of (A, B)`: the members of an enumeration declared here }
+      if (StrAt(ATypeName, I) = Ord('(')) and (I >= 3) and
+         SameText(StrCopyFrom(ATypeName, I - 3, 3), 'of ') then
+        while (I < Length(ATypeName)) and (StrAt(ATypeName, I) <> Ord(')')) do
+          Inc(I);
       Inc(I);
       { the digits of a bound }
       while (I < Length(ATypeName)) and (Depth > 0) and

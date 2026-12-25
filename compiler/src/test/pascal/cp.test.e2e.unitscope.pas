@@ -74,6 +74,8 @@ type
     procedure TestCompile_PrivateNamesAreRefused;
     { `static var A, B: T` }
     procedure TestRun_StaticVarNameList;
+    { an anonymous enumeration in the heading of a generic }
+    procedure TestRun_EnumerationInAGenericsHeading;
   end;
 
 implementation
@@ -1380,6 +1382,38 @@ begin
     end.
     ''',
     '2 5 a 7 9' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_EnumerationInAGenericsHeading;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('class and record', '''
+    program p;
+    type
+      G<T> = class
+        X: set of (qa, qb);
+        Y: array of set of (qc, qd);
+      end;
+      R<T> = record
+        Z: set of (ra, rb);
+        W: T;
+      end;
+    var
+      A: G<Int>;
+      B: R<Int>;
+    begin
+      A := G<Int>.Create();
+      A.X := [qb];
+      B.Z := [ra];
+      B.W := 3;
+      WriteLn(qb in A.X, ' ', B.W);
+    end.
+    ''',
+    'True 3' + #10);
 end;
 
 initialization
