@@ -28431,6 +28431,7 @@ var
   VarSym: TSymbol;
   StaticCall: TIndirectFuncCallExpr;
   StaticCallee: TFieldAccessExpr;
+  NestedCast: TFuncCallExpr;
 begin
   { TEnum.NameOf(V), TEnum.TryFromName(S, V), TEnum.FromName(S) }
   if (AExpr.ObjExpr = nil) and (AExpr.ObjectName <> '') and
@@ -28794,6 +28795,26 @@ begin
      (ObjSym.TypeDesc.Kind in [tyClass, tyRecord]) and
      not Self.CallsConstructor(ObjSym.TypeDesc, AExpr.Name) then
   begin
+    { TFoo.T(X), T a type nested in TFoo rather than a method: a cast to
+      it, as T(X) is from inside TFoo }
+    VarSym := FTable.Lookup(ObjSym.Name + '.' + AExpr.Name);
+    if (VarSym <> nil) and (VarSym.Kind = skType) and
+       (FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name) = nil) then
+    begin
+      if not Self.NestedTypeVisible(VarSym) then
+        SemanticError(Format('''%s'' is not accessible from here',
+          [VarSym.Name]), AExpr.Line, AExpr.Col);
+      NestedCast := TFuncCallExpr.Create();
+      NestedCast.Line := AExpr.Line;
+      NestedCast.Col := AExpr.Col;
+      NestedCast.Name := VarSym.Name;
+      while AExpr.Args.Count > 0 do
+        NestedCast.Args.Add(AExpr.Args.Extract(AExpr.Args.Items[0]));
+      AExpr.LoweredCall := NestedCast;
+      Result := Self.AnalyseExpr(AExpr.LoweredCall);
+      AExpr.ResolvedType := Result;
+      Exit;
+    end;
     { TFoo.P(args), P a STATIC VAR of procedural type rather than a method:
       a call through the value it holds -- the indirect call on the
       qualified read, as F := TFoo.P; F(args) does.  Checked before the

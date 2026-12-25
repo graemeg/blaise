@@ -1684,8 +1684,9 @@ const
       TSub.Create().Go()
     end.
     ''';
-  Bad: array[0..7] of string = (
+  Bad: array[0..8] of string = (
     'var V: TLib.TPriv; begin end.',
+    'var I: Int; begin I := TLib.TProt(3) end.',
     'function F(): TLib.TPriv; begin end; begin end.',
     'type PP = ^TLib.TPriv; var Q: PP; begin end.',
     'var V: TLib.TProt; begin end.',

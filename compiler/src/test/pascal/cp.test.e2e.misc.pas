@@ -34,6 +34,10 @@ type
       (BUG-20261225-deep-expression-stack) }
     procedure TestRun_LongChains_Compile;
     procedure TestRun_SizeOf_NestedType;
+    { a nested type casts a value, as any type does: TOwn.TP(3) was read
+      as a call of a static method TP ("Type 'TOwn' has no method 'TP'")
+      (BUG-20261225-cast-through-nested-type) }
+    procedure TestRun_CastThroughNestedType;
     procedure TestRun_Subrange_NamedBounds;
     { ADR-0152: an enumeration still converts to and from an integer and its
       subranges, a cast converts between two enumerations, and an argument of
@@ -7023,6 +7027,46 @@ begin
     B.Append(AOperand)
   end;
   Result := B.ToString()
+end;
+
+procedure TE2EMiscTests.TestRun_CastThroughNestedType;
+const
+  Src =
+    '''
+    program P;
+    type
+      TOwn = class
+      public
+        type
+          TP = 1..9;
+          TWord = UInt16;
+          TS = record
+            A: Int;
+          end;
+          PS = ^TS;
+        static function Twice(X: Int): Int;
+      end;
+    function TOwn.Twice(X: Int): Int;
+    begin
+      Result := X * 2
+    end;
+    var
+      V: TOwn.TP;
+      W: Int;
+      R: TOwn.TS;
+      Q: Pointer;
+    begin
+      V := TOwn.TP(3);
+      W := TOwn.TWord(70000) + TOwn.Twice(TOwn.TP(V + 1));
+      R.A := 6;
+      Q := @R;
+      if TOwn.TP(V) = 3 then
+        WriteLn(V, ' ', W, ' ', TOwn.PS(Q)^.A)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '3 4472 6' + LE, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_LongChains_Compile;
