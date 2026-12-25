@@ -37,7 +37,11 @@ type
     FData:     ^T;
     FCount:    Int;
     FCapacity: Int;
+    { Changed by every change to the list: Sort holds raw copies of items
+      across calls of its comparison and refuses to go on after one }
+    FVersion:  Int;
     procedure Grow;
+    function  SortCompare(C: TComparison<T>; A, B, AVersion: Int): Int32;
     { Build a list from a literal, so a fixed sequence reads as one
       expression instead of a Create plus a run of Add calls:
 
@@ -70,8 +74,9 @@ type
     function  All(P: TPredicate<T>): Boolean;
     function  Find(P: TPredicate<T>; out AValue: T): Boolean;
     { STABLE merge sort ordered by the three-way comparison closure, with a
-      buffer as large as the list's items.  The comparison must not change
-      the list; when it raises, the list keeps every item, in some order.
+      buffer as large as the list's items.  A change to the list from the
+      comparison raises EInvalidOperation; then, and when the comparison
+      raises, the list keeps every item, in some order.
       BinarySearch requires the list already sorted by the same
       comparison. }
     procedure Sort(C: TComparison<T>);
@@ -475,19 +480,32 @@ begin
     end;
 end;
 
+function TList<T>.SortCompare(C: TComparison<T>; A, B, AVersion: Int): Int32;
+begin
+  Result := C(Self.Get(A), Self.Get(B));
+  if Self.FVersion <> AVersion then
+    raise EInvalidOperation.Create('TList changed while it is sorted')
+end;
+
 procedure TList<T>.Sort(C: TComparison<T>);
 const
   RUN = 8;
 var
-  N, Size, Width, Lo, Mid, Hi, I, J, K: Int;
+  N, Size, Width, Lo, Mid, Hi, I, J, K, Version: Int;
   Temp, Data: ^Byte;
 begin
+  { a sort changes the list: one that runs inside another's comparison
+    stops the other }
+  Self.FVersion := Self.FVersion + 1;
+  Version := Self.FVersion;
   N := Self.FCount;
   if N < 2 then
     Exit;
   Size := SizeOf(T);
   { Items move as raw bytes, so no reference count changes.  The list holds
-    each item exactly once whenever C is called, also when C raises. }
+    each item exactly once whenever C is called, also when C raises.  A
+    merge holds raw copies in Temp across calls of C, so after each call the
+    list must be as it was (SortCompare), or nothing more is moved. }
   Temp := GetMem(N * Size);
   try
     Data := Pointer(Self.FData);
@@ -496,7 +514,7 @@ begin
     begin
       Lo := I - I mod RUN;
       J := I;
-      while (J > Lo) and (C(Self.Get(J - 1), Self.Get(I)) > 0) do
+      while (J > Lo) and (Self.SortCompare(C, J - 1, I, Version) > 0) do
         J := J - 1;
       if J < I then
       begin
@@ -517,14 +535,14 @@ begin
           Hi := Mid + Width
         else
           Hi := N;
-        if C(Self.Get(Mid - 1), Self.Get(Mid)) > 0 then
+        if Self.SortCompare(C, Mid - 1, Mid, Version) > 0 then
         begin
           I := Lo;
           J := Mid;
           K := 0;
           while (I < Mid) and (J < Hi) do
           begin
-            if C(Self.Get(I), Self.Get(J)) <= 0 then
+            if Self.SortCompare(C, I, J, Version) <= 0 then
             begin
               Move((Data + I * Size)^, (Temp + K * Size)^, Size);
               I := I + 1;
@@ -595,6 +613,7 @@ procedure TList<T>.Add(Value: T);
 var
   Dest: ^T;
 begin
+  Self.FVersion := Self.FVersion + 1;
   if Self.FCount = Self.FCapacity then
     Self.Grow();
   Dest        := Pointer(Self.FData) + Self.FCount * SizeOf(T);
@@ -618,6 +637,7 @@ procedure TList<T>.SetItem(AIndex: Int; Value: T);
 var
   Dest: ^T;
 begin
+  Self.FVersion := Self.FVersion + 1;
   if (AIndex < 0) or (AIndex >= Self.FCount) then
     raise EListError.Create('TList index out of range: ' + IntToStr(AIndex));
   { The ^T := Value store carries the compiler's ARC discipline for a managed
@@ -651,6 +671,7 @@ var
   Dst: ^T;
   I:   Int;
 begin
+  Self.FVersion := Self.FVersion + 1;
   if (AIndex < 0) or (AIndex > Self.FCount) then
     raise EListError.Create('TList index out of range: ' + IntToStr(AIndex));
   Self.Add(Value);
@@ -684,6 +705,7 @@ var
   I:     Int;
   Empty: T;
 begin
+  Self.FVersion := Self.FVersion + 1;
   { Guard BEFORE the shift: an out-of-range Delete still decremented FCount
     and wrote through Dst, so it corrupted the list rather than merely
     failing. }
@@ -710,6 +732,7 @@ var
   Slot:  ^T;
   Empty: T;
 begin
+  Self.FVersion := Self.FVersion + 1;
   { Release each managed element before dropping the count (see Destroy). }
   I := 0;
   while I < Self.FCount do

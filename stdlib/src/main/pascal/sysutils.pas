@@ -57,6 +57,12 @@ type
   EListError = class(Exception)
   end;
 
+  { Raised when an object is used in a way its present state forbids, such
+    as changing a TList from the comparison that sorts it.  Delphi names the
+    same thing EInvalidOpException. }
+  EInvalidOperation = class(Exception)
+  end;
+
   { Raised by integer `div`/`mod` when the divisor is zero.  The compiler
     emits a divisor==0 guard before each integer division that calls
     _RaiseDivByZero (below) when SysUtils is in scope; without SysUtils the

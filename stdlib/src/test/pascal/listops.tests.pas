@@ -41,6 +41,9 @@ type
     procedure TestSort_ComparesFewTimes;
     procedure TestSort_OrderedList_ComparesOncePerItem;
     procedure TestSort_RaisingComparison_KeepsEveryItem;
+    { A comparison that changes the list is refused by the change, whatever
+      the change and whenever it comes, and the list keeps every item }
+    procedure TestSort_ComparisonChangingList_Refused;
     procedure TestBinarySearch_HitAndMiss;
     procedure TestMap_CapturingClosure;
   end;
@@ -309,6 +312,73 @@ begin
       AssertTrue(Format('%d is kept when comparison %d raises', [I, Stop]),
         L.IndexOf(IntToStr(I)) >= 0);
     Stop := Stop + 7;
+  end
+end;
+
+procedure TListOpsTests.TestSort_ComparisonChangingList_Refused;
+var
+  L, Other, Expected: TList<string>;
+  Change, Stop, I, Compared: Int;
+  Raised: Boolean;
+
+  { the same change, to a list that is not being sorted }
+  procedure Apply(AList: TList<string>);
+  begin
+    case Change of
+      0: AList.Add(IntToStr(Stop));
+      1: AList[Stop mod 100] := IntToStr(Stop);
+      2: AList.Delete(Stop mod 100);
+      3: AList.Clear();
+      4: AList.Insert(0, IntToStr(Stop));
+      5: AList.AddRange(Other);
+      6: AList.Sort((P, Q) -> CompareStr(P, Q));
+    end
+  end;
+
+begin
+  Other := TList<string>.Create();
+  Other.Add('x');
+  for Change := 0 to 6 do
+  begin
+    Stop := 1;
+    while Stop < 400 do
+    begin
+      L := TList<string>.Create();
+      for I := 0 to 99 do
+        L.Add(IntToStr(100 + (I * 37) mod 100));
+      Expected := TList<string>.Create();
+      Compared := 0;
+      Raised := False;
+      try
+        L.Sort(
+          function(A, B: string): Int32
+          begin
+            Compared := Compared + 1;
+            if Compared = Stop then
+            begin
+              for I := 0 to L.Count - 1 do
+                Expected.Add(L[I]);
+              Apply(Expected);
+              Apply(L)
+            end;
+            Result := CompareStr(A, B);
+          end);
+      except
+        on E: EInvalidOperation do
+          Raised := True;
+      end;
+      AssertTrue(Format('change %d at comparison %d refused', [Change, Stop]),
+        Raised);
+      { the list holds what it held when the change was made, changed }
+      L.Sort((P, Q) -> CompareStr(P, Q));
+      Expected.Sort((P, Q) -> CompareStr(P, Q));
+      AssertEquals(Format('count after change %d at comparison %d',
+        [Change, Stop]), Expected.Count, L.Count);
+      for I := 0 to L.Count - 1 do
+        AssertEquals(Format('item %d after change %d at comparison %d',
+          [I, Change, Stop]), Expected[I], L[I]);
+      Stop := Stop + 23;
+    end
   end
 end;
 
