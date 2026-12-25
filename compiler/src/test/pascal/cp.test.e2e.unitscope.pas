@@ -100,6 +100,7 @@ type
     procedure TestRun_PrivateFieldInAGenericsUnit;
     { the member of the expected enumeration and a nearer declaration }
     procedure TestRun_ExpectedEnumMemberPastNearerNames;
+    procedure TestRun_PropertyOverStaticVar_Called;
   end;
 
 implementation
@@ -3209,6 +3210,127 @@ begin
     end.
     ''',
     '0 0');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PropertyOverStaticVar_Called;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('a function', '''
+    program q;
+    type
+      TF = function(A: Int): Int;
+      TA = class
+        static var F: TF;
+        property P: TF read F write F;
+        static property S: TF read F;
+        function Go: Int;
+      end;
+    function Nx(A: Int): Int;
+    begin
+      Result := A + 1;
+    end;
+    function TA.Go: Int;
+    begin
+      Result := P(6);
+    end;
+    var
+      A: TA;
+    begin
+      A := TA.Create();
+      A.P := @Nx;
+      WriteLn(A.P(4), ' ', TA.S(5), ' ', A.Go());
+    end.
+    ''',
+    '5 6 7' + #10);
+  AssertPrints('each form', '''
+    program p;
+    type
+      TF = function(A: Int): Int;
+      TP = procedure(A: Int);
+      TR = reference to function(A: Int): Int;
+      TA = class
+        static var F: TF;
+        static var Q: TP;
+        static var C: TR;
+        static function GF: TF;
+        property P: TF read F write F;
+        property PQ: TP read Q;
+        static property S: TF read F;
+        static property SQ: TP read Q;
+        static property G: TF read GF;
+        property PC: TR read C write C;
+        function Go: Int;
+        static function St: Int;
+        procedure Pr;
+      end;
+      TB = class(TA)
+        function Gb: Int;
+      end;
+    function Nx(A: Int): Int;
+    begin
+      Result := A + 1;
+    end;
+    procedure Sh(A: Int);
+    begin
+      Write('s', A, ' ');
+    end;
+    function Gx(A: Int): Int;
+    begin
+      Write('g');
+      Result := A;
+    end;
+    function TA.GF: TF;
+    begin
+      Result := @Gx;
+    end;
+    function TA.Go: Int;
+    begin
+      Result := P(6);
+    end;
+    function TA.St: Int;
+    begin
+      Result := S(7);
+    end;
+    procedure TA.Pr;
+    begin
+      PQ(7);
+    end;
+    function TB.Gb: Int;
+    begin
+      Result := P(8);
+    end;
+    var
+      A: TB;
+    function Mk: TA;
+    begin
+      Write('mk ');
+      Result := A;
+    end;
+    begin
+      A := TB.Create();
+      A.P := @Nx;
+      TA.Q := @Sh;
+      Write(Mk().P(4), ' ');
+      Mk().PQ(6);
+      A.Pr();
+      Write(A.Go(), ' ', TA.St(), ' ', A.Gb(), ' ');
+      Write(TA.G(10), ' ');
+      Write(A.G(11), ' ');
+      TA.SQ(12);
+      Write(A.S(12), ' ');
+      A.PC := function(X: Int): Int
+      begin
+        Result := X;
+      end;
+      Write(A.PC(14), ' ');
+      Write('b1');
+    end.
+    ''',
+    'mk 5 mk s6 s7 7 8 9 g10 g11 s12 13 14 b1');
 end;
 
 initialization

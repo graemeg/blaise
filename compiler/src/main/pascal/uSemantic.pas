@@ -1526,6 +1526,8 @@ type
     function  AnonNestedRoutinesOf(AThunk: TMethodDecl): TObjectList;
     procedure CheckNestedRoutineAddrs();
     procedure CoerceRoutineToTarget(var AExpr: TASTExpr; ATarget: TTypeDesc);
+    function  IsStaticProcMember(ART: TRecordTypeDesc;
+      const AName: string): Boolean;
     function  GetterProcProp(ART: TRecordTypeDesc; const AName: string;
       ALine, ACol: Int): TPropertyInfo;
     function  BuildGetterProcCall(ART: TRecordTypeDesc; AProp: TPropertyInfo;
@@ -20693,10 +20695,8 @@ begin
       as the expression form lowers it (AnalyseMethodCallExpr) }
     if FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), ACall.Name) = nil then
     begin
-      VarSym := Self.InheritedMember(RT, ACall.Name);
-      if (VarSym <> nil) and (VarSym.Kind = skVariable) and
-         VarSym.IsClassVar and (VarSym.TypeDesc <> nil) and
-         (VarSym.TypeDesc.Kind = tyProcedural) then
+      if Self.IsStaticProcMember(TRecordTypeDesc(ObjSym.TypeDesc),
+           ACall.Name) then
       begin
         StaticCall := TIndirectFuncCallExpr.Create();
         StaticCall.Line := ACall.Line;
@@ -25878,6 +25878,8 @@ procedure TSemanticAnalyser.AnalyseProcCall(ACall: TProcCall);
 var
   VarEmitName: string;
   BareOwner: TRecordTypeDesc;
+  GOwner: TRecordTypeDesc;
+  GRecv: TASTExpr;
   InstName: string;
   ArgsAnalysed: Boolean;
   GProp: TPropertyInfo;
@@ -25985,13 +25987,23 @@ begin
       current class (implicit Self.Field) dispatches through its stored
       pointer, mirroring the explicit Self.Field() path. }
     GProp := nil;
-    if FCurrentClass <> nil then
-      GProp := GetterProcProp(FCurrentClass, ACall.Name, ACall.Line, ACall.Col);
+    GOwner := FCurrentClass;
+    if GOwner = nil then
+      GOwner := BareOwner;
+    GProp := GetterProcProp(GOwner, ACall.Name, ACall.Line, ACall.Col);
+    GRecv := nil;
+    if (GProp <> nil) and not GProp.ReadsWithoutSelf() then
+    begin
+      if FCurrentClass = nil then
+        GProp := nil    { a static method has no Self }
+      else
+        GRecv := AnalysedRecvIdent('Self', ACall.Line, ACall.Col);
+    end;
     if GProp <> nil then
     begin
       { OnEvent(X) inside a method: Self.OnEvent(X) }
-      ACall.LoweredCall := Self.BuildGetterProcStmt(FCurrentClass, GProp,
-        AnalysedRecvIdent('Self', ACall.Line, ACall.Col), ACall.Args,
+      ACall.LoweredCall := Self.BuildGetterProcStmt(GOwner, GProp,
+        GRecv, ACall.Args,
         ACall.Line, ACall.Col);
       Exit;
     end;
@@ -26813,6 +26825,8 @@ function TSemanticAnalyser.AnalyseFuncCallExpr(AExpr: TFuncCallExpr): TTypeDesc;
 var
   VarEmitName: string;
   BareOwner: TRecordTypeDesc;
+  GOwner: TRecordTypeDesc;
+  GRecv: TASTExpr;
   InstName: string;
   ArgsAnalysed: Boolean;
   GProp: TPropertyInfo;
@@ -27198,13 +27212,23 @@ begin
       current class (implicit Self.Field) called as an expression dispatches
       through its stored pointer and yields the signature's return type. }
     GProp := nil;
-    if FCurrentClass <> nil then
-      GProp := GetterProcProp(FCurrentClass, AExpr.Name, AExpr.Line, AExpr.Col);
+    GOwner := FCurrentClass;
+    if GOwner = nil then
+      GOwner := BareOwner;
+    GProp := GetterProcProp(GOwner, AExpr.Name, AExpr.Line, AExpr.Col);
+    GRecv := nil;
+    if (GProp <> nil) and not GProp.ReadsWithoutSelf() then
+    begin
+      if FCurrentClass = nil then
+        GProp := nil    { a static method has no Self }
+      else
+        GRecv := AnalysedRecvIdent('Self', AExpr.Line, AExpr.Col);
+    end;
     if GProp <> nil then
     begin
       { OnEvent(X) inside a method, as an expression: Self.OnEvent(X) }
-      AExpr.LoweredCall := Self.BuildGetterProcCall(FCurrentClass, GProp,
-        AnalysedRecvIdent('Self', AExpr.Line, AExpr.Col), AExpr.Args,
+      AExpr.LoweredCall := Self.BuildGetterProcCall(GOwner, GProp,
+        GRecv, AExpr.Args,
         AExpr.Line, AExpr.Col);
       Result := AExpr.LoweredCall.ResolvedType;
       AExpr.ResolvedType := Result;
@@ -28500,10 +28524,8 @@ begin
       args are analysed, so they are typed once, against P's signature. }
     if FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name) = nil then
     begin
-      VarSym := Self.InheritedMember(ObjSym.TypeDesc, AExpr.Name);
-      if (VarSym <> nil) and (VarSym.Kind = skVariable) and
-         VarSym.IsClassVar and (VarSym.TypeDesc <> nil) and
-         (VarSym.TypeDesc.Kind = tyProcedural) then
+      if Self.IsStaticProcMember(TRecordTypeDesc(ObjSym.TypeDesc),
+           AExpr.Name) then
       begin
         StaticCall := TIndirectFuncCallExpr.Create();
         StaticCall.Line := AExpr.Line;
@@ -33184,10 +33206,28 @@ begin
   Result := ART.FindField(PI.ReadField);
 end;
 
+{ True when AName is a static var or a static property of ART (its own or
+  inherited) with a procedural type: ART.AName(..) calls its value. }
+function TSemanticAnalyser.IsStaticProcMember(ART: TRecordTypeDesc;
+  const AName: string): Boolean;
+var
+  Sym: TSymbol;
+  Prop: TPropertyInfo;
+begin
+  Sym := Self.InheritedMember(ART, AName);
+  if Sym <> nil then
+    Exit((Sym.Kind = skVariable) and Sym.IsClassVar and
+      (Sym.TypeDesc <> nil) and (Sym.TypeDesc.Kind = tyProcedural));
+  Prop := ART.FindProperty(AName);
+  Result := (Prop <> nil) and Prop.IsStatic and (Prop.IndexParamName = '') and
+    (Prop.TypeDesc <> nil) and (Prop.TypeDesc.Kind = tyProcedural);
+end;
+
 { The property a call Recv.Name(..) / Name(..) goes through when Name is a
-  GETTER-backed property of procedural type (read GetX, not indexed, not
-  static, no method of the name): the call is the getter's value called
-  (Delphi's event idiom with an accessor).  Nil otherwise. }
+  property of procedural type that no field of the instance backs (read GetX
+  or a static var, not indexed, no method of the name): the call is the
+  property's value called (Delphi's event idiom with an accessor).  Nil
+  otherwise. }
 function TSemanticAnalyser.GetterProcProp(ART: TRecordTypeDesc;
   const AName: string; ALine, ACol: Int): TPropertyInfo;
 begin
@@ -33197,8 +33237,9 @@ begin
   Result := ART.FindProperty(AName);
   if (Result = nil) or (Result.TypeDesc = nil) or
      (Result.TypeDesc.Kind <> tyProcedural) or
-     (Result.IndexParamName <> '') or Result.IsStatic or
-     (Result.ReadMethod = '') or (Result.ReadField <> '') or
+     (Result.IndexParamName <> '') or
+     not (Result.ReadsWithoutSelf() or
+      ((Result.ReadMethod <> '') and (Result.ReadField = ''))) or
      (FindMethodDecl(ART, AName) <> nil) then
     Exit(nil);
   AssertMemberVisibleV(Result.Visibility, Result.DeclaringUnit,
@@ -33224,13 +33265,18 @@ begin
   FA.Col := ACol;
   FA.Base := ARecv;
   FA.FieldName := AProp.Name;
-  FA.IsClassAccess := ART.Kind = tyClass;
-  FA.PropRead := AProp;
-  FA.PropOwnerType := PropAccessorOwnerDesc(ART, AProp.ReadMethod).Name;
-  FA.PropOwnerDesc := PropAccessorOwnerDesc(ART, AProp.ReadMethod);
-  FA.PropAccessorVSlot := PropAccessorVSlot(ART, AProp.ReadMethod);
-  FA.PropReadDecl := FindMethodDecl(ART, AProp.ReadMethod);
-  FA.ResolvedType := AProp.TypeDesc;
+  if AProp.ReadsWithoutSelf() then
+    Self.LowerStaticPropRead(FA, ART, AProp)
+  else
+  begin
+    FA.IsClassAccess := ART.Kind = tyClass;
+    FA.PropRead := AProp;
+    FA.PropOwnerType := PropAccessorOwnerDesc(ART, AProp.ReadMethod).Name;
+    FA.PropOwnerDesc := PropAccessorOwnerDesc(ART, AProp.ReadMethod);
+    FA.PropAccessorVSlot := PropAccessorVSlot(ART, AProp.ReadMethod);
+    FA.PropReadDecl := FindMethodDecl(ART, AProp.ReadMethod);
+    FA.ResolvedType := AProp.TypeDesc;
+  end;
   PT := TProceduralTypeDesc(AProp.TypeDesc);
   Result := TIndirectFuncCallExpr.Create();
   Result.Line := ALine;
