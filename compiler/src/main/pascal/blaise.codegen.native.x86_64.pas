@@ -9521,6 +9521,11 @@ procedure TX86_64Backend.EmitLeavePendingReleases(AMark: Int);
 var
   I: Int;
 begin
+  { Exit releases what the enclosing statements hold (a for-in's array, a
+    call's result) after EmitNonLocalLeave has run every finally body on
+    the way out.  So a destructor that raises during one of these releases
+    is caught by the caller's handler, not by a try..except of this routine
+    around the loop: the routine's own regions are already left. }
   for I := FPendingRelCount - 1 downto AMark do
     Self.EmitPendingRelease(I, True);
 end;
