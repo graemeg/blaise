@@ -106,6 +106,27 @@ begin
       TFieldDecl(ASrc.Items[I]).TypeName, TFieldDecl(ASrc.Items[I]).ResolvedType);
 end;
 
+{ The same for a class's or record's nested types: the target of an alias and
+  the fields of a record. }
+procedure CanonicaliseNestedTypes(ASrc, AClone: TObjectList);
+var
+  I: Int;
+  Src, Copy: TTypeDecl;
+begin
+  if (ASrc = nil) or (AClone = nil) or (ASrc.Count <> AClone.Count) then Exit;
+  for I := 0 to ASrc.Count - 1 do
+  begin
+    Src := TTypeDecl(ASrc.Items[I]);
+    Copy := TTypeDecl(AClone.Items[I]);
+    if Src.Def is TTypeAliasDef then
+      TTypeAliasDef(Copy.Def).TypeName := ExportTypeSpelling(
+        TTypeAliasDef(Src.Def).TypeName, TTypeDesc(Src.ResolvedDesc))
+    else if Src.Def is TRecordTypeDef then
+      CanonicaliseFieldTypes(TRecordTypeDef(Src.Def).Fields,
+        TRecordTypeDef(Copy.Def).Fields);
+  end;
+end;
+
 { Rewrite the cloned property list's types under their canonical names
   (see ExportTypeSpelling), from ADesc's analysed properties: a property
   typed TList<TFrame> over the unit's own record was exported as spelt,
@@ -410,11 +431,19 @@ begin
     TTypeAliasDef(Result.Def).TypeName := ExportTypeSpelling(
       TTypeAliasDef(Result.Def).TypeName, AliasDesc);
   if ASrc.Def is TRecordTypeDef then
+  begin
     CanonicaliseFieldTypes(TRecordTypeDef(ASrc.Def).Fields,
-      TRecordTypeDef(Result.Def).Fields)
+      TRecordTypeDef(Result.Def).Fields);
+    CanonicaliseNestedTypes(TRecordTypeDef(ASrc.Def).NestedTypeDecls,
+      TRecordTypeDef(Result.Def).NestedTypeDecls);
+  end
   else if ASrc.Def is TClassTypeDef then
+  begin
     CanonicaliseFieldTypes(TClassTypeDef(ASrc.Def).Fields,
       TClassTypeDef(Result.Def).Fields);
+    CanonicaliseNestedTypes(TClassTypeDef(ASrc.Def).NestedTypeDecls,
+      TClassTypeDef(Result.Def).NestedTypeDecls);
+  end;
   if ASymbolTable <> nil then
   begin
     AliasDesc := ASymbolTable.FindType(ASrc.Name);

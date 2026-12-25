@@ -599,6 +599,7 @@ type
       the constants of a routine in a generic, or of a record's method, have
       their data, and with its nested routines they survive the unit cache }
     procedure TestGenericBodyConstants_ColdAndWarm;
+    procedure TestNestedTypesOfSiblings_ColdAndWarm;
     { the program and a unit it uses both emit the instance, which names the
       closure in the unit (BUG-20261225-x86-closure-in-shared-instance) }
     procedure TestClosureInGeneric_InstantiatedInUnitAndProgram;
@@ -10112,6 +10113,91 @@ begin
     Rc := RunBinary(Bin, Captured);
     AssertEquals(Format('run %d', [Pass]),
       '456' + #10 + '12225' + #10 + '8' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestNestedTypesOfSiblings_ColdAndWarm;
+const
+  UnitSrc =
+    '''
+    unit NeUnit;
+    interface
+    const
+      Last = 3;
+    type
+      TOwner = class
+      type
+        TIdx = 2..3;
+        TItem = record
+          A: Int;
+          B: array[0..Last] of Byte;
+        end;
+        TPair = array[0..1] of TItem;
+        TByIdx = array[TIdx] of TItem;
+        TMany = array of TItem;
+        TDeep = array[0..Last] of array of TItem;
+      public
+        FPair: TPair;
+        static function Third(const A: TByIdx): Int;
+      end;
+      THold = record
+      type
+        TBytes = array[0..Last] of Byte;
+      public
+        F: TBytes;
+      end;
+    implementation
+    function TOwner.Third(const A: TByIdx): Int;
+    begin
+      Result := A[3].A
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program neprog;
+    uses
+      NeUnit;
+    var
+      I: TOwner.TByIdx;
+      P: TOwner.TPair;
+      M: TOwner.TMany;
+      D: TOwner.TDeep;
+      H: THold;
+    begin
+      SetLength(M, 2);
+      M[1].A := 7;
+      I[3].A := 5;
+      I[2].B[3] := 9;
+      D[3] := M;
+      WriteLn(SizeOf(I), ' ', SizeOf(P), ' ', SizeOf(H), ' ', D[3][1].A);
+      WriteLn(TOwner.Third(I), ' ', I[2].B[3])
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/NeUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/neprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/neprog';
+  CacheDir := FScratch + '/units-neprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '32 32 4 7' + #10 +
+      '5 9' + #10, Captured);
   end
 end;
 

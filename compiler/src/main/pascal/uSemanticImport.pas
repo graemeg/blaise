@@ -601,7 +601,8 @@ end;
 procedure RegisterImportedNestedTypes(AOwner: TRecordTypeDesc;
                                       ANested: TObjectList;
                                       ATable: TSymbolTable;
-                                      const AUnitName: string);
+                                      const AUnitName: string;
+                                      ASemantic: TSemanticAnalyser);
 var
   J, K, L:  Int;
   ND:       TTypeDecl;
@@ -662,6 +663,9 @@ begin
       AD := TTypeAliasDef(ND.Def);
       if AD.IsSubrange then Continue;
       Desc := ResolveNestedAliasTarget(AD.TypeName, AOwner.Name, ATable);
+      { array[0..1] of TOwner.TItem, TList<TOwner.TItem> }
+      if Desc = nil then
+        Desc := ResolveImportTypeName(AD.TypeName, ATable, ASemantic);
       if Desc = nil then Continue;
       Sym := TSymbol.Create(AOwner.Name + '.' + ND.Name, skType, Desc);
       Sym.Visibility := ND.Visibility;
@@ -694,6 +698,8 @@ begin
         if (FldSym <> nil) and (FldSym.Kind = skType) then
           FldType := FldSym.TypeDesc;
       end;
+      if FldType = nil then
+        FldType := ResolveImportTypeName(FDecl.TypeName, ATable, ASemantic);
       if FldType = nil then Continue;
       FDecl.ResolvedType := FldType;
       for L := 0 to FDecl.Names.Count - 1 do
@@ -1042,7 +1048,7 @@ begin
     a nested type, and until GH #175 Stage 3 that raised "field type X
     unresolved" on the warm path for source a cold build accepted. }
   RegisterImportedNestedTypes(RT, ClassDef.NestedTypeDecls,
-    ATable, AUnitName);
+    ATable, AUnitName, ASemantic);
 
   { Own fields. }
   for I := 0 to ClassDef.Fields.Count - 1 do
@@ -1194,7 +1200,7 @@ begin
 
   { Nested `type` section, BEFORE own fields — see the class path. }
   RegisterImportedNestedTypes(RecDesc, RecDef.NestedTypeDecls,
-    ATable, AUnitName);
+    ATable, AUnitName, ASemantic);
 
   for I := 0 to RecDef.Fields.Count - 1 do
   begin
