@@ -6902,7 +6902,7 @@ procedure TE2ENativeTests.TestRun_Native_LargeRecordCall_FieldReadAndReceiver;
 begin
   { a 40-byte record returned by a call, read by field (F().C) and used as a
     method receiver: each call site materialises into its own scratch sized
-    to the record.  The shared 16-byte __rret overflowed into the neighbouring
+    to the record.  The shared 16-byte slot overflowed into the neighbouring
     frame slot (here the local K), silently. }
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll('''

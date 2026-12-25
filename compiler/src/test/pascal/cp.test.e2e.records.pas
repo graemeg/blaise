@@ -1747,7 +1747,7 @@ end;
 procedure TE2ERecordsTests.TestRun_RecordIntoClassDynArrayField_ReallocatingCall;
 begin
   { Box.Recs[0] := F() where F does SetLength(Box.Recs, 8) — reallocating the
-    same field the store targets.  The call must be materialised (into __rret)
+    same field the store targets.  The call must be materialised (into a scratch)
     BEFORE the element address is computed, so the store lands in the fresh
     block, not the freed old one.  Expect 555 / 777 / 8. }
   AssertRunsOnAll('''

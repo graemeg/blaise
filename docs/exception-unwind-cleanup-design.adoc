@@ -184,7 +184,7 @@ The epilogue does not store nil into the slots it releases.
 | sp area; `FSPDepth`-addressable
 
 | Interface / closure / record result scratches
-| fixed `__iret`, `__rret`, `__fret_N`, `__jarg_N`, `__iarg_N`, `__rtmp_N`
+| fixed `__iret`, `__fret_N`, `__jarg_N`, `__iarg_N`, `__rtmp_N`
 | `_sacall_N` frame scratch (`NewScratchOperand`, line 13850)
 
 | New instance across its constructor call
@@ -618,7 +618,7 @@ Location forms:
 |===
 | Form | Computation
 | fixed slot | the slot's fp offset (arm64 `__strtrans_N`, `_pendrel_N`,
-  `__iret`, `__rret`, `__fret_N`, …; x86-64 `_pendrel_N`, `_sacall_N`)
+  `__iret`, `__fret_N`, …; x86-64 `_pendrel_N`, `_sacall_N`)
 | x86-64 stack depth | `-(FrameReserve + D)`, where `D` is `FSPDepth` just
   after the push or `subq` that created the location; `FrameReserve` is final
   when the table is written, because tables are emitted after the body
@@ -726,7 +726,7 @@ objects from compilers with different table formats.
 | Temporary | Location | Step
 | owned call arguments (string, class, interface object) | arm64 park slot; x86-64 stack depth | 8
 | deferred releases `_pendrel_N` (class, dynamic array, aggregate scratch) | fixed slot (INDIRECT for aggregates); x86-64 main/init absolute | 9
-| result scratches `__iret`, `__rret`, `__fret_N`, `__jarg_N`, `__iarg_N`, `__rtmp_N`, `_sacall_N` | fixed slot | 11
+| result scratches `__iret`, `__fret_N`, `__jarg_N`, `__iarg_N`, `__rtmp_N`, `_sacall_N` | fixed slot | 11
 | operands across a call (`Mk() + G()`), sret argument areas, new instance across its constructor | arm64 park slot (step 10); x86-64 stack depth | 11
 | in-flight exception parked during a finally body or a variable-less handler body | stack depth | 12
 | raise operand's deferred base (BUG-049) | deliberately excluded (range closes before `_Raise`) | 9

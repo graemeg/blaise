@@ -282,7 +282,7 @@ type
     procedure TestRun_ForIn_RecordCurrent_ManagedField;
     { A record field assigned FROM a record-returning call whose record has a
       managed (string) field — Result.Field := MakeRec().  The callee sret's
-      into __rret and the +1 string ref transfers into the field.  This is the
+      into the scratch and the +1 string ref transfers into the field.  This is the
       uToolchain 'Result.QBE := ResolveQBE()' shape that blocked the arm64
       self-cross-compile.  Both backends. }
     procedure TestRun_ManagedRecordFieldStore_FromCall;

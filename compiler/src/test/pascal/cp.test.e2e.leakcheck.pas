@@ -428,6 +428,10 @@ type
       read off, whose destructor uses every scratch register }
     procedure TestDebug_CaseSelectorOffTransient;
     procedure TestDebug_VarPathBaseBeforeRaisingArgument_NoLeak;
+    { a managed record of more than 32 bytes from an inherited call, through
+      Exit or by the statement form fills a buffer of its own size, and its
+      fields are released once, whatever it is stored in }
+    procedure TestDebug_LargeRecordResults;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6656,6 +6660,98 @@ begin
       WriteLn('end');
     end.
     ''', 'caught 1' + LE + 'destroy 2' + LE + 'caught 2');
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_LargeRecordResults;
+const
+  Src = '''
+    program BigRec;
+    uses SysUtils;
+    type
+      TNode = class N: Int; end;
+      TRec = record
+        S: string; A, B, C: Int; O: TNode; D: array of string; E: Int;
+      end;
+      TBox = class
+        R: TRec;
+        Arr: array[0..1] of TRec;
+      end;
+      TBase = class
+        FR: TRec;
+        function Rec(A: Int): TRec; virtual;
+        function Two(A: Int): TRec; virtual;
+        static function GetOne(): TRec;
+        static property One: TRec read GetOne;
+      end;
+      TSub = class(TBase)
+        function Rec(A: Int): TRec; override;
+        function Two(A: Int): TRec; override;
+        function Leave(A: Int): TRec;
+        procedure Stores();
+      end;
+    function TBase.Rec(A: Int): TRec;
+    begin
+      Result.S := 'r' + IntToStr(A);
+      Result.O := TNode.Create();
+      Result.O.N := A;
+      SetLength(Result.D, 1);
+      Result.D[0] := 'd' + IntToStr(A);
+      Result.E := A
+    end;
+    function TBase.Two(A: Int): TRec; begin Result := Rec(A * 2) end;
+    static function TBase.GetOne(): TRec; begin Result.S := 'one' + IntToStr(1); Result.O := TNode.Create(); SetLength(Result.D, 1); Result.E := 1 end;
+    function TSub.Rec(A: Int): TRec; begin Result := inherited Rec(A) end;
+    function TSub.Two(A: Int): TRec; begin inherited Two(A) end;
+    function TSub.Leave(A: Int): TRec;
+    begin
+      if A > 5 then Exit(Rec(A));
+      try
+        Exit(inherited Rec(A + 1))
+      finally
+        A := 0
+      end
+    end;
+    procedure Show(const R: TRec); begin Write(R.S, R.O.N, R.D[0], R.E, ' ') end;
+    procedure SetVar(var R: TRec; X: TSub); begin R := X.Leave(6); R := X.Leave(1) end;
+    procedure TSub.Stores();
+    var
+      L: TRec;
+      B: TBox;
+      P: ^TRec;
+    begin
+      B := TBox.Create();
+      B.R := inherited Rec(10); B.R := inherited Rec(11); Show(B.R);
+      B.R := TBase.One; B.R := TBase.One; Show(B.R);
+      B.Arr[1] := inherited Rec(14); B.Arr[1] := inherited Two(15); Show(B.Arr[1]);
+      FR := inherited Rec(16); FR := inherited Two(17); Show(FR);
+      P := @L; P^ := inherited Rec(18); P^ := inherited Rec(19); Show(L);
+      L := inherited Two(21); Show(L);
+      WriteLn()
+    end;
+    function Two_(X: TSub): TRec; begin if X <> nil then begin Result := X.Rec(20); Exit(X.Two(12)) end end;
+    var
+      X: TSub;
+      G: TRec;
+    begin
+      X := TSub.Create();
+      Show(X.Rec(1)); Show(X.Two(2)); Show(X.Leave(3)); Show(X.Leave(7));
+      G := X.Leave(4); G := X.Leave(8); Show(G);
+      SetVar(G, X); Show(G); Show(Two_(X));
+      WriteLn();
+      X.Stores();
+      X := nil
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'r11d11 r44d44 r44d44 r77d77 r88d88 r22d22 r2424d2424 ' + LE +
+    'r1111d1111 one101 r3030d3030 r3434d3434 r1919d1919 r4242d4242 ' + LE, Output);
 end;
 
 initialization

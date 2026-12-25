@@ -854,7 +854,6 @@ type
       ASretSpOff: Int = SRET_NO_BUF);
     { Pre-pass: register every local/param/hidden slot a routine body needs
       so the frame size is final before the prologue's sub sp. }
-    function  MaxManagedRecRet(AStmt: TASTStmt): Int;
     procedure RegisterFrameSlots(ADecl: TMethodDecl; ABody: TBlock);
     procedure RegisterForSlots(AStmt: TASTStmt);
     { the number of hidden for-end slots RegisterForSlots gives AStmt }
@@ -3237,7 +3236,7 @@ procedure TArm64Backend.EmitInstanceFieldStore(AFld: TFieldInfo;
   AValueExpr: TASTExpr; const AInstSlot: string; AInstVarParam: Boolean;
   ABaseInfo: TFieldInfo);
 var
-  Shape: Int;
+  Tmp: string;
   Off: Int;
 begin
   { The base register already includes the intermediate (EmitInstBase applied
@@ -3286,37 +3285,25 @@ begin
   end;
   if AFld.TypeDesc.Kind = tyRecord then
   begin
-    if ((AValueExpr is TFuncCallExpr) and
-        (TFuncCallExpr(AValueExpr).ResolvedDecl <> nil)) or
-       ((AValueExpr is TMethodCallExpr) and
-        (TMethodCallExpr(AValueExpr).ResolvedMethod <> nil) and
-        not TMethodCallExpr(AValueExpr).IsConstructorCall) then
+    if IsRecordCallArg(AValueExpr) then
     begin
-      { record-returning call into a field: land the fresh value in the
-        __rret scratch, release the field's OLD refs, then memcpy in —
+      { record-returning call into a field: land the fresh value in a
+        scratch, release the field's OLD refs, then memcpy in —
         the callee's +1 field refs TRANSFER (no source retain) }
-      Shape := RecReturnShape(TRecordTypeDesc(AFld.TypeDesc));
-      if Shape = 0 then
-        EmitRecCallDispatch(AValueExpr, '__rret')
-      else
-      begin
-        EmitRecCallDispatch(AValueExpr, '');
-        EmitSlotAddr('x9', '__rret');
-        EmitRecRegsStore(Shape, TRecordTypeDesc(AFld.TypeDesc).RawSize());
-      end;
+      Tmp := EmitRecCallToRretSlot(AValueExpr);
       Self.Emit(#9'stp x19, x22, [sp, #-16]!');
       EmitInstBase('x22', AInstSlot, AInstVarParam, ABaseInfo);
       if Off <> 0 then
         EmitAddSubImm('add', 'x22', 'x22', Off);
       if not RecretManagedClean(TRecordTypeDesc(AFld.TypeDesc)) then
       begin
-        EmitSlotAddr('x19', '__rret');
+        EmitSlotAddr('x19', Tmp);
         Self.EmitAggCopyReleaseOld(AFld.TypeDesc);
       end
       else
       begin
         Self.Emit(#9'mov x0, x22');
-        EmitSlotAddr('x1', '__rret');
+        EmitSlotAddr('x1', Tmp);
         EmitIntLiteral('x2', AFld.TypeDesc.RawSize());
         EmitCallSym('memcpy');
       end;
@@ -3392,7 +3379,7 @@ end;
 procedure TArm64Backend.EmitInstanceFieldStoreStacked(AFld: TFieldInfo;
   AValueExpr: TASTExpr);
 var
-  Shape: Int;
+  Tmp:   string;
   Rec:   TRecordTypeDesc;
 begin
   { like EmitInstanceFieldStore, but the instance pointer is on TOP of the
@@ -3443,30 +3430,18 @@ begin
   begin
     { a MANAGED record field (the plain kind is the memcpy above), as
       EmitInstanceFieldStore's record arm with the base parked on the stack:
-      a record call's fresh value lands in __rret and its +1 field refs
+      a record call's fresh value lands in a scratch and its +1 field refs
       transfer; any other value retains its fields first.  Either way the
       field's old refs are released before the copy. }
     Rec := TRecordTypeDesc(AFld.TypeDesc);
-    if ((AValueExpr is TFuncCallExpr) and
-        (TFuncCallExpr(AValueExpr).ResolvedDecl <> nil)) or
-       ((AValueExpr is TMethodCallExpr) and
-        (TMethodCallExpr(AValueExpr).ResolvedMethod <> nil) and
-        not TMethodCallExpr(AValueExpr).IsConstructorCall) then
+    if IsRecordCallArg(AValueExpr) then
     begin
-      Shape := RecReturnShape(Rec);
-      if Shape = 0 then
-        EmitRecCallDispatch(AValueExpr, '__rret')
-      else
-      begin
-        EmitRecCallDispatch(AValueExpr, '');
-        EmitSlotAddr('x9', '__rret');
-        EmitRecRegsStore(Shape, Rec.RawSize());
-      end;
+      Tmp := EmitRecCallToRretSlot(AValueExpr);
       Self.Emit(#9'stp x19, x22, [sp, #-16]!');
       Self.Emit(#9'ldr x22, [sp, #16]');            { the parked base }
       if AFld.Offset <> 0 then
         EmitAddSubImm('add', 'x22', 'x22', AFld.Offset);
-      EmitSlotAddr('x19', '__rret');
+      EmitSlotAddr('x19', Tmp);
     end
     else
     begin
@@ -3783,10 +3758,10 @@ begin
     scratch's ADDRESS in x0.  Shape 0 (>16B) sret's straight into it; the
     register-returned shapes store x0/x0:x1/d0.. into it.
     The scratch is a PER-SITE frame slot sized to this record (the frame grows
-    lazily -- the body is buffered).  It used to be the shared __rret, which is
-    only 16 bytes unless a managed-record assignment in the same body widened
-    it: a larger unmanaged result (a 24-byte record's method receiver or field
-    read) overran it into the neighbouring slot.  Per site also means two such
+    lazily -- the body is buffered).  It used to be one slot shared by the
+    body, sized by a scan of its statements: a call the scan did not know (a
+    24-byte record's method receiver, `inherited F(..)`, Exit(F(..))) overran
+    it into the neighbouring slot.  Per site also means two such
     calls in one expression keep separate results. }
   Tmp := '__rtmp_' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
@@ -5782,7 +5757,7 @@ begin
   if AStmt.FieldInfo.TypeDesc.Kind = tyRecord then
   begin
     { Rec.Field := <record> — memcpy from the source's address (a record
-      lvalue) or from __rret (a record-returning call). }
+      lvalue) or from a scratch (a record-returning call). }
     if (not IsRecordCallArg(AStmt.Expr)) and
        (not RecretManagedClean(TRecordTypeDesc(AStmt.FieldInfo.TypeDesc))) then
     begin
@@ -5806,7 +5781,7 @@ begin
       Exit;
     end;
     if IsRecordCallArg(AStmt.Expr) then
-      EmitRecCallToRret(AStmt.Expr)   { x0 = __rret address; +1 refs transfer }
+      EmitRecCallToRret(AStmt.Expr)   { x0 = the scratch; +1 refs transfer }
     else
       EmitRecAddrToX0(AStmt.Expr);    { x0 = source record address (clean) }
     EmitPushX0();                     { [srcaddr] }
@@ -6142,12 +6117,12 @@ begin
       retain-source-then-release-dest discipline for MANAGED records (a plain
       memcpy for clean ones).  Mirrors the local-array record-element store
       (EmitStaticElemAssign) and the field-store leg.  A record-returning CALL
-      source has no lvalue — materialise it into __rret (its +1 field refs
+      source has no lvalue — materialise it into a scratch (its +1 field refs
       transfer, so release the dest's old refs, no source retain).  Element
       address is computed AFTER the source per the value-first rule above. }
     if IsRecordCallArg(AStmt.Expr) then
     begin
-      { Materialise the CALL into __rret FIRST (a stable frame slot), THEN
+      { Materialise the CALL into its scratch FIRST (a stable frame slot), THEN
         compute the element address fresh — a call that reallocates the SAME
         dyn-array field (Box.Recs[i] := F() where F does SetLength(Box.Recs,…))
         must not leave a stale element pointer into the freed old block.
@@ -9641,7 +9616,7 @@ begin
      (not TFieldAccessExpr(AExpr).IsConstant) then
   begin
     { field of a record-RETURNING CALL (HostTarget().OS): materialise the
-      record into the __rret scratch, then load the field at its offset }
+      record into a scratch, then load the field at its offset }
     if not IsScalarFieldValue(TFieldAccessExpr(AExpr).FieldInfo.TypeDesc) then
       InternalError('read of an aggregate field as a scalar value', AExpr);
     RecTmp := EmitRecCallToRretSlot(TFieldAccessExpr(AExpr).Base);
@@ -13009,8 +12984,8 @@ begin
     { record element: memcpy from the source record's address — managed
       fields follow the retain-source-then-release-dest discipline.
       A record-returning CALL source has no lvalue: materialise it into the
-      __rret scratch first (its +1 field refs transfer), release the dest
-      element's old managed refs, then memcpy __rret -> element (no source
+      scratch first (its +1 field refs transfer), release the dest
+      element's old managed refs, then memcpy it -> element (no source
       retain — the transfer is exact).  Mirrors the field-store leg. }
     if IsRecordCallArg(AValue) then
     begin
@@ -14754,6 +14729,7 @@ procedure TArm64Backend.EmitRecCallToSlot(AExpr: TASTExpr;
   const ASlot: string; ART: TRecordTypeDesc; ANode: TASTNode);
 var
   Shape: Int;
+  Tmp: string;
 begin
   { Slot := <record-returning call>, the slot a plain (non-var-param) local or
     global.  Shared by the assignment and by the statement form of
@@ -14761,21 +14737,14 @@ begin
   Shape := RecReturnShape(ART);
   if not RecretManagedClean(ART) then
   begin
-    { managed LHS: the callee's fresh value lands in the __rret
-      scratch first — the LHS may alias an argument, so its old field
+    { managed LHS: the callee's fresh value lands in a scratch of
+      its own first — the LHS may alias an argument, so its old field
       refs are released only AFTER the call — then moves in with the
       +1 field refs transferring (no retain). }
-    if Shape = 0 then
-      EmitRecCallDispatch(AExpr, '__rret')
-    else
-    begin
-      EmitRecCallDispatch(AExpr, '');
-      EmitSlotAddr('x9', '__rret');
-      EmitRecRegsStore(Shape, ART.RawSize());
-    end;
+    Tmp := EmitRecCallToRretSlot(AExpr);
     Self.Emit(#9'stp x19, x22, [sp, #-16]!');
     EmitSlotAddr('x22', ASlot);
-    EmitSlotAddr('x19', '__rret');
+    EmitSlotAddr('x19', Tmp);
     Self.EmitAggCopyReleaseOld(ART);
     Self.Emit(#9'ldp x19, x22, [sp], #16');
     Exit;
@@ -15453,7 +15422,7 @@ begin
     Self.Emit(#9'stp x19, x22, [sp, #-16]!');
     Owned := IsRecordCallArg(AStmt.ValExpr);
     if Owned then
-      EmitRecCallToRret(AStmt.ValExpr)            { x0 = __rret }
+      EmitRecCallToRret(AStmt.ValExpr)            { x0 = the scratch }
     else
       EmitRecAddrToX0(AStmt.ValExpr);
     Self.Emit(#9'mov x19, x0');
@@ -16815,125 +16784,6 @@ begin
   FForCountOnly := SavedOnly;
 end;
 
-function TArm64Backend.MaxManagedRecRet(AStmt: TASTStmt): Int;
-var
-  I, N: Int;
-  Elem: TTypeDesc;
-begin
-  { largest RawSize among managed-record-returning call assignments — the
-    caller routes those through a __rret scratch so the LHS's old field
-    refs can be released AFTER the callee produced the fresh value }
-  Result := 0;
-  if AStmt = nil then Exit;
-  if AStmt is TAssignment then
-  begin
-    if (TAssignment(AStmt).ResolvedLhsType <> nil) and
-       (TAssignment(AStmt).ResolvedLhsType.Kind = tyRecord) and
-       ((TAssignment(AStmt).Expr is TFuncCallExpr) or
-        (TAssignment(AStmt).Expr is TMethodCallExpr)) and
-       (not RecretManagedClean(
-          TRecordTypeDesc(TAssignment(AStmt).ResolvedLhsType)) or
-        (TAssignment(AStmt).ImplicitSelfField <> nil)) then
-      Result := TAssignment(AStmt).ResolvedLhsType.RawSize();
-    Exit;
-  end;
-  if AStmt is TFieldAssignment then
-  begin
-    { Rec.Field := <record-returning call> sret's the call into __rret then
-      memcpies into the field — size __rret to the field's record type }
-    if (TFieldAssignment(AStmt).FieldInfo <> nil) and
-       (TFieldAssignment(AStmt).FieldInfo.TypeDesc <> nil) and
-       (TFieldAssignment(AStmt).FieldInfo.TypeDesc.Kind = tyRecord) and
-       IsRecordCallArg(TFieldAssignment(AStmt).Expr) then
-      Result := TFieldAssignment(AStmt).FieldInfo.TypeDesc.RawSize();
-    Exit;
-  end;
-  if AStmt is TStaticSubscriptAssign then
-  begin
-    { Arr[I] := <record-returning call> sret's the call into __rret then
-      memcpies into the element — size __rret to the element's record type }
-    if (TStaticSubscriptAssign(AStmt).ResolvedArrayType <> nil) and
-       (TStaticSubscriptAssign(AStmt).ResolvedArrayType.Kind in
-         [tyStaticArray, tyDynArray]) and
-       IsRecordCallArg(TStaticSubscriptAssign(AStmt).ValueExpr) then
-    begin
-      if TStaticSubscriptAssign(AStmt).ResolvedArrayType.Kind =
-           tyStaticArray then
-        Elem := TStaticArrayTypeDesc(
-          TStaticSubscriptAssign(AStmt).ResolvedArrayType).ElementType
-      else
-        Elem := TDynArrayTypeDesc(
-          TStaticSubscriptAssign(AStmt).ResolvedArrayType).ElementType;
-      if (Elem <> nil) and (Elem.Kind = tyRecord) then
-        Result := Elem.RawSize();
-    end;
-    Exit;
-  end;
-  if AStmt is TCompoundStmt then
-  begin
-    for I := 0 to TCompoundStmt(AStmt).Stmts.Count - 1 do
-    begin
-      N := MaxManagedRecRet(TASTStmt(TCompoundStmt(AStmt).Stmts.Items[I]));
-      if N > Result then Result := N;
-    end;
-    Exit;
-  end;
-  if AStmt is TIfStmt then
-  begin
-    Result := MaxManagedRecRet(TIfStmt(AStmt).ThenStmt);
-    N := MaxManagedRecRet(TIfStmt(AStmt).ElseStmt);
-    if N > Result then Result := N;
-    Exit;
-  end;
-  if AStmt is TWhileStmt then
-    Result := MaxManagedRecRet(TWhileStmt(AStmt).Body)
-  else if AStmt is TForStmt then
-    Result := MaxManagedRecRet(TForStmt(AStmt).Body)
-  else if AStmt is TRepeatStmt then
-  begin
-    for I := 0 to TRepeatStmt(AStmt).Body.Stmts.Count - 1 do
-    begin
-      N := MaxManagedRecRet(TASTStmt(TRepeatStmt(AStmt).Body.Stmts.Items[I]));
-      if N > Result then Result := N;
-    end;
-  end
-  else if AStmt is TCaseStmt then
-  begin
-    for I := 0 to TCaseStmt(AStmt).Branches.Count - 1 do
-    begin
-      N := MaxManagedRecRet(
-        TCaseBranch(TCaseStmt(AStmt).Branches.Items[I]).Stmt);
-      if N > Result then Result := N;
-    end;
-    N := MaxManagedRecRet(TCaseStmt(AStmt).ElseStmt);
-    if N > Result then Result := N;
-  end
-  else if AStmt is TForInStmt then
-    Result := MaxManagedRecRet(TForInStmt(AStmt).WalkBody())
-  else if AStmt is TTryFinallyStmt then
-  begin
-    { an undersized __rret for an assignment inside a try body would be a
-      silent buffer overflow, not a NotYet — walk try bodies too }
-    Result := MaxManagedRecRet(TTryFinallyStmt(AStmt).TryBody);
-    N := MaxManagedRecRet(TTryFinallyStmt(AStmt).FinallyBody);
-    if N > Result then Result := N;
-  end
-  else if AStmt is TTryExceptStmt then
-  begin
-    Result := MaxManagedRecRet(TTryExceptStmt(AStmt).TryBody);
-    for I := 0 to TTryExceptStmt(AStmt).Handlers.Count - 1 do
-    begin
-      N := MaxManagedRecRet(TExceptHandlerClause(
-        TTryExceptStmt(AStmt).Handlers.Items[I]).Body);
-      if N > Result then Result := N;
-    end;
-    N := MaxManagedRecRet(TTryExceptStmt(AStmt).ElseBody);
-    if N > Result then Result := N;
-    N := MaxManagedRecRet(TTryExceptStmt(AStmt).ExceptBody);
-    if N > Result then Result := N;
-  end;
-end;
-
 procedure TArm64Backend.RegisterFrameSlots(ADecl: TMethodDecl; ABody: TBlock);
 var
   I, J: Int;
@@ -17268,17 +17118,6 @@ begin
   { 16-byte scratch for interface-returning calls (sret target).  Always
     reserved — cheap, and avoids a body pre-scan. }
   AddLocal('__iret', 16);
-  { __rret: scratch for record-returning calls whose result is consumed
-    without an lvalue — the managed-record-assign path (sized by
-    MaxManagedRecRet) AND record-call field reads (HostTarget().OS, sized
-    to 16 for the register-return shapes; a >16B field-read-on-call is a
-    guarded hole).  Always reserve at least 16 — cheap, avoids an
-    expression pre-scan for the field-read case. }
-  J := 16;
-  for I := 0 to ABody.Stmts.Count - 1 do
-    if MaxManagedRecRet(TASTStmt(ABody.Stmts.Items[I])) > J then
-      J := MaxManagedRecRet(TASTStmt(ABody.Stmts.Items[I]));
-  AddLocal('__rret', J);
   ReservePendRelSlots();   { BUG-048: statement-scoped deferred class releases }
   for I := 0 to ABody.Stmts.Count - 1 do
     RegisterForSlots(TASTStmt(ABody.Stmts.Items[I]));
@@ -21599,12 +21438,12 @@ begin
     { a record VALUE returned by a call is the receiver
       (TUuid.RandomUuid().ToBytes()).  A record method's Self is an ADDRESS,
       so the result is materialised and copied into a stack temp that lives
-      across the call -- __rret itself may be reused while the arguments
+      across the call -- the result's scratch may be reused while the arguments
       evaluate.  The bitwise copy MOVES the call result's field references
       into the temp, so a managed record's temp has its fields released once
       the method returns (MoneyFromStr(..).ToString()). }
     Sz := (AObjExpr.ResolvedType.RawSize() + 15) and (not 15);
-    EmitRecCallToRret(AObjExpr);           { x0 = __rret }
+    EmitRecCallToRret(AObjExpr);           { x0 = the scratch }
     EmitAddSubImm('sub', 'sp', 'sp', Sz);
     Self.Emit(#9'mov x1, x0');
     Self.Emit(#9'mov x0, sp');
@@ -22692,13 +22531,6 @@ begin
   FForN := 0;
   Self.DbgBeginFunc('_main');   { the label emitted below }
   AddLocal('__iret', 16);   { interface-returning call scratch }
-  { __rret: always >= 16 (register-shape record-call field reads); larger
-    if a managed-record assignment needs it }
-  J := 16;
-  for I := 0 to AProg.Block.Stmts.Count - 1 do
-    if MaxManagedRecRet(TASTStmt(AProg.Block.Stmts.Items[I])) > J then
-      J := MaxManagedRecRet(TASTStmt(AProg.Block.Stmts.Items[I]));
-  AddLocal('__rret', J);
   ReservePendRelSlots();   { BUG-048: statement-scoped deferred class releases }
   for I := 0 to AProg.Block.Stmts.Count - 1 do
     RegisterForSlots(TASTStmt(AProg.Block.Stmts.Items[I]));
@@ -23223,7 +23055,7 @@ end;
 procedure TArm64Backend.EmitUnitSection(AUnit: TUnit; AStmts: TObjectList;
   const ASym: string; ARegistry: TStringList; AReleaseUnit: TUnit);
 var
-  I, J: Int;
+  I: Int;
   FrameAligned: Int;
   SavedAsm, BodyBuf: TStringBuilder;
   SavedArmNodes: TStringList;
@@ -23246,13 +23078,6 @@ begin
   FIntfLocals.Clear();
   FForN := 0;
   AddLocal('__iret', 16);
-  { __rret: always >= 16 (register-shape record-call field reads) }
-  J := 16;
-  if AStmts <> nil then
-    for I := 0 to AStmts.Count - 1 do
-      if MaxManagedRecRet(TASTStmt(AStmts.Items[I])) > J then
-        J := MaxManagedRecRet(TASTStmt(AStmts.Items[I]));
-  AddLocal('__rret', J);
   ReservePendRelSlots();   { BUG-048: statement-scoped deferred class releases }
   if AStmts <> nil then
     for I := 0 to AStmts.Count - 1 do

@@ -831,7 +831,7 @@ var
 begin
   AsmT := GenAsm(SrcForLoop, TargetArm64);
   { the loop bound lives in a hidden frame slot, compared each iteration.
-    Offset-agnostic: the __iret/__rret scratch slots shift hidden-slot
+    Offset-agnostic: the __iret scratch slot shifts hidden-slot
     offsets, so match the store shape (stur to an x29-negative slot) not a
     specific offset. }
   AssertTrue('bound stored to a hidden x29 slot',
@@ -5099,7 +5099,7 @@ procedure TArm64BackendTests.TestRecordCallResult_ReceiverCopiedToStackTemp;
 var
   AsmT: string;
 begin
-  { MakePt(..).Sum(..): the record result is copied out of __rret into a
+  { MakePt(..).Sum(..): the record result is copied out of the scratch into a
     16-byte stack temp whose address is Self, and the temp is dropped after
     the call (was NotYet 'record-returning method call'). }
   AsmT := GenAsm(
@@ -5123,7 +5123,7 @@ begin
       WriteLn(MakePt(3, 4).Sum());
     end.
     ''', TargetArm64);
-  AssertTrue('temp reserved and filled from __rret',
+  AssertTrue('temp reserved and filled from the scratch',
     Pos(#9'sub sp, sp, #16'#10#9'mov x1, x0'#10#9'mov x0, sp', AsmT) >= 0);
   AssertTrue('temp dropped after the call', Pos(#9'add sp, sp, #16', AsmT) >= 0);
 end;
@@ -5304,7 +5304,7 @@ var
 begin
   { two 40-byte record-call results in one expression land in two separate
     frame scratches (x8 points at different slots), each sized to the record
-    rather than the shared 16-byte __rret. }
+    rather than the shared 16-byte slot. }
   AsmT := GenAsm(
     '''
     program P;
@@ -6032,7 +6032,7 @@ begin
     ''', TargetArm64);
   { callee retains its by-value copy's managed fields }
   AssertTrue('param field retain', Pos(#9'bl __StringAddRef', AsmT) >= 0);
-  { managed result: sret into the __rret scratch, old LHS fields released
+  { managed result: sret into the scratch, old LHS fields released
     AFTER the call, then the fresh value moves in }
   PosCall := Pos(#9'bl _Make', AsmT);
   AssertTrue('call present', PosCall >= 0);
@@ -8332,7 +8332,7 @@ var
   Obj: string;
   F: TMachOFile;
 begin
-  { MakePair(7).A — the record lands in __rret, the field loads at offset 0 }
+  { MakePair(7).A — the record lands in the scratch, the field loads at offset 0 }
   AsmT := GenAsm(
     '''
     program P;
@@ -8352,7 +8352,7 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('MakePair evaluated', Pos(#9'bl _MakePair', AsmT) >= 0);
-  { the field is read from the __rret scratch (an x29-relative address then a
+  { the field is read from the scratch (an x29-relative address then a
     load) — the store-into-scratch then load-field shape }
   AssertTrue('field loaded after materialisation',
     Pos(#9'ldrsw x0', AsmT) >= 0);
@@ -8616,8 +8616,8 @@ var
   F: TMachOFile;
 begin
   { Arr[0] := MakeSpec(5) with a MANAGED element (string field): the call
-    sret's into __rret, the dest element's old string ref is released, then
-    __rret is memcpy'd in (the +1 transfers) }
+    sret's into the scratch, the dest element's old string ref is released, then
+    the scratch is memcpy'd in (the +1 transfers) }
   AsmT := GenAsm(
     '''
     program P;
@@ -8640,7 +8640,7 @@ begin
     end.
     ''', TargetArm64);
   { the element store releases the dest's old string field before the memcpy
-    transfer — a __StringRelease then a memcpy from the __rret scratch }
+    transfer — a __StringRelease then a memcpy from the scratch }
   AssertTrue('dest old ref released', Pos(#9'bl __StringRelease', AsmT) >= 0);
   AssertTrue('transfer via memcpy', Pos(#9'bl _memcpy', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
