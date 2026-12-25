@@ -135,6 +135,9 @@ type
     FPreForms: TList<Int>;
     FPreUsed: TList<Boolean>;
     FPreSlots: TStringList;
+    { the argument each entry belongs to: the argument itself, or a var
+      argument whose index or base it is (PreEvalVarParts) }
+    FPreOwners: TObjectList;
     { the open unwind range of each '_pendrel_<n>' frame slot (-1: none) }
     FUnwPend: TList<Int>;
     { --- Stage-1 register promotion (two-pass) -----------------------
@@ -1697,6 +1700,13 @@ type
       not own, read from anywhere but a local of this routine that nothing
       else reaches }
     function PinsArg(AArg: TASTExpr): Boolean;
+    { A var argument whose address goes through more than a variable, ahead
+      of an argument that may call: what its path reads (indexes, call
+      results, pointers) is evaluated now into slots, and its address formed
+      later from them, so that it points into what the later arguments left
+      (P(DA[I(1)], Grow()) wrote into a freed block) }
+    procedure PreEvalVarParts(AOwner, AExpr: TASTExpr);
+    procedure PreEvalNode(AOwner, AExpr: TASTExpr);
     { Loads AArg from its slot if PreEvalArg evaluated it in form AForm }
     function LoadPreArg(AArg: TASTExpr; AForm: Int): Boolean;
     { Phase C — post-call epilogue: releases pinned/consumed const-string
@@ -2152,6 +2162,7 @@ begin
   FPreForms := TList<Int>.Create();
   FPreUsed := TList<Boolean>.Create();
   FPreSlots := TStringList.Create();
+  FPreOwners := TObjectList.Create(False);
   FUnwPend := TList<Int>.Create();
   FLabelCount          := 0;
   FDataGlobals         := TOrderedDictionary<string, TTypeDesc>.Create();
@@ -2267,6 +2278,7 @@ begin
   FPreForms.Free();
   FPreUsed.Free();
   FPreSlots.Free();
+  FPreOwners.Free();
   FUnwPend.Free();
   FProgScratch.Free();
   FProgScratchSz.Free();
@@ -24819,6 +24831,12 @@ begin
      ((AArg is TIdentExpr) and TIdentExpr(AArg).IsConstant) or
      ((AArg is TFieldAccessExpr) and TFieldAccessExpr(AArg).IsConstant) then
     Exit;
+  if AByRef and not AIsOpenArray then
+  begin
+    if not (AArg is TIdentExpr) then
+      Self.PreEvalVarParts(AArg, AArg);
+    Exit;
+  end;
   if not APin and not ExprMayCall(AArg) and
      (AByRef or AIsOpenArray or
       not (Own.IsNumeric() or (Own.Kind in [tyBoolean, tyEnum]) or
@@ -24891,6 +24909,60 @@ begin
   FPreForms.Add(Form);
   FPreUsed.Add(False);
   FPreSlots.Add(Slot);
+  FPreOwners.Add(AArg);
+end;
+
+procedure TX86_64Backend.PreEvalNode(AOwner, AExpr: TASTExpr);
+var
+  Slot: string;
+begin
+  if (AExpr is TIntLiteral) or (AExpr is TNilLiteral) or
+     ((AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant) or
+     ((AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant) then
+    Exit;
+  Self.EmitExprToEax(AExpr);
+  Slot := Self.NewScratchOperand(8);
+  Self.Emit(Format(#9'movq %%rax, %s', [Slot]));
+  FPreArgs.Add(AExpr);
+  FPreForms.Add(preValue);
+  FPreUsed.Add(False);
+  FPreSlots.Add(Slot);
+  FPreOwners.Add(AOwner);
+end;
+
+procedure TX86_64Backend.PreEvalVarParts(AOwner, AExpr: TASTExpr);
+var
+  FAE: TFieldAccessExpr;
+begin
+  if AExpr is TIdentExpr then
+    Exit;
+  if AExpr is TStringSubscriptExpr then
+  begin
+    Self.PreEvalVarParts(AOwner, TStringSubscriptExpr(AExpr).StrExpr);
+    Self.PreEvalNode(AOwner, TStringSubscriptExpr(AExpr).IndexExpr);
+  end
+  else if AExpr is TFieldAccessExpr then
+  begin
+    FAE := TFieldAccessExpr(AExpr);
+    if FAE.IsClassVarRead or (FAE.Base = nil) then
+      Exit;
+    { a record is a place, so is a variable; a call result or a pointer is
+      a value, read now }
+    if ((FAE.Base.ResolvedType <> nil) and
+        (FAE.Base.ResolvedType.Kind = tyRecord)) or
+       (FAE.Base is TIdentExpr) or (FAE.Base is TStringSubscriptExpr) or
+       (FAE.Base is TFieldAccessExpr) then
+      Self.PreEvalVarParts(AOwner, FAE.Base)
+    else
+      Self.PreEvalNode(AOwner, FAE.Base);
+    { an element of an array field, Hd().Arr[I(1)] }
+    if FAE.PropIndexExpr <> nil then
+      Self.PreEvalNode(AOwner, FAE.PropIndexExpr);
+  end
+  else if AExpr is TDerefExpr then
+    Self.PreEvalNode(AOwner, TDerefExpr(AExpr).Expr)
+  else
+    Self.PreEvalNode(AOwner, AExpr);
 end;
 
 function TX86_64Backend.LoadPreArg(AArg: TASTExpr; AForm: Int): Boolean;
@@ -24975,6 +25047,11 @@ begin
   for I := 0 to LastMayCall - 1 do
     if not VarPosAt(I) and Self.PinsArg(TASTExpr(AArgs.Items[I])) then
       LastPin := I;
+  { a var argument through more than a variable (PreEvalVarParts) forms
+    its address after every argument that may call: they go into slots }
+  for I := 0 to LastMayCall - 1 do
+    if VarPosAt(I) and not (TASTExpr(AArgs.Items[I]) is TIdentExpr) then
+      LastPin := LastMayCall;
   for I := 0 to AArgs.Count - 1 do
   begin
     Arg := TASTExpr(AArgs.Items[I]);
@@ -25352,16 +25429,20 @@ begin
   if FPreArgs.Count > 0 then
     for I := 0 to AArgs.Count - 1 do
     begin
-      K := FPreArgs.IndexOf(AArgs.Items[I]);
-      if K < 0 then Continue;
-      if not FPreUsed.Get(K) then
-        raise ENativeCodeGenError.Create('native backend: internal error: ' +
-          'an argument evaluated early was evaluated again (' +
-          TASTExpr(AArgs.Items[I]).ClassName + ')');
-      FPreArgs.Delete(K);
-      FPreForms.Delete(K);
-      FPreUsed.Delete(K);
-      FPreSlots.Delete(K);
+      K := FPreOwners.IndexOf(AArgs.Items[I]);
+      while K >= 0 do
+      begin
+        if not FPreUsed.Get(K) then
+          raise ENativeCodeGenError.Create('native backend: internal error: ' +
+            'an argument evaluated early was evaluated again (' +
+            TASTExpr(FPreArgs.Items[K]).ClassName + ')');
+        FPreArgs.Delete(K);
+        FPreForms.Delete(K);
+        FPreUsed.Delete(K);
+        FPreSlots.Delete(K);
+        FPreOwners.Delete(K);
+        K := FPreOwners.IndexOf(AArgs.Items[I]);
+      end;
     end;
   { this call's ranges are closed: drop them from the stack }
   while FUnwHoist.Count > RBase do

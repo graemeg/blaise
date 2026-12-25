@@ -321,6 +321,7 @@ type
       destructor left in d0. }
     procedure TestRun_FloatRecordResult_OwnedReceiverReleased;
     procedure TestRun_ArgumentFreedByLaterArgument_Kept;
+    procedure TestRun_VarArgument_AddressAfterLaterArguments;
   end;
 
 implementation
@@ -3657,6 +3658,64 @@ begin
     'destroy 5' + LE +
     'end' + LE +
     'destroy 99' + LE, 0)
+end;
+
+procedure TE2ERecordReturnTests.TestRun_VarArgument_AddressAfterLaterArguments;
+const
+  Src = '''
+    program VarLate;
+    uses SysUtils;
+    type
+      TRec = record A, B: Int64; end;
+      THolder = class FV: Int64; Arr: array of Int64; end;
+    var
+      DA: array of Int64;
+      RA: array of TRec;
+      H: THolder;
+      K: Int64;
+      Log: string;
+    function I(N: Int64): Int64; begin Log := Log + IntToStr(N); Result := N; end;
+    function Grow(): string; begin SetLength(DA, 100000); SetLength(RA, 100000); SetLength(H.Arr, 100000); Log := Log + 'g'; Result := 'x'; end;
+    function GrowI(): Int64; begin SetLength(DA, 200000); SetLength(RA, 200000); Log := Log + 'G'; Result := 7; end;
+    function Hd(): THolder; begin Log := Log + 'h'; Result := H; end;
+    function NextK(): Int64; begin K := 0; Log := Log + 'k'; Result := 1; end;
+    procedure P(var X: Int64; S: string); begin X := 42; end;
+    procedure Q(var X: Int64; N: Int64); begin X := 43 + N - N; end;
+    procedure R(var X: Int64; N: Int64; S: string); begin X := 44; end;
+    begin
+      H := THolder.Create();
+      SetLength(DA, 2); SetLength(RA, 2); SetLength(H.Arr, 2);
+      P(DA[I(1)], Grow());
+      WriteLn(Log, ' ', DA[1]); Log := '';
+      Q(DA[I(1)], GrowI());
+      WriteLn(Log, ' ', DA[1]); Log := '';
+      P(RA[I(1)].B, Grow());
+      WriteLn(Log, ' ', RA[1].B); Log := '';
+      Q(RA[I(1)].A, GrowI());
+      WriteLn(Log, ' ', RA[1].A); Log := '';
+      P(Hd().Arr[I(1)], Grow());
+      WriteLn(Log, ' ', H.Arr[1]); Log := '';
+      P(Hd().FV, Grow());
+      WriteLn(Log, ' ', H.FV); Log := '';
+      K := 1;
+      Q(DA[K], NextK());
+      WriteLn(Log, ' ', DA[0], ' ', DA[1]); Log := '';
+      R(DA[I(1)], GrowI(), Grow());
+      WriteLn(Log, ' ', DA[1]); Log := '';
+    end.
+    ''';
+begin
+  { a var argument's address is formed after the arguments to its right, which may move what it points into; what its path reads is read in its turn }
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '1g 42' + LE +
+    '1G 43' + LE +
+    '1g 42' + LE +
+    '1G 43' + LE +
+    'h1g 42' + LE +
+    'hg 42' + LE +
+    'k 0 43' + LE +
+    '1Gg 44' + LE, 0)
 end;
 
 initialization

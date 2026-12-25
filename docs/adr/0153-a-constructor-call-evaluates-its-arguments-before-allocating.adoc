@@ -59,6 +59,10 @@ Consequences visible to a program:
   statement ends: the later argument may free its source (`P(H.FO,
   ClearO())`).  A local of the routine that nothing else reaches needs no
   such reference.
+* A var or out argument is evaluated in its turn as far as it reads values
+  (indexes, call results, pointers), but its address is formed after the
+  last argument: `P(DA[I(1)], Grow())` calls `I` before `Grow` and writes
+  into the array `Grow` left.
 
 == Rationale
 

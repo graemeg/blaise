@@ -328,6 +328,11 @@ type
       (unwind design D4: an operand held across a later call lives at a
       fixed x29 offset the unwind tables can name, not in an sp push) }
     FOpndTop: Int;
+    { Parts of a var argument's path evaluated in the argument's turn
+      (PreEvalVarParts): the node and the frame slot that holds its value,
+      which EmitExprToX0 reads in its place.  Not owned. }
+    FPreNodes: TObjectList;
+    FPreNodeSlots: TStringList;
     FStrTransTop: Int;       { '__strtrans_<n>' park slots in use by the
                                    calls currently being emitted -- a call
                                    nested in an argument parks ABOVE its
@@ -417,6 +422,14 @@ type
       does not own, read from anywhere but a local of this routine that
       nothing else reaches }
     function  PinsArg(AArg: TASTExpr): Boolean;
+    { A var argument whose address goes through more than a variable, ahead
+      of an argument that may call: what its path reads (indexes, call
+      results, pointers) is evaluated in its turn into slots, and EmitCall
+      forms its address after the last argument, so that it points into
+      what the later arguments left (P(DA[I(1)], Grow()) wrote into a
+      freed block) }
+    procedure PreEvalVarParts(AExpr: TASTExpr);
+    procedure PreEvalNode(AExpr: TASTExpr);
     { True when AParams has any var/out string param (the F(const A; var B)
       alias hazard that forces a plain-local source to pin). }
     function  ParamsHaveVarString(AParams: TObjectList): Boolean;
@@ -1434,11 +1447,15 @@ begin
   FHandlerVars := TStringList.Create();
   FAppendReach := TStringList.Create();
   FAppendReach.CaseSensitive := False;
+  FPreNodes := TObjectList.Create(False);
+  FPreNodeSlots := TStringList.Create();
 end;
 
 destructor TArm64Backend.Destroy;
 begin
   FAppendReach.Free();
+  FPreNodes.Free();
+  FPreNodeSlots.Free();
   FUnw.Free();
   FUnwAggTypes.Free();
   FUnwAggLbls.Free();
@@ -1915,6 +1932,59 @@ begin
        P.ResolvedType.IsString() then
       Exit(True);
   end;
+end;
+
+procedure TArm64Backend.PreEvalNode(AExpr: TASTExpr);
+var
+  Slot: string;
+begin
+  if (AExpr is TIntLiteral) or (AExpr is TNilLiteral) or
+     ((AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant) or
+     ((AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant) then
+    Exit;
+  Self.EmitExprToX0(AExpr);
+  Slot := '__pvar_' + IntToStr(FJArgN);
+  FJArgN := FJArgN + 1;
+  if not FFrame.ContainsKey(Slot) then
+    AddLocal(Slot, 8);
+  EmitStoreSlot('x0', Slot);
+  FPreNodes.Add(AExpr);
+  FPreNodeSlots.Add(Slot);
+end;
+
+procedure TArm64Backend.PreEvalVarParts(AExpr: TASTExpr);
+var
+  FAE: TFieldAccessExpr;
+begin
+  if AExpr is TIdentExpr then
+    Exit;
+  if AExpr is TStringSubscriptExpr then
+  begin
+    Self.PreEvalVarParts(TStringSubscriptExpr(AExpr).StrExpr);
+    Self.PreEvalNode(TStringSubscriptExpr(AExpr).IndexExpr);
+  end
+  else if AExpr is TFieldAccessExpr then
+  begin
+    FAE := TFieldAccessExpr(AExpr);
+    if FAE.IsClassVarRead or (FAE.Base = nil) then
+      Exit;
+    { a record is a place, so is a variable; a call result or a pointer is
+      a value, read now }
+    if ((FAE.Base.ResolvedType <> nil) and
+        (FAE.Base.ResolvedType.Kind = tyRecord)) or
+       (FAE.Base is TIdentExpr) or (FAE.Base is TStringSubscriptExpr) or
+       (FAE.Base is TFieldAccessExpr) then
+      Self.PreEvalVarParts(FAE.Base)
+    else
+      Self.PreEvalNode(FAE.Base);
+    { an element of an array field, Hd().Arr[I(1)] }
+    if FAE.PropIndexExpr <> nil then
+      Self.PreEvalNode(FAE.PropIndexExpr);
+  end
+  else if AExpr is TDerefExpr then
+    Self.PreEvalNode(TDerefExpr(AExpr).Expr)
+  else
+    Self.PreEvalNode(AExpr);
 end;
 
 function TArm64Backend.PinsArg(AArg: TASTExpr): Boolean;
@@ -6813,6 +6883,7 @@ var
   ShadowTop, ShadowH, ShadowH2: Int;
   Dest, LReg, RReg, Dst: string;
   DestW, Wide: Boolean;
+  PreIdx: Int;
 
   { the operands in x0 and x1, for an operator that works on them in place }
   procedure OperandsToX0X1;
@@ -6844,6 +6915,16 @@ begin
   Dest := FIntDest;
   DestW := FIntDestW;
   FIntDest := '';
+  { part of a var argument's path, evaluated in its turn (PreEvalVarParts) }
+  if FPreNodes.Count > 0 then
+  begin
+    PreIdx := FPreNodes.IndexOf(AExpr);
+    if PreIdx >= 0 then
+    begin
+      EmitLoadSlot('x0', FPreNodeSlots.Strings[PreIdx]);
+      Exit;
+    end;
+  end;
   if IsIndexCheck(AExpr) then
   begin
     EmitIndexCheck(TFuncCallExpr(AExpr));
@@ -18684,7 +18765,9 @@ var
   CtorClass: TRecordTypeDesc;
   CtorSym, CtorSlot: string;
   CtorLine, RecvOff: Int;
-  LastMayCall: Int;
+  LastMayCall, PreMark: Int;
+  LateArgs: TObjectList;
+  LatePos: TList<Int>;
 
   { a reference (Arg, in x0; an interface's itab in x1) that an argument to
     its right may free while it waits on the stack takes a reference of its
@@ -18712,6 +18795,9 @@ begin
   while (LastMayCall >= 0) and
         not ExprMayCall(TASTExpr(AArgs.Items[LastMayCall])) do
     LastMayCall := LastMayCall - 1;
+  PreMark := FPreNodes.Count;
+  LateArgs := TObjectList.Create(False);
+  LatePos := TList<Int>.Create();
   SetLength(RecH, AArgs.Count);
   for I := 0 to AArgs.Count - 1 do
     RecH[I] := -1;
@@ -19000,8 +19086,18 @@ begin
         { var/out param: pass the lvalue's address.  A var param handed
           straight through to another var param forwards the address it
           already holds; a field lvalue (CD.Field) passes the field's
-          address computed from its owning record/instance. }
-        EmitVarArgAddrToX0(Arg);
+          address computed from its owning record/instance.  Ahead of an
+          argument that may call, a path's parts are read now and the
+          address formed after the last argument (PreEvalVarParts). }
+        if (I < LastMayCall) and not (Arg is TIdentExpr) then
+        begin
+          Self.PreEvalVarParts(Arg);
+          LateArgs.Add(Arg);
+          LatePos.Add(PopRegs.Count);
+          Self.Emit(#9'mov x0, xzr');
+        end
+        else
+          EmitVarArgAddrToX0(Arg);
         EmitPushX0();
         if NInt >= 8 then
         begin
@@ -19592,6 +19688,18 @@ begin
         { every value type kind has an arm above; C variadic extras are
           limited to scalars by ValidateVarArgsExtras }
         InternalError('call argument of this type', Arg);
+    end;
+    { the late var addresses, into their places in the pushed run }
+    for I := 0 to LateArgs.Count - 1 do
+    begin
+      EmitVarArgAddrToX0(TASTExpr(LateArgs.Items[I]));
+      Self.Emit(Format(#9'str x0, [sp, #%d]',
+        [(PopRegs.Count - 1 - LatePos.Get(I)) * 16]));
+    end;
+    while FPreNodes.Count > PreMark do
+    begin
+      FPreNodes.Delete(FPreNodes.Count - 1);
+      FPreNodeSlots.Delete(FPreNodeSlots.Count - 1);
     end;
     if CtorAlloc then
     begin
