@@ -6215,16 +6215,8 @@ begin
 
   { Typeinfo blocks for generic interface instances (WEAK — bare-named,
     any object may carry the copy; BUG-004).
-    InstName is mangled HERE rather than trusted as-is: it is built by the
-    semantic pass as BaseName + '_' + each argument's source spelling, so a
-    NESTED generic argument (IBox<TList<Integer>>) leaves the inner '<'/'>'
-    in place.  Every REFERENCE computes its name through NativeMangle (see
-    IntfTypeInfoName), so a bare definition emitted
-    typeinfo.IBox_TList<Integer> while the reference asked for
-    typeinfo.IBox_TList_Integer and dangled at link.  Mangling at the
-    emission site mirrors how generic CLASS instances are handled (the
-    class path passes GI.TypeName through ClassSymName) and keeps name
-    mangling a backend concern. }
+    Every reference computes its name through NativeMangle, too
+    (IntfTypeInfoName). }
   for I := 0 to AGenericIntfInstances.Count - 1 do
   begin
     GII := TGenericInterfaceInstance(AGenericIntfInstances.Items[I]);

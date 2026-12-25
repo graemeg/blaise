@@ -803,11 +803,21 @@ begin
     Result := AName;
 end;
 
-{ The name a debugger's user types for a member: TFoo_Bar for the symbol
-  TFoo..Bar (uRtlNames.MemberSymName), as the records always had it. }
+{ The name a debugger's user types for a symbol, as the records always had it:
+  TFoo_Bar for the member TFoo..Bar (uRtlNames.MemberSymName), TBox_Int64 for
+  TBox.1Int64.3 and F_D_S for F.5S (CodegenMangle). }
 function ShownMember(const ASymbol: string): string;
+const
+  Shown: array[0..9] of string = ('m', '_', '_', '', '_', '_D_', '_V_', '_P_',
+    '_', '');
+var
+  I: Int;
 begin
   Result := ReplaceAll(ASymbol, '..', '_');
+  for I := Ord('a') to Ord('d') do
+    Result := ReplaceAll(Result, '.0' + Chr(I), '_');
+  for I := 0 to High(Shown) do
+    Result := ReplaceAll(Result, '.' + IntToStr(I), Shown[I]);
 end;
 
 { The user-facing name of an emitted symbol: AsmSym, ProgramSymName and

@@ -54,7 +54,9 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 53; { v53: a member of a type is named X..Member, and a
+  IFACE_VERSION = 54; { v54: '<', '$' and their like are a dot and a digit in
+                          a symbol (TBox.1Int64.3).
+                        v53: a member of a type is named X..Member, and a
                           nested routine Outer..Inner.
                         v52: every label the compiler makes has a dot
                           (typeinfo.X, u1.init), so objects of older ones do
@@ -1286,7 +1288,7 @@ begin
       Line := Line + EncodeLpstr(R.CallingConv);
       { ResolvedEmitName — the mangled link symbol.  Required for overloaded
         free routines (e.g. GCHashOf): each overload has a distinct mangled
-        name ('..._GCHashOf_D_S' etc.).  Without it the importer falls back
+        name ('..._GCHashOf.5S' etc.).  Without it the importer falls back
         to the unmangled 'Unit_Name' for every overload, so a call site emits
         a reference to a symbol that does not exist in the cached .o. }
       Line := Line + EncodeLpstr(R.ResolvedEmitName);

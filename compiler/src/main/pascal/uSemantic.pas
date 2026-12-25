@@ -9478,7 +9478,6 @@ var
   Par:         TMethodParam;
   Sym:         TSymbol;
   GII:         TGenericInterfaceInstance;
-  MangledName: string;
   VarFlags:    string;
   ParentName:  string;
   ParentDesc:  TTypeDesc;
@@ -9512,11 +9511,6 @@ begin
     begin
       Exit(TInterfaceTypeDesc(Sym.TypeDesc));
     end;
-
-    { Build mangled name: IEqualityComparer<Integer> → IEqualityComparer_Integer }
-    MangledName := BaseName;
-    for I := 0 to Args.Count - 1 do
-      MangledName := MangledName + '_' + Args.Strings[I];
 
     { Create the concrete interface type descriptor }
     Result := FTable.NewInterfaceType(ATypeName);
@@ -9568,7 +9562,7 @@ begin
 
     { Register the instantiation for codegen }
     GII          := TGenericInterfaceInstance.Create();
-    GII.InstName := MangledName;
+    GII.InstName := ATypeName;
     GII.IntfDef  := nil;
     GII.TypeDesc := Result;
     TakeInstanceDeps(GII);
@@ -23684,12 +23678,17 @@ function TSemanticAnalyser.MangleParamSig(ADecl: TMethodDecl): string;
 var
   I:   Int;
   Par: TMethodParam;
+  Code: string;
 begin
   Result := '';
   for I := 0 to ADecl.Params.Count - 1 do
   begin
     Par    := TMethodParam(ADecl.Params.Items[I]);
-    Result := Result + MangleTypeCode(Par.ResolvedType, Par.IsVarParam);
+    Code := MangleTypeCode(Par.ResolvedType, Par.IsVarParam);
+    { a type's name needs an end: (Ta, Tb) and (TaRTb) are two signatures }
+    if (I < ADecl.Params.Count - 1) and (Length(Code) > 1) then
+      Code := Code + ',';
+    Result := Result + Code;
   end;
 end;
 

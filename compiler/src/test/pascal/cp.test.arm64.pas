@@ -2064,8 +2064,8 @@ begin
     end.
     ''', TargetArm64);
   { Monomorphised name: <Template>_<Arg>_<Method>, matching x86-64. }
-  AssertTrue('instance method body emitted', Pos('TB_Int32..G:', AsmT) >= 0);
-  AssertTrue('and is called', Pos('bl _TB_Int32..G', AsmT) >= 0);
+  AssertTrue('instance method body emitted', Pos('TB.1Int32.3..G:', AsmT) >= 0);
+  AssertTrue('and is called', Pos('bl _TB.1Int32.3..G', AsmT) >= 0);
   { Self is the record's ADDRESS, exactly as for a non-generic record method. }
   AssertTrue('receiver address formed, not loaded',
     Pos('add x0, x0, _g.b@PAGEOFF', AsmT) >= 0);
@@ -2099,8 +2099,8 @@ begin
     ''', TargetArm64);
   { Two specialisations of one template are two DISTINCT functions — emitting
     only the first would silently give the string instance the integer body. }
-  AssertTrue('Int32 instance emitted', Pos('TB_Int32..G:', AsmT) >= 0);
-  AssertTrue('string instance emitted', Pos('TB_string..G:', AsmT) >= 0);
+  AssertTrue('Int32 instance emitted', Pos('TB.1Int32.3..G:', AsmT) >= 0);
+  AssertTrue('string instance emitted', Pos('TB.1string.3..G:', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestGenericRecord_InstanceMethodIsWeakBound;
@@ -2128,7 +2128,7 @@ begin
   { Weak, not global: two units instantiating TB<Integer> must collapse to one
     definition at link time rather than colliding with a duplicate symbol. }
   AssertTrue('instance method is weak-bound',
-    Pos('.weak_definition _TB_Int32..G', AsmT) >= 0);
+    Pos('.weak_definition _TB.1Int32.3..G', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestManagedRecord_CopyAndFieldStore;
@@ -3251,12 +3251,12 @@ begin
     ''', TargetArm64);
   { the monomorphised constructor body must be defined EXACTLY once }
   N := 0;
-  P := PosEx('TBox_Int32..Put:', AsmT, 0);
+  P := PosEx('TBox.1Int32.3..Put:', AsmT, 0);
   while P >= 0 do
   begin
     N := N + 1;
     if P + 1 > Length(AsmT) then break;
-    P := PosEx('TBox_Int32..Put:', AsmT, P + 1);
+    P := PosEx('TBox.1Int32.3..Put:', AsmT, P + 1);
   end;
   AssertEquals('unit generic-instance body emitted exactly once', 1, N);
 end;
@@ -3361,10 +3361,10 @@ begin
   { the monomorphised TBox<Integer>.Put body is DEFINED (a label), not just
     referenced }
   AssertTrue('TBox<Int32>.Put body is defined',
-    Pos('TBox_Int32..Put:', AsmT) >= 0);
+    Pos('TBox.1Int32.3..Put:', AsmT) >= 0);
   { and it is weak-bound (bare generic-instance symbol) for cross-object dedup }
   AssertTrue('the generic-instance method body is weak',
-    Pos('.weak_definition _TBox_Int32..Put', AsmT) >= 0);
+    Pos('.weak_definition _TBox.1Int32.3..Put', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestClassTypeinfo_InstanceSizeCoversAllFields;
@@ -6611,12 +6611,12 @@ begin
     ''', TargetArm64);
   { the itab and impllist are weak-bound for the generic instance }
   AssertTrue('itab weak-bound',
-    Pos('.weak_definition _itab.TBox_Int32.IHolder', AsmStr) >= 0);
+    Pos('.weak_definition _itab.TBox.1Int32.3.IHolder', AsmStr) >= 0);
   AssertTrue('impllist weak-bound',
-    Pos('.weak_definition _impllist.TBox_Int32', AsmStr) >= 0);
+    Pos('.weak_definition _impllist.TBox.1Int32.3', AsmStr) >= 0);
   { the itab entry points at the clone's own instance-mangled method }
   AssertTrue('itab binds the clone method',
-    Pos('_itab.TBox_Int32.IHolder:' + LF + #9'.quad _TBox_Int32..Get',
+    Pos('_itab.TBox.1Int32.3.IHolder:' + LF + #9'.quad _TBox.1Int32.3..Get',
         AsmStr) >= 0);
   Obj := AssembleArm64ToBytes(AsmStr);
   F := ParseMachO(Obj, 'arm64gii.o');
@@ -6658,12 +6658,12 @@ begin
     ''', TargetArm64);
   { the generic-interface instance typeinfo is emitted weak }
   AssertTrue('weak generic-intf typeinfo',
-    Pos('.weak_definition _typeinfo.ITransform_Int32', AsmT) >= 0);
+    Pos('.weak_definition _typeinfo.ITransform.1Int32.3', AsmT) >= 0);
   AssertTrue('generic-intf typeinfo label',
-    Pos('_typeinfo.ITransform_Int32:', AsmT) >= 0);
+    Pos('_typeinfo.ITransform.1Int32.3:', AsmT) >= 0);
   { the class's impllist references that typeinfo }
   AssertTrue('impllist references the instance typeinfo',
-    Pos(#9'.quad _typeinfo.ITransform_Int32', AsmT) >= 0);
+    Pos(#9'.quad _typeinfo.ITransform.1Int32.3', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestAbstractInterfaceMethodItab;
@@ -7273,19 +7273,19 @@ begin
   { instance symbols are BARE (no unit prefix) and WEAK — every object
     that materialises the same instance carries an identical copy and
     the linker keeps one (BUG-004) }
-  AssertTrue('weak typeinfo', Pos('.weak_definition _typeinfo.TBox_Int64', AsmT) >= 0);
-  AssertTrue('weak vtable', Pos('.weak_definition _vtable.TBox_Int64', AsmT) >= 0);
+  AssertTrue('weak typeinfo', Pos('.weak_definition _typeinfo.TBox.1Int64.3', AsmT) >= 0);
+  AssertTrue('weak vtable', Pos('.weak_definition _vtable.TBox.1Int64.3', AsmT) >= 0);
   AssertTrue('weak cleanup',
-    Pos('.weak_definition __FieldCleanup.TBox_Int64', AsmT) >= 0);
-  AssertTrue('instance method body', Pos('TBox_Int64..Put:', AsmT) >= 0);
-  AssertTrue('weak method bind', Pos('.weak_definition _TBox_Int64..Put', AsmT) >= 0);
+    Pos('.weak_definition __FieldCleanup.TBox.1Int64.3', AsmT) >= 0);
+  AssertTrue('instance method body', Pos('TBox.1Int64.3..Put:', AsmT) >= 0);
+  AssertTrue('weak method bind', Pos('.weak_definition _TBox.1Int64.3..Put', AsmT) >= 0);
   { instance is constructed through its own typeinfo }
   { ctor allocates via __ClassAlloc (eddb5c18): the instance-specific symbol on
     that path is the field-cleanup fn }
   AssertTrue('ctor field-cleanup ref',
-    Pos('adrp x1, __FieldCleanup.TBox_Int64@PAGE', AsmT) >= 0);
+    Pos('adrp x1, __FieldCleanup.TBox.1Int64.3@PAGE', AsmT) >= 0);
   { the generic FUNCTION instance is emitted weak too }
-  AssertTrue('weak func instance', Pos('.weak_definition _Pick_Int64', AsmT) >= 0);
+  AssertTrue('weak func instance', Pos('.weak_definition _Pick.1Int64.3', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64gen.o');
   try
@@ -7324,13 +7324,13 @@ begin
     end.
     ''', TargetArm64);
   { the monomorphised instance bodies are emitted with weak binding }
-  AssertTrue('Wrap instance body', Pos('TBox..Wrap_Int32:', AsmT) >= 0);
-  AssertTrue('Wrap weak bind', Pos('.weak_definition _TBox..Wrap_Int32', AsmT) >= 0);
-  AssertTrue('AddBase instance body', Pos('TBox..AddBase_Int32:', AsmT) >= 0);
-  AssertTrue('AddBase weak bind', Pos('.weak_definition _TBox..AddBase_Int32', AsmT) >= 0);
+  AssertTrue('Wrap instance body', Pos('TBox..Wrap.1Int32.3:', AsmT) >= 0);
+  AssertTrue('Wrap weak bind', Pos('.weak_definition _TBox..Wrap.1Int32.3', AsmT) >= 0);
+  AssertTrue('AddBase instance body', Pos('TBox..AddBase.1Int32.3:', AsmT) >= 0);
+  AssertTrue('AddBase weak bind', Pos('.weak_definition _TBox..AddBase.1Int32.3', AsmT) >= 0);
   { the call sites reference the same mangled labels }
-  AssertTrue('Wrap called', Pos(#9'bl _TBox..Wrap_Int32', AsmT) >= 0);
-  AssertTrue('AddBase called', Pos(#9'bl _TBox..AddBase_Int32', AsmT) >= 0);
+  AssertTrue('Wrap called', Pos(#9'bl _TBox..Wrap.1Int32.3', AsmT) >= 0);
+  AssertTrue('AddBase called', Pos(#9'bl _TBox..AddBase.1Int32.3', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestClosure_CaptureFree_ValueParamCall;

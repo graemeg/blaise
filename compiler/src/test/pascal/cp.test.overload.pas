@@ -1056,12 +1056,12 @@ begin
     else
       Target := TargetArm64;
     Text := GenAsm(Src, Target);
-    AssertTrue(Target + ' F(TInts)', Pos('F_D_Yi:', Text) >= 0);
-    AssertTrue(Target + ' F(TStrs)', Pos('F_D_YS:', Text) >= 0);
-    AssertTrue(Target + ' G(TPair)', Pos('G_D_Z0_1_i:', Text) >= 0);
-    AssertTrue(Target + ' G(TTrio)', Pos('G_D_Z0_2_i:', Text) >= 0);
-    AssertTrue(Target + ' H(TAClass)', Pos('H_D_MKTA:', Text) >= 0);
-    AssertTrue(Target + ' no unspellable code', Pos('_D_?', Text) < 0);
+    AssertTrue(Target + ' F(TInts)', Pos('F.5Yi:', Text) >= 0);
+    AssertTrue(Target + ' F(TStrs)', Pos('F.5YS:', Text) >= 0);
+    AssertTrue(Target + ' G(TPair)', Pos('G.5Z0_1_i:', Text) >= 0);
+    AssertTrue(Target + ' G(TTrio)', Pos('G.5Z0_2_i:', Text) >= 0);
+    AssertTrue(Target + ' H(TAClass)', Pos('H.5MKTA:', Text) >= 0);
+    AssertTrue(Target + ' no unspellable code', Pos('.5?', Text) < 0);
   end;
   AssertTrue('one array shape under two names is one signature',
     Pos('has the same parameter signature', SemanticError('''
@@ -1110,10 +1110,10 @@ begin
     else
       Target := TargetArm64;
     Text := GenAsm(Src, Target);
-    AssertTrue(Target + ' F(Int32) emitted', Pos('F_D_i:', Text) >= 0);
+    AssertTrue(Target + ' F(Int32) emitted', Pos('F.5i:', Text) >= 0);
     AssertTrue(Target + ' F(Int32) emitted once',
-      Pos('F_D_i:', Copy(Text, Pos('F_D_i:', Text) + 1, MaxInt)) < 0);
-    AssertTrue(Target + ' F(string) emitted', Pos('F_D_S:', Text) >= 0);
+      Pos('F.5i:', Copy(Text, Pos('F.5i:', Text) + 1, MaxInt)) < 0);
+    AssertTrue(Target + ' F(string) emitted', Pos('F.5S:', Text) >= 0);
   end;
 end;
 
@@ -1254,13 +1254,13 @@ const
     ''';
 begin
   AssertEquals('Int overload', '',
-    AsmMissing(Src, 'Outer..Show_D_l:', '_Outer..Show_D_l:'));
+    AsmMissing(Src, 'Outer..Show.5l:', '_Outer..Show.5l:'));
   AssertEquals('string overload', '',
-    AsmMissing(Src, 'Outer..Show_D_S:', '_Outer..Show_D_S:'));
+    AsmMissing(Src, 'Outer..Show.5S:', '_Outer..Show.5S:'));
   AssertEquals('Show(1) calls the Int overload', '',
-    AsmMissing(Src, 'callq Outer..Show_D_l', 'bl _Outer..Show_D_l'));
+    AsmMissing(Src, 'callq Outer..Show.5l', 'bl _Outer..Show.5l'));
   AssertEquals('Show(''a'') calls the string overload', '',
-    AsmMissing(Src, 'callq Outer..Show_D_S', 'bl _Outer..Show_D_S'));
+    AsmMissing(Src, 'callq Outer..Show.5S', 'bl _Outer..Show.5S'));
 end;
 
 procedure TOverloadTests.TestSemantic_NestedRoutine_ArgumentTypeChecked;

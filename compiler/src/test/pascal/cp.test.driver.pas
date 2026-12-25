@@ -786,7 +786,7 @@ begin
     The real case that motivated the guard is the first one: a generic
     interface instance whose typeinfo definition went out unmangled. }
   AssertTrue('typeinfo. is ours',
-    IsCompilerEmittedSymbol('typeinfo.IMap_string_TList_TPosting'));
+    IsCompilerEmittedSymbol('typeinfo.IMap.1string.2TList.1TPosting.3.3'));
   AssertTrue('vtable. is ours',   IsCompilerEmittedSymbol('vtable.TFoo'));
   AssertTrue('itab. is ours',     IsCompilerEmittedSymbol('itab.TFoo.IBar'));
   AssertTrue('impllist. is ours', IsCompilerEmittedSymbol('impllist.TFoo'));

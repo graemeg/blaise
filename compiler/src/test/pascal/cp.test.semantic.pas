@@ -433,7 +433,7 @@ begin
   { F(Int) is inlined on x86-64; F(string) and Check take a string, so
     every ISA calls them }
   AssertEquals('TC.Run calls the program''s F(string)', '',
-    AsmMissing(Src, #9'callq F_D_S' + #10, #9'bl _F_D_S' + #10));
+    AsmMissing(Src, #9'callq F.5S' + #10, #9'bl _F.5S' + #10));
   AssertEquals('and its Check, not the field', '',
     AsmMissing(Src, #9'callq Check' + #10, #9'bl _Check' + #10));
   AssertTrue('x86-64 never calls the method TC.F',

@@ -118,6 +118,9 @@ type
     { a static variable's bare name is in scope in its class only }
     procedure TestCompile_BareStaticVarOutsideItsClass;
     procedure TestRun_BareStaticVarInItsClass;
+    { the symbols of instances and overloads are no plain name's }
+    procedure TestRun_InstanceBesideAComposedName;
+    procedure TestRun_OverloadBesideAComposedName;
   end;
 
 implementation
@@ -4307,6 +4310,283 @@ begin
     end.
     ''',
     '1 2');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_InstanceBesideAComposedName;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('a class', '''
+    program prg;
+    type
+      TBox<T> = class
+        N: T;
+        static var G: Int;
+        function M: Int; virtual;
+        destructor Destroy; override;
+      end;
+      TBox_Int64 = class
+        N: string;
+        static var G: Int;
+        function M: Int; virtual;
+      end;
+    function TBox<T>.M: Int;
+    begin
+      Result := 1;
+    end;
+    destructor TBox<T>.Destroy;
+    begin
+      inherited Destroy();
+    end;
+    function TBox_Int64.M: Int;
+    begin
+      Result := 2;
+    end;
+    begin
+      TBox<Int>.G := 7;
+      TBox_Int64.G := 8;
+      Write(TBox<Int>.Create().M(), ' ', TBox_Int64.Create().M(), ' ', TBox<Int>.G, ' ', TBox_Int64.G);
+    end.
+    ''',
+    '1 2 7 8');
+  AssertPrints('a routine', '''
+    program prg;
+    function F<T>(X: T): Int;
+    begin
+      Result := 1;
+    end;
+    function F_Int64(X: Int): Int;
+    begin
+      Result := 2;
+    end;
+    begin
+      Write(F<Int>(3), ' ', F_Int64(3));
+    end.
+    ''',
+    '1 2');
+  AssertPrints('a record', '''
+    program prg;
+    type
+      TBox<T> = record
+        N: T;
+        function M: Int;
+      end;
+      TBox_Int64 = record
+        N: string;
+        function M: Int;
+      end;
+    function TBox<T>.M: Int;
+    begin
+      Result := 1;
+    end;
+    function TBox_Int64.M: Int;
+    begin
+      Result := 2;
+    end;
+    var
+      A: TBox<Int>;
+      B: TBox_Int64;
+    begin
+      Write(A.M(), ' ', B.M());
+    end.
+    ''',
+    '1 2');
+  AssertPrints('two instances', '''
+    program prg;
+    type
+      TX = class
+      end;
+      TX_TX = class
+      end;
+      T2<A, B> = class
+        function M: Int;
+      end;
+    function T2<A, B>.M: Int;
+    begin
+      Result := SizeOf(A) div 8;
+    end;
+    type
+      R = record
+        P, Q: Int;
+      end;
+      R_R = record
+        P: Int;
+      end;
+    begin
+      Write(T2<R_R, R>.Create().M(), ' ', T2<R, R_R>.Create().M());
+    end.
+    ''',
+    '1 2');
+  AssertPrints('an interface', '''
+    program prg;
+    uses SysUtils;
+    type
+      IBox<T> = interface
+        function M: Int;
+      end;
+      IA = IBox<Int>;
+      IBox_Int64 = interface
+        function M: Int;
+      end;
+      T = class(TObject, IBox<Int>)
+        function M: Int;
+      end;
+    function T.M: Int;
+    begin
+      Result := 1;
+    end;
+    var
+      O: T;
+    begin
+      O := T.Create();
+      Write(Supports(O, IA), ' ', Supports(O, IBox_Int64));
+    end.
+    ''',
+    'True False');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TBox<T> = class
+        N: T;
+        function M: Int;
+      end;
+    function FromU: Int;
+    implementation
+    function TBox<T>.M: Int;
+    begin
+      Result := 1;
+    end;
+    function FromU: Int;
+    begin
+      Result := TBox<Int>.Create().M();
+    end;
+    end.
+    ''');
+  AssertPrints('an instance made in a unit', '''
+    program prg;
+    uses ua;
+    type
+      TBox_Int64 = class
+        N: string;
+        function M: Int;
+      end;
+    function TBox_Int64.M: Int;
+    begin
+      Result := 2;
+    end;
+    begin
+      Write(FromU(), ' ', TBox_Int64.Create().M(), ' ', TBox<Int>.Create().M());
+    end.
+    ''',
+    '1 2 1');
+  AssertPrints('arguments of every kind', '''
+    program prg;
+    type
+      TE = (e1, e2);
+      TBox<T> = class
+        N: T;
+        function M: Int;
+      end;
+      TF = procedure(X: Int) of object;
+      TR = array[-1..3] of Int;
+      TD = array of string;
+      A1 = TBox<TR>;
+      TS = set of TE;
+      TP = ^Int;
+      A2 = TBox<TS>;
+      A3 = TBox<TP>;
+      A4 = TBox<TD>;
+      A5 = TBox<TF>;
+      B2 = TBox<TBox<Int>>;
+      A6 = TBox<B2>;
+      TQ = procedure(X: Int; const S: string);
+      A7 = TBox<TQ>;
+    function TBox<T>.M: Int;
+    begin
+      Result := 1;
+    end;
+    begin
+      Write(A1.Create().M(), ' ', A2.Create().M(), ' ', A3.Create().M(), ' ', A4.Create().M(), ' ', A5.Create().M(), ' ', A6.Create().M(), ' ', A7.Create().M());
+    end.
+    ''',
+    '1 1 1 1 1 1 1');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_OverloadBesideAComposedName;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('a routine named as an overload''s symbol', '''
+    program prg;
+    function F(const S: string): string; overload;
+    begin
+      Result := 'S';
+    end;
+    function F(X: Int): string; overload;
+    begin
+      Result := 'I';
+    end;
+    function F_D_S: string;
+    begin
+      Result := 'D';
+    end;
+    function F_D_string: string;
+    begin
+      Result := 'D';
+    end;
+    function F_D_L: string;
+    begin
+      Result := 'D';
+    end;
+    function F_D_I: string;
+    begin
+      Result := 'D';
+    end;
+    function F_D_q: string;
+    begin
+      Result := 'D';
+    end;
+    begin
+      Write(F('a'), ' ', F_D_S());
+    end.
+    ''',
+    'S D');
+  AssertPrints('two signatures of like letters', '''
+    program prg;
+    type
+      Ta = record
+        N: Int;
+      end;
+      Tb = record
+        N: Int;
+      end;
+      TaRTb = record
+        N: Int;
+      end;
+    function F(A: Ta; B: Tb): Int; overload;
+    begin
+      Result := 2;
+    end;
+    function F(A: TaRTb): Int; overload;
+    begin
+      Result := 1;
+    end;
+    var
+      X: Ta;
+      Y: Tb;
+      Z: TaRTb;
+    begin
+      Write(F(X, Y), ' ', F(Z));
+    end.
+    ''',
+    '2 1');
 end;
 
 initialization

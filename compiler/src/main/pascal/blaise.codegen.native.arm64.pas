@@ -21133,9 +21133,7 @@ begin
       only dedups ACROSS objects; a repeated label is an assembler error:
       "duplicate label: _typeinfo.IMap_string_TGlyphRun"). }
     if not ClaimGenericTypeEmit('intf:' + GII.InstName) then Continue;
-    { mangled — a NESTED generic argument leaves inner '<'/'>' in InstName,
-      while references resolve through the mangler; see the x86-64 path for
-      the full rationale. }
+    { mangled as every reference to it is }
     Sym := TypeinfoSym(CodegenMangle(GII.InstName));
     Self.Emit('.balign 8');
     EmitWeakDef(Sym);

@@ -1667,7 +1667,7 @@ type
     Codegen iterates this list to emit typeinfo data. }
   TGenericInterfaceInstance = class(TGenericInstanceBase)
   public
-    InstName: string;          { mangled name e.g. 'IEqualityComparer_Integer' }
+    InstName: string;          { e.g. 'IEqualityComparer<Int64>' }
     IntfDef:  TInterfaceTypeDef; { owned — cloned with substituted type names }
     [Unretained] TypeDesc: TTypeDesc;       { non-owned — points to TInterfaceTypeDesc in SymbolTable }
     constructor Create;

@@ -965,9 +965,9 @@ zero-leak valgrind milestone are all done.
 | Codegen: monomorphized type emission
 | Done
 | Each instantiation emits its own QBE typeinfo, vtable (if virtual methods
-  present), and method bodies.  Type names are mangled with `QBEMangle`:
-  `TBox<Integer>` → `TBox_Integer`, `TPair<string,Integer>` →
-  `TPair_string_Integer`.
+  present), and method bodies.  Type names are mangled with `CodegenMangle`:
+  `TBox<Int64>` → `TBox.1Int64.3`, `TPair<string,Int64>` →
+  `TPair.1string.2Int64.3`.
 
 | `TList<T>` in RTL
 | Done

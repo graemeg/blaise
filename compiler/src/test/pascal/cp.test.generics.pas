@@ -850,11 +850,11 @@ begin
   X86 := GenAsmWithUnit(SrcUnitIntfGenericVar, Prog, TargetX86_64);
   AssertTrue('x86-64: global U_G defined', Pos(#10 + 'U_G:', X86) >= 0);
   AssertTrue('x86-64: weak instance typeinfo',
-    Pos('.weak typeinfo.TBox_Int32', X86) >= 0);
+    Pos('.weak typeinfo.TBox.1Int32.3', X86) >= 0);
   A64 := GenAsmWithUnit(SrcUnitIntfGenericVar, Prog, TargetArm64);
   AssertTrue('arm64: global g_U_G defined', Pos(#10 + '_g.U_G:', A64) >= 0);
   AssertTrue('arm64: weak instance typeinfo',
-    Pos('.weak_definition _typeinfo.TBox_Int32', A64) >= 0);
+    Pos('.weak_definition _typeinfo.TBox.1Int32.3', A64) >= 0);
 end;
 
 { ------------------------------------------------------------------ }
@@ -939,9 +939,9 @@ end;
 
 procedure TGenericsTests.TestCodegen_UnitGeneric_InstanceSymbolsBareAndWeak;
 const
-  Syms: array[0..3] of string = ('TPair_Int32_Int32..Create',
-    '_FieldCleanup.TPair_Int32_Int32', 'typeinfo.TPair_Int32_Int32',
-    'vtable.TPair_Int32_Int32');
+  Syms: array[0..3] of string = ('TPair.1Int32.2Int32.3..Create',
+    '_FieldCleanup.TPair.1Int32.2Int32.3', 'typeinfo.TPair.1Int32.2Int32.3',
+    'vtable.TPair.1Int32.2Int32.3');
 var
   X86, A64: string;
   I: Int;
@@ -969,9 +969,9 @@ begin
       Pos('.weak_definition _' + Syms[I], A64) >= 0);
   end;
   AssertTrue('x86-64: no unit-prefixed instance constructor',
-    Pos('UPair_TPair_Int32_Int32..Create', X86) < 0);
+    Pos('UPair_TPair.1Int32.2Int32.3..Create', X86) < 0);
   AssertTrue('arm64: no unit-prefixed instance constructor',
-    Pos('UPair_TPair_Int32_Int32..Create', A64) < 0);
+    Pos('UPair_TPair.1Int32.2Int32.3..Create', A64) < 0);
   AssertTrue('x86-64: no raw angle-bracket symbol', not AngleBracketSymbol(X86));
   AssertTrue('arm64: no raw angle-bracket symbol', not AngleBracketSymbol(A64));
 end;
@@ -1018,11 +1018,11 @@ begin
     if T = 0 then Code := GenAsm(Src, TargetX86_64)
     else Code := GenAsm(Src, TargetArm64);
     AssertEquals('one 32-bit Twice instance', 1,
-      CountAsmOccurrences(Code, 'Twice_Int32:'));
+      CountAsmOccurrences(Code, 'Twice.1Int32.3:'));
     AssertEquals('one 64-bit Twice instance', 1,
-      CountAsmOccurrences(Code, 'Twice_Int64:') + CountAsmOccurrences(Code, 'Twice_Int:'));
+      CountAsmOccurrences(Code, 'Twice.1Int64.3:') + CountAsmOccurrences(Code, 'Twice.1Int.3:'));
     AssertEquals('one Wrap instance', 1,
-      CountAsmOccurrences(Code, 'TBox..Wrap_Int64:') + CountAsmOccurrences(Code, 'TBox..Wrap_Int:'));
+      CountAsmOccurrences(Code, 'TBox..Wrap.1Int64.3:') + CountAsmOccurrences(Code, 'TBox..Wrap.1Int.3:'));
   end;
 end;
 
@@ -1056,9 +1056,9 @@ begin
   X86 := GenAsmWithUnit(UnitSrc, ProgSrc, TargetX86_64);
   A64 := GenAsmWithUnit(UnitSrc, ProgSrc, TargetArm64);
   AssertEquals('x86-64: Twice<Int32> defined once', 1,
-    CountAsmOccurrences(X86, #10 + 'Twice_Int32:'));
+    CountAsmOccurrences(X86, #10 + 'Twice.1Int32.3:'));
   AssertEquals('arm64: Twice<Int32> defined once', 1,
-    CountAsmOccurrences(A64, #10 + '_Twice_Int32:'));
+    CountAsmOccurrences(A64, #10 + '_Twice.1Int32.3:'));
 end;
 
 procedure TGenericsTests.TestSem_RecordAndFuncInstances_RecordDeclaringUnit;
@@ -1571,8 +1571,8 @@ begin
   AsmX := GenAsm(Src, TargetX86_64);
   AsmA := GenAsm(Src, TargetArm64);
   AssertEquals('the instance symbols use the mangled argument', '',
-    AsmMissing(Src, 'TBox_array_m1_3_of_Int32..Put:',
-      'TBox_array_m1_3_of_Int32..Put:'));
+    AsmMissing(Src, 'TBox.1array.8.01..3.9.4of.4Int32.3..Put:',
+      'TBox.1array.8.01..3.9.4of.4Int32.3..Put:'));
   AssertTrue('no bracket in an x86-64 symbol',
     Pos('TBox_array[', AsmX) < 0);
   AssertTrue('no bracket in an arm64 symbol',
@@ -1600,11 +1600,11 @@ const
     ''';
 begin
   AssertEquals('two-argument overload', '',
-    AsmMissing(Src, 'TBox_Int32..Put_D_ii:', 'TBox_Int32..Put_D_ii:'));
+    AsmMissing(Src, 'TBox.1Int32.3..Put.5ii:', 'TBox.1Int32.3..Put.5ii:'));
   AssertEquals('one-argument overload', '',
-    AsmMissing(Src, 'TBox_Int32..Put_D_i:', 'TBox_Int32..Put_D_i:'));
+    AsmMissing(Src, 'TBox.1Int32.3..Put.5i:', 'TBox.1Int32.3..Put.5i:'));
   AssertEquals('the overload identical after substitution', '',
-    AsmMissing(Src, 'TBox_Int32..Put_D_i_D_2:', 'TBox_Int32..Put_D_i_D_2:'));
+    AsmMissing(Src, 'TBox.1Int32.3..Put.5i.52:', 'TBox.1Int32.3..Put.5i.52:'));
 end;
 
 procedure TGenericsTests.TestSem_InstanceOverrideOfOverload_NeedsOverload;
@@ -1815,8 +1815,8 @@ begin
     Names.Sort();
     AssertEquals('one slot per instance', 2, Names.Count);
     { bare and unit-independent, so every instantiating object agrees }
-    AssertEquals('Int64 instance', 'gsv.TCnt_Int64.Count', Names.Strings[0]);
-    AssertEquals('string instance', 'gsv.TCnt_string.Count', Names.Strings[1]);
+    AssertEquals('Int64 instance', 'gsv.TCnt.1Int64.3.Count', Names.Strings[0]);
+    AssertEquals('string instance', 'gsv.TCnt.1string.3.Count', Names.Strings[1]);
   finally
     Names.Free();
     Prog.Free();

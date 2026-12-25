@@ -462,11 +462,12 @@ function ClampsForCompare(AExpr, AOther: TASTExpr): Boolean;
   has 64 bits: a signed operand beside a UInt32. }
 function CompareNeeds64Bits(ALeft, ARight: TTypeDesc): Boolean;
 
-{ Mangle a Blaise symbol name into an assembler-legal identifier, shared by
-  both ISA backends (formerly QBEMangle / NativeMangle).  Replaces the generic/
-  overload metacharacters '<' ',' ' ' -> '_', drops '>', and maps the type-code
-  sigils '$' '@' '^' to '_D_' '_V_' '_P_'.  A clean name (no metacharacter) is
-  returned unchanged via a fast pre-scan that avoids per-character concat. }
+{ A Blaise symbol name as an assembler's: each character that no assembler
+  takes in a name, such as the '<' of an instance or the '$' before an
+  overload's signature, becomes a dot and a digit (MangledChar).  No part of
+  a name starts with a digit, so two names never give one symbol: TBox<Int64>
+  is TBox.1Int64.3, whatever is called TBox_Int64.  A name without such a
+  character is returned unchanged. }
 function CodegenMangle(const AName: string): string;
 
 { The symbol of unit AUnitName's initialisation routine. }
@@ -1514,71 +1515,47 @@ begin
   Result := ProgramSymName(CodegenMangle(AUnitName) + '.init');
 end;
 
+{ What stands for the character C in an assembler's symbol; '' when C stays. }
+function MangledChar(C: Int): string;
+begin
+  case C of
+    Ord('<'): Result := '.1';
+    Ord(','): Result := '.2';
+    Ord('>'): Result := '.3';
+    Ord(' '): Result := '.4';
+    Ord('$'): Result := '.5';
+    Ord('@'): Result := '.6';
+    Ord('^'): Result := '.7';
+    Ord('['): Result := '.8';
+    Ord(']'): Result := '.9';
+    { a bound's sign, so a digit follows; a letter follows the others' }
+    Ord('-'): Result := '.0';
+    Ord('('): Result := '.0a';
+    Ord(')'): Result := '.0b';
+    Ord(':'): Result := '.0c';
+    Ord(';'): Result := '.0d';
+  else
+    Result := '';
+  end;
+end;
+
 function CodegenMangle(const AName: string): string;
 var
-  I, C, Depth: Int;
-  Clean: Boolean;
+  I, Kept: Int;
+  Sub: string;
 begin
-  { Fast path: the overwhelming majority of names contain none of the mangled
-    characters — return the input unchanged instead of rebuilding it with one
-    concat (and its ARC churn) per character. }
-  Clean := True;
-  for I := 0 to Length(AName) - 1 do
-  begin
-    C := StrAt(AName, I);
-    if (C = 60) or (C = 62) or (C = 44) or (C = 36) or (C = 64) or
-       (C = 94) or (C = 32) or (C = 91) then
-    begin
-      Clean := False;
-      break;
-    end;
-  end;
-  if Clean then
-    Exit(AName);
   Result := '';
-  Depth := 0;
+  Kept := 0;
   for I := 0 to Length(AName) - 1 do
   begin
-    C := StrAt(AName, I);
-    { the bounds of a static-array type argument (TBox<array[-1..3] of
-      Integer> -> TBox_array_m1_3_of_Integer): '[' opens them, '..' becomes
-      one '_', a minus sign 'm', ']' closes them.  Outside brackets a '.'
-      is left alone, so no existing symbol changes (GH #228: the x86-64
-      internal assembler rejected the bracketed names) }
-    if (C = 91) then
-    begin
-      Result := Result + '_';
-      Inc(Depth);
-      Continue;
-    end;
-    if (Depth > 0) and (C = 93) then
-    begin
-      Dec(Depth);
-      Continue;
-    end;
-    if (Depth > 0) and (C = 46) then
-    begin
-      if (I = 0) or (StrAt(AName, I - 1) <> 46) then
-        Result := Result + '_';
-      Continue;
-    end;
-    if (Depth > 0) and (C = 45) then
-    begin
-      Result := Result + 'm';
-      Continue;
-    end;
-    case C of
-      60:  Result := Result + '_';    { '<' }
-      62:  ;                          { '>' — skip }
-      44:  Result := Result + '_';    { ',' }
-      32:  Result := Result + '_';    { ' ' — e.g. 'class of T' }
-      36:  Result := Result + '_D_';  { '$' — overload delimiter }
-      64:  Result := Result + '_V_';  { '@' — var-param prefix }
-      94:  Result := Result + '_P_';  { '^' — pointer prefix }
-    else
-      Result := Result + Chr(C);
-    end;
+    Sub := MangledChar(StrAt(AName, I));
+    if Sub = '' then Continue;
+    Result := Result + Copy(AName, Kept, I - Kept) + Sub;
+    Kept := I + 1;
   end;
+  if Kept = 0 then
+    Exit(AName);
+  Result := Result + Copy(AName, Kept, Length(AName) - Kept);
 end;
 
 function IntfRefName(AResolved: TTypeDesc; const ASourceName: string): string;

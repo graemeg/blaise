@@ -55,6 +55,9 @@ spelt like identifiers too, and a declaration could coincide with them.
   dots between the names that make up the symbol: `TFoo..Bar`, `Outer..Inner`.
   The static variable `V` of a class `T` and a program's variable `T_V` are thus
   two symbols.
+. A character of an instance's or an overload's name that no assembler takes in
+  a symbol is a dot and a digit there: `TBox<Int64>` is `TBox.1Int64.3`.  It
+  is thus another symbol than that of a class `TBox_Int64`.
 . A unit belongs to the runtime if its name is `System` or is in the list of
   shipped units in `uRtlNames.pas`. Any other unit named `runtime.*` or `rtl.*`
   is an ordinary unit.
@@ -113,7 +116,7 @@ linked, and the tests find it earlier.
   the symbol table show the symbols, `program.write` for example.
 * The debug records keep `TFoo_Bar` for a method, the form debuggers look it up
   by. An `asm` block that names a method uses the symbol, `TFoo..Bar`.
-* The format version of cached interfaces is 53. Objects made by earlier
+* The format version of cached interfaces is 54. Objects made by earlier
   compilers refer to the earlier symbols and are compiled again. Adding a name
   to the list that had a prefix before requires a new version.
 * The following limits remain:
