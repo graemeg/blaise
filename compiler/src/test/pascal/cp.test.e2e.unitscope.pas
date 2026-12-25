@@ -110,6 +110,11 @@ type
     { a property's accessor must be accessible from the property's type }
     procedure TestCompile_AccessorPrivateToAnAncestor;
     procedure TestRun_AccessorsInReach;
+    { a routine or type that the unit's own implementation hides, or that no
+      used unit exports to it }
+    procedure TestCompile_HiddenRoutineAndMetaclass;
+    { the private types of a generic's body depend on one another }
+    procedure TestRun_PrivateTypesOfAGenericInOrder;
   end;
 
 implementation
@@ -4043,6 +4048,130 @@ begin
     end.
     ''',
     '1 2 3 4 1 2 3 4');
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_HiddenRoutineAndMetaclass;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Foo(A: Int64): string;
+    implementation
+    function Foo(A: Int64): string;
+    begin
+      Result := 'ua';
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    procedure Go;
+    implementation
+    function Foo(A: string): string;
+    begin
+      Result := 'ub';
+    end;
+    procedure Go;
+    begin
+      WriteLn(Foo(5));
+    end;
+    end.
+    ''');
+  AssertRefused('a routine of a farther unit', '''
+    program p;
+    uses ub;
+    begin
+      Go();
+    end.
+    ''',
+    'Type mismatch in argument 1 of ''Foo'': expected ''string'' but got ''Int64''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      THid = class
+      end;
+    implementation
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    type
+      TC = class of THid;
+    var
+      K: TC;
+    implementation
+    end.
+    ''');
+  AssertRefused('the metaclass of a type not used', '''
+    program p;
+    uses ub;
+    var
+      K: class of THid;
+    begin
+      K := nil;
+      WriteLn(1);
+    end.
+    ''',
+    'Unknown type ''class of THid'' (''THid'' is declared in unit ''ua'', which is not in the uses clause)');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PrivateTypesOfAGenericInOrder;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TG<X> = class
+        function M: Int;
+      end;
+    implementation
+    type
+      TA = record
+        N: Int;
+      end;
+      TE = (eA, eB);
+      TArr = array[0..1] of TA;
+      TB = record
+        A: TArr;
+        E: TE;
+      end;
+      TC = class
+        B: TB;
+      end;
+    function TG<X>.M: Int;
+    var
+      C: TC;
+    begin
+      C := TC.Create();
+      C.B.A[1].N := 6;
+      C.B.E := eB;
+      Result := C.B.A[1].N + Ord(C.B.E);
+    end;
+    end.
+    ''');
+  AssertPrints('a class of records', '''
+    program p;
+    uses ua;
+    begin
+      Write(TG<Int>.Create().M(), ' ', TG<string>.Create().M());
+    end.
+    ''',
+    '7 7');
 end;
 
 initialization

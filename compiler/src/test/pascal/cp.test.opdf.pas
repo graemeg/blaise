@@ -104,6 +104,7 @@ type
     procedure TestOPDF_Set_SizeInBytes;
     procedure TestOPDF_Property_RecType;
     procedure TestOPDF_Property_MethodBacked_LayoutIntact;
+    procedure TestOPDF_Property_OverStaticVar_HasNoFieldAccess;
     procedure TestOPDF_Interface_RecType;
     procedure TestOPDF_Constant_OrdRecord;
     procedure TestOPDF_Constant_OrdValue;
@@ -814,6 +815,35 @@ begin
         begin end.
         ''');
   AssertTrue('recProperty comment', Contains(IR, '# recProperty: Val'));
+end;
+
+procedure TOPDFTests.TestOPDF_Property_OverStaticVar_HasNoFieldAccess;
+var
+  IR, Rec: string;
+begin
+  { the static variable is not in the instance: an accessor given as a field
+    would make a debugger read the instance's header }
+  IR := GenOPDF('''
+    program P;
+    type
+      T = class
+        FOwn: Int;
+        static var FCount: Int;
+        property Count: Int read FCount write FCount;
+        property Own: Int read FOwn write FOwn;
+      end;
+    var
+      O: T;
+    begin
+      O := T.Create();
+    end.
+    ''');
+  Rec := Copy(IR, Pos('# recProperty: Count', IR), 400);
+  AssertTrue('Count, read: ' + Rec, Contains(Rec, '.byte 2  # ReadType'));
+  AssertTrue('Count, written', Contains(Rec, '.byte 2  # WriteType'));
+  Rec := Copy(IR, Pos('# recProperty: Own', IR), 400);
+  AssertTrue('Own, read', Contains(Rec, '.byte 0  # ReadType'));
+  AssertTrue('Own, written', Contains(Rec, '.byte 0  # WriteType'));
 end;
 
 procedure TOPDFTests.TestOPDF_Property_MethodBacked_LayoutIntact;

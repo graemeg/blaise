@@ -64,6 +64,7 @@ type
     procedure TestLink_Elf_RefusesWhatItCannotMean;
     { a C function is linked whatever the compiler's labels look like }
     procedure TestLink_Elf_TakesNamesAProgramBinds;
+    procedure TestLink_Elf_TakesNamesAUnitBinds;
     { the debug records of a renamed routine and variable, and of a variable
       in a program with a routine of its name, point at the symbols the code
       defines and show the names as declared }
@@ -1031,6 +1032,44 @@ begin
     Root + 'stdlib/src/main/pascal'], Out_);
   AssertTrue('refused: ' + Out_, (Rc <> 0) and
     (Pos('has the symbol ''runtime.mem.AllocArena''', Out_) >= 0));
+end;
+
+procedure TRtlNamesTests.TestLink_Elf_TakesNamesAUnitBinds;
+var
+  Root, Dir, Out_: string;
+  Rc, I: Int;
+begin
+  { by a unit the program uses and by one that only this unit uses, whether
+    they are compiled or come from the cache }
+  Root := ProjectRoot();
+  if not FileExists(Root + 'compiler/target/blaise') then
+  begin
+    Ignore('compiler/target/blaise not built');
+    Exit;
+  end;
+  Dir := Root + 'compiler/target/rtlnames_scratch/linkunit';
+  ForceDirectories(Dir + '/units');
+  WriteFile(Dir + '/bnear.pas', 'unit bnear; interface function Near: Int32; ' +
+    'implementation uses bfar; function A: Int32; external ''foo'' name ' +
+    '''attrs_get''; function B: Int32; external ''foo'' name ''AllocArena''; ' +
+    'function Near: Int32; begin Result := A() + B() + Far(); end; end.');
+  WriteFile(Dir + '/bfar.pas', 'unit bfar; interface function Far: Int32; ' +
+    'implementation function A: Int32; external ''foo'' name ' +
+    '''methods_count''; function B: Int32; external ''foo'' name ' +
+    '''RemoteFreePush''; function Far: Int32; begin Result := A() + B(); end; end.');
+  WriteFile(Dir + '/p.pas',
+    'program p; uses bnear; begin WriteLn(Near()); end.');
+  DeleteFile(Dir + '/units/bnear.o');
+  DeleteFile(Dir + '/units/bfar.o');
+  for I := 0 to 1 do
+  begin
+    Rc := RunCompiler([Root + 'compiler/target/blaise', '--source',
+      Dir + '/p.pas', '--output', Dir + '/p', '--target', 'linux-x86_64',
+      '--unit-cache', Dir + '/units', '--rtl-src',
+      Root + 'compiler/src/main/pascal', '--unit-path', Dir, '--unit-path',
+      Root + 'stdlib/src/main/pascal'], Out_);
+    AssertEquals('linked, ' + IntToStr(I) + ': ' + Out_, 0, Rc);
+  end;
 end;
 
 procedure TRtlNamesTests.TestDebugRecords_NamesAndSymbols;
