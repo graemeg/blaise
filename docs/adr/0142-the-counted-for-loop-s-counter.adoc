@@ -47,7 +47,8 @@ holds after the loop is part of the language, not left undefined:
 with one exception: when the counter is unsigned and the upper bound (`End`
 for `to`, `Start` for `downto`) is negative, the loop is empty.  No value of
 the counter's type lies in such a range, so `for U := 0 to Count - 1` runs
-zero times for a `Count` of 0 with a `U` of any type.
+zero times for a `Count` of 0 with a `U` of any type of up to 32 bits.  (With a
+`UInt64` counter the loop does not compile: `Count - 1` is an `Int64`.)
 
 A closure made in the loop body that captures the counter shares the one
 variable (see <<Capture semantics (Phase 2)>>), so after a completed loop
