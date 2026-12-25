@@ -51,6 +51,8 @@ Consequences visible to a program:
   constructor's parameters are, exactly as for `Cls.Create(...)`: the
   constructor is resolved by overload, defaults are filled in, and a wrong,
   missing or extra argument is a compile-time error.
+* Every other call keeps the same order: a receiver that contains a call,
+  then every argument, left to right, whatever the type of the argument.
 
 == Rationale
 

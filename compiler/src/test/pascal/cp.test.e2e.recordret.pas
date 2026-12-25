@@ -34,6 +34,8 @@ type
       that pointer, so the writes landed in the frame -- the caller read zeros
       and the program crashed. }
     procedure TestRun_AddrOfResult_InRecordFunction;
+    procedure TestRun_ArgumentsBeforeAggregate_KeepTheirValues;
+    procedure TestRun_Arguments_InTheirOrder;
     { Record call results passed as arguments, side by side: a managed record from
       a method on Self (hoisted into its own stack buffer) and a register-returned
       one from a plain call -- Resolve(Self.MakeSpec(), Host()).  The hoist leant
@@ -3278,6 +3280,287 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, '5 6 7 8' + LineEnding + '5' + LineEnding + '5 6' +
     LineEnding, 0);
+end;
+
+procedure TE2ERecordReturnTests.TestRun_Arguments_InTheirOrder;
+const
+  Src = '''
+    program ArgOrder;
+    type
+      TBig = record A, B, C, D: Int; end;
+      TOne = record A: Int; end;
+      TTwo = record A, B: Int; end;
+      TFlo = record X, Y: Float64; end;
+      TSet = set of Byte;
+      TFew = set of 0..7;
+      TArr = array[0..5] of Int;
+      IRef = interface
+        function V(N: Int): Int;
+      end;
+      TObj = class(TObject, IRef)
+        function V(N: Int): Int;
+        function M(const A: TBig; B: Int; C: TSet; D: Int): Int; virtual;
+        function MBig(A: Int): TBig;
+        function MOne(A: Int; B: TBig): TOne;
+        function MSet(A: Int): TSet;
+        function MFlo(A: Float64; B: TBig): TFlo;
+        function MRef(A: Int; I: IRef; const O: array of Int; B: Int): IRef;
+        static function S(A: Int; const B: TBig): Int;
+      end;
+    var
+      L: string;
+      O: TObj;
+    procedure N(K: Int); begin L := L + Chr(48 + K) end;
+    function I(K: Int): Int; begin N(K); Result := K end;
+    function F(K: Int): Float64; begin N(K); Result := K end;
+    function St(K: Int): string; begin N(K); Result := 's' end;
+    function Big(K: Int): TBig; begin N(K); Result.A := K end;
+    function One(K: Int): TOne; begin N(K); Result.A := K end;
+    function Two(K: Int): TTwo; begin N(K); Result.A := K end;
+    function Flo(K: Int): TFlo; begin N(K); Result.X := K end;
+    function Bs(K: Int): TSet; begin N(K); Result := [K] end;
+    function Few(K: Int): TFew; begin N(K); Result := [K] end;
+    function Arr(K: Int): TArr; begin N(K); Result[0] := K end;
+    function Obj(K: Int): TObj; begin N(K); Result := O end;
+    function Ref(K: Int): IRef; begin N(K); Result := O end;
+    function TObj.V(N: Int): Int; begin Result := N end;
+    function TObj.M(const A: TBig; B: Int; C: TSet; D: Int): Int; begin Result := 0 end;
+    function TObj.MBig(A: Int): TBig; begin Result.A := A end;
+    function TObj.MOne(A: Int; B: TBig): TOne; begin Result.A := A end;
+    function TObj.MSet(A: Int): TSet; begin Result := [A] end;
+    function TObj.MFlo(A: Float64; B: TBig): TFlo; begin Result.X := A end;
+    function TObj.MRef(A: Int; I: IRef; const O: array of Int; B: Int): IRef; begin Result := Self end;
+    function TObj.S(A: Int; const B: TBig): Int; begin Result := 0 end;
+    procedure P1(A: Int; B: TBig); begin end;
+    procedure P2(A: Int; B: TOne; C: TTwo; D: TFlo; E: string; G: Int); begin end;
+    procedure P3(A: Int; B: TSet; C: Int; D: TSet; E: TArr); begin end;
+    procedure P4(A, B, C, D, E, G, H: Int; J: TBig; K: Int); begin end;
+    procedure P5(A: Float64; B: TBig; C: Float64; D: IRef; E: TFew); begin end;
+    procedure P6(const A: array of Int; B: TBig); begin end;
+    procedure P7(const A: array of TBig; B: Int); begin end;
+    function F1(A: Int; const B: TBig; C: Int): TBig; begin Result.A := 0 end;
+    procedure Q(const A: string); begin WriteLn(A, ' ', L); L := '' end;
+    var
+      B: TBig;
+      W: TOne;
+      Y: TFlo;
+      T: Int;
+      R: IRef;
+    begin
+      O := TObj.Create();
+      P1(I(1), Big(2)); Q('a record');
+      P2(I(1), One(2), Two(3), Flo(4), St(5), I(6)); Q('records in registers');
+      P3(I(1), Bs(2), I(3), Bs(4), Arr(5)); Q('sets and arrays');
+      P4(I(1), I(2), I(3), I(4), I(5), I(6), I(7), Big(8), I(9)); Q('on the stack');
+      P5(F(1), Big(2), F(3), Ref(4), Few(5)); Q('floats and interfaces');
+      P6([I(1), I(2)], Big(3)); Q('open array');
+      P7([Big(1), Big(2)], I(3)); Q('open array of records');
+      B := F1(I(1), F1(I(2), Big(3), I(4)), I(5)); Q('nested');
+      T := TObj.S(I(1), Big(2)); Q('static');
+      T := Obj(1).M(Big(2), I(3), Bs(4), I(5)); Q('virtual');
+      B := Obj(1).MBig(I(2)); Q('method, record');
+      W := Obj(1).MOne(I(2), Big(3)); Q('method, small record');
+      if 9 in Obj(1).MSet(I(2)) then Q('no'); Q('method, set');
+      Y := Obj(1).MFlo(F(2), Big(3)); Q('method, floats');
+      R := Obj(1).MRef(I(2), Ref(3), [I(4), I(5)], I(6)); Q('method, interface');
+      T := Ref(1).V(I(2)); Q('interface')
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'a record 12' + LE +
+    'records in registers 123456' + LE +
+    'sets and arrays 12345' + LE +
+    'on the stack 123456789' + LE +
+    'floats and interfaces 12345' + LE +
+    'open array 123' + LE +
+    'open array of records 123' + LE +
+    'nested 12345' + LE +
+    'static 12' + LE +
+    'virtual 12345' + LE +
+    'method, record 12' + LE +
+    'method, small record 123' + LE +
+    'method, set 12' + LE +
+    'method, floats 123' + LE +
+    'method, interface 123456' + LE +
+    'interface 12' + LE, 0);
+end;
+
+procedure TE2ERecordReturnTests.TestRun_ArgumentsBeforeAggregate_KeepTheirValues;
+const
+  Src = '''
+    program ArgValues;
+    uses
+      SysUtils;
+    type
+      TBig = record A, B, C, D: Int; end;
+      TDyn = array of Int;
+      TStat = array[0..2] of Int;
+      TSet = set of Byte;
+      TProc = procedure(N: Int) of object;
+      TFunc = reference to function(N: Int): Int;
+      TObj = class;
+      IRef = interface
+        function V(X: Int; F: Float64; G: Float32; const B: TBig; S: string; Y: Int; I: IRef): string;
+        procedure O(const A: array of Int; B: TBig; var N: Int);
+      end;
+      TObj = class(TObject, IRef)
+        N: Int;
+        Itf: IRef;
+        Obj: TObj;
+        Dyn: TDyn;
+        Stat: TStat;
+        Sg: Float32;
+        Db: Float64;
+        Bs: TSet;
+        Sm: Byte;
+        P: TProc;
+        Rf: TFunc;
+        constructor Create(A: Int; B: TBig; C: Float64);
+        function V(X: Int; F: Float64; G: Float32; const B: TBig; S: string; Y: Int; I: IRef): string;
+        procedure O(const A: array of Int; B: TBig; var N: Int);
+        procedure Say(K: Int);
+      end;
+    var
+      H: TObj;
+      Arr: array[0..9] of Int;
+      GN: Int;
+      GF: Float64;
+    function Big(K: Int): TBig;
+    begin
+      Result.A := K;
+      Result.D := K;
+      Inc(GN);
+      GF := GF + 1
+    end;
+    function St(K: Int): string;
+    begin
+      Result := 's' + IntToStr(K);
+      Inc(GN)
+    end;
+    function G(): TObj;
+    begin
+      Result := H
+    end;
+    constructor TObj.Create(A: Int; B: TBig; C: Float64);
+    begin
+      N := A;
+      WriteLn('create ', A, ' ', B.D, ' ', C:0:1)
+    end;
+    function TObj.V(X: Int; F: Float64; G: Float32; const B: TBig; S: string; Y: Int; I: IRef): string;
+    begin
+      Result := Format('%d %.1f %.1f %d %s %d %s', [X, F, G, B.D, S, Y, BoolToStr(I <> nil, True)])
+    end;
+    procedure TObj.O(const A: array of Int; B: TBig; var N: Int);
+    begin
+      WriteLn(Length(A), ' ', A[High(A)], ' ', B.D, ' ', N);
+      N := 77
+    end;
+    procedure TObj.Say(K: Int);
+    begin
+      Write('say ', K, ' ')
+    end;
+    procedure Fields(A: IRef; B: TObj; C: TDyn; D: TStat; E: Float32; F: Float64; G: TSet; J: Byte; const S: string);
+    begin
+      WriteLn(A <> nil, ' ', B.N, ' ', Length(C), ' ', C[1], ' ', D[2], ' ', E:0:2, ' ', F:0:2, ' ', 7 in G, ' ', 9 in G, ' ', J, ' ', S)
+    end;
+    procedure Calls(M: TProc; R: TFunc; const B: TBig);
+    begin
+      M(3);
+      WriteLn(R(4), ' ', B.D)
+    end;
+    procedure Vars(var A: Int; var F: Float32; out S: string; B: TBig; const O: array of Int; const O2: array of Int; Z: TBig);
+    begin
+      Inc(A);
+      F := F * 2;
+      S := 'x';
+      WriteLn(A, ' ', B.D, ' ', Length(O), ' ', O[1], ' ', Length(O2), ' ', O2[2], ' ', Z.A)
+    end;
+    procedure Changed(N: Int; F: Float64; B: TBig; M: Int; const S: string; K: Int);
+    begin
+      WriteLn(N, ' ', F:0:0, ' ', B.D, ' ', M, ' ', S, ' ', K)
+    end;
+    function Sum(N: Int; B: TBig; F: Float64): Float32;
+    begin
+      Result := N + B.A + F
+    end;
+    procedure Run();
+    type
+      TPlain = procedure(N: Int; F: Float64; B: TBig; M: Int; const S: string; K: Int);
+    var
+      P: TPlain;
+      Q: IRef;
+      S: string;
+      T: TBig;
+      X: Int;
+      LN: Int;
+    begin
+      T.D := 0;
+      H := TObj.Create(5, T, 1);
+      H.Itf := H;
+      H.Obj := H;
+      H.Dyn := [7, 8];
+      H.Stat[2] := 6;
+      H.Sg := 1.25;
+      H.Db := 2.5;
+      H.Bs := [7];
+      H.Sm := 200;
+      H.P := @H.Say;
+      LN := 2;
+      H.Rf := function(N: Int): Int begin Result := N * LN end;
+      Arr[1] := 11;
+      Fields(G().Itf, G().Obj, G().Dyn, G().Stat, G().Sg, G().Db, G().Bs, G().Sm, St(0));
+      Calls(G().P, G().Rf, Big(3));
+      Vars(Arr[Big(1).A], G().Sg, S, Big(3), G().Dyn, G().Stat, Big(6));
+      WriteLn(Arr[1], ' ', H.Sg:0:2, ' ', S);
+      GN := 1;
+      GF := 1;
+      Changed(GN, GF, Big(1), GN, St(2), GN);
+      GN := 1;
+      GF := 1;
+      P := @Changed;
+      P(GN, GF, Big(1), GN, St(2), GN);
+      Q := H;
+      WriteLn(Q.V(Arr[Big(1).A], G().Db, G().Sg, Big(4), St(5), G().N, G().Itf));
+      Q.O(G().Dyn, Big(2), Arr[Big(3).A]);
+      WriteLn(Arr[3]);
+      WriteLn(Sum(Big(1).A, Big(2), Sum(GN, Big(4), G().Db)):0:2);
+      H.Obj := TObj.Create(Big(8).A, Big(2), G().Db);
+      H.Obj := nil;
+      for X := 1 to 2 do
+        try
+          Changed(X, X, Big(2), X, St(3), X)
+        finally
+          Changed(X + 5, X, Big(2), X, St(3), X)
+        end;
+      H.Itf := nil;
+      H.Rf := nil;
+      H := nil
+    end;
+    begin
+      Run()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'create 5 0 1.0' + LE +
+    'True 5 2 8 6 1.25 2.50 True False 200 s0' + LE +
+    'say 3 8 3' + LE +
+    '12 3 2 8 3 6 6' + LE +
+    '12 2.50 x' + LE +
+    '1 1 1 2 s2 3' + LE +
+    '1 1 1 2 s2 3' + LE +
+    '12 2.5 2.5 4 s5 5 True' + LE +
+    '2 8 2 0' + LE +
+    '77' + LE +
+    '19.50' + LE +
+    'create 8 2 2.5' + LE +
+    '1 1 2 1 s3 1' + LE +
+    '6 1 2 1 s3 1' + LE +
+    '2 2 2 2 s3 2' + LE +
+    '7 2 2 2 s3 2' + LE, 0);
 end;
 
 initialization

@@ -48,6 +48,12 @@ const
   akDynConsume = 7;   { owned (+1) dyn-array transient arg: as akClassConsume,
                         released with _DynArrayRelease }
 
+  { The forms of an argument evaluated early (PreEvalArg): }
+  preValue = 0;      { what EmitExprToEax leaves in %rax }
+  preFloat = 1;      { what EmitExprToXmm0 leaves in %xmm0 }
+  preAddress = 2;    { an address in %rax }
+  preIntf = 3;       { an interface's obj and itab }
+
   { Number of reserved statement-scoped deferred-release frame slots (BUG-003
     native half).  A single statement rarely defers more than one owned-transient
     chain base; 8 is a generous bound.  Overflow falls back to the AddRef-pin
@@ -121,6 +127,14 @@ type
     { open unwind ranges of hoisted owned call arguments, innermost call
       last (EmitArgHoist pushes, EmitHoistEpilogue closes and pops) }
     FUnwHoist: TList<Int>;
+    { Arguments evaluated by EmitArgHoist, ahead of a hoisted one to their
+      right: the node (not owned), its form (a pre value) and the operand of
+      the slot that holds the value.  The slot is read where the argument
+      would be evaluated (LoadPreArg), and EmitHoistEpilogue drops it. }
+    FPreArgs: TObjectList;
+    FPreForms: TList<Int>;
+    FPreUsed: TList<Boolean>;
+    FPreSlots: TStringList;
     { the open unwind range of each '_pendrel_<n>' frame slot (-1: none) }
     FUnwPend: TList<Int>;
     { --- Stage-1 register promotion (two-pass) -----------------------
@@ -1670,6 +1684,14 @@ type
                           AArgs: TObjectList;
                           ADepths: TList<Int>; AKinds: TList<Int>;
                           AIntfParams: TObjectList): Int;
+    { Evaluates argument AArg into a slot, if evaluating it later would show: it makes a call, or it is a
+      number that a call to its right may change.  A reference in a variable
+      is left where it is: read early, it could be freed by that call.
+      AFatByValue: a method pointer is read by EmitExprToEax. }
+    procedure PreEvalArg(AArg: TASTExpr; AByRef, AIsOpenArray,
+      AFatByValue: Boolean);
+    { Loads AArg from its slot if PreEvalArg evaluated it in form AForm }
+    function LoadPreArg(AArg: TASTExpr; AForm: Int): Boolean;
     { Phase C — post-call epilogue: releases pinned/consumed const-string
       values and the managed fields of hoisted record temporaries, preserving
       the call's return registers (%rax/%rdx/%xmm0/%xmm1), then reclaims
@@ -1807,11 +1829,12 @@ type
       AAllocSz: Int; ALeadSlots: Int): Int;
     { the receiver of a record-returning method call into %rax }
     procedure EmitMethodSretRecvToRax(ACall: TMethodCallExpr;
-      MD: TMethodDecl; ARecvBufBytes: Int);
+      MD: TMethodDecl; ARecvBufBytes: Int; const ARecvSave: string);
     { a record-returning method call through the flat slot block: sret
       pointer, Self, then every argument shape, overflow on the stack }
     procedure EmitMethodSretSlotCall(ACall: TMethodCallExpr; MD: TMethodDecl;
-      const ASym: string; ARecvBufBytes: Int; AForceStatic: Boolean);
+      const ASym: string; ARecvBufBytes: Int; const ARecvSave: string;
+      AForceStatic: Boolean);
     { Store every logical argument into its 8-byte slot in the >6-slot call
       frame already allocated at (%rsp): slot I goes to (I+1)*8(%rsp) (slot 0 is
       reserved for Self).  Dispatches per arg kind — a hoisted akRecCall buffer
@@ -2118,6 +2141,10 @@ begin
   FUnwAggTypes := TList<TTypeDesc>.Create();
   FUnwAggLbls := TStringList.Create();
   FUnwHoist := TList<Int>.Create();
+  FPreArgs := TObjectList.Create(False);
+  FPreForms := TList<Int>.Create();
+  FPreUsed := TList<Boolean>.Create();
+  FPreSlots := TStringList.Create();
   FUnwPend := TList<Int>.Create();
   FLabelCount          := 0;
   FDataGlobals         := TOrderedDictionary<string, TTypeDesc>.Create();
@@ -2229,6 +2256,10 @@ begin
   FUnwAggLbls.Free();
   FProgVarClash.Free();
   FUnwHoist.Free();
+  FPreArgs.Free();
+  FPreForms.Free();
+  FPreUsed.Free();
+  FPreSlots.Free();
   FUnwPend.Free();
   FProgScratch.Free();
   FProgScratchSz.Free();
@@ -6655,6 +6686,8 @@ end;
 procedure TX86_64Backend.PushIntfBorrowPair(AExpr: TASTExpr;
   AItabOnTop: Boolean);
 begin
+  if (FPreArgs.Count > 0) and Self.LoadPreArg(AExpr, preIntf) then
+    Exit;
   if AExpr is TNilLiteral then
   begin
     Self.Emit(#9'pushq $0');
@@ -9768,6 +9801,8 @@ var
   I:   Int;
   CleanBytes: Int;
 begin
+  if (FPreArgs.Count > 0) and Self.LoadPreArg(AExpr, preFloat) then
+    Exit;
   if AExpr is TFloatLiteral then
   begin
     FL  := TFloatLiteral(AExpr);
@@ -10386,6 +10421,8 @@ var
   NotMemL, DoneL: string;
   SCAT: TStaticArrayTypeDesc;
 begin
+  if (FPreArgs.Count > 0) and Self.LoadPreArg(AExpr, preValue) then
+    Exit;
   if AExpr is TNilLiteral then
   begin
     Self.Emit(#9'xorq %rax, %rax');
@@ -14497,6 +14534,8 @@ var
   FAE: TFieldAccessExpr;
   SubAddrWrap: TAddrOfExpr;
 begin
+  if (FPreArgs.Count > 0) and Self.LoadPreArg(AArg, preAddress) then
+    Exit;
   if (AArg is TIdentExpr) and Self.IsCaptured(TIdentExpr(AArg).Name) then
     { a captured variable passed on by reference (Bump(R) in a nested
       routine): VarOperand / leaq named a slot this frame does not have }
@@ -14834,6 +14873,8 @@ end;
 
 procedure TX86_64Backend.EmitStaticArrayArgAddrToRax(AArg: TASTExpr);
 begin
+  if (FPreArgs.Count > 0) and Self.LoadPreArg(AArg, preAddress) then
+    Exit;
   { a static array that is not a bare variable -- a field (C.A, R.A), an
     element of an array of arrays (M[1]), a field of an element (RS[1].A) or
     of a dereference (P^.A) -- passed to an open-array parameter: its storage
@@ -14953,8 +14994,8 @@ begin
   Result := '';
   if (AObjExpr = nil) or (AObjectName <> '') or (AArgs = nil) or
      (AArgs.Count = 0) or (AObjExpr.ResolvedType = nil) or
-     (AObjExpr.ResolvedType.Kind <> tyClass) or
-     not AccessPathHasCall(AObjExpr) then
+     not (AObjExpr.ResolvedType.Kind in [tyClass, tyRecord]) or
+     not AccessPathHasCall(AObjExpr) or Self.IsNativeRecordCall(AObjExpr) then
     Exit;
   Self.EmitExprToEax(AObjExpr);
   Self.DeferOwnedClassRecv(AObjExpr);
@@ -15049,6 +15090,8 @@ end;
 
 procedure TX86_64Backend.EmitFatArgAddrToRax(AArg: TASTExpr);
 begin
+  if (FPreArgs.Count > 0) and Self.LoadPreArg(AArg, preAddress) then
+    Exit;
   if AArg is TNilLiteral then
   begin
     { nil: a zeroed pair -- the callee copies 16 bytes through the address,
@@ -24713,6 +24756,108 @@ begin
     Result := Result + (16 - Rem);
 end;
 
+{ True for an argument that EmitArgHoist may evaluate ahead of the others, and
+  whose evaluation may run code. }
+function HoistsWithCall(AArg: TASTExpr): Boolean;
+begin
+  if not ExprMayCall(AArg) then
+    Exit(False);
+  Result := (AArg is TArrayLiteralExpr) or (AArg.ResolvedType = nil) or
+    (AArg.ResolvedType.Kind in [tyString, tyRecord, tyClass, tyInterface,
+                                tyDynArray]) or
+    IsJumboSet(AArg.ResolvedType);
+end;
+
+procedure TX86_64Backend.PreEvalArg(AArg: TASTExpr; AByRef, AIsOpenArray,
+  AFatByValue: Boolean);
+var
+  Slot: string;
+  Form: Int;
+  Own: TTypeDesc;
+begin
+  Own := AArg.ResolvedType;
+  if (Own = nil) or (AArg is TIntLiteral) or (AArg is TFloatLiteral) or
+     (AArg is TStringLiteral) or (AArg is TNilLiteral) or
+     ((AArg is TIdentExpr) and TIdentExpr(AArg).IsConstant) or
+     ((AArg is TFieldAccessExpr) and TFieldAccessExpr(AArg).IsConstant) then
+    Exit;
+  if not ExprMayCall(AArg) and
+     (AByRef or AIsOpenArray or
+      not (Own.IsNumeric() or (Own.Kind in [tyBoolean, tyEnum]) or
+           ((Own.Kind = tySet) and not IsJumboSet(Own)))) then
+    Exit;
+  Form := preValue;
+  if AIsOpenArray then
+  begin
+    if Own.Kind = tyStaticArray then
+      Form := preAddress;
+  end
+  else if AByRef then
+    Form := preAddress
+  else if Own.Kind = tyInterface then
+    Form := preIntf
+  else if IsMethodPtrType(Own) and not AFatByValue then
+    Form := preAddress
+  else if IsFloatFamily(Own) then
+    Form := preFloat;
+  if Form = preIntf then
+  begin
+    Self.PushIntfBorrowPair(AArg, True);
+    Slot := Self.NewScratchOperand(16);
+    Self.Emit(Format(#9'leaq %s, %%rax', [Slot]));
+    Self.Emit(#9'popq %rcx');
+    Self.Emit(#9'movq %rcx, 8(%rax)');
+    Self.Emit(#9'popq %rcx');
+    Self.Emit(#9'movq %rcx, (%rax)');
+  end
+  else
+  begin
+    if Form = preFloat then
+      Self.EmitExprToXmm0(AArg)
+    else if AIsOpenArray and (Form = preAddress) then
+      Self.EmitStaticArrayArgAddrToRax(AArg)
+    else if AByRef then
+      Self.EmitVarArgAddrToRax(AArg)
+    else if Form = preAddress then
+      Self.EmitFatArgAddrToRax(AArg)
+    else
+      Self.EmitExprToEax(AArg);
+    Slot := Self.NewScratchOperand(8);
+    if Form = preFloat then
+      Self.Emit(Format(#9'movsd %%xmm0, %s', [Slot]))
+    else
+      Self.Emit(Format(#9'movq %%rax, %s', [Slot]));
+  end;
+  FPreArgs.Add(AArg);
+  FPreForms.Add(Form);
+  FPreUsed.Add(False);
+  FPreSlots.Add(Slot);
+end;
+
+function TX86_64Backend.LoadPreArg(AArg: TASTExpr; AForm: Int): Boolean;
+var
+  I: Int;
+begin
+  Result := False;
+  I := FPreArgs.IndexOf(AArg);
+  if (I < 0) or (FPreForms.Get(I) <> AForm) then
+    Exit;
+  FPreUsed.SetItem(I, True);
+  if AForm = preFloat then
+    Self.Emit(Format(#9'movsd %s, %%xmm0', [FPreSlots.Strings[I]]))
+  else if AForm = preIntf then
+  begin
+    Self.Emit(Format(#9'leaq %s, %%rax', [FPreSlots.Strings[I]]));
+    Self.Emit(#9'movq (%rax), %rcx');
+    Self.Emit(#9'pushq %rcx');
+    Self.Emit(#9'movq 8(%rax), %rcx');
+    Self.Emit(#9'pushq %rcx');
+  end
+  else
+    Self.Emit(Format(#9'movq %s, %%rax', [FPreSlots.Strings[I]]));
+  Result := True;
+end;
+
 function TX86_64Backend.EmitArgHoist(AParams: TObjectList;
   AProcParams: TObjectList; AKnownSig: Boolean; const AVarFlags: string;
   AArgs: TObjectList;
@@ -24732,6 +24877,7 @@ var
   ValStr: Boolean;
   PinPlain: Boolean;
   Mode: TConstArgMode;
+  LastCall: Int;
 begin
   Result := 0;
   if AArgs = nil then Exit;
@@ -24744,6 +24890,12 @@ begin
     PinPlain := Self.ProcParamsHaveVarString(AProcParams)
   else
     PinPlain := Pos('1', AVarFlags) >= 0;
+  { what is not hoisted is evaluated after what is: up to the last hoisted
+    argument that runs code, it goes into a slot in its turn }
+  LastCall := AArgs.Count - 1;
+  while (LastCall > 0) and
+        not HoistsWithCall(TASTExpr(AArgs.Items[LastCall])) do
+    LastCall := LastCall - 1;
   for I := 0 to AArgs.Count - 1 do
   begin
     Arg := TASTExpr(AArgs.Items[I]);
@@ -25019,6 +25171,8 @@ begin
       end;
     end;
 
+    if I < LastCall then
+      Self.PreEvalArg(Arg, IsVarPos, IsOAPos, Par = nil);
     ADepths.Add(-1);
     AKinds.Add(akNone);
   end;
@@ -25115,6 +25269,20 @@ begin
     Self.Emit(#9'movsd 32(%rsp), %xmm1');
     Self.Emit(#9'addq $40, %rsp');
   end;
+  if FPreArgs.Count > 0 then
+    for I := 0 to AArgs.Count - 1 do
+    begin
+      K := FPreArgs.IndexOf(AArgs.Items[I]);
+      if K < 0 then Continue;
+      if not FPreUsed.Get(K) then
+        raise ENativeCodeGenError.Create('native backend: internal error: ' +
+          'an argument evaluated early was evaluated again (' +
+          TASTExpr(AArgs.Items[I]).ClassName + ')');
+      FPreArgs.Delete(K);
+      FPreForms.Delete(K);
+      FPreUsed.Delete(K);
+      FPreSlots.Delete(K);
+    end;
   { this call's ranges are closed: drop them from the stack }
   while FUnwHoist.Count > RBase do
     FUnwHoist.Delete(FUnwHoist.Count - 1);
@@ -27709,8 +27877,14 @@ end;
   Register layout: %rdi = sret ptr, %rsi = Self, %rdx.. = user args.
   The destination buffer is at ASretAddr (AT&T operand, already allocated). }
 procedure TX86_64Backend.EmitMethodSretRecvToRax(ACall: TMethodCallExpr;
-  MD: TMethodDecl; ARecvBufBytes: Int);
+  MD: TMethodDecl; ARecvBufBytes: Int; const ARecvSave: string);
 begin
+  if ARecvSave <> '' then
+  begin
+    { evaluated before the arguments, and held }
+    Self.Emit(Format(#9'movq %s, %%rax', [ARecvSave]));
+    Exit;
+  end;
   if (ACall.ObjectName <> '') and Self.IsCaptured(ACall.ObjectName) then
   begin
     { a receiver captured by a closure or nested routine: through its
@@ -27756,7 +27930,7 @@ end;
 
 procedure TX86_64Backend.EmitMethodSretSlotCall(ACall: TMethodCallExpr;
   MD: TMethodDecl; const ASym: string; ARecvBufBytes: Int;
-  AForceStatic: Boolean);
+  const ARecvSave: string; AForceStatic: Boolean);
 var
   HD, HK: TList<Int>;
   HTotal, AllocSz, CleanUp: Int;
@@ -27773,7 +27947,7 @@ begin
   Self.EmitArgsToSlots(ACall.Args, MD.Params, AllocSz, HTotal, HD, HK, 2);
   Self.Emit(Format(#9'movq %d(%%rsp), %%rax', [AllocSz + HTotal]));
   Self.Emit(#9'movq %rax, 0(%rsp)');
-  Self.EmitMethodSretRecvToRax(ACall, MD, ARecvBufBytes);
+  Self.EmitMethodSretRecvToRax(ACall, MD, ARecvBufBytes, ARecvSave);
   Self.Emit(#9'movq %rax, 8(%rsp)');
   CleanUp := Self.EmitMethodOverflowLoad(MD.Params, ACall.Args, AllocSz, 2);
   if (MD.VTableSlot >= 0) and not AForceStatic then
@@ -27803,6 +27977,7 @@ var
   HasFloat: Boolean;
   ParamType: TTypeDesc;
   RecvBufBytes: Int;
+  RecvSave: string;
   LSretAddr: string;
   LSretIndirect: Boolean;
 begin
@@ -27864,6 +28039,9 @@ begin
     Self.Emit(#9'movq %rsp, %rbx');
   end;
 
+  RecvSave := Self.PreEvalCallRecv(MD, ACall.ObjExpr, ACall.ObjectName,
+    ACall.Args);
+
   { Check for register-return: no hidden sret param, Self goes in %rdi,
     args in %rsi onwards.  RetRec is the real record or the canonical
     method-ptr record (a method pointer is a 16-byte [Code; Data] rcInt2). }
@@ -27882,7 +28060,7 @@ begin
       Arg := TASTExpr(ACall.Args.Items[I]);
       Self.PushCallArg(TMethodParam(MD.Params.Items[I]), Arg, I);
     end;
-    Self.EmitMethodSretRecvToRax(ACall, MD, RecvBufBytes);
+    Self.EmitMethodSretRecvToRax(ACall, MD, RecvBufBytes, RecvSave);
     Self.Emit(#9'movq %rax, %rdi');
     { Pop one register per SLOT (interface args take two): integer slots
       into %rsi onwards (Self occupies %rdi), float slots into %xmm0
@@ -27945,7 +28123,8 @@ begin
     there, and called a VIRTUAL method statically. }
   if HasFloat or (Self.CountArgSlots(MD.Params) + 2 > 6) then
   begin
-    Self.EmitMethodSretSlotCall(ACall, MD, Sym, RecvBufBytes, AForceStatic);
+    Self.EmitMethodSretSlotCall(ACall, MD, Sym, RecvBufBytes, RecvSave,
+      AForceStatic);
     Self.Emit(#9'addq $8, %rsp');   { reclaim the saved dest slot }
     Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr);
     Exit;
@@ -27961,7 +28140,7 @@ begin
       Self.PushCallArg(TMethodParam(MD.Params.Items[I]), Arg, I);
     end;
 
-    Self.EmitMethodSretRecvToRax(ACall, MD, RecvBufBytes);
+    Self.EmitMethodSretRecvToRax(ACall, MD, RecvBufBytes, RecvSave);
     Self.Emit(#9'movq %rax, %rsi');
 
     { Pop one register per SLOT (interface args occupy two), into the integer
@@ -28363,6 +28542,7 @@ var
   I: Int;
   MD: TMethodDecl;
   Sym: string;
+  RecvSave: string;
   HD: TList<Int>;
   HK: TList<Int>;
   HTotal: Int;
@@ -28414,6 +28594,8 @@ begin
 
   { %rdi = sret buffer, %rsi = Self leave four integer arg registers; further
     slots spill to the stack via EmitMethodRegArgs (ABase = 2). }
+  RecvSave := Self.PreEvalCallRecv(MD, ACall.ObjExpr, ACall.ObjectName,
+    ACall.Args);
   { Hoist region BELOW the sret buffer — same layout rationale as
     EmitIntfSretCall. }
   HD := TList<Int>.Create();
@@ -28443,6 +28625,8 @@ begin
     end
     else Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand(ACall.ObjectName)]));
   end
+  else if RecvSave <> '' then
+    Self.Emit(Format(#9'movq %s, %%r10', [RecvSave]))
   else if ACall.ObjExpr <> nil then
   begin
     Self.EmitExprToEax(ACall.ObjExpr);
@@ -28454,7 +28638,8 @@ begin
   end
   else
     Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand('Self')]));
-  if Self.CallRecvHolds(MD, ACall.ObjExpr, ACall.ObjectName, ACall.IsVarParam,
+  if (RecvSave = '') and
+     Self.CallRecvHolds(MD, ACall.ObjExpr, ACall.ObjectName, ACall.IsVarParam,
        nil, ACall.ResolvedClassType) then
     Self.EmitHoldRecvReg('%r10');
   { Consume args into registers (shifted by 2: %rdi = sret buffer,
