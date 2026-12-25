@@ -4097,7 +4097,7 @@ begin
     if (CD.ConstSetBytes <> nil) and (CD.ConstSetBytes.Count > 0) then
     begin
       if APrefix <> '' then
-        Lbl := APrefix + '_' + CD.Name
+        Lbl := MemberSymName(APrefix, CD.Name)
       else if CD.ResolvedSetEmitName <> '' then
         Lbl := NativeMangle(CD.ResolvedSetEmitName)
       else
@@ -4120,7 +4120,7 @@ begin
     if not CD.IsArrayConst then Continue;
     if (CD.ArrayElements = nil) or (CD.ArrayElements.Count = 0) then Continue;
     if APrefix <> '' then
-      Lbl := APrefix + '_' + CD.Name
+      Lbl := MemberSymName(APrefix, CD.Name)
     else if CD.ResolvedEmitName <> '' then
       Lbl := NativeMangle(CD.ResolvedEmitName)
     else
@@ -4292,7 +4292,8 @@ begin
   else
   begin
     { spelled as the method's own ResolvedEmitName is (uSemantic.OwnSymbol) }
-    Sym := Self.ClassSymFor(AOwnerDesc, AOwnerType) + '_' + NativeMangle(AMethod);
+    Sym := MemberSymName(Self.ClassSymFor(AOwnerDesc, AOwnerType),
+      NativeMangle(AMethod));
     if (AOwnerDesc = nil) or not IsRtlUnitName(AOwnerDesc.OwningUnit) then
       Sym := ProgramSymName(Sym);
     Self.Emit(#9'callq ' + Sym);
@@ -4390,15 +4391,15 @@ begin
 end;
 
 { Compute the mangled emit name for a class method: ResolvedEmitName if set,
-  else TypeName_MethodName, both passed through NativeMangle. }
+  else TypeName..MethodName, both passed through NativeMangle. }
 function MethodEmitNameNative(ADecl: TMethodDecl; const ATypeName, AMethodName: string): string;
 begin
   if (ADecl <> nil) and (ADecl.ResolvedEmitName <> '') then
     Result := NativeMangle(ADecl.ResolvedEmitName)
   else if ADecl <> nil then
-    Result := NativeMangle(ATypeName + '_' + ADecl.Name)
+    Result := NativeMangle(MemberSymName(ATypeName, ADecl.Name))
   else
-    Result := NativeMangle(ATypeName + '_' + AMethodName);
+    Result := NativeMangle(MemberSymName(ATypeName, AMethodName));
 end;
 
 { A field whose value is read by ADDRESS rather than loaded: a record, a static

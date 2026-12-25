@@ -175,9 +175,9 @@ const
     ''';
 begin
   AssertEquals('the program''s TRec', '',
-    AsmMissing(Src, 'A_N_D_RTRec:', 'A_N_D_RTRec:'));
+    AsmMissing(Src, 'A..N_D_RTRec:', 'A..N_D_RTRec:'));
   AssertEquals('the routine''s TRec', '',
-    AsmMissing(Src, 'A_N_D_RTRec_D_P_D_1:', 'A_N_D_RTRec_D_P_D_1:'));
+    AsmMissing(Src, 'A..N_D_RTRec_D_P_D_1:', 'A..N_D_RTRec_D_P_D_1:'));
 end;
 
 procedure TLocalTypeTests.TestSemantic_ForwardPointer_BindsTheBlocksOwnType;

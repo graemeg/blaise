@@ -939,7 +939,7 @@ end;
 
 procedure TGenericsTests.TestCodegen_UnitGeneric_InstanceSymbolsBareAndWeak;
 const
-  Syms: array[0..3] of string = ('TPair_Int32_Int32_Create',
+  Syms: array[0..3] of string = ('TPair_Int32_Int32..Create',
     '_FieldCleanup.TPair_Int32_Int32', 'typeinfo.TPair_Int32_Int32',
     'vtable.TPair_Int32_Int32');
 var
@@ -969,9 +969,9 @@ begin
       Pos('.weak_definition _' + Syms[I], A64) >= 0);
   end;
   AssertTrue('x86-64: no unit-prefixed instance constructor',
-    Pos('UPair_TPair_Int32_Int32_Create', X86) < 0);
+    Pos('UPair_TPair_Int32_Int32..Create', X86) < 0);
   AssertTrue('arm64: no unit-prefixed instance constructor',
-    Pos('UPair_TPair_Int32_Int32_Create', A64) < 0);
+    Pos('UPair_TPair_Int32_Int32..Create', A64) < 0);
   AssertTrue('x86-64: no raw angle-bracket symbol', not AngleBracketSymbol(X86));
   AssertTrue('arm64: no raw angle-bracket symbol', not AngleBracketSymbol(A64));
 end;
@@ -1022,7 +1022,7 @@ begin
     AssertEquals('one 64-bit Twice instance', 1,
       CountAsmOccurrences(Code, 'Twice_Int64:') + CountAsmOccurrences(Code, 'Twice_Int:'));
     AssertEquals('one Wrap instance', 1,
-      CountAsmOccurrences(Code, 'TBox_Wrap_Int64:') + CountAsmOccurrences(Code, 'TBox_Wrap_Int:'));
+      CountAsmOccurrences(Code, 'TBox..Wrap_Int64:') + CountAsmOccurrences(Code, 'TBox..Wrap_Int:'));
   end;
 end;
 
@@ -1169,7 +1169,7 @@ begin
   Syms[3] := 'itab.rtl.platform.abi.TTestPlat.';
   Syms[4] := 'impllist.rtl.platform.abi.TTestPlat';
   Syms[5] := 'typeinfo.rtl.platform.abi.ITestPlat';
-  Syms[6] := 'rtl.platform.abi.TTestPlat_Kind';
+  Syms[6] := 'rtl.platform.abi.TTestPlat..Kind';
   X86 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetX86_64);
   A64 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetArm64);
   { Every per-class symbol a referencing object re-defines is WEAK on both ISAs. }
@@ -1571,8 +1571,8 @@ begin
   AsmX := GenAsm(Src, TargetX86_64);
   AsmA := GenAsm(Src, TargetArm64);
   AssertEquals('the instance symbols use the mangled argument', '',
-    AsmMissing(Src, 'TBox_array_m1_3_of_Int32_Put:',
-      'TBox_array_m1_3_of_Int32_Put:'));
+    AsmMissing(Src, 'TBox_array_m1_3_of_Int32..Put:',
+      'TBox_array_m1_3_of_Int32..Put:'));
   AssertTrue('no bracket in an x86-64 symbol',
     Pos('TBox_array[', AsmX) < 0);
   AssertTrue('no bracket in an arm64 symbol',
@@ -1600,11 +1600,11 @@ const
     ''';
 begin
   AssertEquals('two-argument overload', '',
-    AsmMissing(Src, 'TBox_Int32_Put_D_ii:', 'TBox_Int32_Put_D_ii:'));
+    AsmMissing(Src, 'TBox_Int32..Put_D_ii:', 'TBox_Int32..Put_D_ii:'));
   AssertEquals('one-argument overload', '',
-    AsmMissing(Src, 'TBox_Int32_Put_D_i:', 'TBox_Int32_Put_D_i:'));
+    AsmMissing(Src, 'TBox_Int32..Put_D_i:', 'TBox_Int32..Put_D_i:'));
   AssertEquals('the overload identical after substitution', '',
-    AsmMissing(Src, 'TBox_Int32_Put_D_i_D_2:', 'TBox_Int32_Put_D_i_D_2:'));
+    AsmMissing(Src, 'TBox_Int32..Put_D_i_D_2:', 'TBox_Int32..Put_D_i_D_2:'));
 end;
 
 procedure TGenericsTests.TestSem_InstanceOverrideOfOverload_NeedsOverload;

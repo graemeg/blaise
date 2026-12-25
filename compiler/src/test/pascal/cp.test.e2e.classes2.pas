@@ -1891,7 +1891,7 @@ end;
 procedure TE2EClasses2Tests.TestRun_ImplicitSelfAbstractVirtual_LinksAndDispatches;
 begin
   { Abstract base method has no body; an unqualified Emit(x) must vtable-
-    dispatch (else: undefined symbol TBase_Emit at link). }
+    dispatch (else: undefined symbol TBase..Emit at link). }
   AssertRunsOnAll(
     '''
     program a;

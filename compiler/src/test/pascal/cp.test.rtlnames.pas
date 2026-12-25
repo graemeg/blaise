@@ -560,11 +560,9 @@ end;
 
 procedure TRtlNamesTests.TestCodegen_ClassMembers_KeepOffReservedNames;
 const
-  Members: array[0..9] of string = ('pthread_mutex_unlock',
-    'pthread_mutex_trylock', 'pthread_get_stacksize_np', 'epoll_wait',
-    'pthread_attr_setstacksize',
-    'pthread_mutex_init', 'pthread_detach', 'pthread_self', 'epoll_ctl',
-    'pthread_cond_init');
+  Members: array[0..6] of string = ('pthread..mutex_unlock',
+    'pthread_attr..setstacksize', 'pthread..mutex_init', 'pthread..detach',
+    'pthread..self', 'epoll..ctl', 'pthread..cond_init');
 var
   T, I: Int;
   Arm: Boolean;
@@ -593,8 +591,8 @@ begin
     end;
     AssertEquals(RTL_TARGETS[T] + ': reserved names defined', '', Bad);
     for I := 0 to High(Members) do
-      AssertTrue(RTL_TARGETS[T] + ' has program.' + Members[I],
-        Pos('program.' + Members[I], Text) >= 0);
+      AssertTrue(RTL_TARGETS[T] + ' has ' + Members[I],
+        Pos(Members[I], Text) >= 0);
   end;
 end;
 

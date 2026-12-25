@@ -437,9 +437,9 @@ begin
   AssertEquals('and its Check, not the field', '',
     AsmMissing(Src, #9'callq Check' + #10, #9'bl _Check' + #10));
   AssertTrue('x86-64 never calls the method TC.F',
-    Pos(#9'callq TC_F' + #10, GenAsm(Src, TargetX86_64)) < 0);
+    Pos(#9'callq TC..F' + #10, GenAsm(Src, TargetX86_64)) < 0);
   AssertTrue('arm64 never calls the method TC.F',
-    Pos(#9'bl _TC_F' + #10, GenAsm(Src, TargetArm64)) < 0);
+    Pos(#9'bl _TC..F' + #10, GenAsm(Src, TargetArm64)) < 0);
   Msg := cp.test.harness.SemanticError(
     'program P; var x: Int; begin x := P.y end.');
   AssertTrue('an undeclared qualified name: ' + Msg,
@@ -898,7 +898,7 @@ begin
     through its data label on both ISAs (there is no field to address) }
   AssertEquals('accepted', '', SemanticError(Src));
   AssertEquals('the data label is the storage', '',
-    AsmMissing(Src, 'leaq TObj_CA(%rip), %rax', 'adrp x0, TObj_CA@PAGE'));
+    AsmMissing(Src, 'leaq TObj..CA(%rip), %rax', 'adrp x0, TObj..CA@PAGE'));
 end;
 
 procedure TSemanticTests.TestAddrOfStringByte_IsPointerToByte;

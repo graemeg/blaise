@@ -83,6 +83,7 @@ type
     procedure TestCompile_GenericNamesNoPrivateOfAUsedUnit;
     { names that compose to the symbol of another declaration }
     procedure TestRun_ClassNamedLikeTheUnwindLabel;
+    procedure TestRun_MemberBesideAComposedName;
   end;
 
 implementation
@@ -1928,6 +1929,85 @@ begin
     end.
     ''',
     '5' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_MemberBesideAComposedName;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('members', '''
+    program p;
+    type
+      T = class
+        static var V: Int;
+        const A: array[0..1] of Int = (4, 0);
+        static function M: Int;
+        function I: Int; virtual;
+      end;
+    var
+      T_V: Int;
+      T_A: Int;
+    function T_M: Int;
+    begin
+      Result := 6;
+    end;
+    function T_I: Int;
+    begin
+      Result := 8;
+    end;
+    function T.M: Int;
+    begin
+      Result := 5;
+    end;
+    function T.I: Int;
+    begin
+      Result := 7;
+    end;
+    begin
+      T.V := 3;
+      WriteLn(T.V, ' ', T_V, ' ', T.A[0] + T_A, ' ', T.M(), ' ', T_M(), ' ', T.Create().I(), ' ', T_I());
+    end.
+    ''',
+    '3 0 4 5 6 7 8' + #10);
+  AssertPrints('nested routines', '''
+    program p;
+    function P_N: Int;
+    begin
+      Result := 2;
+    end;
+    function Q_P: Int;
+    function N: Int;
+    begin
+      Result := 1;
+    end;
+    begin
+      Result := N();
+    end;
+    function Q_P_N: Int;
+    begin
+      Result := 2;
+    end;
+    begin
+      WriteLn(Q_P(), ' ', Q_P_N());
+    end.
+    ''',
+    '1 2' + #10);
+  AssertPrints('a static variable spelt like a C function', '''
+    program p;
+    type
+      sched = class
+        static var yield: Int;
+      end;
+    begin
+      sched.yield := 1;
+      Sleep(0);
+      WriteLn(sched.yield);
+    end.
+    ''',
+    '1' + #10);
 end;
 
 initialization

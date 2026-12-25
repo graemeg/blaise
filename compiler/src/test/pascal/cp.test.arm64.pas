@@ -394,7 +394,7 @@ type
       the dyn-array field case which loads the data pointer. }
     procedure TestStaticArrayFieldElementReadWrite;
     { self-cross-compile leg 17: nested routines + captured outer vars.  A
-      nested proc is emitted as a sibling Outer_Inner symbol; each captured
+      nested proc is emitted as a sibling Outer..Inner symbol; each captured
       outer var arrives as a leading '__cap_' pointer arg, spilled in the
       prologue, and reads/writes redirect through that pointer. }
     procedure TestNestedRoutine_NoCapture_SiblingSymbol;
@@ -414,8 +414,8 @@ type
     procedure TestNestedRoutine_CaptureArgsForceStackSpill_ReservesArea;
     { BUG-20260720-method-nested-proc-mangle: a nested proc is symbol-mangled
       from the outer routine's RESOLVED name, not its bare name — so a method's
-      nested proc carries the class (TFoo_DoIt_Inner) and a multi-level chain
-      composes (L1_L2_L3), avoiding cross-class / cross-scope collisions. }
+      nested proc carries the class (TFoo..DoIt..Inner) and a multi-level chain
+      composes (L1..L2..L3), avoiding cross-class / cross-scope collisions. }
     procedure TestNestedProc_MethodMangle_IncludesClass;
     procedure TestNestedProc_MultiLevelMangle_FullChain;
     { self-cross-compile leg 18: a STRING-indexed property write and read.  The
@@ -1419,8 +1419,8 @@ begin
     ''', TargetArm64);
   { The body must be emitted as an ordinary function, mangled Owner_Method
     exactly as a class method is. }
-  AssertTrue('record method body emitted', Pos('TR_G:', AsmT) >= 0);
-  AssertTrue('and is called', Pos('bl _TR_G', AsmT) >= 0);
+  AssertTrue('record method body emitted', Pos('TR..G:', AsmT) >= 0);
+  AssertTrue('and is called', Pos('bl _TR..G', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestRecordMethod_SelfPassedByAddress;
@@ -1483,7 +1483,7 @@ begin
   { The WRITE direction, not just the read: a store through Self must reach the
     caller's record.  Fixing the read path and missing the write path is the
     exact mistake made on arm64 in July (3f515bde / 44777c3b). }
-  AssertTrue('record procedure body emitted', Pos('TR_S:', AsmT) >= 0);
+  AssertTrue('record procedure body emitted', Pos('TR..S:', AsmT) >= 0);
   AssertTrue('stores through the Self pointer', Pos(#9'str w', AsmT) >= 0);
 end;
 
@@ -1517,7 +1517,7 @@ begin
     not address-taken again (which would pass a pointer to the pointer). }
   AssertTrue('var-param receiver loaded from its slot',
     Pos(#9'ldr x', AsmT) >= 0);
-  AssertTrue('callee body still emitted', Pos('TR_G:', AsmT) >= 0);
+  AssertTrue('callee body still emitted', Pos('TR..G:', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestRecordMethod_RecordFieldReceiverIsAddress;
@@ -1562,13 +1562,13 @@ begin
       WriteLn(Bx.R.Sum())
     end.
     ''', TargetArm64);
-  AssertTrue('record-field receiver compiles', Pos('TOuter_Total:', AsmT) >= 0);
+  AssertTrue('record-field receiver compiles', Pos('TOuter..Total:', AsmT) >= 0);
   { X sits at offset 4 of TOuter: the receiver is Self + 4, not a load of it }
-  PCall := Pos('TOuter_Total:', AsmT);
+  PCall := Pos('TOuter..Total:', AsmT);
   AssertTrue('Self.X is Self + offset',
     PosEx(#9'add x0, x0, #4', AsmT, PCall) > PCall);
   AssertTrue('the inner method is called',
-    PosEx(#9'bl _TInner_Sum', AsmT, PCall) > PCall);
+    PosEx(#9'bl _TInner..Sum', AsmT, PCall) > PCall);
 end;
 
 procedure TArm64BackendTests.TestRecordMethod_ManagedCallResultReceiverReleased;
@@ -1604,7 +1604,7 @@ begin
       WriteLn(Make().Show())
     end.
     ''', TargetArm64);
-  PShow := Pos(#9'bl _TM_Show', AsmT);
+  PShow := Pos(#9'bl _TM..Show', AsmT);
   AssertTrue('method on the call result is called', PShow >= 0);
   PRel := PosEx(#9'bl __StringRelease', AsmT, PShow);
   PWrite := PosEx(#9'bl __SysWriteStr', AsmT, PShow);
@@ -1681,7 +1681,7 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('the getter is called for the element',
-    Pos(#9'bl _TToks_Get', AsmT) >= 0);
+    Pos(#9'bl _TToks..Get', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestRecordFieldStoreFromCall_ReleaseBaseSurvivesCalls;
@@ -1762,8 +1762,8 @@ const
     ''';
 begin
   AssertEquals('the Float32 result is widened right after the call', '',
-    AsmMissing(Src, #9'callq TBase_T' + #10 + #9'cvtss2sd %xmm0, %xmm0',
-      #9'bl _TBase_T' + #10 + #9'fcvt d0, s0'));
+    AsmMissing(Src, #9'callq TBase..T' + #10 + #9'cvtss2sd %xmm0, %xmm0',
+      #9'bl _TBase..T' + #10 + #9'fcvt d0, s0'));
 end;
 
 procedure TArm64BackendTests.TestWriteLn_Single_UsesSingleWriter;
@@ -1992,9 +1992,9 @@ begin
     begin
     end.
     ''', TargetArm64);
-  P := Pos('_TApp_Run:', AsmT);
+  P := Pos('_TApp..Run:', AsmT);
   AssertTrue('TApp.Run emitted', P >= 0);
-  E := PosEx(#9'bl _TCounter_Inc', AsmT, P);
+  E := PosEx(#9'bl _TCounter..Inc', AsmT, P);
   AssertTrue('record method called', E > P);
   Body := Copy(AsmT, P, E - P);
   AssertTrue('receiver is Self + field offset', Pos(#9'add x0, x0, #8', Body) >= 0);
@@ -2064,8 +2064,8 @@ begin
     end.
     ''', TargetArm64);
   { Monomorphised name: <Template>_<Arg>_<Method>, matching x86-64. }
-  AssertTrue('instance method body emitted', Pos('TB_Int32_G:', AsmT) >= 0);
-  AssertTrue('and is called', Pos('bl _TB_Int32_G', AsmT) >= 0);
+  AssertTrue('instance method body emitted', Pos('TB_Int32..G:', AsmT) >= 0);
+  AssertTrue('and is called', Pos('bl _TB_Int32..G', AsmT) >= 0);
   { Self is the record's ADDRESS, exactly as for a non-generic record method. }
   AssertTrue('receiver address formed, not loaded',
     Pos('add x0, x0, _g.b@PAGEOFF', AsmT) >= 0);
@@ -2099,8 +2099,8 @@ begin
     ''', TargetArm64);
   { Two specialisations of one template are two DISTINCT functions — emitting
     only the first would silently give the string instance the integer body. }
-  AssertTrue('Int32 instance emitted', Pos('TB_Int32_G:', AsmT) >= 0);
-  AssertTrue('string instance emitted', Pos('TB_string_G:', AsmT) >= 0);
+  AssertTrue('Int32 instance emitted', Pos('TB_Int32..G:', AsmT) >= 0);
+  AssertTrue('string instance emitted', Pos('TB_string..G:', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestGenericRecord_InstanceMethodIsWeakBound;
@@ -2128,7 +2128,7 @@ begin
   { Weak, not global: two units instantiating TB<Integer> must collapse to one
     definition at link time rather than colliding with a duplicate symbol. }
   AssertTrue('instance method is weak-bound',
-    Pos('.weak_definition _TB_Int32_G', AsmT) >= 0);
+    Pos('.weak_definition _TB_Int32..G', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestManagedRecord_CopyAndFieldStore;
@@ -2375,10 +2375,10 @@ begin
   { the method reaches the impl global through its owning-unit-prefixed symbol }
   AssertTrue('impl global prefixed', Pos('_g.boxu_GCount', AsmT) >= 0);
   { the method body label is emitted exactly ONCE (no double-emit) }
-  PosFirst := Pos('TBox_Get:', AsmT);
+  PosFirst := Pos('TBox..Get:', AsmT);
   AssertTrue('method body emitted', PosFirst >= 0);
   AssertTrue('method body NOT emitted twice',
-    PosEx('TBox_Get:', AsmT, PosFirst + 1) < 0);
+    PosEx('TBox..Get:', AsmT, PosFirst + 1) < 0);
 end;
 
 procedure TArm64BackendTests.TestStringParams_ValueRetainsConstBorrows;
@@ -2606,7 +2606,7 @@ begin
   AssertTrue('vtable installed at the allocation site',
     Pos('add x9, x9, _vtable.TCounter@PAGEOFF', AsmT) >= 0);
   { non-virtual methods dispatch directly to the mangled symbol }
-  AssertTrue('direct method call', Pos(#9'bl _TCounter_Bump', AsmT) >= 0);
+  AssertTrue('direct method call', Pos(#9'bl _TCounter..Bump', AsmT) >= 0);
   { metadata: typeinfo slots + vtable with the typeinfo back-pointer }
   AssertTrue('typeinfo emitted', Pos('_typeinfo.TCounter:', AsmT) >= 0);
   AssertTrue('vtable emitted', Pos('_vtable.TCounter:', AsmT) >= 0);
@@ -2661,7 +2661,7 @@ begin
   { virtual dispatch: vtable load + slot load + blr }
   AssertTrue('vtable indirection', Pos(#9'blr x9', AsmT) >= 0);
   { the derived vtable carries the override }
-  AssertTrue('override in TDog vtable', Pos(#9'.quad _TDog_Speak', AsmT) >= 0);
+  AssertTrue('override in TDog vtable', Pos(#9'.quad _TDog..Speak', AsmT) >= 0);
   { the cleanup chain calls the user destructor }
   AssertTrue('cleanup calls Destroy',
     Pos('_Destroy', AsmT) >= 0);
@@ -2752,9 +2752,9 @@ begin
     end.
     ''', TargetArm64);
   { inherited: static dispatch straight to the parent implementation }
-  AssertTrue('inherited call is direct', Pos(#9'bl _TBase_Tag', AsmT) >= 0);
+  AssertTrue('inherited call is direct', Pos(#9'bl _TBase..Tag', AsmT) >= 0);
   { static method: plain call, no receiver }
-  AssertTrue('static method direct call', Pos(#9'bl _TKid_Twice', AsmT) >= 0);
+  AssertTrue('static method direct call', Pos(#9'bl _TKid..Twice', AsmT) >= 0);
   { class const folded to its literal }
   AssertTrue('class const folded', Pos(#9'movz x0, #42', AsmT) >= 0);
   { ToString: virtual through vtable slot 1 (offset 16) }
@@ -2808,8 +2808,8 @@ begin
     ''', TargetArm64);
   { field-backed accessors are rewritten to plain field access by the
     semantic pass; method-backed ones call the accessors directly }
-  AssertTrue('getter called', Pos(#9'bl _TGauge_GetPercent', AsmT) >= 0);
-  AssertTrue('setter called', Pos(#9'bl _TGauge_SetPercent', AsmT) >= 0);
+  AssertTrue('getter called', Pos(#9'bl _TGauge..GetPercent', AsmT) >= 0);
+  AssertTrue('setter called', Pos(#9'bl _TGauge..SetPercent', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64props.o');
   try
@@ -2857,13 +2857,13 @@ begin
     ''', TargetArm64);
   { chained field read (O.FInner.FVal) derefs through the base expr, and
     a method on a chained field (O.FInner.Get) receives the loaded ptr }
-  AssertTrue('chained method call', Pos(#9'bl _TInner_Get', AsmT) >= 0);
+  AssertTrue('chained method call', Pos(#9'bl _TInner..Get', AsmT) >= 0);
   { O.FInner.Get(): the receiver O.FInner is a BORROWED field read — an
     owned method result gets released; make sure the owned-receiver
     release plumbing appears for owned receivers only when used.  Here
     Inner() is unused, so no blr-owned pattern is required — assert the
     borrow shape: field load feeding the call. }
-  PosCall := Pos(#9'bl _TInner_Get', AsmT);
+  PosCall := Pos(#9'bl _TInner..Get', AsmT);
   AssertTrue('call present', PosCall >= 0);
   { from the call on: the class stores before it (O := ..., Result := ...)
     reload the new value from [sp, #16] to store it before the old one's
@@ -3047,7 +3047,7 @@ begin
     ''', TargetArm64);
   { narrowing stores the static itab; dispatch loads fptr from itab[0] }
   AssertTrue('itab emitted', Pos('_itab.THi.IGreeter:', AsmT) >= 0);
-  AssertTrue('itab slot names the impl', Pos(#9'.quad _THi_Greet', AsmT) >= 0);
+  AssertTrue('itab slot names the impl', Pos(#9'.quad _THi..Greet', AsmT) >= 0);
   AssertTrue('impllist emitted', Pos('_impllist.THi:', AsmT) >= 0);
   AssertTrue('interface typeinfo', Pos('_typeinfo.IGreeter:', AsmT) >= 0);
   AssertTrue('narrow stores itab', Pos('_itab.THi.IGreeter@PAGEOFF', AsmT) >= 0);
@@ -3251,12 +3251,12 @@ begin
     ''', TargetArm64);
   { the monomorphised constructor body must be defined EXACTLY once }
   N := 0;
-  P := PosEx('TBox_Int32_Put:', AsmT, 0);
+  P := PosEx('TBox_Int32..Put:', AsmT, 0);
   while P >= 0 do
   begin
     N := N + 1;
     if P + 1 > Length(AsmT) then break;
-    P := PosEx('TBox_Int32_Put:', AsmT, P + 1);
+    P := PosEx('TBox_Int32..Put:', AsmT, P + 1);
   end;
   AssertEquals('unit generic-instance body emitted exactly once', 1, N);
 end;
@@ -3361,10 +3361,10 @@ begin
   { the monomorphised TBox<Integer>.Put body is DEFINED (a label), not just
     referenced }
   AssertTrue('TBox<Int32>.Put body is defined',
-    Pos('TBox_Int32_Put:', AsmT) >= 0);
+    Pos('TBox_Int32..Put:', AsmT) >= 0);
   { and it is weak-bound (bare generic-instance symbol) for cross-object dedup }
   AssertTrue('the generic-instance method body is weak',
-    Pos('.weak_definition _TBox_Int32_Put', AsmT) >= 0);
+    Pos('.weak_definition _TBox_Int32..Put', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestClassTypeinfo_InstanceSizeCoversAllFields;
@@ -3747,7 +3747,7 @@ begin
       O.Free()
     end.
     ''', TargetArm64);
-  P := Pos('TOuter_Init:', AsmT);
+  P := Pos('TOuter..Init:', AsmT);
   AssertTrue('TOuter.Init is emitted', P >= 0);
   Body := Copy(AsmT, P, Length(AsmT) - P);
 
@@ -3771,7 +3771,7 @@ begin
     and the lexer raised a spurious "Unexpected symbol" on valid source
     (macOS arm64 round 7, 2026-07-23).  Guard both directions together so they
     cannot drift apart again. }
-  P := Pos('TOuter_GetKind:', AsmT);
+  P := Pos('TOuter..GetKind:', AsmT);
   AssertTrue('TOuter.GetKind is emitted', P >= 0);
   Body := Copy(AsmT, P, Length(AsmT) - P);
   AssertTrue('FTok.Kind reads at the containing offset (20)',
@@ -3824,7 +3824,7 @@ begin
     end.
     ''', TargetArm64);
   { READ: deref FInner (a class ptr at +16), then reach FCount at +8 }
-  P := Pos('TOuter_ReadCount:', AsmT);
+  P := Pos('TOuter..ReadCount:', AsmT);
   AssertTrue('ReadCount is emitted', P >= 0);
   Body := Copy(AsmT, P, Length(AsmT) - P);
   AssertTrue('the class-field intermediate is dereferenced on read',
@@ -3833,7 +3833,7 @@ begin
     Pos(#9'add x0, x0, #16', Body) < 0);
 
   { STORE: deref FInner, then write FCount at +8 through the loaded pointer }
-  P := Pos('TOuter_SetCount:', AsmT);
+  P := Pos('TOuter..SetCount:', AsmT);
   AssertTrue('SetCount is emitted', P >= 0);
   Body := Copy(AsmT, P, Length(AsmT) - P);
   AssertTrue('the class-field intermediate is dereferenced on store',
@@ -3885,7 +3885,7 @@ begin
       O.FList.Free(); O.Free()
     end.
     ''', TargetArm64);
-  P := Pos('TOuter_First:', AsmT);
+  P := Pos('TOuter..First:', AsmT);
   AssertTrue('First is emitted', P >= 0);
   Body := Copy(AsmT, P, Length(AsmT) - P);
   { the getter receiver derefs FList at [Self+16] before the Get call }
@@ -3896,9 +3896,9 @@ begin
   { the getter call is on the derefed field, and Self is not passed
     un-derefed as the receiver (an ldr [x0,#16] must precede the getter) }
   AssertTrue('the getter is invoked',
-    Pos(#9'bl _TInner_GetItem', Body) >= 0);
+    Pos(#9'bl _TInner..GetItem', Body) >= 0);
   AssertTrue('the receiver is not Self un-derefed',
-    Pos(#9'ldur x0, [x29, #-8]'#10#9'ldr x1, [sp], #16'#10#9'bl _TInner_GetItem',
+    Pos(#9'ldur x0, [x29, #-8]'#10#9'ldr x1, [sp], #16'#10#9'bl _TInner..GetItem',
         Body) < 0);
 end;
 
@@ -4123,7 +4123,7 @@ begin
       WriteLn(Bag.Read0())
     end.
     ''', TargetArm64);
-  P := Pos(#10'_TBag_Read0:', AsmT);
+  P := Pos(#10'_TBag..Read0:', AsmT);
   AssertTrue('Read0 emitted', P >= 0);
   { bound the window to the Read0 body up to the first memcpy (the element copy) }
   MemcpyP := PosEx(#9'bl _memcpy', AsmT, P);
@@ -4323,7 +4323,7 @@ begin
   Body := Copy(AsmT, P, Length(AsmT) - P);
 
   { the getter is called (unit-prefixed symbol) ... }
-  GetP := Pos(#9'bl _DPU_TBox_GetItem', Body);
+  GetP := Pos(#9'bl _DPU_TBox..GetItem', Body);
   AssertTrue('the default-property getter is called', GetP >= 0);
 
   { ... and the Box FIELD is loaded as the receiver before it, not a bare load
@@ -4446,10 +4446,10 @@ begin
       WriteLn(C.Use())
     end.
     ''', TargetArm64);
-  P := Pos(#10'_TC_Use:', AsmT);
-  AssertTrue('TC_Use emitted', P >= 0);
+  P := Pos(#10'_TC..Use:', AsmT);
+  AssertTrue('TC..Use emitted', P >= 0);
   { the getter is called; Self ([x29,#-8]) must be loaded before the call }
-  CallP := PosEx(#9'bl _TC_Make', AsmT, P);
+  CallP := PosEx(#9'bl _TC..Make', AsmT, P);
   AssertTrue('the record-returning method is called', CallP >= 0);
   SelfP := PosEx(#9'ldur x0, [x29, #-8]', AsmT, P);
   AssertTrue('Self is loaded as the receiver before the record-return call',
@@ -4503,7 +4503,7 @@ begin
   Body := Copy(AsmT, P, Length(AsmT) - P);
   { the default-property getter is dispatched for the plain-var subscript }
   AssertTrue('the default-property getter is called for a plain-var subscript',
-    Pos(#9'bl _DPV_TBag_GetItem', Body) >= 0);
+    Pos(#9'bl _DPV_TBag..GetItem', Body) >= 0);
 end;
 
 procedure TArm64BackendTests.TestWriteLnInteger_PassesSignExtended;
@@ -5015,12 +5015,12 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('default-property write calls the setter',
-    Pos(#9'bl _TC_Put'#10, AsmT) >= 0);
+    Pos(#9'bl _TC..Put'#10, AsmT) >= 0);
   { (setter writes are lowered to the ordinary call, whose argument path
     passes the record's two eightbytes in x2 and x3) }
   AssertTrue('two-eightbyte record value in x2/x3',
     Pos(#9'mov x3, x0'#10#9'ldr x2, [sp], #16'#10 +
-        #9'ldr x1, [sp], #16'#10#9'ldr x0, [sp], #16'#10#9'bl _TC_PutRec',
+        #9'ldr x1, [sp], #16'#10#9'ldr x0, [sp], #16'#10#9'bl _TC..PutRec',
       AsmT) >= 0);
 end;
 
@@ -5212,7 +5212,7 @@ begin
     begin
     end.
     ''', TargetArm64);
-  AssertTrue('setter body emitted', Pos('_TC_SetHandler:', AsmT) >= 0);
+  AssertTrue('setter body emitted', Pos('_TC..SetHandler:', AsmT) >= 0);
   AssertTrue('both closure words stored into the field (offset 16)',
     Pos(#9'add x9, x9, #16'#10#9'ldr x0, [x9, #8]'#10 +
       #9'stp x10, x11, [x9]'#10#9'bl __ClassRelease', AsmT) >= 0);
@@ -5250,7 +5250,7 @@ begin
     ''', TargetArm64);
   AssertTrue('field loaded at its offset from the record address',
     Pos(#9'add x0, x0, #8'#10#9'ldr x0, [x0]', AsmT) >= 0);
-  AssertTrue('method called', Pos(#9'bl _TBox_Bump', AsmT) >= 0);
+  AssertTrue('method called', Pos(#9'bl _TBox..Bump', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestJumboSetField_StoreCopiesBitmap;
@@ -5565,7 +5565,7 @@ begin
     ''', TargetArm64);
   AssertTrue('getter result buffer in x8',
     Pos(#9'sub x8, x29, #', AsmT) >= 0);
-  AssertTrue('getter called', Pos(#9'bl _TC_GetRec', AsmT) >= 0);
+  AssertTrue('getter called', Pos(#9'bl _TC..GetRec', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestSmallSetResult_ReturnedInX0;
@@ -5708,8 +5708,8 @@ begin
     begin
     end.
     ''', TargetArm64);
-  Body := Copy(AsmT, Pos('_TR_Sum:', AsmT), Length(AsmT));
-  Body := Copy(Body, 0, Pos(#9'bl _TR_Get', Body));
+  Body := Copy(AsmT, Pos('_TR..Sum:', AsmT), Length(AsmT));
+  Body := Copy(Body, 0, Pos(#9'bl _TR..Get', Body));
   AssertTrue('call found', Length(Body) > 0);
   AssertTrue('Self is not dereferenced before the call',
     Pos(#9'ldr x0, [x0]', Body) < 0);
@@ -5799,7 +5799,7 @@ begin
     begin
     end.
     ''', TargetArm64);
-  Body := Copy(AsmT, Pos('_TOuter_Get:', AsmT), Length(AsmT));
+  Body := Copy(AsmT, Pos('_TOuter..Get:', AsmT), Length(AsmT));
   AssertTrue('one step through FInner, then the Arr offset',
     Pos(#9'ldr x0, [x0, #8]'#10#9'add x0, x0, #8', Body) >= 0);
   AssertTrue('no second dereference of the instance',
@@ -6029,7 +6029,7 @@ begin
     end.
     ''', TargetArm64);
   { float property read: getter call, value already in d0 }
-  AssertTrue('getter called', Pos(#9'bl _TTank_GetVol', AsmT) >= 0);
+  AssertTrue('getter called', Pos(#9'bl _TTank..GetVol', AsmT) >= 0);
   { string-initialised global: .data pointer to an immortal blob }
   AssertTrue('data pointer', Pos(#9'.quad __gi_Banner_d', AsmT) >= 0);
   AssertTrue('immortal header', Pos('__gi_Banner_h:', AsmT) >= 0);
@@ -6172,8 +6172,8 @@ begin
   { metaclass ctor: __ClassCreate on the metaclass VALUE }
   AssertTrue('metaclass create', Pos(#9'bl __ClassCreate', AsmT) >= 0);
   { indexed property accessors }
-  AssertTrue('indexed getter', Pos(#9'bl _TNode_GetItem', AsmT) >= 0);
-  AssertTrue('indexed setter', Pos(#9'bl _TNode_SetItem', AsmT) >= 0);
+  AssertTrue('indexed getter', Pos(#9'bl _TNode..GetItem', AsmT) >= 0);
+  AssertTrue('indexed setter', Pos(#9'bl _TNode..SetItem', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestCaseAndRepeat;
@@ -6616,7 +6616,7 @@ begin
     Pos('.weak_definition _impllist.TBox_Int32', AsmStr) >= 0);
   { the itab entry points at the clone's own instance-mangled method }
   AssertTrue('itab binds the clone method',
-    Pos('_itab.TBox_Int32.IHolder:' + LF + #9'.quad _TBox_Int32_Get',
+    Pos('_itab.TBox_Int32.IHolder:' + LF + #9'.quad _TBox_Int32..Get',
         AsmStr) >= 0);
   Obj := AssembleArm64ToBytes(AsmStr);
   F := ParseMachO(Obj, 'arm64gii.o');
@@ -6759,7 +6759,7 @@ begin
         AsmStr) >= 0);
   { the base itab is the leading prefix (BaseVal) of the derived itab }
   AssertTrue('base itab binds the base method',
-    Pos('_itab.TImpl.IBase:' + LF + #9'.quad _TImpl_BaseVal', AsmStr) >= 0);
+    Pos('_itab.TImpl.IBase:' + LF + #9'.quad _TImpl..BaseVal', AsmStr) >= 0);
   Obj := AssembleArm64ToBytes(AsmStr);
   F := ParseMachO(Obj, 'arm64ipc.o');
   try
@@ -7073,9 +7073,9 @@ begin
     end.
     ''', TargetArm64);
   { the three protocol methods are all called }
-  AssertTrue('GetEnumerator call', Pos(#9'bl _TColl_GetEnumerator', AsmT) >= 0);
-  AssertTrue('MoveNext call', Pos(#9'bl _TEnum_MoveNext', AsmT) >= 0);
-  AssertTrue('Current getter call', Pos(#9'bl _TEnum_GetCurrent', AsmT) >= 0);
+  AssertTrue('GetEnumerator call', Pos(#9'bl _TColl..GetEnumerator', AsmT) >= 0);
+  AssertTrue('MoveNext call', Pos(#9'bl _TEnum..MoveNext', AsmT) >= 0);
+  AssertTrue('Current getter call', Pos(#9'bl _TEnum..GetCurrent', AsmT) >= 0);
   { the enumerator is transferred into its slot (release old, no AddRef) }
   AssertTrue('enumerator slot release', Pos(#9'bl __ClassRelease', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
@@ -7277,8 +7277,8 @@ begin
   AssertTrue('weak vtable', Pos('.weak_definition _vtable.TBox_Int64', AsmT) >= 0);
   AssertTrue('weak cleanup',
     Pos('.weak_definition __FieldCleanup.TBox_Int64', AsmT) >= 0);
-  AssertTrue('instance method body', Pos('TBox_Int64_Put:', AsmT) >= 0);
-  AssertTrue('weak method bind', Pos('.weak_definition _TBox_Int64_Put', AsmT) >= 0);
+  AssertTrue('instance method body', Pos('TBox_Int64..Put:', AsmT) >= 0);
+  AssertTrue('weak method bind', Pos('.weak_definition _TBox_Int64..Put', AsmT) >= 0);
   { instance is constructed through its own typeinfo }
   { ctor allocates via __ClassAlloc (eddb5c18): the instance-specific symbol on
     that path is the field-cleanup fn }
@@ -7324,13 +7324,13 @@ begin
     end.
     ''', TargetArm64);
   { the monomorphised instance bodies are emitted with weak binding }
-  AssertTrue('Wrap instance body', Pos('TBox_Wrap_Int32:', AsmT) >= 0);
-  AssertTrue('Wrap weak bind', Pos('.weak_definition _TBox_Wrap_Int32', AsmT) >= 0);
-  AssertTrue('AddBase instance body', Pos('TBox_AddBase_Int32:', AsmT) >= 0);
-  AssertTrue('AddBase weak bind', Pos('.weak_definition _TBox_AddBase_Int32', AsmT) >= 0);
+  AssertTrue('Wrap instance body', Pos('TBox..Wrap_Int32:', AsmT) >= 0);
+  AssertTrue('Wrap weak bind', Pos('.weak_definition _TBox..Wrap_Int32', AsmT) >= 0);
+  AssertTrue('AddBase instance body', Pos('TBox..AddBase_Int32:', AsmT) >= 0);
+  AssertTrue('AddBase weak bind', Pos('.weak_definition _TBox..AddBase_Int32', AsmT) >= 0);
   { the call sites reference the same mangled labels }
-  AssertTrue('Wrap called', Pos(#9'bl _TBox_Wrap_Int32', AsmT) >= 0);
-  AssertTrue('AddBase called', Pos(#9'bl _TBox_AddBase_Int32', AsmT) >= 0);
+  AssertTrue('Wrap called', Pos(#9'bl _TBox..Wrap_Int32', AsmT) >= 0);
+  AssertTrue('AddBase called', Pos(#9'bl _TBox..AddBase_Int32', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestClosure_CaptureFree_ValueParamCall;
@@ -7521,7 +7521,7 @@ begin
       Use(nil)
     end.
     ''', TargetArm64);
-  PosCall := Pos(#9'bl _TBag_GetIt', AsmT);
+  PosCall := Pos(#9'bl _TBag..GetIt', AsmT);
   AssertTrue('getter call emitted', PosCall >= 0);
   { the receiver chain starts where the T parameter slot is loaded }
   PosBase := RPos(#9'ldur x0, [x29, #', Copy(AsmT, 0, PosCall));
@@ -8483,7 +8483,7 @@ begin
     ''', TargetArm64);
   { the Grab result is released immediately after the call — bl _Grab then
     bl __ClassRelease adjacently, with no str-to-slot between them }
-  GrabPos := Pos(#9'bl _TBox_Grab' + LF + #9'bl __ClassRelease', AsmT);
+  GrabPos := Pos(#9'bl _TBox..Grab' + LF + #9'bl __ClassRelease', AsmT);
   AssertTrue('call result released with no slot nil', GrabPos >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64frc.o');
@@ -8792,7 +8792,7 @@ var
   F: TMachOFile;
 begin
   { A capture-free nested proc is emitted as a sibling top-level symbol named
-    Outer_Inner, and the outer calls it with 'bl _Outer_Inner'. }
+    Outer..Inner, and the outer calls it with 'bl _Outer..Inner'. }
   AsmT := GenAsm(
     '''
     program P;
@@ -8808,10 +8808,10 @@ begin
       Outer()
     end.
     ''', TargetArm64);
-  AssertTrue('nested body emitted as sibling Outer_Inner symbol',
-    Pos('Outer_Inner:', AsmT) >= 0);
+  AssertTrue('nested body emitted as sibling Outer..Inner symbol',
+    Pos('Outer..Inner:', AsmT) >= 0);
   AssertTrue('outer calls the mangled nested symbol',
-    Pos(#9'bl _Outer_Inner', AsmT) >= 0);
+    Pos(#9'bl _Outer..Inner', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64nc.o');
   try
@@ -8866,7 +8866,7 @@ begin
   { the call site passes the address of the outer local as the leading arg }
   AssertTrue('call site materialises the captured var address',
     Pos(#9'sub x0, x29, #', AsmT) >= 0);
-  AssertTrue('outer calls the nested symbol', Pos(#9'bl _Outer_Inner', AsmT) >= 0);
+  AssertTrue('outer calls the nested symbol', Pos(#9'bl _Outer..Inner', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64cs.o');
   try
@@ -8902,7 +8902,7 @@ begin
       Outer()
     end.
     ''', TargetArm64);
-  Body := Copy(AsmT, Pos('_Outer_Init:', AsmT), Length(AsmT));
+  Body := Copy(AsmT, Pos('_Outer..Init:', AsmT), Length(AsmT));
   Body := Copy(Body, 0, Pos(#9'ret', Body));
   AssertTrue('Init stores the Int32 at its own width',
     Pos(#9'str w0, [x9]', Body) >= 0);
@@ -8933,7 +8933,7 @@ begin
       Outer()
     end.
     ''', TargetArm64);
-  Body := Copy(AsmT, Pos('_Outer_Inner:', AsmT), Length(AsmT));
+  Body := Copy(AsmT, Pos('_Outer..Inner:', AsmT), Length(AsmT));
   Body := Copy(Body, 0, Pos(#9'ret', Body));
   { the capture pointer (spilled at x29-8) is the slot's address }
   AssertTrue('the slot address comes from the capture pointer',
@@ -9022,7 +9022,7 @@ begin
   AssertTrue('overflow args spill to the outgoing stack area',
     Pos(#9'str w9, [sp, #', AsmT) >= 0);
   { the nested body still links correctly }
-  AssertTrue('outer calls the nested symbol', Pos(#9'bl _Outer_Inner', AsmT) >= 0);
+  AssertTrue('outer calls the nested symbol', Pos(#9'bl _Outer..Inner', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64csp.o');
   try
@@ -9040,8 +9040,8 @@ var
   F: TMachOFile;
 begin
   { Two classes each with a method DoIt containing a nested Inner.  The nested
-    symbols must be class-qualified (TFoo_DoIt_Inner / TBar_DoIt_Inner) so they
-    do not collide; the bare DoIt_Inner must NOT appear. }
+    symbols must be class-qualified (TFoo..DoIt..Inner / TBar..DoIt..Inner) so they
+    do not collide; the bare DoIt..Inner must NOT appear. }
   AsmT := GenAsm(
     '''
     program P;
@@ -9064,11 +9064,11 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('TFoo.DoIt.Inner is class-qualified',
-    Pos('TFoo_DoIt_Inner:', AsmT) >= 0);
+    Pos('TFoo..DoIt..Inner:', AsmT) >= 0);
   AssertTrue('TBar.DoIt.Inner is class-qualified',
-    Pos('TBar_DoIt_Inner:', AsmT) >= 0);
-  AssertTrue('the bare (colliding) DoIt_Inner symbol is gone',
-    Pos(LF + 'DoIt_Inner:', AsmT) < 0);
+    Pos('TBar..DoIt..Inner:', AsmT) >= 0);
+  AssertTrue('the bare (colliding) DoIt..Inner symbol is gone',
+    Pos(LF + 'DoIt..Inner:', AsmT) < 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64mm.o');
   try
@@ -9084,7 +9084,7 @@ var
   AsmT: string;
 begin
   { A 3-level standalone nesting mangles the innermost as the FULL chain
-    L1_L2_L3, not the parent-only L2_L3 — so two different L2s each with an L3
+    L1..L2..L3, not the parent-only L2_L3 — so two different L2s each with an L3
     cannot collide.  The call site targets the same full-chain symbol. }
   AsmT := GenAsm(
     '''
@@ -9097,10 +9097,10 @@ begin
     begin L2() end;
     begin L1() end.
     ''', TargetArm64);
-  AssertTrue('innermost mangles as the full chain L1_L2_L3',
-    Pos('L1_L2_L3:', AsmT) >= 0);
+  AssertTrue('innermost mangles as the full chain L1..L2..L3',
+    Pos('L1..L2..L3:', AsmT) >= 0);
   AssertTrue('the call targets the full-chain symbol',
-    Pos(#9'bl _L1_L2_L3', AsmT) >= 0);
+    Pos(#9'bl _L1..L2..L3', AsmT) >= 0);
   AssertTrue('the parent-only L2_L3 symbol is gone',
     Pos(LF + 'L2_L3:', AsmT) < 0);
 end;
@@ -9139,13 +9139,13 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('the string-indexed setter is called',
-    Pos(#9'bl _TBox_SetItem', AsmT) >= 0);
+    Pos(#9'bl _TBox..SetItem', AsmT) >= 0);
   AssertTrue('the string-indexed getter is called',
-    Pos(#9'bl _TBox_GetItem', AsmT) >= 0);
+    Pos(#9'bl _TBox..GetItem', AsmT) >= 0);
   { the setter receives value in x2 and key in x1 (popped in that order) }
   AssertTrue('value -> x2, key -> x1 before the setter call',
     Pos(#9'mov x2, x0' + LF + #9'ldr x1, [sp], #16' + LF +
-        #9'ldr x0, [sp], #16' + LF + #9'bl _TBox_SetItem', AsmT) >= 0);
+        #9'ldr x0, [sp], #16' + LF + #9'bl _TBox..SetItem', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64sip.o');
   try
@@ -9197,7 +9197,7 @@ begin
     follows the call }
   PosCat := Pos(#9'bl __StringConcat', AsmT);
   AssertTrue('concat produced', PosCat >= 0);
-  PosSet := Pos(#9'bl _TFoo_SetItem', AsmT);
+  PosSet := Pos(#9'bl _TFoo..SetItem', AsmT);
   AssertTrue('indexed setter called', PosSet >= 0);
   PosPin := PosEx(#9'bl __StringAddRef', AsmT, PosCat);
   AssertTrue('rc=0 transient pinned BEFORE the indexed setter call',
@@ -9232,7 +9232,7 @@ begin
     begin end.
     ''', TargetArm64);
   AssertTrue('Inner is emitted as a sibling symbol',
-    Pos('TProc_Run_Inner:', AsmT) >= 0);
+    Pos('TProc..Run..Inner:', AsmT) >= 0);
   { the captured base is loaded through __cap_ then derefed to the instance:
     two consecutive ldr forms materialise the pointer before the field access }
   AssertTrue('captured class base derefs the capture pointer to the instance',
@@ -9272,7 +9272,7 @@ begin
   AssertTrue('the receiver is loaded through the capture pointer',
     Pos('ldr x0, [x0]', AsmT) >= 0);
   AssertTrue('the method is dispatched',
-    Pos(#9'bl _TThing_Show', AsmT) >= 0);
+    Pos(#9'bl _TThing..Show', AsmT) >= 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64ccm.o');
   try
@@ -9303,7 +9303,7 @@ begin
     begin Inner() end;
     begin end.
     ''', TargetArm64);
-  AssertTrue('Inner is emitted', Pos('TProc_Run_Inner:', AsmT) >= 0);
+  AssertTrue('Inner is emitted', Pos('TProc..Run..Inner:', AsmT) >= 0);
   { the store base is materialised from __cap_ (deref to instance), then the
     value is stored at the field offset }
   AssertTrue('captured store base derefs the capture pointer',

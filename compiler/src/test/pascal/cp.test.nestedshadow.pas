@@ -59,8 +59,8 @@ const
 
 procedure TNestedShadowTests.TestLength_IntResult_CallsNestedRoutine;
 begin
-  AssertEquals('', AsmMissing(SrcLength, 'callq Outer_Length',
-    'bl _Outer_Length'));
+  AssertEquals('', AsmMissing(SrcLength, 'callq Outer..Length',
+    'bl _Outer..Length'));
 end;
 
 procedure TNestedShadowTests.TestAbsAndOrd_CallNestedRoutine;
@@ -83,8 +83,8 @@ const
     '  Outer();'#10 +
     'end.'#10;
 begin
-  AssertEquals('Abs', '', AsmMissing(Src, 'callq Outer_Abs', 'bl _Outer_Abs'));
-  AssertEquals('Ord', '', AsmMissing(Src, 'callq Outer_Ord', 'bl _Outer_Ord'));
+  AssertEquals('Abs', '', AsmMissing(Src, 'callq Outer..Abs', 'bl _Outer..Abs'));
+  AssertEquals('Ord', '', AsmMissing(Src, 'callq Outer..Ord', 'bl _Outer..Ord'));
 end;
 
 procedure TNestedShadowTests.TestCopy_StringResult_CallsNestedRoutine;
@@ -105,7 +105,7 @@ const
     '  Outer();'#10 +
     'end.'#10;
 begin
-  AssertEquals('', AsmMissing(Src, 'callq Outer_Copy', 'bl _Outer_Copy'));
+  AssertEquals('', AsmMissing(Src, 'callq Outer..Copy', 'bl _Outer..Copy'));
 end;
 
 procedure TNestedShadowTests.TestSqrt_FloatResult_CallsNestedRoutine;
@@ -126,7 +126,7 @@ const
     '  Outer();'#10 +
     'end.'#10;
 begin
-  AssertEquals('', AsmMissing(Src, 'callq Outer_Sqrt', 'bl _Outer_Sqrt'));
+  AssertEquals('', AsmMissing(Src, 'callq Outer..Sqrt', 'bl _Outer..Sqrt'));
 end;
 
 procedure TNestedShadowTests.TestSetLength_Procedure_CallsNestedRoutine;
@@ -147,8 +147,8 @@ const
     '  Outer();'#10 +
     'end.'#10;
 begin
-  AssertEquals('', AsmMissing(Src, 'callq Outer_SetLength',
-    'bl _Outer_SetLength'));
+  AssertEquals('', AsmMissing(Src, 'callq Outer..SetLength',
+    'bl _Outer..SetLength'));
 end;
 
 procedure TNestedShadowTests.TestNestedRoutine_ArgumentsCheckedAgainstIt;
@@ -199,10 +199,10 @@ const
     '  TFix.Create().Run();'#10 +
     'end.'#10;
 begin
-  AssertEquals('WriteFile', '', AsmMissing(Src, 'callq TFix_WriteFile',
-    'bl _TFix_WriteFile'));
-  AssertEquals('DeleteFile', '', AsmMissing(Src, 'callq TFix_DeleteFile',
-    'bl _TFix_DeleteFile'));
+  AssertEquals('WriteFile', '', AsmMissing(Src, 'callq TFix..WriteFile',
+    'bl _TFix..WriteFile'));
+  AssertEquals('DeleteFile', '', AsmMissing(Src, 'callq TFix..DeleteFile',
+    'bl _TFix..DeleteFile'));
 end;
 
 procedure TNestedShadowTests.TestSelfMethod_FunctionNamedLikeBuiltin_CallsMethod;
@@ -228,7 +228,7 @@ const
     '  TFix.Create().Run();'#10 +
     'end.'#10;
 begin
-  AssertEquals('', AsmMissing(Src, 'callq TFix_ReadFile', 'bl _TFix_ReadFile'));
+  AssertEquals('', AsmMissing(Src, 'callq TFix..ReadFile', 'bl _TFix..ReadFile'));
 end;
 
 initialization

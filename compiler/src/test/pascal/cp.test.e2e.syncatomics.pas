@@ -401,10 +401,10 @@ begin
     if T < 2 then W := '32' else W := '64';
     AssertEquals(ATarget + ' ' + Types[T] + '.Load',
       'AtLoad' + W + '_Acq,AtLoad' + W + '_Rlx',
-      CalledRoutines(Asm_, 'Sync_Atomics_' + Types[T] + '_Load', Pre));
+      CalledRoutines(Asm_, 'Sync_Atomics_' + Types[T] + '..Load', Pre));
     AssertEquals(ATarget + ' ' + Types[T] + '.Store',
       'AtStore' + W + '_Rel,AtStore' + W + '_Rlx,AtStore' + W + '_Sc',
-      CalledRoutines(Asm_, 'Sync_Atomics_' + Types[T] + '_Store', Pre));
+      CalledRoutines(Asm_, 'Sync_Atomics_' + Types[T] + '..Store', Pre));
     for K := 0 to 6 do
     begin
       M := 'At' + RoutineOf[K] + W;
@@ -418,7 +418,7 @@ begin
           for I := 0 to All.Count - 1 do
           begin
             Sym := Trim(All.Strings[I]);
-            if (Pos(Pre + 'Sync_Atomics_' + Types[T] + '_CompareExchange', Sym) = 0) and
+            if (Pos(Pre + 'Sync_Atomics_' + Types[T] + '..CompareExchange', Sym) = 0) and
                (Copy(Sym, Length(Sym) - 1, 1) = ':') then
             begin
               Sym := Copy(Sym, Length(Pre), Length(Sym) - Length(Pre) - 1);
@@ -431,7 +431,7 @@ begin
       end
       else
         AssertEquals(ATarget + ' ' + Types[T] + '.' + Rmw[K], Expected,
-          CalledRoutines(Asm_, 'Sync_Atomics_' + Types[T] + '_' + Rmw[K], Pre));
+          CalledRoutines(Asm_, 'Sync_Atomics_' + Types[T] + '..' + Rmw[K], Pre));
     end;
   end;
   AssertEquals(ATarget + ' AtomicFence', 'AtFence_Acq,AtFence_Rel,AtFence_Sc',
@@ -484,7 +484,7 @@ begin
     AssertTrue(ATarget + ': Spin not found', Body.Count > 0);
     CallAt := -1;
     for I := 0 to Body.Count - 1 do
-      if Pos(Pre + 'Sync_Atomics_TAtomicInt32_Load', Body.Strings[I]) >= 0 then
+      if Pos(Pre + 'Sync_Atomics_TAtomicInt32..Load', Body.Strings[I]) >= 0 then
         CallAt := I;
     AssertTrue(ATarget + ': Spin does not call Load: ' + Joined(Body), CallAt >= 0);
     { a branch after the call whose target label precedes the call }

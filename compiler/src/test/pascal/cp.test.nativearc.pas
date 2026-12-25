@@ -259,7 +259,7 @@ begin
     end.
     ''', TargetX86_64);
   AssertTrue('getter called with the sret buffer in %rdi and Self in %rsi',
-    Pos(#9'movq %r10, %rsi'#10#9'movq %rsp, %rdi'#10#9'callq TEnum_GetCurrent', AsmT) >= 0);
+    Pos(#9'movq %r10, %rsi'#10#9'movq %rsp, %rdi'#10#9'callq TEnum..GetCurrent', AsmT) >= 0);
 end;
 
 procedure TNativeArcTests.TestX86_ForIn_InterfaceArrayElem_Retained;
@@ -830,7 +830,7 @@ begin
   P := Pos('_StringConcat', Tail);
   AssertTrue('concat present in main', P >= 0);
   Tail := StrCopyTail(Tail, P);
-  E := Pos('callq TBox_SetCur', Tail);
+  E := Pos('callq TBox..SetCur', Tail);
   AssertTrue('setter call present in main', E >= 0);
   AssertTrue('rc=0 pin AddRef BEFORE the setter call',
     (Pos('_StringAddRef', Tail) >= 0) and (Pos('_StringAddRef', Tail) < E));
@@ -1096,9 +1096,9 @@ const
 begin
   AssertEquals('GetP(0) = nil: sret call, obj deferred for release', '',
     AsmMissing(Src,
-      #9'movq %rsp, %rdi'#10#9'callq TObj_GetP'#10#9'movq (%rsp), %rax'#10 +
+      #9'movq %rsp, %rdi'#10#9'callq TObj..GetP'#10#9'movq (%rsp), %rax'#10 +
         #9'addq $16, %rsp'#10#9'movq %rax, _pendrel.1(%rip)',
-      #9'bl _TObj_GetP'#10#9'sub x9, x29, #16'#10#9'ldp x0, x1, [x9]'#10 +
+      #9'bl _TObj..GetP'#10#9'sub x9, x29, #16'#10#9'ldp x0, x1, [x9]'#10 +
         #9'stur x0, [x29, #'));
 end;
 
@@ -1129,7 +1129,7 @@ begin
     parked for release before the call and released after it }
   A := GenAsm(Src, TargetX86_64);
   Parked := Pos(#9'callq MkObj'#10#9'movq %rax, _pendrel.0(%rip)', A);
-  Called := Pos(#9'callq TObj_GetP', A);
+  Called := Pos(#9'callq TObj..GetP', A);
   Released := Pos(#9'movq _pendrel.0(%rip), %rdi'#10#9'callq _ClassRelease', A);
   AssertTrue('MkObj().GetP(0): receiver deferred for release (x86-64)',
     (Parked >= 0) and (Parked < Called) and (Called < Released));
@@ -1195,8 +1195,8 @@ begin
       #9'bl __ClassAddRef'#10#9'ldr x0, [sp], #16'#10#9'stur x0, [x29, #-'));
   AssertEquals('released after the call', '',
     AsmMissing(Src,
-      #9'callq TP_Go'#10#9'movq -',
-      #9'bl _TP_Go'#10#9'ldur x0, [x29, #-'));
+      #9'callq TP..Go'#10#9'movq -',
+      #9'bl _TP..Go'#10#9'ldur x0, [x29, #-'));
 end;
 
 procedure TNativeArcTests.TestRecv_Self_NotHeld;

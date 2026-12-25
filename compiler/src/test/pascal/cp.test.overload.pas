@@ -350,9 +350,9 @@ begin
   AssertTrue('arm64 the unit routine past a method',
     Pos(#9'bl _UA_Twice' + #10, A) >= 0);
   AssertTrue('x86-64 never calls the method TV.Twice',
-    Pos(#9'callq TV_Twice' + #10, X) < 0);
+    Pos(#9'callq TV..Twice' + #10, X) < 0);
   AssertTrue('arm64 never calls the method TV.Twice',
-    Pos(#9'bl _TV_Twice' + #10, A) < 0);
+    Pos(#9'bl _TV..Twice' + #10, A) < 0);
 end;
 
 { ------------------------------------------------------------------ }
@@ -1254,13 +1254,13 @@ const
     ''';
 begin
   AssertEquals('Int overload', '',
-    AsmMissing(Src, 'Outer_Show_D_l:', '_Outer_Show_D_l:'));
+    AsmMissing(Src, 'Outer..Show_D_l:', '_Outer..Show_D_l:'));
   AssertEquals('string overload', '',
-    AsmMissing(Src, 'Outer_Show_D_S:', '_Outer_Show_D_S:'));
+    AsmMissing(Src, 'Outer..Show_D_S:', '_Outer..Show_D_S:'));
   AssertEquals('Show(1) calls the Int overload', '',
-    AsmMissing(Src, 'callq Outer_Show_D_l', 'bl _Outer_Show_D_l'));
+    AsmMissing(Src, 'callq Outer..Show_D_l', 'bl _Outer..Show_D_l'));
   AssertEquals('Show(''a'') calls the string overload', '',
-    AsmMissing(Src, 'callq Outer_Show_D_S', 'bl _Outer_Show_D_S'));
+    AsmMissing(Src, 'callq Outer..Show_D_S', 'bl _Outer..Show_D_S'));
 end;
 
 procedure TOverloadTests.TestSemantic_NestedRoutine_ArgumentTypeChecked;

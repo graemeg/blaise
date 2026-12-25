@@ -497,10 +497,10 @@ const
     ''';
 begin
   AssertEquals('the call is given a result buffer', '',
-    AsmMissing(Src, #9'movq %rsp, %rdi'#10#9'callq TC_SGetI',
+    AsmMissing(Src, #9'movq %rsp, %rdi'#10#9'callq TC..SGetI',
       #9'sub x8, x29, #'));
   AssertTrue('arm64: x8 is set right before the call',
-    Pos(#10#9'bl _TC_SGetI', GenAsm(Src, TargetArm64)) >
+    Pos(#10#9'bl _TC..SGetI', GenAsm(Src, TargetArm64)) >
     Pos(#9'sub x8, x29, #', GenAsm(Src, TargetArm64)));
 end;
 
@@ -528,7 +528,7 @@ begin
     x86-64 gives each call a scratch of its own (no mid-expression subq), the
     method call included (it was passed no buffer) }
   AssertEquals('per-site scratch, method call too', '',
-    AsmMissing(Src, 'leaq _sacall_3(%rip), %rax', 'bl _TObj_MkRec'));
+    AsmMissing(Src, 'leaq _sacall_3(%rip), %rax', 'bl _TObj..MkRec'));
   AssertTrue('x86-64: three plain calls, three scratches',
     Pos('leaq _sacall_2(%rip), %rax', GenAsm(Src, TargetX86_64)) >= 0);
 end;

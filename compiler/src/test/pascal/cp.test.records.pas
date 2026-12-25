@@ -872,13 +872,13 @@ begin
       if I = 0 then
       begin
         Target := TargetX86_64;
-        Call := #9'callq TM_Show';
+        Call := #9'callq TM..Show';
         Rel := #9'callq _ClassRelease';
       end
       else
       begin
         Target := TargetArm64;
-        Call := #9'bl _TM_Show';
+        Call := #9'bl _TM..Show';
         Rel := #9'bl __ClassRelease';
       end;
       if J = 0 then Src := SrcStmt else Src := SrcExpr;
@@ -966,14 +966,14 @@ begin
     if I = 0 then
     begin
       Target := TargetX86_64;
-      Call := #9'callq TLexer_Next';
+      Call := #9'callq TLexer..Next';
       CallOp := #9'callq ';
       Rel := #9'callq _StringRelease';
     end
     else
     begin
       Target := TargetArm64;
-      Call := #9'bl _TLexer_Next';
+      Call := #9'bl _TLexer..Next';
       CallOp := #9'bl ';
       Rel := #9'bl __StringRelease';
     end;
@@ -1033,10 +1033,10 @@ begin
     dispatch handing the callee a buffer (x8 on arm64).  arm64 rejected both
     as not yet lowered. }
   AssertEquals('inherited record call is a static parent call', '',
-    AsmMissing(Src, #9'callq TShape_MakeRect', #9'bl _TShape_MakeRect'));
+    AsmMissing(Src, #9'callq TShape..MakeRect', #9'bl _TShape..MakeRect'));
   { the buffer is the call's own frame scratch, wherever the frame puts it }
   Arm := GenAsm(Src, TargetArm64);
-  At := Pos(#9'bl _TShape_MakeRect', Arm);
+  At := Pos(#9'bl _TShape..MakeRect', Arm);
   AssertTrue('the inherited call gets a result buffer in x8',
     Pos(#9'sub x8, x29, #', Copy(Arm, At - 24, 24)) >= 0);
   AssertEquals('interface record call passes a result buffer', '',

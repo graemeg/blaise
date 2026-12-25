@@ -894,7 +894,7 @@ zero-leak valgrind milestone are all done.
 
 | Interface vtable (itab) generation
 | Done
-| `data $itab.TFoo.IFoo = { l $TFoo_DoIt, ... }` emitted by `EmitInterfaceDefs`;
+| `data $itab.TFoo.IFoo = { l $TFoo..DoIt, ... }` emitted by `EmitInterfaceDefs`;
   method order matches interface declaration order; one itab per (class, interface)
   pair
 

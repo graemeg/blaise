@@ -156,12 +156,12 @@ var
   CallPos: Int;
 begin
   A64 := GenAsm(Src, TargetArm64);
-  CallPos := Pos(#9'bl _TBase_Tri', A64);
+  CallPos := Pos(#9'bl _TBase..Tri', A64);
   AssertTrue('arm64 calls the method', CallPos >= 0);
   AssertTrue('arm64 sets x8 before the call',
     Pos(#9'sub x8, x29, #', Copy(A64, 0, CallPos)) >= 0);
   X86 := GenAsm(Src, TargetX86_64);
-  CallPos := Pos(#9'callq TBase_Tri', X86);
+  CallPos := Pos(#9'callq TBase..Tri', X86);
   AssertTrue('x86-64 calls the method', CallPos >= 0);
   AssertTrue('x86-64 passes a frame buffer before the call',
     Pos('(%rbp), %r', Copy(X86, 0, CallPos)) >= 0);

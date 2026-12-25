@@ -126,8 +126,8 @@ end;
 
 procedure TAfterConstructionTests.TestStaticCreate_CallsOverrideDirectly;
 begin
-  AssertEquals('', AsmMissing(SrcOverride, 'callq TFoo_AfterConstruction',
-    'bl _TFoo_AfterConstruction'));
+  AssertEquals('', AsmMissing(SrcOverride, 'callq TFoo..AfterConstruction',
+    'bl _TFoo..AfterConstruction'));
 end;
 
 procedure TAfterConstructionTests.TestStaticCreate_NoArgs_CallsOverrideDirectly;
@@ -146,7 +146,7 @@ begin
     '  F := TFoo.Create();'#10 +
     '  F := TFoo.Create;'#10 +
     'end.'#10,
-    'callq TFoo_AfterConstruction', 'bl _TFoo_AfterConstruction'));
+    'callq TFoo..AfterConstruction', 'bl _TFoo..AfterConstruction'));
 end;
 
 procedure TAfterConstructionTests.TestStaticCreate_NoOverride_NoCall;

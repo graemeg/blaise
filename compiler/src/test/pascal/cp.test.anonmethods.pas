@@ -2313,7 +2313,7 @@ begin
   { ... held for the call (a captured variable is not the frame's own
     reference), and still the getter's Self }
   AssertEquals('the getter is called on it', '',
-    AsmMissing(Src, #9'callq TFoo_GetCount', #9'bl _TFoo_GetCount'));
+    AsmMissing(Src, #9'callq TFoo..GetCount', #9'bl _TFoo..GetCount'));
 end;
 
 const

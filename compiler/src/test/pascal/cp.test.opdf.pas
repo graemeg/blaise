@@ -1038,7 +1038,7 @@ begin
       end.
       ''');
   AssertTrue('method gets a function scope record',
-    Pos('recFunctionScope: TThing_Bump', O) > 0);
+    Pos('recFunctionScope: TThing..Bump', O) > 0);
 end;
 
 procedure TOPDFTests.TestOPDF_DestructorScope_Emitted;
@@ -1072,7 +1072,7 @@ var
   V: TDbgVar;
 begin
   Result := TDbgFacts.Create();
-  F := Result.BeginFunc('TThing_Bump');
+  F := Result.BeginFunc('TThing..Bump');
   F.EndLabel := '.Ldbg_end_7';
   V := F.AddVar('Self', nil, -8);
   V.IsParam := True;
@@ -1121,7 +1121,7 @@ begin
     finally
       E.Free();
     end;
-    AssertTrue('scope record present', Pos('recFunctionScope: TThing_Bump', O) > 0);
+    AssertTrue('scope record present', Pos('recFunctionScope: TThing..Bump', O) > 0);
     AssertTrue('exact HighPC end label', Pos('.quad .Ldbg_end_7  # HighPC', O) > 0);
     AssertTrue('param record for By', Pos('recParameter: By', O) > 0);
     AssertTrue('local with real offset', Pos('.4byte -24  # LocationData', O) > 0);
@@ -1250,7 +1250,7 @@ begin
   A  := TSemanticAnalyser.Create();
   Facts := TDbgFacts.Create();
   try
-    F := Facts.BeginFunc('Outer_Inner');
+    F := Facts.BeginFunc('Outer..Inner');
     F.ParentSymbol := 'Outer';
     Facts.BeginFunc('Outer');
     Facts.BeginFunc('Other');
@@ -1263,7 +1263,7 @@ begin
       E.Free();
     end;
     AssertTrue('Inner links Outer (scope 2)',
-      Pos('.4byte 2  # ParentScopeID', ScopeRec('Outer_Inner')) > 0);
+      Pos('.4byte 2  # ParentScopeID', ScopeRec('Outer..Inner')) > 0);
     AssertTrue('Outer is top-level',
       Pos('.4byte 0  # ParentScopeID', ScopeRec('Outer')) > 0);
     AssertTrue('Other is top-level',
@@ -1271,7 +1271,7 @@ begin
     { 4 ScopeID + 8 LowPC + 8 HighPC + 2 DeclIndex + 2 NameLen + name +
       4 ParentScopeID, with an 11-byte name }
     AssertTrue('record size counts ParentScopeID',
-      Pos('.4byte 39  # RecSize', ScopeRec('Outer_Inner')) > 0);
+      Pos('.4byte 39  # RecSize', ScopeRec('Outer..Inner')) > 0);
   finally
     Facts.Free();
     A.Free();

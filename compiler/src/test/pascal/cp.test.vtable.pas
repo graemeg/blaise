@@ -542,8 +542,8 @@ const
         ''';
 begin
   AssertEquals('the instance vtable holds the override', '',
-    AsmMissing(Src, 'TObject_AfterConstruction' + #10#9 + '.quad TWork_Int64_Wait',
-      'TObject_AfterConstruction' + #10#9 + '.quad _TWork_Int64_Wait'));
+    AsmMissing(Src, 'TObject_AfterConstruction' + #10#9 + '.quad TWork_Int64..Wait',
+      'TObject_AfterConstruction' + #10#9 + '.quad _TWork_Int64..Wait'));
 end;
 
 initialization

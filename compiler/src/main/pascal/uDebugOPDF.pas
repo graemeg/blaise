@@ -22,7 +22,7 @@ unit uDebugOPDF;
 interface
 
 uses
-  SysUtils, Classes, contnrs, uAST, uSymbolTable, uRtlNames, uDebugFacts, blaise.codegen;
+  SysUtils, StrUtils, Classes, contnrs, uAST, uSymbolTable, uRtlNames, uDebugFacts, blaise.codegen;
 
 type
   TOPDFEmitter = class
@@ -704,7 +704,7 @@ end;
 
 function TOPDFEmitter.MethodOwnerSym(AType: TTypeDesc): string;
 begin
-  { The '<Owner>' part of a method symbol '<Owner>_<Method>'.  Method
+  { The '<Owner>' part of a method symbol '<Owner>..<Method>'.  Method
     definitions take the semantic pass's MangleUnitPrefix on both ISAs, so a
     dotted unit's dots are always underscores here. }
   Result := MangleUnitPrefix(ClassOwnerUnit(AType)) + CodegenMangle(AType.Name);
@@ -762,8 +762,15 @@ begin
     Result := AName;
 end;
 
-{ The user-facing name of an emitted symbol: AsmSym and ProgramSymName
-  undone. }
+{ The name a debugger's user types for a member: TFoo_Bar for the symbol
+  TFoo..Bar (uRtlNames.MemberSymName), as the records always had it. }
+function ShownMember(const ASymbol: string): string;
+begin
+  Result := ReplaceAll(ASymbol, '..', '_');
+end;
+
+{ The user-facing name of an emitted symbol: AsmSym, ProgramSymName and
+  MemberSymName undone. }
 function TOPDFEmitter.DisplayName(const ASymbol: string): string;
 begin
   Result := ASymbol;
@@ -771,6 +778,7 @@ begin
     Result := Copy(ASymbol, 1, Length(ASymbol) - 1);
   if Copy(Result, 0, 8) = 'program.' then
     Result := Copy(Result, 8, Length(Result) - 8);
+  Result := ShownMember(Result);
 end;
 
 function TOPDFEmitter.ProgramHasRoutine(const AName: string): Boolean;
@@ -826,20 +834,23 @@ end;
 procedure TOPDFEmitter.EmitGlobalVar(const AVarName: string; AType: TTypeDesc;
   AIsClassVar: Boolean; AIsWeak: Boolean);
 var
-  CName: string;
+  CName, Shown: string;
   RecSize: Int;
 begin
   CName := EmitSlotType(AType, AIsWeak);
 
-  RecSize := 14 + Length(AVarName);
+  Shown := AVarName;
+  if AIsClassVar then
+    Shown := ShownMember(AVarName);
+  RecSize := 14 + Length(Shown);
 
   L('');
-  L('    # recGlobalVar: ' + AVarName);
+  L('    # recGlobalVar: ' + Shown);
   EmitRecHdr(REC_GLOBALVAR, RecSize);
   L('    .4byte ' + IntToStr(GetOrAllocTypeID(CName)) + '  # TypeID');
   L('    .quad ' + GlobalVarSym(AVarName, AType, AIsClassVar) +
     '  # Address (linker-resolved)');
-  EmitStrField(AVarName);
+  EmitStrField(Shown);
 end;
 
 procedure TOPDFEmitter.EmitFunctionScope(AMethod: TMethodDecl; AScopeID: Int;
@@ -851,7 +862,7 @@ begin
   { The record name doubles as the symbol a debugger resolves for
     break-by-function-name — use the qualified label (TThing_Bump), which
     equals the bare name for plain functions. }
-  FuncName := ALabel;
+  FuncName := ShownMember(ALabel);
   Label_   := ALabel;
   RecSize  := 28 + Length(FuncName);
 
@@ -982,7 +993,7 @@ begin
   if AMethod.OwnerTypeName = '' then
     Result := AMethod.Name
   else
-    Result := AMethod.OwnerTypeName + '_' + AMethod.Name;
+    Result := MemberSymName(AMethod.OwnerTypeName, AMethod.Name);
 end;
 
 procedure TOPDFEmitter.EmitSection;
@@ -1355,21 +1366,22 @@ begin
 
     { Method-backed accessors carry the getter/setter SYMBOL name so the
       debugger can resolve it via FindFunctionByName (which matches against the
-      recFunctionScope name = the mangled symbol) and inject the call.  The
-      symbol is the same one written as ReadAddr/WriteAddr below. }
+      recFunctionScope name = ShownMember of the symbol) and inject the call.  The
+      symbol itself is written as ReadAddr/WriteAddr below. }
     if ReadType = PAT_METHOD then
-      ReadMethSym := MethodOwnerSym(AClass) + '_' + PI.ReadMethod
+      ReadMethSym := MemberSymName(MethodOwnerSym(AClass), PI.ReadMethod)
     else
       ReadMethSym := '';
     if WriteType = PAT_METHOD then
-      WriteMethSym := MethodOwnerSym(AClass) + '_' + PI.WriteMethod
+      WriteMethSym := MemberSymName(MethodOwnerSym(AClass), PI.WriteMethod)
     else
       WriteMethSym := '';
 
     { Fixed-size payload (30 bytes) + the three variable-length strings.
       4(ClassTypeID)+4(PropTypeID)+1(ReadType)+1(WriteType)+8(ReadAddr)+
       8(WriteAddr)+2(ReadMethodNameLen)+2(WriteMethodNameLen)+2(NameLen). }
-    RecSize := 32 + Length(ReadMethSym) + Length(WriteMethSym) + Length(PI.Name);
+    RecSize := 32 + Length(ShownMember(ReadMethSym)) +
+      Length(ShownMember(WriteMethSym)) + Length(PI.Name);
 
     L('');
     L('    # recProperty: ' + PI.Name);
@@ -1409,11 +1421,11 @@ begin
 
     { The reader (TDefProperty) expects all three length words FIRST, then the
       three strings in order: ReadMethodName, WriteMethodName, Name. }
-    L('    .2byte ' + IntToStr(Length(ReadMethSym)) + '  # ReadMethodNameLen');
-    L('    .2byte ' + IntToStr(Length(WriteMethSym)) + '  # WriteMethodNameLen');
+    L('    .2byte ' + IntToStr(Length(ShownMember(ReadMethSym))) + '  # ReadMethodNameLen');
+    L('    .2byte ' + IntToStr(Length(ShownMember(WriteMethSym))) + '  # WriteMethodNameLen');
     L('    .2byte ' + IntToStr(Length(PI.Name)) + '  # NameLen');
-    EmitNameData(ReadMethSym);
-    EmitNameData(WriteMethSym);
+    EmitNameData(ShownMember(ReadMethSym));
+    EmitNameData(ShownMember(WriteMethSym));
     EmitNameData(PI.Name);
   end;
 end;
@@ -1881,7 +1893,7 @@ begin
           if M.OwnerTypeName <> '' then
             Labels.Add(FuncLabel(M))
           else
-            Labels.Add(TD.Name + '_' + M.Name);
+            Labels.Add(MemberSymName(TD.Name, M.Name));
         end;
       end
       else if TD.Def is TRecordTypeDef then
@@ -1896,7 +1908,7 @@ begin
             if M.OwnerTypeName <> '' then
               Labels.Add(FuncLabel(M))
             else
-              Labels.Add(TD.Name + '_' + M.Name);
+              Labels.Add(MemberSymName(TD.Name, M.Name));
           end;
       end;
     end;

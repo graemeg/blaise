@@ -152,7 +152,7 @@ type
     { An inherited property's accessors are named after the class that
       declares them, even when the derived class's unit is not used by the
       code that reaches it through another unit's property (it linked
-      against the never-emitted ua_TDerived_SetText). }
+      against the never-emitted ua_TDerived..SetText). }
     procedure TestRun_InheritedPropertyAccessor_ThroughUnusedUnit;
     { An inherited method is found on a receiver whose ancestors' units the
       caller does not use ("Class 'TDerived' has no method 'Count'"). }
@@ -2293,9 +2293,9 @@ var
 begin
   { ub.TDer satisfies IThing purely by inheriting ua.TBase.Id, which is
     NON-VIRTUAL and therefore has no vtable slot.  The itab emitted for TDer
-    used to name TDer_Id -- a symbol nothing defines, because the body was
-    emitted as ua_TBase_Id -- so the program linked and then died at load
-    with "undefined symbol: TDer_Id".  The backends now climb the type
+    used to name TDer..Id -- a symbol nothing defines, because the body was
+    emitted as ua_TBase..Id -- so the program linked and then died at load
+    with "undefined symbol: TDer..Id".  The backends now climb the type
     DESCRIPTOR chain (populated across units) to the declaring ancestor. }
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   Dir := '/tmp/blaise-useschain-intf-inheritednonvirtual';

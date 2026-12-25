@@ -489,12 +489,12 @@ begin
   X := GenAsm(Src, TargetX86_64);
   A := GenAsm(Src, TargetArm64);
   AssertTrue('x86-64 statement: N loaded after the receiver call',
-    LoadBetween(X, 'callq MkH', 'callq TH_Put', 'N(%rip)'));
+    LoadBetween(X, 'callq MkH', 'callq TH..Put', 'N(%rip)'));
   AssertTrue('x86-64 expression: N loaded after the receiver call',
-    LoadBetween(Copy(X, Pos('callq TH_Put', X), Length(X)), 'callq MkH',
-      'callq TH_Get', 'N(%rip)'));
+    LoadBetween(Copy(X, Pos('callq TH..Put', X), Length(X)), 'callq MkH',
+      'callq TH..Get', 'N(%rip)'));
   AssertTrue('arm64 statement: N loaded after the receiver call',
-    LoadBetween(A, 'bl _MkH', 'bl _TH_Put', '_g.N@PAGEOFF'));
+    LoadBetween(A, 'bl _MkH', 'bl _TH..Put', '_g.N@PAGEOFF'));
 end;
 
 procedure TMethodTests.TestCodegen_StackArgsCall_CapturedReceiver_NotGlobal;
@@ -535,8 +535,8 @@ begin
   A := GenAsm(Src, TargetArm64);
   AssertTrue('x86-64 reads no global Obj', Pos('Obj(%rip)', X) < 0);
   AssertTrue('arm64 reads no global Obj', Pos('_g.Obj', A) < 0);
-  AssertTrue('x86-64 calls C6', Pos('callq TP_C6', X) >= 0);
-  AssertTrue('x86-64 calls F6', Pos('callq TP_F6', X) >= 0);
+  AssertTrue('x86-64 calls C6', Pos('callq TP..C6', X) >= 0);
+  AssertTrue('x86-64 calls F6', Pos('callq TP..F6', X) >= 0);
 end;
 
 procedure TMethodTests.TestCodegen_MethodNamedWrite_CallsTheMethod;
@@ -568,9 +568,9 @@ const
     ''';
 begin
   AssertEquals('Write calls the method', '',
-    AsmMissing(Src, 'callq TStore_Write' + #10, 'bl _TStore_Write' + #10));
+    AsmMissing(Src, 'callq TStore..Write' + #10, 'bl _TStore..Write' + #10));
   AssertEquals('WriteLn calls the method', '',
-    AsmMissing(Src, 'callq TStore_WriteLn', 'bl _TStore_WriteLn'));
+    AsmMissing(Src, 'callq TStore..WriteLn', 'bl _TStore..WriteLn'));
 end;
 
 initialization

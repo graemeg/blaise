@@ -20152,7 +20152,8 @@ begin
   if (D <> nil) and (Pos('<', D.Name) < 0) and
      (ClassPrefixOwner(D.OwningUnit) <> '') then
     Pfx := MangleUnitPrefix(D.OwningUnit);
-  Result := Pfx + CodegenMangle(AOwnerType) + '_' + CodegenMangle(AMethod);
+  Result := MemberSymName(Pfx + CodegenMangle(AOwnerType),
+    CodegenMangle(AMethod));
   if (D <> nil) and (D.OwningUnit <> '') and not IsRtlUnit(D.OwningUnit) then
     Result := ProgramSymName(Result);
   Result := DarwinSym(Result);

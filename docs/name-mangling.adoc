@@ -45,9 +45,13 @@ list:
 | `$SplitIntoList`
 | `$Classes_SplitIntoList`
 
-| Class method
-| `$TStringList_Add`
-| `$Classes_TStringList_Add`
+| Method, static variable or constant of a type
+| `$TStringList..Add`
+| `$Classes_TStringList..Add`
+
+| Nested routine
+| `$SplitIntoList..Trim`
+| `$Classes_SplitIntoList..Trim`
 
 | Class typeinfo
 | `$typeinfo.TStringList`
@@ -163,6 +167,9 @@ spell one:
 | `itab.<class>.<interface>`, `itab.<class>.<interface>.ivt<N>`
 | interface table, and its thunks for virtual methods
 
+| `<type>..<member>`, `<routine>..<nested routine>`
+| methods, static variables and array constants of a type; nested routines
+
 | `gsv.<instance>.<field>`
 | static variable of a generic instance
 
@@ -181,16 +188,34 @@ spell one:
 
 `<type>` includes the prefix of the unit: `typeinfo.Classes_TStringList`.
 
+The numbered labels inside a function body on arm64 (`Lelse109`) have no dot.
+They are local to the object, and every symbol of a declaration has an
+underscore before it there.
+
+=== Members
+
+The symbol of a method, a static variable or an array constant is the type's
+name and its own with two dots between: `TFoo..Bar`.  A nested routine has the
+symbol of the enclosing one before its own: `Outer..Inner`,
+`TFoo..Run..Inner`.  `MemberSymName` composes them.
+
+A single underscore would give the static variable `V` of a class `T` and a
+program's variable `T_V` one symbol, and with it one storage.  Two dots keep
+members apart from the labels above as well, whatever a type or a member is
+called: the member `init` of a type `u1` is `u1..init`, the initialisation of a
+unit `u1` is `u1.init`.
+
+The debug records (OPDF) keep the form `TFoo_Bar`, which debuggers look
+routines up by.  An `asm` block that calls a method names the symbol with the
+dots.
+
 === Composed names
 
 The rule holds for the finished symbol, not only for the declared name.  The
-routine `join` of a unit `pthread`, the method `join` of a class `pthread` and
-a routine `join` nested in a procedure `pthread` all compose to
-`pthread_join`; each becomes `program.pthread_join`.  `OwnSymbol` applies the
-rule wherever a finished symbol is stored: for routines, for methods of
-ordinary classes and of generic instances, for generic methods, static
-variables and class constants, and for the entries of a method table, which
-must name the symbol the method's body defines.
+routine `join` of a unit `pthread` composes to `pthread_join`, and becomes
+`program.pthread_join`.  `OwnSymbol` applies the rule wherever a finished symbol
+is stored.  The symbols of members and nested routines have dots in them and
+never coincide with a listed name.
 
 === Visibility in ELF objects
 
@@ -244,8 +269,8 @@ end.
 Emitted symbols:
 
 ----
-$Classes_TStringList_Add
-$Classes_TStringList_Get
+$Classes_TStringList..Add
+$Classes_TStringList..Get
 $Classes_SplitIntoList
 $typeinfo.Classes_TStringList
 $vtable.Classes_TStringList
@@ -265,7 +290,7 @@ begin
 end.
 ----
 
-Codegen produces a call to `$Classes_TStringList_Get`, allocates via
+Codegen produces a call to `$Classes_TStringList..Get`, allocates via
 `$_ClassAlloc` (literal — `System` unit), stores `$vtable.Classes_TStringList`
 into the new instance's vtable slot. All names match exactly.
 
@@ -303,7 +328,7 @@ type
 ... etc.
 ----
 
-Emitted: `$MyUnit_TMyClass_DoIt`, `$typeinfo.MyUnit_TMyClass`, etc.
+Emitted: `$MyUnit_TMyClass..DoIt`, `$typeinfo.MyUnit_TMyClass`, etc.
 The class inherits `TObject_Destroy` (bare) via its vtable — the vtable
 entries are stored as `$TObject_Destroy` because `TObject` is in
 `System` (unmangled).
@@ -316,7 +341,7 @@ Source unit `Collections.pas` instantiates `TBox<Integer>` somewhere:
 $typeinfo.Collections_TBox_Integer    { class typeinfo }
 $vtable.Collections_TBox_Integer
 $_FieldCleanup.Collections_TBox_Integer
-$Collections_TBox_Integer_Get          { method on the instance }
+$Collections_TBox_Integer..Get         { method on the instance }
 ----
 
 The angle brackets in `TBox<Integer>` collapse to underscore-separated
@@ -364,23 +389,23 @@ Properties don't have their own symbols — they expand at call sites to
 calls into the read/write method. The backends' property-access emission
 inserts the prefix of the property's owner type
 so `MyList.Strings[0]` compiles to a call like
-`$Classes_TStringList_GetStrings`.
+`$Classes_TStringList..GetStrings`.
 
 === Inherited destructor calls
 
 The `_FieldCleanup` emission walks the parent chain looking for the
-nearest `HasDestroyMethod = True` class and calls `<Class>_Destroy`.
+nearest `HasDestroyMethod = True` class and calls `<Class>..Destroy`.
 When that class is `TObject` (the typical case), the call site emits
 `$TObject_Destroy` (bare) because `TObject` is a
 System class. When the destructor is on a user class, the call emits
-`$UserUnit_TUserClass_Destroy` — prefixed by the class's owning unit.
+`$UserUnit_TUserClass..Destroy` — prefixed by the class's owning unit.
 
 === Imported class-method resolution
 
 When a consumer compiles a call to `TStringList.Get`, semantic does
 `FindMethodDecl('TStringList', 'Get')` and gets back a `TMethodDecl`
 whose `ResolvedEmitName` was deserialised from the imported `.bif`.
-That name is the *fully prefixed* form `Classes_TStringList_Get`.
+That name is the *fully prefixed* form `Classes_TStringList..Get`.
 Codegen emits it as-is. The prefix never has to be reconstructed
 consumer-side.
 
@@ -414,3 +439,6 @@ consumer-side.
 * 2026-12-24 — RTL units, bare until then, take a dotted prefix; the names
   that stay bare are listed in `uRtlNames.pas`, and `IsUnmangledUnit` became
   `IsRtlUnit`.  The labels the compiler makes have dots.
+* 2026-12-25 — members of types and nested routines are joined with two dots
+  (`TFoo..Bar`), where an underscore gave them the symbol of a declaration
+  `TFoo_Bar`.

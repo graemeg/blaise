@@ -1034,8 +1034,8 @@ begin
   AssertTrue('x86-64: no bare Pt symbol', Pos(' Pt(%rip)', X86) < 0);
   AssertTrue('arm64: no bare Slots symbol', Pos('_g.Slots@', A64) < 0);
   AssertTrue('arm64: no bare Pt symbol', Pos('_g.Pt@', A64) < 0);
-  AssertTrue('x86-64: stores through TC_Slots', Pos('TC_Slots(%rip)', X86) >= 0);
-  AssertTrue('arm64: stores through TC_Slots', Pos('_g.TC_Slots@', A64) >= 0);
+  AssertTrue('x86-64: stores through TC..Slots', Pos('TC..Slots(%rip)', X86) >= 0);
+  AssertTrue('arm64: stores through TC..Slots', Pos('_g.TC..Slots@', A64) >= 0);
 end;
 
 procedure TStaticMembersSemTests.TestCodegen_StaticVar_BareMethodCallReceiver_SharedGlobal;
@@ -1082,8 +1082,8 @@ begin
   A64 := GenAsm(Src, TargetArm64);
   AssertTrue('x86-64: no bare Box symbol', Pos(' Box(%rip)', X86) < 0);
   AssertTrue('arm64: no bare Box symbol', Pos('_g.Box@', A64) < 0);
-  AssertTrue('x86-64: loads TC_Box', Pos('TC_Box(%rip)', X86) >= 0);
-  AssertTrue('arm64: loads TC_Box', Pos('_g.TC_Box@', A64) >= 0);
+  AssertTrue('x86-64: loads TC..Box', Pos('TC..Box(%rip)', X86) >= 0);
+  AssertTrue('arm64: loads TC..Box', Pos('_g.TC..Box@', A64) >= 0);
 end;
 
 
@@ -1299,19 +1299,19 @@ begin
     function body between its label and the call must not load a SECOND
     argument register. }
   X86 := GenAsm(Src, TargetX86_64);
-  I := Pos('TFoo_Unqualified:', X86);
+  I := Pos('TFoo..Unqualified:', X86);
   AssertTrue('x86-64: Unqualified emitted', I >= 0);
-  J := PosEx('callq TFoo_Echo', X86, I);
+  J := PosEx('callq TFoo..Echo', X86, I);
   AssertTrue('x86-64: Echo called', J > I);
   Body := Copy(X86, I, J - I);
   AssertTrue('x86-64: no second argument (rsi) before the call: ' + Body,
     Pos('%rsi', Body) < 0);
   Arm := GenAsm(Src, TargetArm64);
-  I := Pos('TFoo_Unqualified:', Arm);
+  I := Pos('TFoo..Unqualified:', Arm);
   AssertTrue('arm64: Unqualified emitted', I >= 0);
-  J := PosEx('bl TFoo_Echo', Arm, I);
+  J := PosEx('bl TFoo..Echo', Arm, I);
   if J < 0 then
-    J := PosEx('bl _TFoo_Echo', Arm, I);
+    J := PosEx('bl _TFoo..Echo', Arm, I);
   AssertTrue('arm64: Echo called', J > I);
   Body := Copy(Arm, I, J - I);
   AssertTrue('arm64: no second argument (x1) before the call: ' + Body,
@@ -1359,7 +1359,7 @@ begin
       WriteLn(THost.SD:0:1);
     end.
     ''', TargetX86_64);
-  AssertTrue('the static getter is called', Pos('callq THost_GetSD', Code) >= 0);
+  AssertTrue('the static getter is called', Pos('callq THost..GetSD', Code) >= 0);
 end;
 
 procedure TStaticMembersSemTests.TestArc_StaticPropGetterRead_Owned;
@@ -1499,7 +1499,7 @@ begin
     begin end.
     ''');
   try
-    AssertTrue('TC_SV is a static var label', P.SymbolTable.IsClassVarEmit('TC_SV'));
+    AssertTrue('TC..SV is a static var label', P.SymbolTable.IsClassVarEmit('TC..SV'));
     AssertTrue('an unknown name is not', not P.SymbolTable.IsClassVarEmit('TC_NO'));
   finally
     P.Free();

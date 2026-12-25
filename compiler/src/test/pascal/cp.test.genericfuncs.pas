@@ -227,7 +227,7 @@ var
   P, Q: Int;
 begin
   Result := '';
-  P := Pos('TBox_string_Probe:', AAsm);
+  P := Pos('TBox_string..Probe:', AAsm);
   if P < 0 then Exit;
   Result := Copy(AAsm, P, Length(AAsm) - P);
   Q := Pos(#9'ret', Result);

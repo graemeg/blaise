@@ -8824,14 +8824,14 @@ begin
       MangledKey := InstanceMethodKey(ClonedCD.Methods, J);
       if NewMDecl.IsVirtual then
       begin
-        Slot := RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(ATypeName + '_' + MangledKey));
+        Slot := RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(MemberSymName(ATypeName, MangledKey)));
         if NewMDecl.IsAbstract then
           RT.VTableEntryAt(Slot).IsAbstract := True;
       end
       else if NewMDecl.IsOverride then
       begin
         Slot := RT.FindVTableSlot(MangledKey);
-        RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(ATypeName + '_' + MangledKey));
+        RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(MemberSymName(ATypeName, MangledKey)));
         { The override implements a slot the parent left abstract: without
           this the instance's vtable kept the parent's abort stub
           ("abstract method called" through TBase(TWork<Int>...).Wait). }
@@ -8843,9 +8843,9 @@ begin
       begin
         if RT.FindVTableSlot(MangledKey) >= 0 then
           RT.OverrideVTableSlot(RT.FindVTableSlot(MangledKey),
-            '$' + OwnSymbol(ATypeName + '_' + MangledKey))
+            '$' + OwnSymbol(MemberSymName(ATypeName, MangledKey)))
         else
-          RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(ATypeName + '_' + MangledKey));
+          RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(MemberSymName(ATypeName, MangledKey)));
       end;
     end;
 
@@ -8907,7 +8907,7 @@ begin
       { An overload carries its substituted parameter signature, as a
         non-generic overload does, so each one gets its own symbol. }
       MangledKey := InstanceMethodKey(ClonedCD.Methods, J);
-      NewMDecl.ResolvedEmitName := OwnSymbol(ATypeName + '_' + MangledKey);
+      NewMDecl.ResolvedEmitName := OwnSymbol(MemberSymName(ATypeName, MangledKey));
       { Record the emitted symbol on the descriptor so a DESCENDANT instance
         that inherits a non-virtual interface method can resolve it: such a
         method has no vtable slot, and the descendant's own class def does not
@@ -9242,8 +9242,8 @@ begin
       AddGroupEntry(FMethodGroups, Key, NewMDecl);
       NewMDecl.OwningUnit      := Sym.OwningUnit;
       { Bare, like class instances — see InstantiateGeneric (BUG-004). }
-      NewMDecl.ResolvedEmitName := OwnSymbol(ATypeName + '_' +
-        InstanceMethodKey(ClonedRD.Methods, J));
+      NewMDecl.ResolvedEmitName := OwnSymbol(MemberSymName(ATypeName,
+        InstanceMethodKey(ClonedRD.Methods, J)));
 
       for K := 0 to NewMDecl.Params.Count - 1 do
       begin
@@ -9943,11 +9943,11 @@ begin
     else
       NewMDecl.VisibilityUnit := Templ.OwningUnit;
     { Mangled symbol: <Owner>_<Method><args> -> CodegenMangle drops the <>
-      and joins with '_', e.g. MyUnit_TUtil_Pick_Integer.  The prefix is that
+      and joins with '..', e.g. MyUnit_TUtil..Pick_Integer.  The prefix is that
       of the owner's unit, not this one:
       monomorphised on demand by any consumer, deduped by weak linkage in
       per-unit mode — same rule as class instances (BUG-004). }
-    NewMDecl.ResolvedEmitName := OwnSymbol(OwnerKey + '_' + AInstName);
+    NewMDecl.ResolvedEmitName := OwnSymbol(MemberSymName(OwnerKey, AInstName));
 
     if Templ.Body <> nil then
     begin
@@ -14541,8 +14541,8 @@ begin
             MangledKey := MangledKey + '$' + MangleParamSig(MDecl);
           if MDecl.IsVirtual then
           begin
-            Slot := RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
-              MangledKey));
+            Slot := RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(MemberSymName(
+              CurrentUnitPrefix() + TD.Name, MangledKey)));
             if MDecl.IsAbstract then
             begin
               RT.VTableEntryAt(Slot).IsAbstract := True;
@@ -14567,8 +14567,8 @@ begin
                 end;
               end;
             end;
-            RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
-              MangledKey));
+            RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(MemberSymName(
+              CurrentUnitPrefix() + TD.Name, MangledKey)));
             { Override clears the abstract flag on the inherited slot }
             if Slot >= 0 then
               RT.VTableEntryAt(Slot).IsAbstract := False;
@@ -14578,11 +14578,11 @@ begin
           begin
             Slot := RT.FindVTableSlot(MangledKey);
             if Slot >= 0 then
-              RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
-              MangledKey))
+              RT.OverrideVTableSlot(Slot, '$' + OwnSymbol(MemberSymName(
+                CurrentUnitPrefix() + TD.Name, MangledKey)))
             else
-              RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
-              MangledKey));
+              RT.AddVTableSlot(MangledKey, '$' + OwnSymbol(MemberSymName(
+                CurrentUnitPrefix() + TD.Name, MangledKey)));
           end;
         end;
     end;
@@ -14651,8 +14651,8 @@ begin
             (BUG-20260720-static-var-string-unsupported lifted the string/
             dynarray restriction — the store and read paths were already type-
             generic; native teardown already dispatched by type). }
-          ClassVarEmit := OwnSymbol(CurrentUnitPrefix() + TD.Name + '_' +
-            FldName);
+          ClassVarEmit := OwnSymbol(MemberSymName(CurrentUnitPrefix() +
+            TD.Name, FldName));
           FTable.NoteClassVarEmit(ClassVarEmit, FCurrentUnitName);
           { Single source of truth for codegen: stash the mangled label on the
             field decl (used by both backends to emit the data slot, even for a
@@ -14718,8 +14718,8 @@ begin
         MangledKey := MDecl.Name;
         if MDecl.IsOverload then
           MangledKey := MangledKey + '$' + MangleParamSig(MDecl);
-        MDecl.ResolvedEmitName := OwnSymbol(CurrentUnitPrefix() + TD.Name +
-          '_' + MangledKey);
+        MDecl.ResolvedEmitName := OwnSymbol(MemberSymName(CurrentUnitPrefix() +
+          TD.Name, MangledKey));
         { Record it on the descriptor too.  A NON-VIRTUAL method has no vtable
           slot, so this is the only place the emitted symbol survives for a
           backend that later has to name it from a DESCENDANT's itab (the
@@ -14949,8 +14949,8 @@ begin
             mints it -- a BARE Arr[I] inside a method resolves to this symbol,
             and without the label codegen read through no symbol at all
             (x86-64 segfaulted, arm64 rejected it) }
-          CD.ResolvedEmitName := OwnSymbol(CurrentUnitPrefix() + TD.Name +
-            '_' + CD.Name);
+          CD.ResolvedEmitName := OwnSymbol(MemberSymName(CurrentUnitPrefix() +
+            TD.Name, CD.Name));
           Sym.ConstArrayLabel := CD.ResolvedEmitName;
           { for the unit's .bif, as for a unit-level array const }
           CD.ResolvedArrayType := ConstArrayTypeSpelling(ArrTD);
@@ -14987,8 +14987,8 @@ begin
           if CD.ConstSetBytes <> nil then
           begin
             { a large set lies in the data section, as a member array does }
-            CD.ResolvedSetEmitName := CurrentUnitPrefix() + TD.Name + '_' +
-              CD.Name;
+            CD.ResolvedSetEmitName := OwnSymbol(MemberSymName(
+              CurrentUnitPrefix() + TD.Name, CD.Name));
             Sym.ConstSetLabel := CD.ResolvedSetEmitName;
             Sym.ConstSetBytes := TStringList.Create();
             for K := 0 to CD.ConstSetBytes.Count - 1 do
@@ -17307,11 +17307,11 @@ begin
         NestedRoutineSym). }
       ADecl.EnclosingDecl := FCurrentEnclosingDecl;
       if FCurrentEnclosingDecl.ResolvedEmitName <> '' then
-        ADecl.ResolvedEmitName := OwnSymbol(
-          FCurrentEnclosingDecl.ResolvedEmitName + '_' + ADecl.NestedEmitName)
+        ADecl.ResolvedEmitName := OwnSymbol(MemberSymName(
+          FCurrentEnclosingDecl.ResolvedEmitName, ADecl.NestedEmitName))
       else
-        ADecl.ResolvedEmitName := OwnSymbol(
-          FCurrentEnclosingDecl.Name + '_' + ADecl.NestedEmitName);
+        ADecl.ResolvedEmitName := OwnSymbol(MemberSymName(
+          FCurrentEnclosingDecl.Name, ADecl.NestedEmitName));
     end;
 
     { Index for call resolution — overloaded names appear multiple times.

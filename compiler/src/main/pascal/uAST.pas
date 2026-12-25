@@ -1095,7 +1095,7 @@ type
                                   offset. }
     ClassVarEmitName: string;   { set by uSemantic for an IsClassVar field — the
                                   mangled global data-label (CurrentUnitPrefix +
-                                  Class + '_' + Name).  Single source of truth so
+                                  MemberSymName(Class, Name)).  Single source of truth so
                                   BOTH backends emit the slot under the exact label
                                   the read/write sites use, without re-deriving the
                                   unit prefix. }
@@ -3865,7 +3865,7 @@ end;
 function NestedEmitName(const AOuter: string; ANested: TMethodDecl): string;
 begin
   { `join` in a procedure pthread }
-  Result := ProgramSymName(AOuter + '_' + NestedOwnEmitName(ANested));
+  Result := ProgramSymName(MemberSymName(AOuter, NestedOwnEmitName(ANested)));
 end;
 
 function NestedOwnEmitName(ADecl: TMethodDecl): string;

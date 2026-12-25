@@ -46,11 +46,15 @@ spelt like identifiers too, and a declaration could coincide with them.
 . A program may declare any name. If the finished symbol of one of its
   declarations is on the list, the symbol becomes `program.<name>`, for example
   `program.write`. The rule covers symbols composed of several names, such as
-  the method `join` of a class `pthread`, and the program's own `asm` blocks.
+  the routine `join` of a unit `pthread`, and the program's own `asm` blocks.
   The rule changes no other symbol of a program.
-. Every label the compiler makes contains a dot (`typeinfo.TFoo`,
+. Every global label the compiler makes contains a dot (`typeinfo.TFoo`,
   `Classes.init`), and so does every hidden variable or slot (`__sret.`,
   `A.high`).
+. A method, static variable or constant of a type and a nested routine have two
+  dots between the names that make up the symbol: `TFoo..Bar`, `Outer..Inner`.
+  The static variable `V` of a class `T` and a program's variable `T_V` are thus
+  two symbols.
 . A unit belongs to the runtime if its name is `System` or is in the list of
   shipped units in `uRtlNames.pas`. Any other unit named `runtime.*` or `rtl.*`
   is an ordinary unit.
@@ -107,7 +111,9 @@ linked, and the tests find it earlier.
   declaring a routine of its name.
 * The debug records of Blaise (OPDF) give the names as declared. Tools that read
   the symbol table show the symbols, `program.write` for example.
-* The format version of cached interfaces is 52. Objects made by earlier
+* The debug records keep `TFoo_Bar` for a method, the form debuggers look it up
+  by. An `asm` block that names a method uses the symbol, `TFoo..Bar`.
+* The format version of cached interfaces is 53. Objects made by earlier
   compilers refer to the earlier symbols and are compiled again. Adding a name
   to the list that had a prefix before requires a new version.
 * The following limits remain:

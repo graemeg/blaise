@@ -807,7 +807,7 @@ begin
   { the getter's result buffer is the open array's data: the getter is called
     (x86-64 rejected the shape, walking O.AG as a field l-value) }
   AssertEquals('the getter is called', '',
-    AsmMissing(Src, #9'callq TObj_GetArr', #9'bl _TObj_GetArr'));
+    AsmMissing(Src, #9'callq TObj..GetArr', #9'bl _TObj..GetArr'));
 end;
 
 procedure TOpenArrayTests.TestSem_ArrayLiteralArg_TakesFormalElementType;

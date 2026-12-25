@@ -44,6 +44,14 @@ function IsRtlSymbol(const AName: string): Boolean;
 { The symbol of a routine or variable at program level. }
 function ProgramSymName(const AName: string): string;
 
+{ The symbol of AMember -- a method, a static variable, a class constant -- of
+  the type whose symbol is AOwner, or of a routine nested in AOwner:
+  'TFoo..Bar'.  An underscore would give TFoo's member Bar and a routine
+  TFoo_Bar one symbol; a single dot is what the compiler's other labels have
+  ('u.init').  The two classes of System that the backends name in full keep
+  the underscore ('TObject_Destroy'). }
+function MemberSymName(const AOwner, AMember: string): string;
+
 { True for a unit of the RTL: System and those the compiler ships in its RTL
   source directory.  Any other unit called runtime.* or rtl.* is an ordinary
   one. }
@@ -306,6 +314,14 @@ begin
     Result := 'program.' + AName
   else
     Result := AName;
+end;
+
+function MemberSymName(const AOwner, AMember: string): string;
+begin
+  if (AOwner = 'TObject') or (AOwner = 'TCustomAttribute') then
+    Result := AOwner + '_' + AMember
+  else
+    Result := AOwner + '..' + AMember;
 end;
 
 function IsCompilerLabel(const AName: string): Boolean;

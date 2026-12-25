@@ -762,9 +762,9 @@ end;
 procedure TPropertyTests.TestCodegen_ImplicitSelfVirtualGetter_NotStatic;
 begin
   AssertTrue('x86-64: GetN is not called statically',
-    Pos(#9'callq TBase_GetN', GenAsm(SrcImplicitSelfProps, TargetX86_64)) < 0);
+    Pos(#9'callq TBase..GetN', GenAsm(SrcImplicitSelfProps, TargetX86_64)) < 0);
   AssertTrue('arm64: GetN is not called statically',
-    Pos(#9'bl _TBase_GetN', GenAsm(SrcImplicitSelfProps, TargetArm64)) < 0);
+    Pos(#9'bl _TBase..GetN', GenAsm(SrcImplicitSelfProps, TargetArm64)) < 0);
 end;
 
 procedure TPropertyTests.TestCodegen_StaticArrayGetter_SubscriptBase;
@@ -866,7 +866,7 @@ begin
     AsmMissing(Src,
       'movq T.itab(%rip), %rcx',
       'ldr x2, [sp], #16' + #10#9 + 'ldr x1, [sp], #16' + #10#9 +
-      'ldr x0, [sp], #16' + #10#9 + 'bl _THolder_SetThing'));
+      'ldr x0, [sp], #16' + #10#9 + 'bl _THolder..SetThing'));
 end;
 
 const
@@ -1010,7 +1010,7 @@ const
     ''';
 begin
   AssertEquals('Float64 getter called', '',
-    AsmMissing(Src, 'callq TObj_GetD', 'bl _TObj_GetD'));
+    AsmMissing(Src, 'callq TObj..GetD', 'bl _TObj..GetD'));
 end;
 
 procedure TPropertyTests.TestSemantic_StaticIndexedPropRead_PassesIndex;

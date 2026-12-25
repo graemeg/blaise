@@ -54,7 +54,9 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 52; { v52: every label the compiler makes has a dot
+  IFACE_VERSION = 53; { v53: a member of a type is named X..Member, and a
+                          nested routine Outer..Inner.
+                        v52: every label the compiler makes has a dot
                           (typeinfo.X, u1.init), so objects of older ones do
                           not link with new ones; and the META block carries
                           the unit's BoundNames after LinkLibs and its

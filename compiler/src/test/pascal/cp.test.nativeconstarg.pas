@@ -690,9 +690,9 @@ const
       CG.SetOpdfMode(True);
       CG.Generate(Prog);
       AssertEquals(ATarget + ' Inner names Outer', APre + 'Outer',
-        ParentOf(APre + 'Outer_Inner'));
+        ParentOf(APre + 'Outer..Inner'));
       AssertEquals(ATarget + ' a method''s nested routine names the method',
-        APre + 'TK_M', ParentOf(APre + 'TK_M_Helper'));
+        APre + 'TK..M', ParentOf(APre + 'TK..M..Helper'));
       AssertEquals(ATarget + ' Other is top-level', '', ParentOf(APre + 'Other'));
       AssertEquals(ATarget + ' Outer is top-level', '', ParentOf(APre + 'Outer'));
     finally
@@ -765,7 +765,7 @@ begin
   A.Free();
   F := nil;
   for I := 0 to CG.GetDebugFacts().Funcs.Count - 1 do
-    if TDbgFunc(CG.GetDebugFacts().Funcs.Items[I]).SymbolName = 'TW_Track' then
+    if TDbgFunc(CG.GetDebugFacts().Funcs.Items[I]).SymbolName = 'TW..Track' then
       F := TDbgFunc(CG.GetDebugFacts().Funcs.Items[I]);
   AssertNotNil('Track scope recorded', F);
   V := F.FindVar('Self');
@@ -859,8 +859,8 @@ begin
     path stores Self into 0(%rsp) and fills all six integer arg registers —
     unlike the <=6 push/pop fast path.  Before the fix this aborted codegen with
     'arg register index 6 out of range'. }
-  Region := FuncRegion(GenAsm(Src, TargetX86_64), 'TW_D');
-  AssertTrue('overflow call dispatched', Pos('callq TW_C', Region) >= 0);
+  Region := FuncRegion(GenAsm(Src, TargetX86_64), 'TW..D');
+  AssertTrue('overflow call dispatched', Pos('callq TW..C', Region) >= 0);
   AssertTrue('Self stored into slot 0 (overflow slot-block path)',
     Pos('movq %rax, 0(%rsp)', Region) >= 0);
   AssertTrue('arg registers filled through %r9',
@@ -930,7 +930,7 @@ const
 var
   Loads: string;
 begin
-  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'TMaker_Run'), 'TMaker_Shift');
+  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'TMaker..Run'), 'TMaker..Shift');
   AssertTrue('X in %xmm0: ' + Loads, Pos('movsd 0(%rsp), %xmm0', Loads) >= 0);
   AssertTrue('R in %rsi, after Self: ' + Loads, Pos('popq %rsi', Loads) >= 0);
   AssertTrue('nothing in %rdx: ' + Loads, Pos('%rdx', Loads) < 0);
@@ -951,7 +951,7 @@ const
 var
   Loads: string;
 begin
-  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'TMaker_Run'), 'TMaker_Make');
+  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'TMaker..Run'), 'TMaker..Make');
   AssertTrue('X in %xmm0: ' + Loads, Pos('movsd 0(%rsp), %xmm0', Loads) >= 0);
   AssertTrue('N in %rdx, after the result buffer and Self: ' + Loads, Pos('%rdx', Loads) >= 0);
   AssertTrue('nothing in %rcx: ' + Loads, Pos('%rcx', Loads) < 0);
@@ -969,7 +969,7 @@ const
 var
   Loads: string;
 begin
-  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'main'), 'TMaker_MakeStatic');
+  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'main'), 'TMaker..MakeStatic');
   AssertTrue('X in %xmm0: ' + Loads, Pos('movsd 0(%rsp), %xmm0', Loads) >= 0);
   AssertTrue('N in %rsi, after the result buffer: ' + Loads, Pos('%rsi', Loads) >= 0);
   AssertTrue('nothing in %rdx: ' + Loads, Pos('%rdx', Loads) < 0);
@@ -990,7 +990,7 @@ const
 var
   Loads: string;
 begin
-  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'main'), 'TMaker_Make');
+  Loads := CallArgLoads(FuncRegion(GenAsm(Src, TargetX86_64), 'main'), 'TMaker..Make');
   AssertTrue('X in %xmm0: ' + Loads, Pos('movsd 0(%rsp), %xmm0', Loads) >= 0);
   AssertTrue('N in %rdx, after the result buffer and Self: ' + Loads, Pos('%rdx', Loads) >= 0);
   AssertTrue('nothing in %rcx: ' + Loads, Pos('%rcx', Loads) < 0);

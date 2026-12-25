@@ -1835,9 +1835,9 @@ begin
   AssertEquals('itab entries: thunk, direct, thunk', '',
     AsmMissing(Src,
       'itab.TBase.IThing:'#10#9'.quad itab.TBase.IThing.ivt0'#10#9 +
-        '.quad TBase_Plain'#10#9'.quad itab.TBase.IThing.ivt2',
+        '.quad TBase..Plain'#10#9'.quad itab.TBase.IThing.ivt2',
       '_itab.TBase.IThing:'#10#9'.quad _itab.TBase.IThing.ivt0'#10#9 +
-        '.quad _TBase_Plain'#10#9'.quad _itab.TBase.IThing.ivt2'));
+        '.quad _TBase..Plain'#10#9'.quad _itab.TBase.IThing.ivt2'));
   AssertEquals('the thunk loads Self''s vtable', '',
     AsmMissing(Src,
       'itab.TBase.IThing.ivt0:'#10#9'movq (%rdi), %r11',

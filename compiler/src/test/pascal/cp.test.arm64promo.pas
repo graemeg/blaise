@@ -572,7 +572,7 @@ begin
   AssertNotChosen(L, 'Sum');
   { the nested routine is emitted again with each pass over the enclosing
     one: the last must keep its registers too }
-  L := RoutineAsm(Src, '_Outer_Inner');
+  L := RoutineAsm(Src, '_Outer..Inner');
   AssertTrue('Inner uses pool registers: ' + L,
     (Pos('x27', L) >= 0) and (Pos('x28', L) >= 0));
 end;
@@ -602,9 +602,9 @@ begin
     GArm64PromoTrace := nil;
   end;
   AssertEquals('choices made', Depth, Lines);
-  P := Pos('_L0_L1_L2_L3_L4_L5:', Code);
+  P := Pos('_L0..L1..L2..L3..L4..L5:', Code);
   AssertTrue('the innermost is defined', P >= 0);
-  AssertTrue('and once', PosEx('_L0_L1_L2_L3_L4_L5:', Code, P + 1) < 0);
+  AssertTrue('and once', PosEx('_L0..L1..L2..L3..L4..L5:', Code, P + 1) < 0);
 end;
 
 initialization

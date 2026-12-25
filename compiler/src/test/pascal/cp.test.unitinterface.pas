@@ -2685,7 +2685,7 @@ begin
     Slot := RT.FindVTableSlot('Speak');
     AssertTrue('Speak has vtable slot', Slot >= 0);
     Ent := RT.VTableEntryAt(Slot);
-    AssertEquals('ImplName', '$U_TFoo_Speak', Ent.ImplName);
+    AssertEquals('ImplName', '$U_TFoo..Speak', Ent.ImplName);
   finally
     Tab.Free();
     Iface.Free();
@@ -2723,10 +2723,10 @@ begin
     AssertTrue('TBase has slot', BaseSlot >= 0);
     AssertEquals('same slot', BaseSlot, DerSlot);
     AssertEquals('TDerived ImplName',
-      '$U_TDerived_Speak',
+      '$U_TDerived..Speak',
       Derived.VTableEntryAt(DerSlot).ImplName);
     AssertEquals('TBase ImplName still own',
-      '$U_TBase_Speak',
+      '$U_TBase..Speak',
       Base.VTableEntryAt(BaseSlot).ImplName);
   finally
     Tab.Free();
@@ -3114,7 +3114,7 @@ begin
       integer subranges, v7's LinkLibs, v6's `overload` directive, v5's member
       Visibility, v4's TRoutineSig.IsStatic, and v3's static-member facts). }
     AssertTrue('starts with magic',
-      Pos('BLAISE-IFACE 52', Buf) = 0);
+      Pos('BLAISE-IFACE 53', Buf) = 0);
   finally
     Iface.Free();
   end;
@@ -3685,7 +3685,7 @@ begin
       M := TRoutineSig(E.Methods.Items[0]);
       AssertEquals('method name', 'Speak', M.Name);
       AssertTrue('IsVirtual', M.IsVirtual);
-      AssertEquals('ResolvedEmitName', 'U_TFoo_Speak', M.ResolvedEmitName);
+      AssertEquals('ResolvedEmitName', 'U_TFoo..Speak', M.ResolvedEmitName);
       AssertTrue('VTableSlot assigned', M.VTableSlot >= 0);
     finally
       Round.Free();
@@ -4223,7 +4223,7 @@ begin
     Slot := RT.FindVTableSlot('Speak');
     AssertTrue('Speak in vtable', Slot >= 0);
     AssertEquals('Speak ImplName',
-      '$U_TFoo_Speak', RT.VTableEntryAt(Slot).ImplName);
+      '$U_TFoo..Speak', RT.VTableEntryAt(Slot).ImplName);
   finally
     Tab.Free();
     Iface.Free();
@@ -4447,7 +4447,7 @@ begin
       Fld := TFieldDecl(Def.Fields.Items[0]);
       AssertEquals('field name', 'FCount', Fld.Names.Strings[0]);
       AssertTrue('FCount IsClassVar', Fld.IsClassVar);
-      AssertEquals('FCount emit label', 'U_TReg_FCount', Fld.ClassVarEmitName);
+      AssertEquals('FCount emit label', 'U_TReg..FCount', Fld.ClassVarEmitName);
 
       { static method Next: IsStatic carried on the routine sig. }
       AssertEquals('1 method', 1, E.Methods.Count);
