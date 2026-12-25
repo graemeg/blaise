@@ -59,7 +59,7 @@ if [ ! -f compiler/src/main/pascal/runtime.arc.pas ]; then
   exit 11
 fi
 
-UNIT_ARGS="--unit-path compiler/src/main/pascal --unit-path stdlib/src/main/pascal"
+UNIT_ARGS="--rtl-src compiler/src/main/pascal --unit-path compiler/src/main/pascal --unit-path stdlib/src/main/pascal"
 PROBE=/tmp/fpni_probe.pas
 
 # Representative program.  Exercises the sret-Result field-read path (a

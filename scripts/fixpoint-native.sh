@@ -69,7 +69,7 @@ with_timeout() {
   fi
 }
 
-UNIT_ARGS="--unit-path compiler/src/main/pascal --unit-path stdlib/src/main/pascal"
+UNIT_ARGS="--rtl-src compiler/src/main/pascal --unit-path compiler/src/main/pascal --unit-path stdlib/src/main/pascal"
 SRC="--source compiler/src/main/pascal/Blaise.pas"
 
 echo "stage-0: $COMPILER"

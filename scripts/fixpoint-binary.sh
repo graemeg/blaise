@@ -72,7 +72,7 @@ fi
 ABS_COMPILER="$(cd "$(dirname "$COMPILER")" && pwd)/$(basename "$COMPILER")"
 
 SRC="compiler/src/main/pascal/Blaise.pas"
-UNIT_ARGS="--unit-path compiler/src/main/pascal --unit-path stdlib/src/main/pascal"
+UNIT_ARGS="--rtl-src compiler/src/main/pascal --unit-path compiler/src/main/pascal --unit-path stdlib/src/main/pascal"
 TARGET_ARGS=""
 LABEL="host"
 if [ -n "$TARGET" ]; then
