@@ -647,6 +647,18 @@ type
       raises on a non-constant expression, which is no use where a
       non-constant operand is legal — an array index, say. }
     function  TryEvalConstIntExpr(AExpr: TASTExpr; out AValue: Int64): Boolean;
+    { The same for any analysed operand a constant declaration would take:
+      with ACalls also casts, Ord, SizeOf, High and Low of constants.  Apart
+      from it, since a cast states a type that a bare constant leaves to its
+      context: an argument Int64(5) does not adapt to an Int32 parameter. }
+    function  TryEvalConst(AExpr: TASTExpr; ACalls: Boolean;
+      out AValue: Int64): Boolean;
+    function  TryEvalConstCall(ACall: TFuncCallExpr;
+      out AValue: Int64): Boolean;
+    { True when the constant AConst stays a UInt64 beside AOther, because
+      that is a constant expression too. }
+    function  KeepsUInt64Const(AConst: TASTExpr; AConstType: TTypeDesc;
+      AOther: TASTExpr; AOtherType: TTypeDesc): Boolean;
     { The same for the UInt64 operand of a unary minus, which may also be
       High(UInt64) or a UInt64 cast of a constant. }
     function  TryEvalUInt64Operand(AExpr: TASTExpr; out AValue: Int64): Boolean;
@@ -10602,6 +10614,46 @@ end;
 
 function TSemanticAnalyser.TryEvalConstIntExpr(AExpr: TASTExpr;
                                                out AValue: Int64): Boolean;
+begin
+  Result := Self.TryEvalConst(AExpr, False, AValue);
+end;
+
+function TSemanticAnalyser.TryEvalConstCall(ACall: TFuncCallExpr;
+  out AValue: Int64): Boolean;
+var
+  Arg: TASTExpr;
+  T: TTypeDesc;
+begin
+  Result := False;
+  AValue := 0;
+  if (ACall.ResolvedDecl <> nil) or (ACall.Args = nil) or
+     (ACall.Args.Count <> 1) then
+    Exit;
+  Arg := TASTExpr(ACall.Args.Items[0]);
+  if ACall.IsTypeCast then
+  begin
+    if not IsIntKindType(ACall.ResolvedType) or
+       not Self.TryEvalConst(Arg, True, AValue) then
+      Exit;
+    AValue := Self.TruncConstToOrdinal(AValue, ACall.ResolvedType);
+    Exit(True);
+  end;
+  if IsBuiltinCall(ACall, 'Ord') then
+    Exit(Self.TryEvalConst(Arg, True, AValue));
+  T := Self.ConstArgType(Arg);
+  if T = nil then
+    Exit;
+  if IsBuiltinCall(ACall, 'SizeOf') then
+  begin
+    AValue := T.ByteSize();
+    Exit(True);
+  end;
+  if IsBuiltinCall(ACall, 'High') or IsBuiltinCall(ACall, 'Low') then
+    Result := Self.TypeBoundValue(T, IsBuiltinCall(ACall, 'High'), AValue);
+end;
+
+function TSemanticAnalyser.TryEvalConst(AExpr: TASTExpr; ACalls: Boolean;
+  out AValue: Int64): Boolean;
 var
   Bin: TBinaryExpr;
   L, R: Int64;
@@ -10654,9 +10706,12 @@ begin
     Exit(True);
   end;
 
+  if ACalls and (AExpr is TFuncCallExpr) then
+    Exit(Self.TryEvalConstCall(TFuncCallExpr(AExpr), AValue));
+
   if AExpr is TNegExpr then
   begin
-    if not Self.TryEvalConstIntExpr(TNegExpr(AExpr).Expr, L) then Exit;
+    if not Self.TryEvalConst(TNegExpr(AExpr).Expr, ACalls, L) then Exit;
     { no Int64 value: left to the type check, which sees a UInt64 }
     if NegatesPastInt64Min(TNegExpr(AExpr).Expr, L) then Exit;
     AValue := -L;
@@ -10666,8 +10721,8 @@ begin
   if AExpr is TBinaryExpr then
   begin
     Bin := TBinaryExpr(AExpr);
-    if not Self.TryEvalConstIntExpr(Bin.Left,  L) then Exit;
-    if not Self.TryEvalConstIntExpr(Bin.Right, R) then Exit;
+    if not Self.TryEvalConst(Bin.Left, ACalls, L) then Exit;
+    if not Self.TryEvalConst(Bin.Right, ACalls, R) then Exit;
     case Bin.Op of
       boAdd: begin AValue := L + R;   Exit(True); end;
       boSub: begin AValue := L - R;   Exit(True); end;
@@ -29355,6 +29410,20 @@ begin
     Result := FTable.TypeInt64;
 end;
 
+function TSemanticAnalyser.KeepsUInt64Const(AConst: TASTExpr;
+  AConstType: TTypeDesc; AOther: TASTExpr; AOtherType: TTypeDesc): Boolean;
+var
+  V: Int64;
+begin
+  { an operation on constants alone has the type and the value it has in a
+    constant declaration, where a UInt64 operand makes it a UInt64.  Beside a
+    negative Int64 the constant adapts, as beside an Int64 variable: a UInt64
+    would be an error there }
+  Result := (AConstType.Kind = tyUInt64) and (AOtherType.Kind <> tyUInt64) and
+    IsSimpleIntConst(AConst) and Self.TryEvalConst(AOther, True, V) and
+    ((AOtherType.Kind <> tyInt64) or (V >= 0));
+end;
+
 { D4, rule 2: a simple constant beside a typed integer operand takes that
   operand's type when its value fits, so I = 5 stays a comparison of two
   Integers (a 32-bit compare) and U = 1 one of two UInt32s.  Not for a shift,
@@ -29365,6 +29434,9 @@ begin
   if ABin.Op in [boShl, boShr, boSar, boIn] then Exit;
   if not (IsIntKindType(LType) and IsIntKindType(RType)) then Exit;
   if LType = RType then Exit;
+  if Self.KeepsUInt64Const(ABin.Right, RType, ABin.Left, LType) or
+     Self.KeepsUInt64Const(ABin.Left, LType, ABin.Right, RType) then
+    Exit;
   if IsSimpleIntConst(ABin.Right) and not IsSimpleIntConst(ABin.Left) and
      Self.ConstFitsIntType(ABin.Right, LType) then
   begin
@@ -29390,11 +29462,11 @@ var
 begin
   if (LType = nil) or (RType = nil) then Exit;
   if (LType.Kind = tyUInt64) and (RType.Kind = tyInt64) and
-     ((Self.TryEvalConstIntExpr(ABin.Right, V) and (V >= 0)) or
+     ((Self.TryEvalConst(ABin.Right, True, V) and (V >= 0)) or
       Self.IsNonNegativeInt(ABin.Right)) then
     RType := FTable.TypeUInt64
   else if (RType.Kind = tyUInt64) and (LType.Kind = tyInt64) and
-     ((Self.TryEvalConstIntExpr(ABin.Left, V) and (V >= 0)) or
+     ((Self.TryEvalConst(ABin.Left, True, V) and (V >= 0)) or
       Self.IsNonNegativeInt(ABin.Left)) then
     LType := FTable.TypeUInt64;
 end;

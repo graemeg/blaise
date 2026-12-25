@@ -164,6 +164,8 @@ the two is meant.
 A compile-time constant is the exception: a non-negative integer constant
 converts to `UInt64` implicitly (`U := 1`, `F(5)` for a `UInt64`
 parameter, `V and (Buckets - 1)`), because its value is known to fit.
+That includes a cast, `SizeOf`, `High` or `Low` as an operand beside a
+`UInt64`: `V + Int64(4)`.
 Without it, making unhinted literals `Int` would have required a cast on
 every unsigned 64-bit constant.
 
@@ -217,7 +219,12 @@ typed by its context, in the manner of Go's untyped constants:
   a literal, a negated literal or a constant identifier takes that
   operand's type when its value fits, so `I = 5` with `I: Int32` compares
   two `Int32` values.  A shift is excluded: its right operand is a count,
-  not a peer, so `1 shl N` is a 64-bit shift whatever `N` is.
+  not a peer, so `1 shl N` is a 64-bit shift whatever `N` is.  A `UInt64`
+  constant beside another *constant* expression keeps its type, so the
+  operation has the value it has in a constant declaration: `Int8(4) - C`
+  with `C: UInt64 = 7` is `18446744073709551613`, and `V - C` with
+  `V: Int8` holding 4 is `-3`.  (Beside a negative `Int64` constant, `C`
+  still adapts.)
 . *Otherwise `Int`*, or `UInt64` for a value above `High(Int64)`.
 
 The effects of the default are confined to positions with no context:

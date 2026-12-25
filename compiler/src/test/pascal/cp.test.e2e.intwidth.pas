@@ -30,6 +30,7 @@ type
   published
     { High(Integer) + 1 has one value, whatever consumes it }
     procedure TestRun_IntegerOverflow_EveryConsumer;
+    procedure TestRun_UInt64Constant_InConstantOperation;
     { the promotion for every narrow kind; storing back truncates }
     procedure TestRun_PromotedArithmetic_EveryKind;
     { shl/shr/sar wrap at 32 bits; narrow operands shift as 32 bits }
@@ -663,6 +664,54 @@ begin
     '-2147483648 -2147483648 4294966895 4294966895' + LE +
     '-35000' + LE +
     '2147483647 2147483647 536862162 8' + LE, 0);
+end;
+
+procedure TE2EIntWidthTests.TestRun_UInt64Constant_InConstantOperation;
+const
+  Src = '''
+    program ConstOperands;
+    const
+      C7: UInt64 = 7;
+      T7 = UInt64(7);
+      K1 = Int8(4) - C7;
+      K2 = (4 shr 1) - T7;
+      K3 = C7 div Int8(-1);
+      K4 = SizeOf(Int8) - C7;
+      K5 = High(Int64) + C7;
+      K6 = Int64(4) - UInt64(7);
+    var
+      I8: Int8;
+      U: UInt64;
+    begin
+      WriteLn(Int8(4) - C7, ' ', K1);
+      WriteLn((4 shr 1) - T7, ' ', K2);
+      WriteLn(C7 div Int8(-1), ' ', K3);
+      WriteLn(SizeOf(Int8) - C7, ' ', K4);
+      WriteLn(High(Int64) + C7, ' ', K5);
+      WriteLn(Int64(4) - UInt64(7), ' ', K6);
+      WriteLn(((Int8(4) - C7) div 2), ' ', (Int8(4) - C7) > 1, ' ', Int8(-1) or T7);
+      WriteLn(C7 > Int8(-1), ' ', C7 > Int64(-1), ' ', Int64(-4) + C7);
+      { beside a variable a constant takes its type }
+      I8 := 4;
+      WriteLn(I8 - C7, ' ', T7 - I8);
+      { and a cast of a constant is a constant beside a UInt64 }
+      U := 7;
+      WriteLn(U + Int64(4), ' ', Int64(4) < U)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '18446744073709551613 18446744073709551613' + LE +
+    '18446744073709551611 18446744073709551611' + LE +
+    '0 0' + LE +
+    '18446744073709551610 18446744073709551610' + LE +
+    '9223372036854775814 9223372036854775814' + LE +
+    '18446744073709551613 18446744073709551613' + LE +
+    '9223372036854775806 True 18446744073709551615' + LE +
+    'True True 3' + LE +
+    '-3 3' + LE +
+    '11 True' + LE, 0);
 end;
 
 initialization
