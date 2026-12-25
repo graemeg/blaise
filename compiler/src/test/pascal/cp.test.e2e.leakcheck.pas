@@ -447,6 +447,10 @@ type
       the object on every pass (x86-64 leaked one per pass for fields that are
       not objects) }
     procedure TestDebug_LoopConditionFieldOfTransient;
+    { Static arrays from inherited calls, as values, arguments, subscripts,
+      in a for-in and discarded: the elements leaked on arm64, and on
+      x86-64 an argument got no result buffer and crashed }
+    procedure TestDebug_StaticArrayFromInheritedCall;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7144,6 +7148,70 @@ begin
     CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertEquals('stdout', 'i8 -1:0 i16 0:0 i32 0:0 i64 0:0 u8 0:0 u16 0:0 u32 0:0 u64 0:0 f 0:0 b 0:0 e 0:0 s 3:0 me -1:0 rep -1:0 ' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_StaticArrayFromInheritedCall;
+const
+  Src = '''
+    program StaticInherited;
+    uses SysUtils;
+    type
+      TFix = array[0..2] of string;
+      TNum = array[0..4] of Int;
+      TBase = class
+        function Fix(A: Int): TFix; virtual;
+        function Num(A: Int): TNum; virtual;
+      end;
+      TSub = class(TBase)
+        function Fix(A: Int): TFix; override;
+        function Num(A: Int): TNum; override;
+        procedure Uses_();
+      end;
+    procedure Show(const F: TFix); begin Write(F[0], F[1], F[2], ' ') end;
+    procedure ShowV(F: TFix); begin F[0] := 'v'; Write(F[0], F[1], ' ') end;
+    function TBase.Fix(A: Int): TFix;
+    begin
+      Result[0] := 'a' + IntToStr(A); Result[1] := 'b' + IntToStr(A); Result[2] := 'c' + IntToStr(A)
+    end;
+    function TBase.Num(A: Int): TNum; begin Result[0] := A; Result[4] := A * 2 end;
+    function TSub.Fix(A: Int): TFix; begin Result := inherited Fix(A) end;
+    function TSub.Num(A: Int): TNum; begin Result := inherited Num(A + 1) end;
+    procedure TSub.Uses_();
+    var
+      F: TFix;
+      N: TNum;
+      S: string;
+      X: string;
+    begin
+      F := inherited Fix(1); F := inherited Fix(2); Show(F);
+      N := inherited Num(3); Write(N[0], N[4], ' ');
+      Show(inherited Fix(4)); ShowV(inherited Fix(5));
+      S := (inherited Fix(6))[1]; Write(S, (inherited Fix(7))[2], (inherited Num(8))[4], ' ');
+      for X in inherited Fix(9) do Write(X);
+      WriteLn();
+      inherited Fix(10);
+      F[1] := (inherited Fix(11))[0]; Show(F);
+      WriteLn(Length((inherited Fix(12))[0]))
+    end;
+    var
+      T: TSub;
+    begin
+      T := TSub.Create();
+      Show(T.Fix(1)); Write(T.Num(2)[4], ' ');
+      T.Uses_();
+      T := nil
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'a1b1c1 6 a2b2c2 36 a4b4c4 vb5 b6c716 a9b9c9' + LE +
+    'a2a11c2 3' + LE, Output);
 end;
 
 initialization

@@ -10568,10 +10568,12 @@ begin
   if Self.EmitIntfCallObjToEax(AExpr) then
     Exit;
 
-  { (a method-backed property read of a static array, Obj.Prop / Obj[I], is a
-    getter call too: without a buffer the getter wrote its result through
+  { (an inherited call, Show(inherited Fix(4)), went to the plain call path
+    with no buffer at all.  A method-backed property read of a static array,
+    Obj.Prop / Obj[I], is a getter call too: without a buffer the getter wrote its result through
     whatever %rdi held and the read yielded garbage) }
-  if (((AExpr is TFuncCallExpr) or (AExpr is TMethodCallExpr)) and
+  if (((AExpr is TFuncCallExpr) or (AExpr is TMethodCallExpr) or
+       (AExpr is TInheritedCallExpr)) and
       (AExpr.ResolvedType <> nil) and
       (AExpr.ResolvedType.Kind = tyStaticArray) and
       not ((AExpr is TFuncCallExpr) and
@@ -14968,7 +14970,7 @@ begin
     getter (O.AG, O.AI[7], a bare AG inside a method) and an inherited call
     included -- lands in a per-site buffer, whose address EmitExprToEax
     yields; a getter went down the l-value walk, which found no field. }
-  if IsAggCallValue(AArg) or (AArg is TInheritedCallExpr) then
+  if IsAggCallValue(AArg) then
     Self.EmitExprToEax(AArg)
   else if (AArg is TIdentExpr) and Self.IsCaptured(TIdentExpr(AArg).Name) then
   begin

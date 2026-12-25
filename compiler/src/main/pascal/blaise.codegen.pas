@@ -1032,7 +1032,8 @@ begin
   Result := False;
   if AExpr = nil then Exit;
   if (AExpr is TFuncCallExpr) or (AExpr is TMethodCallExpr) or
-     (AExpr is TIndirectFuncCallExpr) or IsFoldedPropSubscript(AExpr) then
+     (AExpr is TIndirectFuncCallExpr) or (AExpr is TInheritedCallExpr) or
+     IsFoldedPropSubscript(AExpr) then
     Exit(True);
   if AExpr is TIdentExpr then
     Exit(TIdentExpr(AExpr).IsImplicitSelfMethod);
@@ -1141,7 +1142,7 @@ begin
     every use it would take a new reference each time }
   if IsWeakSlotRead(AExpr) then
     Exit(True);
-  if IsAggCallValue(AExpr) or (AExpr is TInheritedCallExpr) then
+  if IsAggCallValue(AExpr) then
     Exit(True);
   if (AExpr is TIntLiteral) or (AExpr is TFloatLiteral) or
      (AExpr is TStringLiteral) or (AExpr is TNilLiteral) then
