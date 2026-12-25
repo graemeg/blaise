@@ -32,6 +32,7 @@ type
       filled: the callee read whatever the registers held, so a
       StartTimer(Ms, Proc) whose ARepeat defaults to False repeated }
     procedure TestRun_IntfCall_DefaultArgsFilled;
+    procedure TestRun_NilArgument_EveryCallForm;
     procedure TestRun_IntfResult_EveryArgumentShape;
     { enumeration and set defaults, and a generic interface instance's }
     procedure TestRun_IntfCall_EnumSetGenericDefaults;
@@ -3579,6 +3580,88 @@ begin
     '10' + LE +
     'free 1' + LE +
     'free 10' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_NilArgument_EveryCallForm;
+const
+  Src = '''
+    program NilInterface;
+    type
+      IRef = interface
+        function V(A: Int; I: IRef; B: Int): Int;
+      end;
+      TProc = procedure(I: IRef; B: Int);
+      TClosure = reference to procedure(I: IRef; B: Int);
+      TObj = class(TObject, IRef)
+        constructor Create(I: IRef; B: Int);
+        function V(A: Int; I: IRef; B: Int): Int;
+        function W(A, B, C, D, E, F: Int; I: IRef; G: Int): Int;
+        static procedure S(I: IRef; B: Int);
+      end;
+    var
+      O: TObj;
+      X: IRef;
+      P: TProc;
+      C: TClosure;
+    constructor TObj.Create(I: IRef; B: Int);
+    begin
+      WriteLn('create ', I = nil, ' ', B)
+    end;
+    function TObj.V(A: Int; I: IRef; B: Int): Int;
+    begin
+      WriteLn(A, ' ', I = nil, ' ', B);
+      Result := B
+    end;
+    function TObj.W(A, B, C, D, E, F: Int; I: IRef; G: Int): Int;
+    begin
+      WriteLn(A + B + C + D + E + F, ' ', I = nil, ' ', G);
+      Result := G
+    end;
+    procedure TObj.S(I: IRef; B: Int);
+    begin
+      WriteLn('static ', I = nil, ' ', B)
+    end;
+    procedure Plain(I: IRef; B: Int);
+    begin
+      WriteLn('plain ', I = nil, ' ', B)
+    end;
+    procedure Shared(const I: IRef; const B: Int);
+    begin
+      WriteLn('const ', I = nil, ' ', B)
+    end;
+    procedure Stacked(A, B, C, D, E, F, G: Int; I: IRef; H: Int);
+    begin
+      WriteLn('stack ', A + B + C + D + E + F + G, ' ', I = nil, ' ', H)
+    end;
+    begin
+      O := TObj.Create(nil, 1);
+      X := O;
+      O.V(2, nil, 3);
+      X.V(4, nil, 5);
+      O.W(1, 2, 3, 4, 5, 6, nil, 7);
+      Plain(nil, 8);
+      Shared(nil, 9);
+      Stacked(1, 2, 3, 4, 5, 6, 7, nil, 10);
+      TObj.S(nil, 11);
+      P := @Plain;
+      P(nil, 12);
+      C := procedure(I: IRef; B: Int) begin WriteLn('closure ', I = nil, ' ', B) end;
+      C(nil, 13)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'create True 1' + LE +
+    '2 True 3' + LE +
+    '4 True 5' + LE +
+    '21 True 7' + LE +
+    'plain True 8' + LE +
+    'const True 9' + LE +
+    'stack 28 True 10' + LE +
+    'static True 11' + LE +
+    'plain True 12' + LE +
+    'closure True 13' + LE, 0);
 end;
 
 initialization

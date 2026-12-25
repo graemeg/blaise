@@ -20554,7 +20554,7 @@ begin
      (TMethodParam(ADecl.Params.Items[AIndex]).ResolvedType <> nil) and
      (TMethodParam(ADecl.Params.Items[AIndex]).ResolvedType.Kind = tyInterface) and
      (AArg.ResolvedType <> nil) and
-     (AArg.ResolvedType.Kind in [tyClass, tyPointer]) then
+     (AArg.ResolvedType.Kind in [tyClass, tyPointer, tyNil]) then
     Result := True;
 end;
 
