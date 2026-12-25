@@ -3713,6 +3713,12 @@ begin
     begin
       Member := Walk.Members.Values[I];
       if not Member.IsClassVar then Continue;
+      { an ancestor's private static var of another unit is not in reach,
+        so it must not hide a global of its name either }
+      if not Self.MemberVisibleTo(Member.Visibility, Member.OwningUnit,
+                                  Member.OwnerTypeName, FCurrentUnitName,
+                                  AType) then
+        Continue;
       Sym := TSymbol.Create(StrCopyTail(Member.Name, Length(Walk.Name) + 1),
         skVariable, Member.TypeDesc);
       Sym.IsGlobal := True;

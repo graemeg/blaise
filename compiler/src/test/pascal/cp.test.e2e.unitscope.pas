@@ -4316,6 +4316,49 @@ begin
     end.
     ''',
     '1 2');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TA = class
+      private
+        static var P: Int;
+      strict private
+        static var SP: Int;
+      protected
+        static var Q: Int;
+      public
+        procedure Show;
+      end;
+    implementation
+    procedure TA.Show;
+    begin
+      Write(P, ' ', Q, ' ', SP, ' ');
+    end;
+    end.
+    ''');
+  AssertPrints('an ancestor''s private one, beside a global', '''
+    program prg;
+    uses ua;
+    var
+      P, SP: Int;
+    type
+      TB = class(TA)
+        procedure N;
+      end;
+    procedure TB.N;
+    begin
+      Q := 7;
+      P := 5;
+      SP := 6;
+    end;
+    begin
+      TB.Create().N();
+      TB.Create().Show();
+      Write(P, ' ', SP);
+    end.
+    ''',
+    '0 7 0 5 6');
 end;
 
 procedure TE2EUnitScopeTests.TestRun_InstanceBesideAComposedName;
