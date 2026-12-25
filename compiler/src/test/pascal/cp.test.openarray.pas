@@ -648,7 +648,7 @@ begin
   { x86-64 made the call with no buffer: MakeA took its argument 3 as the
     sret pointer and wrote its result through it }
   AssertEquals('MakeA is given a result buffer', '',
-    AsmMissing(Src, #9'leaq _sacall_0(%rip), %rax', #9'bl _MakeA'#10));
+    AsmMissing(Src, #9'leaq _sacall.n0(%rip), %rax', #9'bl _MakeA'#10));
 end;
 
 procedure TOpenArrayTests.TestCodegen_StaticArrayParamToOpenArray_LoadsSlot;
@@ -734,7 +734,7 @@ const
 begin
   AssertEquals('the element is parked for a post-call release', '',
     AsmMissing(Src,
-      #9'callq Mk'#10#9'movq %rax, _pendrel.0(%rip)',
+      #9'callq Mk'#10#9'movq %rax, _pendrel.n0(%rip)',
       #9'bl _Mk'#10#9'stur x0, [x29, #-'));
 end;
 

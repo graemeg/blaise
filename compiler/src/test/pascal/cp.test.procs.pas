@@ -801,7 +801,7 @@ var
   N: Int;
 begin
   Code := GenAsm(Src, TargetX86_64);
-  Parked := #10#9'movq %rax, _pendrel.0(%rip)';
+  Parked := #10#9'movq %rax, _pendrel.n0(%rip)';
   AssertTrue('Pointer(Get()) parks the string',
     Pos('callq Get' + Parked + #10'.Lunw_rl', Code) >= 0);
   N := 0;

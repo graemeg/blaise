@@ -165,7 +165,7 @@ type
     FFloatLits:   TStringList;   { .rodata double-literal texts }
     FStrLocals:   TStringList;   { string locals of the current routine —
                                    released at the shared exit label }
-    { Record-result scratch slots ('__rtmp_N') of the current routine: the
+    { Record-result scratch slots ('__rtmp.nN') of the current routine: the
       ones a statement being emitted holds (FRtmpBusy, with their sizes in
       FRtmpBusySize) and the ones free for the next statement to reuse
       (FRtmpFree / FRtmpFreeSize).  A site takes a free slot of its size or
@@ -2010,12 +2010,12 @@ begin
       DeferNativeRelease('_ClassRelease')
     else
       DeferNativeRelease('_DynArrayRelease');
-    Slot := Format('_pendrel.%d', [FPendingRelCount - 1]);
+    Slot := Format('_pendrel.n%d', [FPendingRelCount - 1]);
     FPreNodeHand.Add(True);
   end
   else
   begin
-    Slot := '__pvar.' + IntToStr(FJArgN);
+    Slot := '__pvar.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(Slot) then
       AddLocal(Slot, 8);
@@ -2145,7 +2145,7 @@ begin
     from RegisterFrameSlots and the _main/init/final frame setup so the
     deferred-release slots exist wherever a leaf statement might defer. }
   for I := 0 to PENDREL_SLOTS - 1 do
-    AddLocal(Format('_pendrel.%d', [I]), 8);
+    AddLocal(Format('_pendrel.n%d', [I]), 8);
   FPendRelSlots := PENDREL_SLOTS;
   if Length(FPendingRelSyms) < PENDREL_SLOTS then
   begin
@@ -2168,7 +2168,7 @@ begin
     A fixed x29-relative pool sidesteps all sp arithmetic.  These are the
     common case; StrTransSlot adds further slots on demand. }
   for I := 0 to STRTRANS_SLOTS - 1 do
-    AddLocal(Format('__strtrans.%d', [I]), 8);
+    AddLocal(Format('__strtrans.n%d', [I]), 8);
 end;
 
 function TArm64Backend.IsOwnedClassOperand(AExpr: TASTExpr): Boolean;
@@ -2209,7 +2209,7 @@ end;
 
 function TArm64Backend.OpndSlot(AIdx: Int): string;
 begin
-  Result := '__opnd.' + IntToStr(AIdx);
+  Result := '__opnd.n' + IntToStr(AIdx);
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 8);
 end;
@@ -2500,7 +2500,7 @@ begin
   { the AIdx'th owned-transient park slot of this frame.  The first
     STRTRANS_SLOTS are reserved up front; a call with more owned transient
     arguments, or calls nested deeper, get theirs added to the frame here. }
-  Result := '__strtrans.' + IntToStr(AIdx);
+  Result := '__strtrans.n' + IntToStr(AIdx);
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 8);
 end;
@@ -2521,7 +2521,7 @@ begin
     one sum used to be a NotYet). }
   if FPendingRelCount >= FPendRelSlots then
   begin
-    AddLocal(Format('_pendrel.%d', [FPendRelSlots]), 8);
+    AddLocal(Format('_pendrel.n%d', [FPendRelSlots]), 8);
     FPendRelSlots := FPendRelSlots + 1;
   end;
   if FPendingRelCount >= Length(FPendingRelSyms) then
@@ -2529,7 +2529,7 @@ begin
     SetLength(FPendingRelSyms, FPendingRelCount + PENDREL_SLOTS);
     SetLength(FPendingRelTypes, FPendingRelCount + PENDREL_SLOTS);
   end;
-  EmitStoreSlot('x0', Format('_pendrel.%d', [FPendingRelCount]));
+  EmitStoreSlot('x0', Format('_pendrel.n%d', [FPendingRelCount]));
   UnwPendOpen(FPendingRelCount);
   FPendingRelSyms[FPendingRelCount] := AReleaseSym;
   FPendingRelTypes[FPendingRelCount] := nil;
@@ -2563,14 +2563,14 @@ begin
   if not FPendRelUsed then
     Exit;
   for I := 0 to FPendRelSlots - 1 do
-    EmitStoreSlot('xzr', Format('_pendrel.%d', [I]));
+    EmitStoreSlot('xzr', Format('_pendrel.n%d', [I]));
 end;
 
 procedure TArm64Backend.EmitPendingRelease(AIdx: Int; ALeaving: Boolean);
 var
   SkipLbl, Slot: string;
 begin
-  Slot := Format('_pendrel.%d', [AIdx]);
+  Slot := Format('_pendrel.n%d', [AIdx]);
   EmitLoadSlot('x0', Slot);
   { on a way out the slot's unwind range stays open: a raise from the release
     must not find the pointer there }
@@ -3915,7 +3915,7 @@ begin
     end;
   if Result = '' then
   begin
-    Result := '__rtmp.' + IntToStr(FJArgN);
+    Result := '__rtmp.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     AddLocal(Result, ASize);
   end;
@@ -4427,7 +4427,7 @@ begin
     MD := TMethodDecl(TFuncCallExpr(AExpr).ResolvedDecl);
     EmitLoadSlot('x0', 'Self');
     EmitPushX0();
-    ATmp := '__fret.' + IntToStr(FFretN);
+    ATmp := '__fret.n' + IntToStr(FFretN);
     FFretN := FFretN + 1;
     if not FFrame.ContainsKey(ATmp) then
       AddLocal(ATmp, 16);
@@ -4442,7 +4442,7 @@ begin
        TFuncCallExpr(AExpr).ResolvedProcType).ReturnType) then
   begin
     { P(X)() with P a procedural variable whose result is a closure }
-    ATmp := '__fret.' + IntToStr(FFretN);
+    ATmp := '__fret.n' + IntToStr(FFretN);
     FFretN := FFretN + 1;
     if not FFrame.ContainsKey(ATmp) then
       AddLocal(ATmp, 16);
@@ -4549,7 +4549,7 @@ begin
       { MkOb().Mk(): the receiver is a +1 transient -- parked in a frame
         slot across the call and released after it (a closure that keeps
         Self holds its own reference through the env) }
-      OwnSlot := '__ownrecv.' + IntToStr(FFretN);
+      OwnSlot := '__ownrecv.n' + IntToStr(FFretN);
       if not FFrame.ContainsKey(OwnSlot) then
         AddLocal(OwnSlot, 8);
       EmitStoreSlot('x0', OwnSlot);
@@ -4570,7 +4570,7 @@ begin
     EmitHoldNamedRecv(MD, MC.ResolvedClassType, MC.ObjectName, MC.IsVarParam);
   end;
   EmitPushX0();
-  ATmp := '__fret.' + IntToStr(FFretN);
+  ATmp := '__fret.n' + IntToStr(FFretN);
   FFretN := FFretN + 1;
   if not FFrame.ContainsKey(ATmp) then
     AddLocal(ATmp, 16);
@@ -4619,7 +4619,7 @@ function TArm64Backend.NewFretSlot: string;
 begin
   { a fresh 16-byte frame scratch for a closure / method-pointer call
     result (the frame grows lazily -- the body is buffered) }
-  Result := '__fret.' + IntToStr(FFretN);
+  Result := '__fret.n' + IntToStr(FFretN);
   FFretN := FFretN + 1;
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 16);
@@ -4632,7 +4632,7 @@ begin
     16-byte frame scratch (the frame grows lazily -- the body is buffered,
     as for NewExcFrameSlot) and return the scratch's slot name.  The scratch
     then holds the callee's +1 on the Env. }
-  Result := '__fret.' + IntToStr(FFretN);
+  Result := '__fret.n' + IntToStr(FFretN);
   FFretN := FFretN + 1;
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 16);
@@ -4858,7 +4858,7 @@ begin
       I := FDynElemHooks.IndexOf(AElem);
       if I < 0 then
         I := FDynElemHooks.Add(AElem);
-      Result := DarwinSym('__DynElems_' + IntToStr(I));
+      Result := DarwinSym('__DynElems.n' + IntToStr(I));
     end;
   else
     { arkNone: an unmanaged element needs no hook }
@@ -5017,7 +5017,7 @@ begin
   while FDynElemHooksDone < FDynElemHooks.Count do
   begin
     T := TTypeDesc(FDynElemHooks.Items[FDynElemHooksDone]);
-    Sym := DarwinSym('__DynElems_' + IntToStr(FDynElemHooksDone));
+    Sym := DarwinSym('__DynElems.n' + IntToStr(FDynElemHooksDone));
     FDynElemHooksDone := FDynElemHooksDone + 1;
     LLoop := NewLabel('dhl');
     LRel := NewLabel('dhr');
@@ -5415,7 +5415,7 @@ begin
     end;
     Exit;
   end;
-  Slot := '__icv.' + IntToStr(FJArgN);
+  Slot := '__icv.n' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(Slot) then
     AddLocal(Slot, 8);
@@ -5448,7 +5448,7 @@ begin
     (pushed, ASelfPushed), and VIRT_INDIRECT makes EmitCall branch through the
     code word instead of a symbol.  The value's address is parked in a
     per-site frame slot, because the arguments may themselves call. }
-  Slot := '__icall.' + IntToStr(FJArgN);
+  Slot := '__icall.n' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(Slot) then
     AddLocal(Slot, 8);
@@ -5498,7 +5498,7 @@ begin
         ((RT.Kind = tyRecord) and
          (RecReturnShape(TRecordTypeDesc(RT)) = 0))) then
     begin
-      Scratch := '__dret.' + IntToStr(FJArgN);
+      Scratch := '__dret.n' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Scratch) then
         AddLocal(Scratch, RT.RawSize());
@@ -6127,7 +6127,7 @@ begin
       EmitPopTo('x0');
     end;
     DeferNativeClassRelease();
-    FFieldRecvSlot := '__frecv.' + IntToStr(FJArgN);
+    FFieldRecvSlot := '__frecv.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(FFieldRecvSlot) then
       AddLocal(FFieldRecvSlot, 8);
@@ -6140,7 +6140,7 @@ begin
      not ((AStmt.ObjExpr <> nil) and ExprMayCall(AStmt.ObjExpr) and
           (AStmt <> FFieldRecvStmt)) then
   begin
-    FFieldIdxSlot := '__fidx.' + IntToStr(FJArgN);
+    FFieldIdxSlot := '__fidx.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(FFieldIdxSlot) then
       AddLocal(FFieldIdxSlot, 8);
@@ -6161,7 +6161,7 @@ begin
   begin
     { a static-array field: its index is evaluated before the value too
       (left to right), and parked for EmitFieldElemAddrToX0 }
-    FFieldIdxSlot := '__fidx.' + IntToStr(FJArgN);
+    FFieldIdxSlot := '__fidx.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(FFieldIdxSlot) then
       AddLocal(FFieldIdxSlot, 8);
@@ -6946,8 +6946,8 @@ begin
     Idx := FStrLits.Add(AValue);
   { pointer = blob + STR_LIT_HDR (past the header — the same immutable
     string layout the x86-64 backend emits) }
-  Self.Emit(Format(#9'adrp x0, __s.%d@PAGE', [Idx]));
-  Self.Emit(Format(#9'add x0, x0, __s.%d@PAGEOFF', [Idx]));
+  Self.Emit(Format(#9'adrp x0, __s.n%d@PAGE', [Idx]));
+  Self.Emit(Format(#9'add x0, x0, __s.n%d@PAGEOFF', [Idx]));
   Self.Emit(Format(#9'add x0, x0, #%d', [STR_LIT_HDR]));
 end;
 
@@ -7214,7 +7214,7 @@ begin
       itab dispatch with the per-site buffer behind x8.  Interface calls
       have no ResolvedMethod, so the arm below skipped them and the callee
       wrote its result through whatever x8 held (S.Pair(1, 2) crashed). }
-    JTmp := '__jret.' + IntToStr(FJArgN);
+    JTmp := '__jret.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(JTmp) then
       AddLocal(JTmp, AExpr.ResolvedType.RawSize());
@@ -7254,7 +7254,7 @@ begin
       more than 8 bytes, which a C routine returns through x8 too (AAPCS64,
       composites over 16 bytes) -- x86-64 parity, where it is the %rdi
       buffer. }
-    JTmp := '__jret.' + IntToStr(FJArgN);
+    JTmp := '__jret.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(JTmp) then
       AddLocal(JTmp, AExpr.ResolvedType.RawSize());
@@ -7276,7 +7276,7 @@ begin
       getter's result copy wrote through it. }
     if IsFoldedPropSubscript(AExpr) then
       AExpr := TStringSubscriptExpr(AExpr).StrExpr;
-    JTmp := '__jret.' + IntToStr(FJArgN);
+    JTmp := '__jret.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(JTmp) then
       AddLocal(JTmp, AExpr.ResolvedType.RawSize());
@@ -7390,8 +7390,8 @@ begin
       Idx := FStrLits.IndexOf(TIdentExpr(AExpr).ConstString);
       if Idx < 0 then
         Idx := FStrLits.Add(TIdentExpr(AExpr).ConstString);
-      Self.Emit(Format(#9'adrp x0, __s.%d@PAGE', [Idx]));
-      Self.Emit(Format(#9'add x0, x0, __s.%d@PAGEOFF', [Idx]));
+      Self.Emit(Format(#9'adrp x0, __s.n%d@PAGE', [Idx]));
+      Self.Emit(Format(#9'add x0, x0, __s.n%d@PAGEOFF', [Idx]));
       Self.Emit(Format(#9'add x0, x0, #%d', [STR_LIT_HDR]));
       Exit;
     end;
@@ -9621,8 +9621,8 @@ begin
       Idx := FStrLits.IndexOf(TFieldAccessExpr(AExpr).ConstString);
       if Idx < 0 then
         Idx := FStrLits.Add(TFieldAccessExpr(AExpr).ConstString);
-      Self.Emit(Format(#9'adrp x0, __s.%d@PAGE', [Idx]));
-      Self.Emit(Format(#9'add x0, x0, __s.%d@PAGEOFF', [Idx]));
+      Self.Emit(Format(#9'adrp x0, __s.n%d@PAGE', [Idx]));
+      Self.Emit(Format(#9'add x0, x0, __s.n%d@PAGEOFF', [Idx]));
       Self.Emit(Format(#9'add x0, x0, #%d', [STR_LIT_HDR]));
       Exit;
     end;
@@ -9966,8 +9966,8 @@ begin
   Idx := FFloatLits.IndexOf(ALit);
   if Idx < 0 then
     Idx := FFloatLits.Add(ALit);
-  Self.Emit(Format(#9'adrp x9, __d.%d@PAGE', [Idx]));
-  Self.Emit(Format(#9'ldr d0, [x9, __d.%d@PAGEOFF]', [Idx]));
+  Self.Emit(Format(#9'adrp x9, __d.n%d@PAGE', [Idx]));
+  Self.Emit(Format(#9'ldr d0, [x9, __d.n%d@PAGEOFF]', [Idx]));
   if ASingle then
   begin
     { the pool slot holds a double image of the literal; round to the
@@ -9993,8 +9993,8 @@ begin
     Idx := FFloatLits.IndexOf(Lit);
     if Idx < 0 then
       Idx := FFloatLits.Add(Lit);
-    Self.Emit(Format(#9'adrp x9, __d.%d@PAGE', [Idx]));
-    Self.Emit(Format(#9'ldr d0, [x9, __d.%d@PAGEOFF]', [Idx]));
+    Self.Emit(Format(#9'adrp x9, __d.n%d@PAGE', [Idx]));
+    Self.Emit(Format(#9'ldr d0, [x9, __d.n%d@PAGEOFF]', [Idx]));
     Exit;
   end;
   if (AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant and
@@ -12721,8 +12721,8 @@ begin
   { one static 512-byte, 16-aligned frame slot per emitted try — the body
     is buffered, so lazily growing the frame here is exact (BUG-045). }
   if (FFrameSize and 15) <> 0 then
-    AddLocal('__excpad.' + IntToStr(FExcSlotN), 8);
-  Result := '__excf.' + IntToStr(FExcSlotN);
+    AddLocal('__excpad.n' + IntToStr(FExcSlotN), 8);
+  Result := '__excf.n' + IntToStr(FExcSlotN);
   FExcSlotN := FExcSlotN + 1;
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, 512);
@@ -13693,7 +13693,7 @@ begin
       (AStmt.BaseExpr <> nil) and not ExprMayCall(AStmt.BaseExpr) and
       ExprMayCall(AStmt.ValueExpr)) then
   begin
-    RefSlot := '__eidx.' + IntToStr(FJArgN);
+    RefSlot := '__eidx.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(RefSlot) then
       AddLocal(RefSlot, 8);
@@ -13775,7 +13775,7 @@ begin
     FRngFailReg := SReg;
     FRngFailSym := SSym;
     FRngFailRec := SRec;
-    FRngFailSlot := '__rngv.' + IntToStr(FJArgN);
+    FRngFailSlot := '__rngv.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(FRngFailSlot) then
       AddLocal(FRngFailSlot, 8);
@@ -14176,7 +14176,7 @@ var
 begin
   { the pre-pass registered one hidden end slot per for statement, consumed
     here in the same walk order }
-  EndSlot := '__for_end.' + IntToStr(FForN);
+  EndSlot := '__for_end.n' + IntToStr(FForN);
   FForN := FForN + 1;
   TopL  := NewLabel('for');
   EndL  := NewLabel('fend');
@@ -14478,7 +14478,7 @@ begin
       { (a field or element reached THROUGH a call -- F(3).A, O.R.D with a
         getter, Arr[G()] -- is evaluated once too: re-deriving it every pass
         ran the call once per element) }
-      Tmp := '__fiarr.' + IntToStr(FJArgN);
+      Tmp := '__fiarr.n' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, 8);
@@ -14596,7 +14596,7 @@ begin
       Tmp := AStmt.CollVarName
     else
     begin
-      Tmp := '__fistr.' + IntToStr(FJArgN);
+      Tmp := '__fistr.n' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, 8);
@@ -14694,7 +14694,7 @@ begin
     begin
       { a jumbo set: copy its bitmap ONCE into a frame slot, then test
         each member with _SetIn }
-      Tmp := '__fijs.' + IntToStr(FJArgN);
+      Tmp := '__fijs.n' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, AStmt.CollExpr.ResolvedType.RawSize());
@@ -14800,7 +14800,7 @@ begin
       end
       else
       begin
-        CollTmp := '__ficolltmp.' + IntToStr(FJArgN);
+        CollTmp := '__ficolltmp.n' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(CollTmp) then
           AddLocal(CollTmp, 8);
@@ -14825,7 +14825,7 @@ begin
         through x8 like a function result of its type: the scalar call
         below passed no buffer, and the getter wrote through a stale x8
         (for P in TList<TProc> crashed). }
-      Tmp := '__ficur.' + IntToStr(FJArgN);
+      Tmp := '__ficur.n' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(Tmp) then
         AddLocal(Tmp, AStmt.ResolvedVarType.RawSize());
@@ -15006,7 +15006,7 @@ begin
         the bytes -- and with them the +1 field references, which the
         argument cleanup releases after the outer call.  The dispatch leaves
         sp balanced, so sp + ASretSpOff is still the buffer. }
-      RecvTmp := '__iarg.' + IntToStr(FJArgN);
+      RecvTmp := '__iarg.n' + IntToStr(FJArgN);
       FJArgN := FJArgN + 1;
       if not FFrame.ContainsKey(RecvTmp) then
         AddLocal(RecvTmp, AExpr.ResolvedType.RawSize());
@@ -15083,7 +15083,7 @@ begin
       begin
         { MakeL().Next(): the receiver is an owned +1 transient.  Park it in
           a frame slot for the call and release it afterwards. }
-        OwnedRecv := '__rrecv.' + IntToStr(FJArgN);
+        OwnedRecv := '__rrecv.n' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(OwnedRecv) then
           AddLocal(OwnedRecv, 8);
@@ -16252,7 +16252,7 @@ end;
 
 function TArm64Backend.NewSetSlot: string;
 begin
-  Result := '_jset.' + IntToStr(FSetSlotsUsed);
+  Result := '_jset.n' + IntToStr(FSetSlotsUsed);
   Inc(FSetSlotsUsed);
   if not FFrame.ContainsKey(Result) then
     AddLocal(Result, SET_SLOT_BYTES);
@@ -16920,7 +16920,7 @@ begin
   if AStmt is TForStmt then
   begin
     if not FForCountOnly then
-      AddLocal('__for_end.' + IntToStr(FForN), 8);
+      AddLocal('__for_end.n' + IntToStr(FForN), 8);
     FForN := FForN + 1;
     RegisterForSlots(TForStmt(AStmt).Body);
     Exit;
@@ -17465,7 +17465,7 @@ var
   Lbl: string;
 begin
   if FUnw = nil then Exit;
-  if not FFrame.TryGetValue(Format('_pendrel.%d', [AIdx]), Off) then Exit;
+  if not FFrame.TryGetValue(Format('_pendrel.n%d', [AIdx]), Off) then Exit;
   H := FUnw.OpenRange(0, -Off, 0, 0, False, Lbl);
   if Lbl <> '' then Self.Emit(Lbl + ':');
   while FUnwPend.Count <= AIdx do FUnwPend.Add(-1);
@@ -19624,7 +19624,7 @@ begin
           register; the callee copies it (prologue pass 2).  The value is
           snapshotted into a per-site frame slot first: a later argument may
           change the variable it comes from. }
-        JTmp := '__jarg.' + IntToStr(FJArgN);
+        JTmp := '__jarg.n' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(JTmp) then
           AddLocal(JTmp, Arg.ResolvedType.RawSize());
@@ -20022,7 +20022,7 @@ begin
   begin
     Len := Length(FStrLits.Strings[I]);
     Self.Emit('.balign 8');
-    Self.Emit(Format('__s.%d:', [I]));
+    Self.Emit(Format('__s.n%d:', [I]));
     Self.EmitStrLitHeader(Len);
     if Len > 0 then
       Self.Emit(Format(#9'.ascii "%s"', [AsmEscape(FStrLits.Strings[I])]));
@@ -20039,7 +20039,7 @@ begin
   for I := 0 to FFloatLits.Count - 1 do
   begin
     Self.Emit('.balign 8');
-    Self.Emit(Format('__d.%d:', [I]));
+    Self.Emit(Format('__d.n%d:', [I]));
     Self.Emit(Format(#9'.double %s', [FFloatLits.Strings[I]]));
   end;
 end;
@@ -21011,7 +21011,7 @@ begin
     Self.Emit(#9'ldp x0, x1, [sp], #16');
     DeferNativeClassRelease();
   end;
-  Slot := '__icall.' + IntToStr(FJArgN);
+  Slot := '__icall.n' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(Slot) then
     AddLocal(Slot, 8);
@@ -21023,7 +21023,7 @@ begin
   begin
     { an owned receiver (a call result) outlives the call in its own slot
       and is released once afterwards }
-    RecvSlot := '__irecv.' + IntToStr(FJArgN);
+    RecvSlot := '__irecv.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(RecvSlot) then
       AddLocal(RecvSlot, 8);
@@ -21420,7 +21420,7 @@ begin
       ((RT.Kind = tyRecord) and
        (RecReturnShape(TRecordTypeDesc(RT)) = 0))) then
   begin
-    Tmp := '__dret.' + IntToStr(FJArgN);
+    Tmp := '__dret.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
     if not FFrame.ContainsKey(Tmp) then
       AddLocal(Tmp, RT.RawSize());
@@ -21468,7 +21468,7 @@ begin
   if not NeedsResultBuffer(ART) then
     InternalError('discarded method call routed to the aggregate path ' +
       'without an aggregate result', ANode);
-  Tmp := '__dret.' + IntToStr(FJArgN);
+  Tmp := '__dret.n' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(Tmp) then
     AddLocal(Tmp, ART.RawSize());
@@ -21871,7 +21871,7 @@ begin
         { a discarded RECORD result: an sret callee still needs a real
           buffer behind x8, and the fields it hands over are released (the
           class-method twin is EmitDiscardedRecMethodCall) }
-        Tmp := '__dret.' + IntToStr(FJArgN);
+        Tmp := '__dret.n' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(Tmp) then
           AddLocal(Tmp, AStmt.ResolvedReturnTypeDesc.RawSize());
@@ -21923,7 +21923,7 @@ begin
         { a discarded jumbo-set / static-array result: the callee still
           writes through x8, so it needs a real buffer; a managed static
           array's elements are released at the statement end }
-        Tmp := '__jret.' + IntToStr(FJArgN);
+        Tmp := '__jret.n' + IntToStr(FJArgN);
         FJArgN := FJArgN + 1;
         if not FFrame.ContainsKey(Tmp) then
           AddLocal(Tmp, AStmt.ResolvedReturnTypeDesc.RawSize());
@@ -22293,7 +22293,7 @@ begin
   SrcOff := AOff;
   if (not AOwnedRec) and ArcTypeIsRefClosure(AElem) then
     SrcOff := AOff + 8;                         { the Env half }
-  FRngFailSlot := '__rngv.' + IntToStr(FJArgN);
+  FRngFailSlot := '__rngv.n' + IntToStr(FJArgN);
   FJArgN := FJArgN + 1;
   if not FFrame.ContainsKey(FRngFailSlot) then
     AddLocal(FRngFailSlot, 8);

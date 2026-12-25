@@ -452,7 +452,7 @@ end;
 
 procedure TArm64PromoTests.TestForBoundIsChosen;
 begin
-  AssertChosen(Decision(SumSrc, 'SumBytes'), '__for_end.0');
+  AssertChosen(Decision(SumSrc, 'SumBytes'), '__for_end.n0');
 end;
 
 procedure TArm64PromoTests.TestPromotedLoopHasNoSlotAccess;

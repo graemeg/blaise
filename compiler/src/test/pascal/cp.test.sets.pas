@@ -1563,7 +1563,7 @@ begin
   { the call fills a scratch buffer of its site, which is copied into the
     destination after the call }
   AssertTrue('aliased jumbo-set call must fill a scratch buffer',
-    Pos('leaq _sacall_0(%rip), %rdi', Asm_) >= 0);
+    Pos('leaq _sacall.n0(%rip), %rdi', Asm_) >= 0);
   AssertTrue('aliased jumbo-set call must memcpy into the destination',
     Pos('callq memcpy', Asm_) >= 0);
 end;

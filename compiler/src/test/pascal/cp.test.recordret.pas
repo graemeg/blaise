@@ -528,9 +528,9 @@ begin
     x86-64 gives each call a scratch of its own (no mid-expression subq), the
     method call included (it was passed no buffer) }
   AssertEquals('per-site scratch, method call too', '',
-    AsmMissing(Src, 'leaq _sacall_3(%rip), %rax', 'bl _TObj..MkRec'));
+    AsmMissing(Src, 'leaq _sacall.n3(%rip), %rax', 'bl _TObj..MkRec'));
   AssertTrue('x86-64: three plain calls, three scratches',
-    Pos('leaq _sacall_2(%rip), %rax', GenAsm(Src, TargetX86_64)) >= 0);
+    Pos('leaq _sacall.n2(%rip), %rax', GenAsm(Src, TargetX86_64)) >= 0);
 end;
 
 procedure TRecordReturnTests.TestCodegen_RecordFieldFromCall_ThroughTemp;

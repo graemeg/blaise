@@ -183,9 +183,17 @@ spell one:
 | `<variable>.obj`, `<variable>.itab`
 | the halves of an interface variable
 
-| `__s.<N>`, `__d.<N>`
+| `__s.n<N>`, `__d.n<N>`
 | string and floating-point literals
+
+| `__closure.n<N>`, `__env.n<N>`, `__DynElems.n<N>`, `_exc_frame.n<N>`, `_pendrel.n<N>`, `_sacall.n<N>`, ...
+| closures and their environments, element hooks of dynamic arrays, hidden
+  variables and slots
 |===
+
+A number the compiler adds after a dot follows a letter.  A dot followed by a
+digit belongs to a declared name's encoding only (see below): the overload
+`F()` is `F.5`, which no numbered label can be.
 
 `<type>` includes the prefix of the unit: `typeinfo.Classes.0.TStringList`.
 
@@ -478,3 +486,7 @@ consumer-side.
   where the underscores of `Classes_TStringList` gave a unit `ua`'s `Foo` the
   symbol of a program's `ua_Foo`, and unit `a`'s `b_c` that of unit `a_b`'s
   `c`.  The initialisation of a unit is `<unit>.0init`.
+* 2026-12-26 — numbered labels and slots take a letter before the number
+  (`__closure.n5`), since the overload `__closure()` had the symbol
+  `__closure.5` of the sixth closure.  `__DynElems_<N>` and `_sacall_<N>`,
+  still spelt like identifiers, became `__DynElems.n<N>` and `_sacall.n<N>`.

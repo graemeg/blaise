@@ -3018,7 +3018,7 @@ begin
       I := FDynElemHooks.IndexOf(AElem);
       if I < 0 then
         I := FDynElemHooks.Add(AElem);
-      Result := '__DynElems_' + IntToStr(I);
+      Result := '__DynElems.n' + IntToStr(I);
     end;
   end;
 end;
@@ -3172,7 +3172,7 @@ begin
   while FDynElemHooksDone < FDynElemHooks.Count do
   begin
     T := TTypeDesc(FDynElemHooks.Items[FDynElemHooksDone]);
-    Sym := '__DynElems_' + IntToStr(FDynElemHooksDone);
+    Sym := '__DynElems.n' + IntToStr(FDynElemHooksDone);
     FDynElemHooksDone := FDynElemHooksDone + 1;
     LLoop := Self.NewLabel('dhl');
     LRel := Self.NewLabel('dhr');
@@ -3352,7 +3352,7 @@ begin
   for I := 0 to FProgExcFrameCount - 1 do
   begin
     Self.Emit('.balign 16');
-    Self.Emit('_exc_frame.' + IntToStr(I) + ':');
+    Self.Emit('_exc_frame.n' + IntToStr(I) + ':');
     Self.Emit(#9'.skip 512');
   end;
   { Deferred-release slots for the program-main body (BUG-003 native half):
@@ -3364,7 +3364,7 @@ begin
     for I := 0 to FProgPendRelSlots - 1 do
     begin
       Self.Emit('.balign 8');
-      Self.Emit(Format('_pendrel.%d:', [I]));
+      Self.Emit(Format('_pendrel.n%d:', [I]));
       Self.Emit(#9'.skip 8');
     end;
   end;
@@ -3571,7 +3571,7 @@ begin
       begin
         if FStrLits.IndexOf(Value) < 0 then
           FStrLits.Add(Value);
-        Self.Emit(Format(#9'.quad __s.%d + %d',
+        Self.Emit(Format(#9'.quad __s.n%d + %d',
           [FStrLits.IndexOf(Value), STR_LIT_HDR]));
       end
       else if Kind = Ord('b') then
@@ -3614,7 +3614,7 @@ begin
       for J := 0 to CD.ArrayElements.Count - 1 do
       begin
         Idx := FStrLits.IndexOf(CD.ArrayElements[J]);
-        Self.Emit(Format(#9'.quad __s.%d + %d', [Idx, STR_LIT_HDR]));
+        Self.Emit(Format(#9'.quad __s.n%d + %d', [Idx, STR_LIT_HDR]));
       end;
       Exit;
     end;
@@ -3666,7 +3666,7 @@ begin
     if Copy(AName, 0, 2) <> '.L' then
       Self.Emit(Self.GlobalBindDir(AName) + AName);
     Self.Emit(AName + ':');
-    Self.Emit(Format(#9'.quad __s.%d + %d', [Idx, STR_LIT_HDR]));
+    Self.Emit(Format(#9'.quad __s.n%d + %d', [Idx, STR_LIT_HDR]));
     Exit;
   end;
 
@@ -4029,7 +4029,7 @@ begin
       for K := 0 to CD.ArrayElements.Count - 1 do
       begin
         Idx := FStrLits.IndexOf(CD.ArrayElements[K]);
-        Self.Emit(Format(#9'.quad __s.%d + %d', [Idx, STR_LIT_HDR]));
+        Self.Emit(Format(#9'.quad __s.n%d + %d', [Idx, STR_LIT_HDR]));
       end;
     end
     else
@@ -4069,7 +4069,7 @@ begin
       begin
         if FStrLits.IndexOf(CD.ArrayElements[E]) < 0 then
           FStrLits.Add(CD.ArrayElements[E]);
-        Self.Emit(Format(#9'.quad __s.%d + %d',
+        Self.Emit(Format(#9'.quad __s.n%d + %d',
           [FStrLits.IndexOf(CD.ArrayElements[E]), STR_LIT_HDR]));
       end
     else
@@ -4142,7 +4142,7 @@ begin
       for J := 0 to CD.ArrayElements.Count - 1 do
       begin
         Idx := FStrLits.IndexOf(CD.ArrayElements[J]);
-        Self.Emit(Format(#9'.quad __s.%d + %d', [Idx, STR_LIT_HDR]));
+        Self.Emit(Format(#9'.quad __s.n%d + %d', [Idx, STR_LIT_HDR]));
       end;
     end
     else
@@ -4192,7 +4192,7 @@ begin
   Idx := FStrLits.IndexOf(AValue);
   if Idx < 0 then
     Idx := FStrLits.Add(AValue);
-  Self.Emit(Format(#9'leaq __s.%d + %d(%%rip), %%rax', [Idx, STR_LIT_HDR]));
+  Self.Emit(Format(#9'leaq __s.n%d + %d(%%rip), %%rax', [Idx, STR_LIT_HDR]));
 end;
 
 { The header of an immortal string literal, in runtime.str's layout:
@@ -4219,7 +4219,7 @@ begin
   begin
     Len := Length(FStrLits.Strings[I]);
     Self.Emit('.balign 8');
-    Self.Emit(Format('__s.%d:', [I]));
+    Self.Emit(Format('__s.n%d:', [I]));
     Self.EmitStrLitHeader(Len);
     if Len > 0 then
       Self.Emit(Format(#9'.ascii "%s"', [Self.AsmEscapeString(FStrLits.Strings[I])]));
@@ -8083,8 +8083,8 @@ begin
       Inc(Offset, 512);
       { Align to 16 bytes after the bump. }
       Offset := (Offset + 15) and (-16);
-      FFrame.Add('_exc_frame.' + IntToStr(K), -Offset);
-      FFrameTypes.Add('_exc_frame.' + IntToStr(K), nil);
+      FFrame.Add('_exc_frame.n' + IntToStr(K), -Offset);
+      FFrameTypes.Add('_exc_frame.n' + IntToStr(K), nil);
     end;
   end;
   if ADecl.Body <> nil then
@@ -8093,11 +8093,11 @@ begin
     for K := 0 to ADecl.Body.Stmts.Count - 1 do
       TryCount := TryCount + Self.CountForStmts(TASTStmt(ADecl.Body.Stmts.Items[K]));
     for K := 0 to TryCount - 1 do
-      Self.AddSlot('_for_end.' + IntToStr(K), nil, Offset);
+      Self.AddSlot('_for_end.n' + IntToStr(K), nil, Offset);
   end;
   { Except paths park the in-flight exception in %r15 across handler
     bodies; the function must preserve the caller's %r15 (see FTryR15Save). }
-  FTryR15Save := FFrame.ContainsKey('_exc_frame.0');
+  FTryR15Save := FFrame.ContainsKey('_exc_frame.n0');
   if FTryR15Save then
     Self.AddSlot('_try_r15.save', nil, Offset);
   { Statement-scoped deferred-release slots (BUG-003 native half): one 8-byte
@@ -8108,8 +8108,8 @@ begin
   begin
     Inc(Offset, 8);
     Offset := (Offset + 7) and (-8);
-    FFrame.Add(Format('_pendrel.%d', [I]), -Offset);
-    FFrameTypes.Add(Format('_pendrel.%d', [I]), nil);
+    FFrame.Add(Format('_pendrel.n%d', [I]), -Offset);
+    FFrameTypes.Add(Format('_pendrel.n%d', [I]), nil);
   end;
   FPendRelSlots := PENDREL_SLOTS;
   FPendRelUsed := False;
@@ -8119,7 +8119,7 @@ begin
   begin
     for K := 0 to 3 do
       if FPromoVars[K] <> '' then
-        Self.AddSlot('_promo_save.' + IntToStr(K), nil, Offset);
+        Self.AddSlot('_promo_save.n' + IntToStr(K), nil, Offset);
     if FPromoPinOk then
       Self.AddSlot('_promo_save.pin', nil, Offset);
   end;
@@ -9607,14 +9607,14 @@ begin
     one-argument RTL call on the pointer in %rax.  A full pool grows: a framed
     routine gets another _pendrel.N frame slot (the frame-reserve subq and the
     entry zeroing are written after the body), $main another .bss slot. }
-  if Self.IsLocal('_pendrel.0') then
+  if Self.IsLocal('_pendrel.n0') then
   begin
     if FPendingRelCount >= FPendRelSlots then
     begin
       Inc(FFrameBottom, 8);
       FFrameBottom := (FFrameBottom + 7) and (-8);
-      FFrame.Add(Format('_pendrel.%d', [FPendRelSlots]), -FFrameBottom);
-      FFrameTypes.Add(Format('_pendrel.%d', [FPendRelSlots]), nil);
+      FFrame.Add(Format('_pendrel.n%d', [FPendRelSlots]), -FFrameBottom);
+      FFrameTypes.Add(Format('_pendrel.n%d', [FPendRelSlots]), nil);
       FFrameSize := (FFrameBottom + 15) and (-16);
       FPendRelSlots := FPendRelSlots + 1;
     end;
@@ -9627,9 +9627,9 @@ begin
     SetLength(FPendingRelTypes, FPendingRelCount + PENDREL_SLOTS);
   end;
   Self.Emit(Format(#9'movq %%rax, %s',
-    [Self.VarOperand(Format('_pendrel.%d', [FPendingRelCount]))]));
+    [Self.VarOperand(Format('_pendrel.n%d', [FPendingRelCount]))]));
   Self.UnwPendOpen(FPendingRelCount);
-  if not Self.IsLocal(Format('_pendrel.%d', [FPendingRelCount])) then
+  if not Self.IsLocal(Format('_pendrel.n%d', [FPendingRelCount])) then
     FProgHasPendRel := True    { $main body uses a .bss pendrel slot }
   else
     FPendRelUsed := True;      { a frame slot: zeroed at function entry }
@@ -9643,7 +9643,7 @@ procedure TX86_64Backend.EmitPendingRelease(AIdx: Int; ALeaving: Boolean);
 var
   SkipLbl, Slot: string;
 begin
-  Slot := Self.VarOperand(Format('_pendrel.%d', [AIdx]));
+  Slot := Self.VarOperand(Format('_pendrel.n%d', [AIdx]));
   if FPendingRelTypes[AIdx] <> nil then
   begin
     { an aggregate scratch: release its managed content in place (a nil
@@ -15204,7 +15204,7 @@ begin
       FProgSetSlots.Add(Self.NewScratchOperand(SET_SLOT_BYTES));
     Exit(FProgSetSlots.Strings[Idx]);
   end;
-  Name := '_jset.' + IntToStr(Idx);
+  Name := '_jset.n' + IntToStr(Idx);
   if not FFrame.ContainsKey(Name) then
   begin
     { the frame-reserve subq is written after the body }
@@ -15240,7 +15240,7 @@ begin
   { a fresh ASize-byte buffer for this call site.  A framed routine grows its
     frame (the frame-reserve subq is written after the body, as for
     EnsureExcFrameSlot); a frameless body gets a static buffer. }
-  Name := '_sacall.' + IntToStr(FScratchN);
+  Name := '_sacall.n' + IntToStr(FScratchN);
   Inc(FScratchN);
   Sz := (ASize + 15) and (-16);
   if Sz = 0 then
@@ -17455,9 +17455,9 @@ begin
     Self.AddGlobal(AFor.VarName, VarType);
   end;
   VarOp   := Self.VarOperand(AFor.VarName);
-  if (FFrame <> nil) and FFrame.ContainsKey('_for_end.' + IntToStr(FForEndNext)) then
+  if (FFrame <> nil) and FFrame.ContainsKey('_for_end.n' + IntToStr(FForEndNext)) then
   begin
-    EndSlot := Self.VarOperand('_for_end.' + IntToStr(FForEndNext));
+    EndSlot := Self.VarOperand('_for_end.n' + IntToStr(FForEndNext));
     Inc(FForEndNext);
   end
   else
@@ -18749,7 +18749,7 @@ var
 begin
   { Use the next pre-allocated 512-byte frame slot from BuildFrame, or grow
     the frame if the pre-count ran out (try inside a finally body). }
-  FrameSlot := '_exc_frame.' + IntToStr(FExcFrameNext);
+  FrameSlot := '_exc_frame.n' + IntToStr(FExcFrameNext);
   Self.EnsureExcFrameSlot(FExcFrameNext, FrameSlot);
   Inc(FExcFrameNext);
 
@@ -25179,7 +25179,7 @@ begin
       Self.DeferNativeRelease('_ClassRelease')
     else
       Self.DeferNativeRelease('_DynArrayRelease');
-    Slot := Self.VarOperand(Format('_pendrel.%d', [FPendingRelCount - 1]));
+    Slot := Self.VarOperand(Format('_pendrel.n%d', [FPendingRelCount - 1]));
     FPreHand.Add(True);
   end
   else
@@ -29731,11 +29731,11 @@ begin
     (frameless) a .bss slot, described by its address (UNW_F_ABS) }
   if FUnw = nil then Exit;
   if FFrame = nil then
-    H := FUnw.OpenRange(0, FUnw.AddPtr(Format('_pendrel.%d', [AIdx])),
+    H := FUnw.OpenRange(0, FUnw.AddPtr(Format('_pendrel.n%d', [AIdx])),
       UNW_F_ABS, 0, False, Lbl)
   else
   begin
-    if not FFrame.TryGetValue(Format('_pendrel.%d', [AIdx]), Off) then Exit;
+    if not FFrame.TryGetValue(Format('_pendrel.n%d', [AIdx]), Off) then Exit;
     H := FUnw.OpenRange(0, Off, 0, 0, False, Lbl);
   end;
   if Lbl <> '' then Self.Emit(Lbl + ':');
@@ -30083,7 +30083,7 @@ begin
     [Self.ClassSymOf(AClass)]));
   SetI := FStrLits.IndexOf(Self.LeakSiteUnit());
   if SetI < 0 then SetI := FStrLits.Add(Self.LeakSiteUnit());
-  Self.Emit(Format(#9'leaq __s.%d+%d(%%rip), %%rdx', [SetI, STR_LIT_HDR]));
+  Self.Emit(Format(#9'leaq __s.n%d+%d(%%rip), %%rdx', [SetI, STR_LIT_HDR]));
   Self.Emit(Format(#9'movq $%d, %%rcx', [ALine]));
   Self.Emit(#9'callq _LeakTrackerRegister');
   Self.Emit(#9'movq %rbx, %rax');
@@ -30405,7 +30405,7 @@ begin
     for I := 0 to 3 do
       if FPromoVars[I] <> '' then
         Self.Emit(Format(#9'movq %s, %s',
-          [PROMO_REGS[I], Self.VarOperand('_promo_save.' + IntToStr(I))]));
+          [PROMO_REGS[I], Self.VarOperand('_promo_save.n' + IntToStr(I))]));
     for I := 0 to 3 do
       if FPromoVars[I] <> '' then
         Self.PromoInitStackParam(FPromoVars[I], PROMO_REGS[I]);
@@ -30897,7 +30897,7 @@ begin
     for I := 0 to 3 do
       if FPromoVars[I] <> '' then
         Self.Emit(Format(#9'movq %s, %s',
-          [Self.VarOperand('_promo_save.' + IntToStr(I)), PROMO_REGS[I]]));
+          [Self.VarOperand('_promo_save.n' + IntToStr(I)), PROMO_REGS[I]]));
     if FPromoPinOk then
       Self.Emit(Format(#9'movq %s, %%r13', [Self.VarOperand('_promo_save.pin')]));
   end;
@@ -30923,7 +30923,7 @@ begin
   if FPendRelUsed then
     for I := 0 to FPendRelSlots - 1 do
       Self.Emit(Format(#9'movq $0, %s',
-        [Self.VarOperand(Format('_pendrel.%d', [I]))]));
+        [Self.VarOperand(Format('_pendrel.n%d', [I]))]));
   FAsm.Append(BodyBuf.ToString());
   BodyBuf.Free();
   Self.DbgEndFunc();

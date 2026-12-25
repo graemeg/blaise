@@ -744,7 +744,7 @@ begin
     leaked reference per write), arm64 stopped with an internal error }
   AssertEquals('the returned array is released after the store', '',
     AsmMissing(SrcWriteThroughCall,
-      #9'movq _pendrel.0(%rip), %rdi' + #10 + #9'callq _DynArrayRelease',
+      #9'movq _pendrel.n0(%rip), %rdi' + #10 + #9'callq _DynArrayRelease',
       #9'bl __DynArrayRelease' + #10 + #9'stur xzr, [x29, #-'));
 end;
 

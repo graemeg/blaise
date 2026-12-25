@@ -19413,7 +19413,7 @@ begin
   { The enumerator lives in a synthetic variable: a global at program level
     (as the class-enumerator path's slot is), a local otherwise.  Its scope
     exit releases it, or its managed fields for a record enumerator. }
-  EnumName := '__forin.' + IntToStr(FForInCounter);
+  EnumName := '__forin.n' + IntToStr(FForInCounter);
   Inc(FForInCounter);
   SynthDecl := TVarDecl.Create();
   SynthDecl.Line := AStmt.Line;
@@ -19514,7 +19514,7 @@ begin
   Decl := TVarDecl.Create();
   Decl.Line := AStmt.Line;
   Decl.Col := AStmt.Col;
-  Decl.Names.Add('__forin.' + IntToStr(FForInCounter));
+  Decl.Names.Add('__forin.n' + IntToStr(FForInCounter));
   Inc(FForInCounter);
   Decl.TypeName := VarSym.TypeDesc.Name;
   Decl.ResolvedType := VarSym.TypeDesc;
@@ -19847,7 +19847,7 @@ begin
       ForInS.ArrayHigh := TStaticArrayTypeDesc(CollType).HighBound;
 
       { Inject synthetic index slot __idx.N (Integer) }
-      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
+      ForInS.IdxVarName := '__idx.n' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -19938,7 +19938,7 @@ begin
       ForInS.MoveNextDecl         := MNDecl;
       ForInS.CurrentDecl          := CurDecl;
 
-      ForInS.EnumVarName := '__forin.' + IntToStr(FForInCounter);
+      ForInS.EnumVarName := '__forin.n' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -19953,7 +19953,7 @@ begin
           a local of the collection's type, so Exit and Exit(X) release it
           with the routine's other locals.  A raw scratch released at the
           loop's end leaked it (and all it held) on both paths. }
-        ForInS.CollVarName := '__ficoll.' + IntToStr(FForInCounter);
+        ForInS.CollVarName := '__ficoll.n' + IntToStr(FForInCounter);
         Inc(FForInCounter);
         SynthDecl := TVarDecl.Create();
         SynthDecl.Names.Add(ForInS.CollVarName);
@@ -19995,7 +19995,7 @@ begin
         ForInS.ResolvedVarType := FTable.TypeInteger;
       end;
 
-      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
+      ForInS.IdxVarName := '__idx.n' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -20012,7 +20012,7 @@ begin
           frees it underneath the loop (a body appending to S never
           ended), and Exit or a raise from inside the loop releases it
           with the routine's other locals }
-        ForInS.CollVarName := '__ficoll.' + IntToStr(FForInCounter);
+        ForInS.CollVarName := '__ficoll.n' + IntToStr(FForInCounter);
         Inc(FForInCounter);
         SynthDecl := TVarDecl.Create();
         SynthDecl.Names.Add(ForInS.CollVarName);
@@ -20025,7 +20025,7 @@ begin
         ForInS.CollVarName := '';
       if ForInS.IsCodePointIter then
       begin
-        ForInS.AdvVarName := '__adv.' + IntToStr(FForInCounter - 1);
+        ForInS.AdvVarName := '__adv.n' + IntToStr(FForInCounter - 1);
         if FCurrentLocalBlock <> nil then
         begin
           SynthDecl := TVarDecl.Create();
@@ -20067,9 +20067,9 @@ begin
       ForInS.SetIsJumbo     := TSetTypeDesc(CollType).IsJumbo();
 
       { Inject synthetic mask slot for the evaluated set value }
-      ForInS.SetMaskVarName := '__setmask.' + IntToStr(FForInCounter);
+      ForInS.SetMaskVarName := '__setmask.n' + IntToStr(FForInCounter);
       { Inject synthetic index slot (Integer) for the bit position }
-      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
+      ForInS.IdxVarName := '__idx.n' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -20125,7 +20125,7 @@ begin
       ForInS.ResolvedVarType := ElemType;
 
       { Inject synthetic index slot __idx.N (Int64) }
-      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
+      ForInS.IdxVarName := '__idx.n' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -20164,7 +20164,7 @@ begin
       ForInS.IsOpenArrayIter := True;
       ForInS.ResolvedVarType := ElemType;
 
-      ForInS.IdxVarName := '__idx.' + IntToStr(FForInCounter);
+      ForInS.IdxVarName := '__idx.n' + IntToStr(FForInCounter);
       Inc(FForInCounter);
       if FCurrentLocalBlock <> nil then
       begin
@@ -32155,7 +32155,7 @@ begin
     MD := TMethodDecl.Create();
     MD.Line := AExpr.Line;
     MD.Col  := AExpr.Col;
-    MD.Name := '__closure.' + IntToStr(FAnonMethodCount);
+    MD.Name := '__closure.n' + IntToStr(FAnonMethodCount);
     MD.ReturnTypeName := AExpr.Decl.ReturnTypeName;
     EnvPar := TMethodParam.Create();
     EnvPar.ParamName := '__env.';
@@ -32188,7 +32188,7 @@ begin
       as a call argument; the slot participates in the ordinary zero-init
       and reference-local scope-exit release passes, so its env reference
       is balanced without a bespoke cleanup path. }
-    AExpr.ValueSlotName := '__anonv.' + IntToStr(FAnonMethodCount);
+    AExpr.ValueSlotName := '__anonv.n' + IntToStr(FAnonMethodCount);
     ValVD := TVarDecl.Create();
     ValVD.Names.Add(AExpr.ValueSlotName);
     ValVD.TypeName := '';
@@ -32607,7 +32607,7 @@ begin
     begin
       FEnvTypeCount := FEnvTypeCount + 1;
       Site.EnvType := FTable.NewRecordType(
-        CurrentUnitPrefix() + '__env.' + IntToStr(FEnvTypeCount));
+        CurrentUnitPrefix() + '__env.n' + IntToStr(FEnvTypeCount));
       Site.IsEnvAllocSite := True;
       if Encl.BlockEnvTypes = nil then
         Encl.BlockEnvTypes := TObjectList.Create(False);
@@ -32691,7 +32691,7 @@ begin
     Encl.EnvCaptured := TStringList.Create();
     FEnvTypeCount := FEnvTypeCount + 1;
     Encl.EnvType := FTable.NewRecordType(
-      CurrentUnitPrefix() + '__env.' + IntToStr(FEnvTypeCount));
+      CurrentUnitPrefix() + '__env.n' + IntToStr(FEnvTypeCount));
   end;
   Env := TRecordTypeDesc(Encl.EnvType);
 
@@ -33133,7 +33133,7 @@ begin
     if H.VarName = '' then
     begin
       FHiddenExcVarCount := FHiddenExcVarCount + 1;
-      H.VarName := '__excv.' + IntToStr(FHiddenExcVarCount);
+      H.VarName := '__excv.n' + IntToStr(FHiddenExcVarCount);
     end
     else if H.SourceName = '' then
     begin
@@ -33152,7 +33152,7 @@ begin
       begin
         FHiddenExcVarCount := FHiddenExcVarCount + 1;
         H.SourceName := H.VarName;
-        H.VarName := '__excv.' + IntToStr(FHiddenExcVarCount);
+        H.VarName := '__excv.n' + IntToStr(FHiddenExcVarCount);
       end;
     end;
     if (H.Body = nil) or Self.HandlerBodyReleasesVar(H) then

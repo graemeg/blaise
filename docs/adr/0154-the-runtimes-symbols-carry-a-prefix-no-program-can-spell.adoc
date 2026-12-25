@@ -51,14 +51,18 @@ spelt like identifiers too, and a declaration could coincide with them.
   The rule changes no other symbol of a program.
 . Every global label the compiler makes contains a dot (`typeinfo.TFoo`,
   `Classes.0init`), and so does every hidden variable or slot (`__sret.`,
-  `A.high`).
+  `A.high`). A label or slot the compiler numbers has a letter between the dot
+  and the number: `__s.n5`, `__closure.n5`, `_pendrel.n5`, `__DynElems.n0`.
 . A method, static variable or constant of a type and a nested routine have two
   dots between the names that make up the symbol: `TFoo..Bar`, `Outer..Inner`.
   The static variable `V` of a class `T` and a program's variable `T_V` are thus
   two symbols.
 . A character of an instance's or an overload's name that no assembler takes in
   a symbol is a dot and a digit there: `TBox<Int64>` is `TBox.1Int64.3`.  It
-  is thus another symbol than that of a class `TBox_Int64`.
+  is thus another symbol than that of a class `TBox_Int64`. A dot followed by
+  a digit is only ever part of a declared name's encoding: such a character,
+  the `.0.` that ends a unit's name, or `.0init`. The overload `F()` is
+  `F.5`, which no numbered label can be.
 . A unit belongs to the runtime if its name is `System` or is in the list of
   shipped units in `uRtlNames.pas`. Any other unit named `runtime.*` or `rtl.*`
   is an ordinary unit.
@@ -81,6 +85,12 @@ A Pascal identifier has no dot in it. A prefix that ends in a dot, or a label
 that contains one, therefore cannot coincide with a declaration, whatever a
 program declares and whatever a later release adds. A collision is excluded by
 the spelling and needs no check.
+
+Once the symbols of instances and overloads contained dots as well, a dot
+alone no longer told the two apart: the symbol of an overload `__closure()`
+was `__closure.5`, the sixth closure's label. The two spaces stay disjoint
+because a dot and a digit belong to the encoding of declared names only, and
+a number the compiler adds follows a letter.
 
 The names that must stay bare are few and change seldom. Listing each of them
 makes an omission visible: the symbol is then undefined when a program is

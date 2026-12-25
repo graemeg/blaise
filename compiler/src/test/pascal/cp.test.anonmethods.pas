@@ -497,7 +497,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure.1' then Thunk := MD;
+      if MD.Name = '__closure.n1' then Thunk := MD;
     end;
     AssertNotNull('lifted thunk registered', Thunk);
     AssertNotNull('thunk records env captures', Thunk.EnvCaptured);
@@ -552,7 +552,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure.1' then Thunk := MD;
+      if MD.Name = '__closure.n1' then Thunk := MD;
       if MD.Name = 'Run' then Outer := MD;
     end;
     AssertNotNull('lifted thunk registered', Thunk);
@@ -664,7 +664,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure.1' then Thunk := MD;
+      if MD.Name = '__closure.n1' then Thunk := MD;
     end;
     AssertNotNull('lifted thunk registered', Thunk);
     AssertNotNull('thunk records env captures', Thunk.EnvCaptured);
@@ -755,7 +755,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure.1' then Thunk := MD;
+      if MD.Name = '__closure.n1' then Thunk := MD;
     end;
     AssertNotNull('lifted thunk registered', Thunk);
     AssertNotNull('thunk records env captures', Thunk.EnvCaptured);
@@ -1347,7 +1347,7 @@ const
 begin
   AssertEquals('the result scratch is the argument, released at statement end', '',
     AsmMissing(Src,
-      #9'movq %rax, _pendrel.0(%rip)'#10#9'movq %rax, %rdi'#10#9'callq Use',
+      #9'movq %rax, _pendrel.n0(%rip)'#10#9'movq %rax, %rdi'#10#9'callq Use',
       #9'bl _Plain'#10#9'sub x0, x29, #'));
 end;
 
@@ -1757,7 +1757,7 @@ begin
     for I := 0 to Prog.Block.ProcDecls.Count - 1 do
     begin
       MD := TMethodDecl(Prog.Block.ProcDecls.Items[I]);
-      if MD.Name = '__closure.1' then Thunk := MD;
+      if MD.Name = '__closure.n1' then Thunk := MD;
     end;
     AssertNotNull('adapter thunk lifted', Thunk);
     AssertTrue('the adapter is marked', Thunk.IsRoutineAdapter);
@@ -2218,7 +2218,7 @@ const
 begin
   AssertEquals('the pair lands in a scratch first', '',
     AsmMissing(Src,
-      #9'callq GetM'#10#9'leaq _sacall_0(%rip), %rcx'#10 +
+      #9'callq GetM'#10#9'leaq _sacall.n0(%rip), %rcx'#10 +
         #9'movq %rax, (%rcx)'#10#9'movq %rdx, 8(%rcx)',
       #9'bl _GetM'#10#9'sub x0, x29, #'));
 end;
@@ -2241,7 +2241,7 @@ const
 begin
   AssertEquals('the pair lands in a scratch, whose address is the argument', '',
     AsmMissing(Src,
-      #9'callq GetM'#10#9'leaq _sacall_0(%rip), %rcx'#10 +
+      #9'callq GetM'#10#9'leaq _sacall.n0(%rip), %rcx'#10 +
         #9'movq %rax, (%rcx)'#10#9'movq %rdx, 8(%rcx)',
       #9'bl _GetM'#10#9'sub x0, x29, #'));
 end;

@@ -70,6 +70,10 @@ type
     procedure TestRun_UnitsNamedLikeTheRtl;
     { the labels the compiler makes itself }
     procedure TestRun_CompilerLabels;
+    { overloads without parameters, whose symbols end in .5, beside seven
+      of each numbered label: a closure, a string, a float, a for-in, an
+      environment, a pending release... }
+    procedure TestRun_OverloadsBesideNumberedLabels;
     { classes, units, routines and variables named like the compiler's labels
       or their parts were before those had dots }
     procedure TestRun_NamesLikeCompilerLabels;
@@ -1348,6 +1352,88 @@ begin
       Locals();
     end.
     ''', False);
+end;
+
+procedure TE2ERtlNamesTests.TestRun_OverloadsBesideNumberedLabels;
+const
+  Names: array[0..17] of string = ('__closure', '__anonv', '__s', '__d',
+    '_exc_frame', '__forin', '__env', '_pendrel', '__idx', '__excv',
+    '__ficoll', '_for_end', '__fret', '__jret', '__dret', '_promo_save',
+    '_jset_scratch', '_sacall');
+var
+  P: TStringBuilder;
+  I: Int;
+  K: string;
+begin
+  P := TStringBuilder.Create();
+  P.Append('''
+    program p;
+    type
+      TF = reference to function(): Int;
+      TR = record S: string; N: Int; end;
+      TA = array[0..7] of Int;
+    const
+      C: array[0..1] of Int = (1, 2);
+    var
+      N: Int;
+    ''' + #10);
+  for I := 0 to High(Names) do
+    P.Append('procedure ' + Names[I] + '(); overload; begin Inc(N); end;' +
+      #10 + 'procedure ' + Names[I] + '(A: Int); overload; begin Inc(N, A); end;' +
+      #10);
+  P.Append('''
+    procedure __DynElems_0(); begin Inc(N); end;
+    function G(): TA;
+    var
+      I: Int;
+    begin
+      for I := 0 to 7 do
+        Result[I] := I;
+    end;
+    function Cap(K: Int): TF;
+    begin
+      Result := function(): Int begin Result := K; end;
+    end;
+    var
+      F: array[0..6] of TF;
+      I, J: Int;
+      X: Float64;
+      S: string;
+      A: array of TR;
+      _sacall_0: Int;
+      T: TA;
+    begin
+    ''' + #10);
+  for I := 0 to 6 do
+  begin
+    K := IntToStr(I);
+    P.Append('  F[' + K + '] := function(): Int begin Result := ' + K +
+      '; end;' + #10 + '  S := S + ''lit' + K + ''';' + #10 +
+      '  X := X + ' + K + '.25;' + #10 +
+      '  try if Length(S) < 0 then raise TObject.Create(); except end;' +
+      #10 + '  for J in C do Inc(I, 0);' + #10 +
+      '  Write(F[' + K + '](), Cap(' + K + ')());' + #10);
+  end;
+  P.Append('''
+      WriteLn();
+      WriteLn(S, ' ', X:0:2);
+      SetLength(A, 3);
+      A[1].S := 'x';
+      SetLength(A, 5);
+      _sacall_0 := 5;
+      T := G();
+      WriteLn(A[1].S, Length(A), ' ', T[7] + G()[3], ' ', _sacall_0);
+    ''' + #10);
+  for I := 0 to High(Names) do
+    P.Append('  ' + Names[I] + '();' + #10 + '  ' + Names[I] + '(2);' + #10);
+  P.Append('''
+      __DynElems_0();
+      WriteLn(N);
+    end.
+    ''');
+  AssertPrints(P.ToString(), '00112233445566' + #10 +
+    'lit0lit1lit2lit3lit4lit5lit6 22.75' + #10 + 'x5 10 5' + #10 + '55' + #10,
+    []);
 end;
 
 { The body of an assembler routine that passes its parameter on to AName. }

@@ -217,7 +217,7 @@ var
 begin
   Asm_ := GenAsm(Src, TargetX86_64);
   AssertTrue('data section opened before the slot',
-    Pos('.data' + #10 + '.balign 8' + #10 + '_pendrel.0:', Asm_) >= 0);
+    Pos('.data' + #10 + '.balign 8' + #10 + '_pendrel.n0:', Asm_) >= 0);
 end;
 
 initialization

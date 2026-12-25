@@ -1063,7 +1063,7 @@ begin
     the call on arm64 (which rejected the form as not yet lowered; x86-64
     leaked the object). }
   AssertEquals('the owned receiver is released', '',
-    AsmMissing(Src, #9'movq %rax, _pendrel.0(%rip)',
+    AsmMissing(Src, #9'movq %rax, _pendrel.n0(%rip)',
       #9'stp d2, d3, [sp, #-16]!' + #10 + #9'ldur x0, [x29, #-168]' + #10 +
         #9'bl __ClassRelease'));
 end;

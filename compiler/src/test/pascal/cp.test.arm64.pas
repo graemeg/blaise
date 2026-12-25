@@ -679,8 +679,8 @@ begin
   AsmT := GenAsm(SrcHello, TargetArm64);
   { PIE-safe literal address: adrp + add @PAGE/@PAGEOFF, then +12 past the
     immortal string header (refcnt/len/cap — same layout as x86-64). }
-  AssertTrue('adrp page', Pos('adrp x0, __s.0@PAGE', AsmT) >= 0);
-  AssertTrue('add pageoff', Pos('add x0, x0, __s.0@PAGEOFF', AsmT) >= 0);
+  AssertTrue('adrp page', Pos('adrp x0, __s.n0@PAGE', AsmT) >= 0);
+  AssertTrue('add pageoff', Pos('add x0, x0, __s.n0@PAGEOFF', AsmT) >= 0);
   AssertTrue('data pointer past the 24-byte header',
     Pos(#9'add x0, x0, #24', AsmT) >= 0);
   AssertTrue('immortal refcnt after the capacity and pad',
@@ -945,7 +945,7 @@ begin
     end.
     ''', TargetArm64);
   AssertTrue('literal from rodata page',
-    Pos('adrp x9, __d.0@PAGE', AsmT) >= 0);
+    Pos('adrp x9, __d.n0@PAGE', AsmT) >= 0);
   AssertTrue('double blob emitted', Pos(#9'.double 1.5', AsmT) >= 0);
   AssertTrue('float multiply', Pos(#9'fmul d0, d0, d1', AsmT) >= 0);
   AssertTrue('float add', Pos(#9'fadd d0, d0, d1', AsmT) >= 0);
@@ -6892,7 +6892,7 @@ begin
   AssertTrue('F is defined', P >= 0);
   AssertTrue('F is 16 bytes', Pos(#9'.zero 16', Copy(AsmT, P, 40)) >= 0);
   AssertTrue('the literal is written into F itself',
-    Pos('_g.F@PAGE', Copy(AsmT, 0, Pos('___closure.1@PAGE', AsmT))) >= 0);
+    Pos('_g.F@PAGE', Copy(AsmT, 0, Pos('___closure.n1@PAGE', AsmT))) >= 0);
 end;
 
 procedure TArm64BackendTests.TestJumboSet_OpInLoopDoesNotGrowStack;
@@ -7357,9 +7357,9 @@ begin
     end.
     ''', TargetArm64);
   { the anon thunk body is emitted }
-  AssertTrue('closure thunk emitted', Pos('__closure.1:', AsmT) >= 0);
+  AssertTrue('closure thunk emitted', Pos('__closure.n1:', AsmT) >= 0);
   { the literal materialises Code (&thunk) and a nil Env }
-  AssertTrue('Code = &thunk', Pos('__closure.1@PAGE', AsmT) >= 0);
+  AssertTrue('Code = &thunk', Pos('__closure.n1@PAGE', AsmT) >= 0);
   AssertTrue('capture-free Env is nil', Pos(#9'str xzr, [x9, #8]', AsmT) >= 0);
   { the callee copies the 16-byte fat value in via ldp/stp }
   AssertTrue('param fat-value copy', Pos(#9'ldp x9, x10, [x1]', AsmT) >= 0);
