@@ -482,6 +482,10 @@ type
       its getter, and an owned interface key from a call is released:
       arm64 refused the read and x86-64 crashed }
     procedure TestDebug_IndexedPropertyKeyedByReference;
+    { A destructor that raises while a routine releases its locals at its
+      end leaves the locals not yet released to the unwind, which releases
+      them: they leaked, the epilogue was outside the frame's coverage }
+    procedure TestDebug_EpilogueReleaseRaises;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7609,6 +7613,63 @@ begin
     '3' + LE +
     'k3' + LE +
     '9' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_EpilogueReleaseRaises;
+const
+  Src = '''
+    program EpiRaise;
+    uses SysUtils;
+    type
+      TKid = class Id: Int; Boom: Boolean; destructor Destroy; override; end;
+      IThing = interface function Id(): Int; end;
+      TThing = class(TObject, IThing) function Id(): Int; end;
+      TRec = record A, B: TKid; S: string; end;
+    var Live: Int;
+    destructor TKid.Destroy; begin Dec(Live); if Boom then raise Exception.Create('kid ' + IntToStr(Id)); inherited Destroy() end;
+    function TThing.Id(): Int; begin Result := 7 end;
+    function K(AId: Int; ABoom: Boolean): TKid; begin Result := TKid.Create(); Result.Id := AId; Result.Boom := ABoom; Inc(Live) end;
+    procedure Run(C: Int; P: string);
+    var
+      O1, O2, O3: TKid;
+      R: TRec;
+      S: string;
+      A: array of TKid;
+      St: array[0..1] of TKid;
+      I: IThing;
+      F: reference to function: Int;
+    begin
+      S := 'x' + IntToStr(C) + P;
+      I := TThing.Create();
+      case C of
+      1: begin O1 := K(1, False); O2 := K(2, True); O3 := K(3, False) end;
+      2: begin R.A := K(1, True); R.B := K(2, False); R.S := S end;
+      3: begin O1 := K(1, True); O2 := K(2, True) end;
+      4: begin SetLength(A, 2); A[0] := K(1, True); A[1] := K(2, False); O3 := K(3, False) end;
+      5: begin St[0] := K(1, False); St[1] := K(2, True); O1 := K(3, False);
+           F := function: Int begin Result := Length(S) + O1.Id end end;
+      end;
+    end;
+    var C: Int;
+    begin
+      for C := 1 to 5 do
+        try Run(C, 'p' + IntToStr(C)); WriteLn(C, ' no raise live=', Live)
+        except on E: Exception do WriteLn(C, ' caught ', E.Message, ' live=', Live) end;
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1 caught kid 2 live=0' + LE +
+    '2 caught kid 1 live=0' + LE +
+    '3 caught kid 2 live=0' + LE +
+    '4 caught kid 1 live=0' + LE +
+    '5 caught kid 2 live=0' + LE, Output);
 end;
 
 initialization

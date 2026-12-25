@@ -29926,15 +29926,21 @@ begin
       Opnd := Self.IntfObjOperand(S.Name, False)
     else
       Opnd := Self.VarOperand(S.Name);
+    { each slot is cleared BEFORE its release: a destructor that raises
+      here starts an unwind whose walk of this frame (its coverage runs to
+      the end of these releases) releases the slots not yet released, and
+      finds the ones already released nil }
     case S.Kind of
       uskStr:
       begin
         Self.Emit(Format(#9'movq %s, %%rdi', [Opnd]));
+        Self.Emit(Format(#9'movq $0, %s', [Opnd]));
         Self.Emit(#9'callq _StringRelease');
       end;
       uskClass, uskIntf:
       begin
         Self.Emit(Format(#9'movq %s, %%rdi', [Opnd]));
+        Self.Emit(Format(#9'movq $0, %s', [Opnd]));
         Self.Emit(#9'callq _ClassRelease');
       end;
       uskWeak:
@@ -29945,6 +29951,7 @@ begin
       uskDyn:
       begin
         Self.Emit(Format(#9'movq %s, %%rdi', [Opnd]));
+        Self.Emit(Format(#9'movq $0, %s', [Opnd]));
         Self.Emit(#9'callq _DynArrayRelease');
       end;
       uskRefEnv:
@@ -29953,6 +29960,7 @@ begin
           capture-free closure; the release is nil-safe) }
         Self.Emit(Format(#9'leaq %s, %%rcx', [Opnd]));
         Self.Emit(#9'movq 8(%rcx), %rdi');
+        Self.Emit(#9'movq $0, 8(%rcx)');
         Self.Emit(#9'callq _ClassRelease');
       end;
       uskAgg:
@@ -29971,9 +29979,9 @@ begin
             Self.EmitRecordFieldReleases(TRecordTypeDesc(S.AggType), '%rbx');
           AGG_STATIC_ELEMS:
             Self.EmitStaticArrayReleaseElems(
-              TStaticArrayTypeDesc(S.AggType), '%rbx', False);
+              TStaticArrayTypeDesc(S.AggType), '%rbx', True);
         else
-          Self.EmitManagedReleaseAt(S.AggType, '%rbx', False);
+          Self.EmitManagedReleaseAt(S.AggType, '%rbx', True);
         end;
         Self.Emit(#9'popq %rbx');
       end;
@@ -29985,7 +29993,7 @@ procedure TX86_64Backend.EmitFunctionCore(ADecl: TMethodDecl; AExported: Boolean
 var
   I, J:    Int;
   InOff: Int;
-  UnwLbl:  string;
+  UnwLbl, CovHi: string;
   FrameSlots: TList<TUnwSlot>;
   P:       TMethodParam;
   Sym:     string;
@@ -30551,7 +30559,6 @@ begin
   begin
     UnwLbl := FUnw.NewLabel('c');
     Self.Emit(UnwLbl + ':');
-    FUnw.SetCoverage(UnwLbl, FExitLabel);
   end;
   if ADecl.Body <> nil then
     Self.EmitStmtList(ADecl.Body.Stmts);
@@ -30565,6 +30572,14 @@ begin
   FrameSlots := Self.FrameSlotInventory(ADecl);
   Self.RecordUnwindSlots(ADecl, FrameSlots);
   Self.EmitFrameSlotReleases(FrameSlots);
+  { the coverage takes in the releases, which clear each slot first: a
+    destructor that raises in one leaves the rest to the unwind }
+  if FUnw <> nil then
+  begin
+    CovHi := FUnw.NewLabel('ce');
+    Self.Emit(CovHi + ':');
+    FUnw.SetCoverage(UnwLbl, CovHi);
+  end;
   { Now that every ARC release call is done (none can clobber the result), load
     Result into %rax (int) or %xmm0 (float).  sret functions return via the
     caller's buffer and need no load.  Reg-return records load into

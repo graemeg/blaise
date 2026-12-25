@@ -17387,15 +17387,21 @@ begin
   for I := 0 to ASlots.Count - 1 do
   begin
     S := ASlots.Get(I);
+    { each slot is cleared BEFORE its release: a destructor that raises
+      here starts an unwind whose walk of this frame (its coverage runs to
+      the end of these releases) releases the slots not yet released, and
+      finds the ones already released nil }
     case S.Kind of
       uskStr:
       begin
         EmitLoadSlot('x0', S.Name);
+        EmitStoreSlot('xzr', S.Name);
         EmitCallSym('_StringRelease');
       end;
       uskClass, uskIntf:
       begin
         EmitLoadSlot('x0', S.Name);
+        EmitStoreSlot('xzr', S.Name);
         EmitCallSym('_ClassRelease');
       end;
       uskWeak:
@@ -17407,13 +17413,15 @@ begin
       uskDyn:
       begin
         EmitLoadSlot('x0', S.Name);
+        EmitStoreSlot('xzr', S.Name);
         EmitCallSym('_DynArrayRelease');
       end;
       uskRefEnv:
       begin
         { the Env pointer at +8; nil-safe, so a capture-free closure is a no-op }
-        EmitSlotAddr('x0', S.Name);
-        Self.Emit(#9'ldr x0, [x0, #8]');
+        EmitSlotAddr('x1', S.Name);
+        Self.Emit(#9'ldr x0, [x1, #8]');
+        Self.Emit(#9'str xzr, [x1, #8]');
         EmitCallSym('_ClassRelease');
       end;
       uskAgg:
@@ -17422,7 +17430,7 @@ begin
           release calls }
         Self.Emit(#9'str x19, [sp, #-16]!');
         EmitSlotAddr('x19', S.Name);
-        Self.EmitManagedReleaseAt(S.AggType, 'x19', False);
+        Self.EmitManagedReleaseAt(S.AggType, 'x19', True);
         Self.Emit(#9'ldr x19, [sp], #16');
       end;
     end;
@@ -17560,7 +17568,7 @@ procedure TArm64Backend.EmitFunctionDefCore(ADecl: TMethodDecl;
   AWeakBind: Boolean);
 var
   I, J, K, FIdx: Int;
-  UnwLbl: string;
+  UnwLbl, CovHi: string;
   FrameSlots: TList<TUnwSlot>;
   SPOff, SPSz: Int;
   SavedAsm, BodyBuf: TStringBuilder;
@@ -18226,7 +18234,6 @@ begin
   begin
     UnwLbl := FUnw.NewLabel('c');
     Self.Emit(UnwLbl + ':');
-    FUnw.SetCoverage(UnwLbl, FExitLabel);
   end;
   EmitStmtList(ADecl.Body.Stmts);
 
@@ -18234,6 +18241,14 @@ begin
   FrameSlots := FrameSlotInventory(ADecl);
   RecordUnwindSlots(ADecl, FrameSlots);
   EmitFrameSlotReleases(FrameSlots);
+  { the coverage takes in the releases, which clear each slot first: a
+    destructor that raises in one leaves the rest to the unwind }
+  if FUnw <> nil then
+  begin
+    CovHi := FUnw.NewLabel('ce');
+    Self.Emit(CovHi + ':');
+    FUnw.SetCoverage(UnwLbl, CovHi);
+  end;
   if FIsFunction and (RecShape >= 0) and
      (ADecl.ResolvedReturnType.Kind = tyRecord) then
   begin
