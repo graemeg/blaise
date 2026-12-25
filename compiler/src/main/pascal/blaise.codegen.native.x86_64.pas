@@ -30487,7 +30487,10 @@ begin
       if ImplDecl.TypeParams <> nil then Continue;
       if ImplDecl.Body = nil then Continue;
       if ImplDecl.IsExternal then Continue;
-      Self.EmitFunctionDef(ImplDecl, IntfNames.IndexOf(ImplDecl.Name) >= 0);
+      { a closure of a generic's body is named by every module that emits the
+        instance }
+      Self.EmitFunctionDef(ImplDecl, ImplDecl.IsAnonThunk or
+        (IntfNames.IndexOf(ImplDecl.Name) >= 0));
     end;
   finally
     IntfNames.Free();

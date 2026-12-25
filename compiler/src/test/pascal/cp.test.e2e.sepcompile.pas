@@ -591,6 +591,9 @@ type
       the constants of a routine in a generic, or of a record's method, have
       their data, and with its nested routines they survive the unit cache }
     procedure TestGenericBodyConstants_ColdAndWarm;
+    { the program and a unit it uses both emit the instance, which names the
+      closure in the unit (BUG-20261225-x86-closure-in-shared-instance) }
+    procedure TestClosureInGeneric_InstantiatedInUnitAndProgram;
     { set and array constants of one name in two units, as scalar ones
       (BUG-20261225-same-named-set-array-consts) }
     procedure TestSameNamedConstants_LastUnitWins_ColdAndWarm;
@@ -9766,6 +9769,76 @@ begin
     AssertEquals(Format('run %d', [Pass]),
       'FalseTrueFalseTrue22' + #10 + 'TrueTrueFalse11' + #10 +
       'TrueTrueFalse22' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestClosureInGeneric_InstantiatedInUnitAndProgram;
+const
+  GenSrc =
+    '''
+    unit CuUnit;
+    interface
+    type
+      TG<T> = class
+        function F(): Int;
+      end;
+    implementation
+    function TG<T>.F(): Int;
+    var
+      P: reference to function(): Int;
+      K: Int;
+    begin
+      K := SizeOf(T);
+      P := function(): Int begin Result := K end;
+      Result := P()
+    end;
+    end.
+    ''';
+  UnitSrc =
+    '''
+    unit CvUnit;
+    interface
+    uses CuUnit;
+    function Two(): Int;
+    implementation
+    function Two(): Int;
+    begin
+      Result := TG<Int64>.Create().F()
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program CuProg;
+    uses CuUnit, CvUnit;
+    begin
+      WriteLn(TG<Int64>.Create().F(), Two())
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/CuUnit.pas', GenSrc);
+  WriteFile(FScratch + '/CvUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/cuprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/cuprog';
+  CacheDir := FScratch + '/units-cuprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '88' + #10, Captured);
   end
 end;
 
