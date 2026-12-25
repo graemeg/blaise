@@ -75,6 +75,12 @@ spelt like identifiers too, and a declaration could coincide with them.
    exempt from that check, whatever it looks like.
 . On ELF targets the symbols of programs and units are hidden, except for the
   listed names and those with a dot. A shared library cannot bind to them.
+  Methods, overloads and instances have dots and are thus not hidden; an
+  executable exports them only to a shared library that refers to them.
+. In the name of an instance, a type argument declared by the program is
+  qualified by the program's name, as one of a unit is by the unit's:
+  `TBox<prg.TRec>`. The body of a generic reads the names of instances in its
+  own unit, where a type of the unit would otherwise take an unqualified name.
 
 `docs/name-mangling.adoc` describes the scheme in full, with the table of labels
 and the procedure for adding a bare name.
@@ -132,7 +138,7 @@ linked, and the tests find it earlier.
   the symbol table show the symbols, `program.write` for example.
 * The debug records keep `TFoo_Bar` for a method, the form debuggers look it up
   by. An `asm` block that names a method uses the symbol, `TFoo..Bar`.
-* The format version of cached interfaces is 55. Objects made by earlier
+* The format version of cached interfaces is 56. Objects made by earlier
   compilers refer to the earlier symbols and are compiled again. Adding a name
   to the list that had a prefix before requires a new version.
 * The following limits remain:
@@ -140,6 +146,10 @@ linked, and the tests find it earlier.
    file that defines one of them and is linked in replaces the runtime's
    definition.
 ** A unit whose name is exactly that of a shipped runtime unit is taken for it.
+** The symbols of an instance carry no unit (`TBox.1Int64.3..Get`,
+   `gsv.TBox.1Int64.3.N`). Two units that each declare a generic of one name in
+   their implementation sections cannot be used by one program: it is refused
+   with "Generic type 'TBox' is declared in both 'ga' and 'gb'".
 
 == References
 

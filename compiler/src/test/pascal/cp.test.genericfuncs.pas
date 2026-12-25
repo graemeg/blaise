@@ -949,7 +949,7 @@ begin
     end.
     ''');
   try
-    AssertEquals('one shared instance', 'Id<TCircle>', InstNames(Prog));
+    AssertEquals('one shared instance', 'Id<P.TCircle>', InstNames(Prog));
   finally
     Prog.Free();
   end;
@@ -968,7 +968,7 @@ begin
     end.
     ''');
   try
-    AssertEquals('both bound', 'Pair<TCircle,string>', InstNames(Prog));
+    AssertEquals('both bound', 'Pair<P.TCircle,string>', InstNames(Prog));
   finally
     Prog.Free();
   end;
@@ -986,7 +986,7 @@ begin
     end.
     ''');
   try
-    AssertEquals('statement call inferred', 'Show<TCircle>', InstNames(Prog));
+    AssertEquals('statement call inferred', 'Show<P.TCircle>', InstNames(Prog));
   finally
     Prog.Free();
   end;

@@ -438,7 +438,7 @@ begin
     begin
       SA := TStaticArrayTypeDesc(AType);
       if SA.Name <> '' then
-        Result := SA.Name
+        Result := WithoutProgramQualifier(SA.Name)
       else
         Result := 'array[' + IntToStr(SA.LowBound) + '..' +
                   IntToStr(SA.HighBound) + '] of ' +
@@ -459,7 +459,7 @@ begin
         Exit('set of ' + CanonicalName(TSetTypeDesc(AType).BaseType));
       Exit('Pointer');
     end;
-    Result := TypeKeyName(AType);
+    Result := WithoutProgramQualifier(TypeKeyName(AType));
     { TypeKeyName leaves a named subrange unqualified, as it is compatible
       with its base; but two units' subranges differ in size and bounds }
     if AType.IsSubrange and (Result = AType.Name) and

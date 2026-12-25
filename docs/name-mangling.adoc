@@ -490,3 +490,7 @@ consumer-side.
   (`__closure.n5`), since the overload `__closure()` had the symbol
   `__closure.5` of the sixth closure.  `__DynElems_<N>` and `_sacall_<N>`,
   still spelt like identifiers, became `__DynElems.n<N>` and `_sacall.n<N>`.
+* 2026-12-26 — a program's types are qualified by the program's name in the
+  names of instances (`TBox<prg.TRec>`), as a unit's are by the unit's: the
+  body of a generic reads an instance's name in its own unit, where
+  `TPair<TRec,Int64>` named the unit's `TRec`.

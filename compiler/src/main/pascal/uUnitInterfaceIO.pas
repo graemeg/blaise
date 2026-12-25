@@ -54,7 +54,9 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 55; { v55: the same format; a unit's symbols are its name
+  IFACE_VERSION = 56; { v56: the same format; the program's types are
+                          qualified in instance names (TBox<prg.TRec>).
+                        v55: the same format; a unit's symbols are its name
                           and '.0.' before the declaration's (ua.0.Foo), its
                           initialisation ua.0init.
                         v54: '<', '$' and their like are a dot and a digit in

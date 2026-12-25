@@ -1111,7 +1111,7 @@ begin
     begin end.
     ''');
   try
-    TD := Prog.SymbolTable.FindType('set of TSm');
+    TD := Prog.SymbolTable.FindType('set of P.TSm');
     AssertNotNull('type registered', TD);
     AssertEquals('bits 0..70', 71, TSetTypeDesc(TD).BitCount);
     AssertTrue('ordinal 70 needs a jumbo set', TSetTypeDesc(TD).IsJumbo());
@@ -1132,7 +1132,7 @@ begin
     begin end.
     ''');
   try
-    TD := Prog.SymbolTable.FindType('set of TSm');
+    TD := Prog.SymbolTable.FindType('set of P.TSm');
     AssertNotNull('type registered', TD);
     AssertEquals('bits 0..10', 11, TSetTypeDesc(TD).BitCount);
   finally

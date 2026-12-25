@@ -1186,12 +1186,23 @@ type
   (ua.TOutcome), so two units' same-named types make distinct instances and
   every spelling and scope names the same one; a type declared inside a
   routine is its LocalKey, for the same reason; any other type is its Name.
-  BUG-20261103-generic-arg-same-name-cross-unit. }
+  BUG-20261103-generic-arg-same-name-cross-unit.  The program's are qualified
+  with the program's name (prg.TRec): a generic's body reads an instance's
+  name again in its own unit, where an unqualified TRec is the unit's. }
 function TypeKeyName(AType: TTypeDesc): string;
 
+{ True for a type the program declares. }
+function IsProgramType(AType: TTypeDesc): Boolean;
+
 { AText, a diagnostic, with each local type's key written as its name:
-  'array of TRec$1' reads 'array of TRec'. }
+  'array of TRec$1' reads 'array of TRec'; and the program's types as
+  declared (WithoutProgramQualifier). }
 function WithoutLocalKeys(const AText: string): string;
+
+{ AText without the qualifier TypeKeyName gives the program's types in the
+  names of instances and derived types: 'TBox<prg.TRec>' reads
+  'TBox<TRec>', as the program declares it. }
+function WithoutProgramQualifier(const AText: string): string;
 
 { AType without the enumerations that index its arrays (TTypeDesc.Plain). }
 function PlainType(AType: TTypeDesc): TTypeDesc;
@@ -1209,8 +1220,8 @@ function SameType(A, B: TTypeDesc): Boolean;
 function ProcParamTypesMatch(A, B: TTypeDesc): Boolean;
 
 var
-  { The program being compiled: its own types are not qualified by
-    TypeKeyName (nothing can shadow them from outside). }
+  { The program being compiled, whose name qualifies its types in
+    TypeKeyName. }
   GProgramOwner: string;
 
 { True for a unit of the RTL, and for no unit at all.  Its definitions are
@@ -3939,12 +3950,34 @@ begin
     ((C >= Ord('0')) and (C <= Ord('9'))) or (C = Ord('_'));
 end;
 
+function WithoutProgramQualifier(const AText: string): string;
+var
+  Q: string;
+  I: Int;
+begin
+  Result := AText;
+  if GProgramOwner = '' then
+    Exit;
+  Q := GProgramOwner + '.';
+  I := 0;
+  while I + Length(Q) <= Length(Result) do
+  begin
+    { a type's qualifier starts the text or follows a bracket, a comma, a
+      space, a caret or a quote }
+    if SameText(Copy(Result, I, Length(Q)), Q) and
+       ((I = 0) or (Pos(Copy(Result, I - 1, 1), '<, ^[(''"') >= 0)) then
+      Result := Copy(Result, 0, I) + StrCopyTail(Result, I + Length(Q))
+    else
+      Inc(I);
+  end;
+end;
+
 function WithoutLocalKeys(const AText: string): string;
 var
   I, Start: Int;
 begin
   if StrPos('$', AText) < 0 then
-    Exit(AText);
+    Exit(WithoutProgramQualifier(AText));
   Result := '';
   Start := 0;
   I := 1;
@@ -3962,7 +3995,13 @@ begin
     end;
     Inc(I);
   end;
-  Result := Result + StrCopyTail(AText, Start);
+  Result := WithoutProgramQualifier(Result + StrCopyTail(AText, Start));
+end;
+
+function IsProgramType(AType: TTypeDesc): Boolean;
+begin
+  Result := (AType.OwningUnit = '<program>') or
+    ((GProgramOwner <> '') and SameText(AType.OwningUnit, GProgramOwner));
 end;
 
 function TypeKeyName(AType: TTypeDesc): string;
@@ -3972,13 +4011,21 @@ begin
   if AType.IndexKey <> '' then
     Exit(AType.IndexKey);
   Result := AType.Name;
-  if (AType.OwningUnit = '') or SameText(AType.OwningUnit, 'System') or (AType.OwningUnit = '<program>') or
-    SameText(AType.OwningUnit, GProgramOwner) then
+  if (AType.OwningUnit = '') or SameText(AType.OwningUnit, 'System') then
     Exit;
   if not (AType.Kind in [tyRecord, tyClass, tyInterface, tyEnum]) then
     Exit;
   if not IsPlainTypeIdent(AType.Name) then
     Exit;
+  { The program's types are qualified too: an instance's name is read
+    again in the generic's unit, where a type of that unit could take an
+    unqualified name. }
+  if IsProgramType(AType) then
+  begin
+    if GProgramOwner = '' then
+      Exit;
+    Exit(GProgramOwner + '.' + AType.Name);
+  end;
   Result := AType.OwningUnit + '.' + AType.Name;
 end;
 

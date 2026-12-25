@@ -127,6 +127,9 @@ type
     procedure TestRun_LargeSetMemberBesideAComposedName;
     { a unit's symbols are no program's or other unit's }
     procedure TestRun_UnitSymbolBesideAComposedName;
+    { a program's type in an argument of an argument binds the program's,
+      not a type of that name in the generic's unit }
+    procedure TestRun_ProgramTypeInANestedArgument;
   end;
 
 implementation
@@ -4359,6 +4362,95 @@ begin
     end.
     ''',
     '0 7 0 5 6');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_ProgramTypeInANestedArgument;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ug', '''
+    unit ug;
+    interface
+    type
+      TRec = record A: Int; end;
+      TBox<T> = class
+        V: T;
+        static var N: Int;
+        function Get(): T;
+      end;
+      TPair<A, B> = record
+        X: A;
+        Y: B;
+      end;
+      IHas<T> = interface
+        function Val(): T;
+      end;
+      THas<T> = class(TObject, IHas<T>)
+        F: T;
+        function Val(): T;
+      end;
+    implementation
+    function TBox<T>.Get(): T;
+    begin
+      Inc(N);
+      Result := V;
+    end;
+    function THas<T>.Val(): T;
+    begin
+      Result := F;
+    end;
+    end.
+    ''');
+  AssertPrints('in a pair in a box', '''
+    program prg;
+    uses ug;
+    type
+      TRec = record A, B, C: Int; end;
+    var
+      B4: TBox<TPair<TRec, Int>>;
+    begin
+      B4 := TBox<TPair<TRec, Int>>.Create();
+      B4.V.X.C := 3;
+      Write(SizeOf(B4.V.X), ' ', SizeOf(B4.V), ' ', B4.Get().X.C);
+    end.
+    ''',
+    '24 32 3');
+  AssertPrints('in a box in a box', '''
+    program prg;
+    uses ug;
+    type
+      TRec = record A, B, C: Int; end;
+    var
+      B: TBox<TRec>;
+      L: TBox<TBox<TRec>>;
+    begin
+      B := TBox<TRec>.Create();
+      L := TBox<TBox<TRec>>.Create();
+      L.V := B;
+      B.V.C := 5;
+      Write(SizeOf(B.V), ' ', SizeOf(L.V.V), ' ', L.Get().V.C);
+    end.
+    ''',
+    '24 24 5');
+  AssertPrints('in an array in a box', '''
+    program prg;
+    uses ug;
+    type
+      TRec = record A, B, C: Int; end;
+      TArr = array of TRec;
+    var
+      B: TBox<TArr>;
+    begin
+      B := TBox<TArr>.Create();
+      SetLength(B.V, 1);
+      B.V[0].C := 4;
+      Write(SizeOf(B.V[0]), ' ', B.Get()[0].C);
+    end.
+    ''',
+    '24 4');
 end;
 
 procedure TE2EUnitScopeTests.TestRun_InstanceBesideAComposedName;

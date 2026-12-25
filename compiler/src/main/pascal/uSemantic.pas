@@ -9999,8 +9999,13 @@ begin
 
   Templ := TMethodDecl(AOwner.FindGenericMethod(BaseName));
   if Templ = nil then Exit;  { not a known generic method on this owner }
-  { two units may each declare a type of the owner's name }
-  OwnerKey := TypeKeyName(AOwner);
+  { two units may each declare a type of the owner's name; the program's
+    keep their plain name, which their members' symbols use }
+  if IsProgramType(AOwner) and (AOwner.LocalKey = '') and
+     (AOwner.IndexKey = '') then
+    OwnerKey := AOwner.Name
+  else
+    OwnerKey := TypeKeyName(AOwner);
 
   { Idempotent: a second call site with the same type args reuses the existing
     instance rather than emitting a duplicate symbol. }
