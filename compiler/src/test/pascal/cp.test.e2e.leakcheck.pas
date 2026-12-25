@@ -427,6 +427,7 @@ type
     { a case selector is still right after the release of the object it was
       read off, whose destructor uses every scratch register }
     procedure TestDebug_CaseSelectorOffTransient;
+    procedure TestDebug_VarPathBaseBeforeRaisingArgument_NoLeak;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6612,6 +6613,49 @@ begin
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertEquals('stdout', '1 ok' + LE + '2 ok' + LE + '3 ok' + LE + '4 ok' + LE +
     '5 ok' + LE + '5' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_VarPathBaseBeforeRaisingArgument_NoLeak;
+begin
+  { an owned call result read early as the base of a var argument's path
+    is released when a later argument raises }
+  AssertLeakFreeOnAll(
+    '''
+    program VarPathRaise;
+    uses SysUtils;
+    type
+      THolder = class
+        FV: Int64;
+        Arr: array of Int64;
+        destructor Destroy(); override;
+      end;
+    destructor THolder.Destroy(); begin WriteLn('destroy ', FV); inherited Destroy(); end;
+    function MkH(AV: Int64): THolder; begin Result := THolder.Create(); Result.FV := AV; SetLength(Result.Arr, 2); end;
+    function MkA(): array of Int64; begin SetLength(Result, 3); end;
+    function Boom(): string; begin raise EConvertError.Create('boom'); end;
+    function Fine(): string; begin Result := 'x'; end;
+    procedure P(var X: Int64; S: string); begin X := 42; end;
+    begin
+      try
+        P(MkH(1).FV, Boom());
+      except
+        on E: EConvertError do WriteLn('caught 1');
+      end;
+      try
+        P(MkH(2).Arr[1], Boom());
+      except
+        on E: EConvertError do WriteLn('caught 2');
+      end;
+      try
+        P(MkA()[1], Boom());
+      except
+        on E: EConvertError do WriteLn('caught 3');
+      end;
+      P(MkH(4).FV, Fine());
+      P(MkA()[1], Fine());
+      WriteLn('end');
+    end.
+    ''', 'caught 1' + LE + 'destroy 2' + LE + 'caught 2');
 end;
 
 initialization

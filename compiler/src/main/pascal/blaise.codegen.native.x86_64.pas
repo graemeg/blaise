@@ -138,6 +138,10 @@ type
     { the argument each entry belongs to: the argument itself, or a var
       argument whose index or base it is (PreEvalVarParts) }
     FPreOwners: TObjectList;
+    { an owned value parked in a '_pendrel_<n>' slot (PreEvalNode): the
+      slot is cleared when it is read, which hands the reference to the
+      code that reads it }
+    FPreHand: TList<Boolean>;
     { the open unwind range of each '_pendrel_<n>' frame slot (-1: none) }
     FUnwPend: TList<Int>;
     { --- Stage-1 register promotion (two-pass) -----------------------
@@ -2163,6 +2167,7 @@ begin
   FPreUsed := TList<Boolean>.Create();
   FPreSlots := TStringList.Create();
   FPreOwners := TObjectList.Create(False);
+  FPreHand := TList<Boolean>.Create();
   FUnwPend := TList<Int>.Create();
   FLabelCount          := 0;
   FDataGlobals         := TOrderedDictionary<string, TTypeDesc>.Create();
@@ -2279,6 +2284,7 @@ begin
   FPreUsed.Free();
   FPreSlots.Free();
   FPreOwners.Free();
+  FPreHand.Free();
   FUnwPend.Free();
   FProgScratch.Free();
   FProgScratchSz.Free();
@@ -24910,6 +24916,7 @@ begin
   FPreUsed.Add(False);
   FPreSlots.Add(Slot);
   FPreOwners.Add(AArg);
+  FPreHand.Add(False);
 end;
 
 procedure TX86_64Backend.PreEvalNode(AOwner, AExpr: TASTExpr);
@@ -24921,8 +24928,26 @@ begin
      ((AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant) then
     Exit;
   Self.EmitExprToEax(AExpr);
-  Slot := Self.NewScratchOperand(8);
-  Self.Emit(Format(#9'movq %%rax, %s', [Slot]));
+  { an owned call result waits in a pendrel slot, whose unwind range
+    releases it if a later argument raises; reading it hands it on to the
+    path's own deferral (LoadPreArg clears the slot) }
+  if (AExpr.ResolvedType <> nil) and
+     (AExpr.ResolvedType.Kind in [tyClass, tyDynArray]) and
+     NativeExprOwnsRef(AExpr) then
+  begin
+    if AExpr.ResolvedType.Kind = tyClass then
+      Self.DeferNativeRelease('_ClassRelease')
+    else
+      Self.DeferNativeRelease('_DynArrayRelease');
+    Slot := Self.VarOperand(Format('_pendrel_%d', [FPendingRelCount - 1]));
+    FPreHand.Add(True);
+  end
+  else
+  begin
+    Slot := Self.NewScratchOperand(8);
+    Self.Emit(Format(#9'movq %%rax, %s', [Slot]));
+    FPreHand.Add(False);
+  end;
   FPreArgs.Add(AExpr);
   FPreForms.Add(preValue);
   FPreUsed.Add(False);
@@ -24985,7 +25010,11 @@ begin
     Self.Emit(#9'pushq %rcx');
   end
   else
+  begin
     Self.Emit(Format(#9'movq %s, %%rax', [FPreSlots.Strings[I]]));
+    if FPreHand.Get(I) then
+      Self.Emit(Format(#9'movq $0, %s', [FPreSlots.Strings[I]]));
+  end;
   Result := True;
 end;
 
@@ -25441,6 +25470,7 @@ begin
         FPreUsed.Delete(K);
         FPreSlots.Delete(K);
         FPreOwners.Delete(K);
+        FPreHand.Delete(K);
         K := FPreOwners.IndexOf(AArgs.Items[I]);
       end;
     end;

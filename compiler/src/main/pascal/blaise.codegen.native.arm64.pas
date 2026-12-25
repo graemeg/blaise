@@ -333,6 +333,9 @@ type
       which EmitExprToX0 reads in its place.  Not owned. }
     FPreNodes: TObjectList;
     FPreNodeSlots: TStringList;
+    { an owned value parked in a '_pendrel_<n>' slot: cleared when read,
+      which hands the reference to the code that reads it }
+    FPreNodeHand: TList<Boolean>;
     FStrTransTop: Int;       { '__strtrans_<n>' park slots in use by the
                                    calls currently being emitted -- a call
                                    nested in an argument parks ABOVE its
@@ -1449,6 +1452,7 @@ begin
   FAppendReach.CaseSensitive := False;
   FPreNodes := TObjectList.Create(False);
   FPreNodeSlots := TStringList.Create();
+  FPreNodeHand := TList<Boolean>.Create();
 end;
 
 destructor TArm64Backend.Destroy;
@@ -1456,6 +1460,7 @@ begin
   FAppendReach.Free();
   FPreNodes.Free();
   FPreNodeSlots.Free();
+  FPreNodeHand.Free();
   FUnw.Free();
   FUnwAggTypes.Free();
   FUnwAggLbls.Free();
@@ -1943,11 +1948,29 @@ begin
      ((AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant) then
     Exit;
   Self.EmitExprToX0(AExpr);
-  Slot := '__pvar_' + IntToStr(FJArgN);
-  FJArgN := FJArgN + 1;
-  if not FFrame.ContainsKey(Slot) then
-    AddLocal(Slot, 8);
-  EmitStoreSlot('x0', Slot);
+  { an owned call result waits in a pendrel slot, whose unwind range
+    releases it if a later argument raises; reading it hands it on to the
+    path's own deferral (EmitExprToX0 clears the slot) }
+  if (AExpr.ResolvedType <> nil) and
+     (AExpr.ResolvedType.Kind in [tyClass, tyDynArray]) and
+     ArcExprOwnsRef(AExpr) then
+  begin
+    if AExpr.ResolvedType.Kind = tyClass then
+      DeferNativeRelease('_ClassRelease')
+    else
+      DeferNativeRelease('_DynArrayRelease');
+    Slot := Format('_pendrel_%d', [FPendingRelCount - 1]);
+    FPreNodeHand.Add(True);
+  end
+  else
+  begin
+    Slot := '__pvar_' + IntToStr(FJArgN);
+    FJArgN := FJArgN + 1;
+    if not FFrame.ContainsKey(Slot) then
+      AddLocal(Slot, 8);
+    EmitStoreSlot('x0', Slot);
+    FPreNodeHand.Add(False);
+  end;
   FPreNodes.Add(AExpr);
   FPreNodeSlots.Add(Slot);
 end;
@@ -6922,6 +6945,8 @@ begin
     if PreIdx >= 0 then
     begin
       EmitLoadSlot('x0', FPreNodeSlots.Strings[PreIdx]);
+      if FPreNodeHand.Get(PreIdx) then
+        EmitStoreSlot('xzr', FPreNodeSlots.Strings[PreIdx]);
       Exit;
     end;
   end;
@@ -19700,6 +19725,7 @@ begin
     begin
       FPreNodes.Delete(FPreNodes.Count - 1);
       FPreNodeSlots.Delete(FPreNodeSlots.Count - 1);
+      FPreNodeHand.Delete(FPreNodeHand.Count - 1);
     end;
     if CtorAlloc then
     begin
