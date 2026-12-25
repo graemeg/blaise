@@ -130,6 +130,8 @@ type
     { a program's type in an argument of an argument binds the program's,
       not a type of that name in the generic's unit }
     procedure TestRun_ProgramTypeInANestedArgument;
+    { a generic class of a cached unit still implements its interfaces }
+    procedure TestRun_CachedGenericClassKeepsItsInterfaces;
   end;
 
 implementation
@@ -4451,6 +4453,73 @@ begin
     end.
     ''',
     '24 4');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_CachedGenericClassKeepsItsInterfaces;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('uh', '''
+    unit uh;
+    interface
+    type
+      IHas<T> = interface
+        function Val(): T;
+      end;
+      IPlain = interface
+        function Name(): string;
+      end;
+      THas<T> = class(TObject, IHas<T>, IPlain)
+        F: T;
+        function Val(): T;
+        function Name(): string;
+      end;
+    implementation
+    function THas<T>.Val(): T;
+    begin
+      Result := F;
+    end;
+    function THas<T>.Name(): string;
+    begin
+      Result := 'has';
+    end;
+    end.
+    ''');
+  AssertPrints('a generic and a plain interface', '''
+    program prg;
+    uses uh;
+    var
+      H: THas<Int>;
+      I: IHas<Int>;
+      P: IPlain;
+    begin
+      H := THas<Int>.Create();
+      H.F := 7;
+      I := H;
+      P := H;
+      Write(I.Val(), ' ', P.Name());
+    end.
+    ''',
+    '7 has');
+  AssertPrints('an interface of a program''s record', '''
+    program prg;
+    uses uh;
+    type
+      TRec = record A, B, C: Int; end;
+    var
+      H: THas<TRec>;
+      I: IHas<TRec>;
+    begin
+      H := THas<TRec>.Create();
+      H.F.C := 5;
+      I := H;
+      Write(I.Val().C);
+    end.
+    ''',
+    '5');
 end;
 
 procedure TE2EUnitScopeTests.TestRun_InstanceBesideAComposedName;

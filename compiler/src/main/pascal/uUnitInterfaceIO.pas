@@ -3440,10 +3440,31 @@ begin
   end;
 end;
 
+{ AName, an implements entry ('ua.IHas<T>', '$builtin.IHas<T>', 'IPlain'),
+  without the unit before its name; the type arguments keep theirs. }
+function WithoutHeadQualifier(const AName: string): string;
+var
+  Head: string;
+  Br, I: Int;
+begin
+  Br := Pos('<', AName);
+  if Br < 0 then
+    Head := AName
+  else
+    Head := Copy(AName, 0, Br);
+  I := Length(Head) - 1;
+  while (I >= 0) and (Head[I] <> '.') do
+    Dec(I);
+  if I < 0 then
+    Exit(AName);
+  Result := Copy(AName, I + 1, Length(AName) - I - 1);
+end;
+
 procedure ReadGenericClassPayload(const AText: string; var APos: Int;
                                   AEntry: TTypeEntry;
                                   const AUnitName: string);
 var
+  J:        Int;
   Def:      TGenericTypeDef;
   ClassDef: TClassTypeDef;
   RefStr:   string;
@@ -3466,6 +3487,11 @@ begin
   AEntry.InstanceSize := StrToInt64(ReadLpstrAt(AText, APos));
   ReadStringListBlock(AText, APos, AEntry.Attributes);
   ReadStringListBlock(AText, APos, AEntry.Implements);
+  { the template's interfaces, which an instance implements: without them
+    an instance made from the cache converted to none of them }
+  for J := 0 to AEntry.Implements.Count - 1 do
+    ClassDef.ImplementsNames.Add(
+      WithoutHeadQualifier(AEntry.Implements.Strings[J]));
   ReadFieldList(AText, APos, ClassDef.Fields);
   ReadMethodList(AText, APos, AEntry.Methods);
 
