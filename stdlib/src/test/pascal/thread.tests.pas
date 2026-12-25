@@ -109,7 +109,9 @@ type
 const
   TURN_THREADS = 64;
   TURN_ROUNDS = 10;
-  MOST_CALLS_PER_TURN = 10000;
+  { a Sleep(0) that returned at once made 1.6 to 6 million calls for a turn;
+    one that yields makes up to 33,000 on a machine with a load of 50 }
+  MOST_CALLS_PER_TURN = 300000;
   TURN_LIMIT_NS = Int64(30000000000);
 
   { A stack size no system grants: more than any address space holds. }
