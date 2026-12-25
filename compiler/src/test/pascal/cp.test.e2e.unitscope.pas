@@ -101,6 +101,8 @@ type
     { the member of the expected enumeration and a nearer declaration }
     procedure TestRun_ExpectedEnumMemberPastNearerNames;
     procedure TestRun_PropertyOverStaticVar_Called;
+    { a type's own constant is nearer than a module's }
+    procedure TestRun_OwnConstantInAMethod;
   end;
 
 implementation
@@ -3331,6 +3333,206 @@ begin
     end.
     ''',
     'mk 5 mk s6 s7 7 8 9 g10 g11 s12 13 14 b1');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_OwnConstantInAMethod;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('a global constant', '''
+    program prg;
+    const
+      K = 1;
+    type
+      T = class
+        const K = 5;
+        function M: Int;
+        static function S: Int;
+      end;
+    function T.M: Int;
+    begin
+      Result := K;
+    end;
+    function T.S: Int;
+    begin
+      Result := K;
+    end;
+    begin
+      Write(T.Create().M(), ' ', K);
+    end.
+    ''',
+    '5 1');
+  AssertPrints('contexts', '''
+    program prg;
+    const
+      K = 1;
+    type
+      T = class
+        const K = 5;
+        function A: Int;
+        function B: Int;
+        function C(K: Int): Int;
+        function D: Int;
+      end;
+      U = class(T)
+        function E: Int;
+      end;
+      E1 = (K2);
+    function T.A: Int;
+    begin
+      case 5 of
+        K: Result := K;
+      end;
+    end;
+    function T.B: Int;
+    var
+      X: array[0..K] of Int;
+    begin
+      Result := High(X);
+    end;
+    function T.C(K: Int): Int;
+    begin
+      Result := K;
+    end;
+    function T.D: Int;
+    const
+      K = 9;
+    begin
+      Result := K;
+    end;
+    function U.E: Int;
+    begin
+      Result := K;
+    end;
+    var
+      O: U;
+    begin
+      O := U.Create();
+      Write(O.A(), ' ', O.B(), ' ', O.C(9), ' ', O.D(), ' ', K + 1, ' ', O.E());
+    end.
+    ''',
+    '5 5 9 9 2 5');
+  AssertPrints('an enumeration member', '''
+    program prg;
+    type
+      E = (K, L);
+      TG<X> = class
+        const K = 7;
+        function M: Int;
+      end;
+      T = record
+        const L = 8;
+        function M: Int;
+      end;
+      V = class
+        static var L: Int;
+        function M: Int;
+      end;
+    function TG<X>.M: Int;
+    begin
+      Result := K;
+    end;
+    function T.M: Int;
+    begin
+      Result := L;
+    end;
+    function V.M: Int;
+    begin
+      Result := L;
+    end;
+    var
+      R: T;
+    begin
+      V.L := 4;
+      Write(TG<Int>.Create().M(), ' ', R.M(), ' ', V.Create().M());
+    end.
+    ''',
+    '7 8 4');
+  AssertPrints('another class''s static variable', '''
+    program prg;
+    type
+      T = class
+        const L = 8;
+        function M: Int;
+      end;
+      V = class
+        static var L: Int;
+      end;
+    function T.M: Int;
+    begin
+      Result := L;
+    end;
+    begin
+      V.L := 4;
+      Write(T.Create().M(), ' ', V.L);
+    end.
+    ''',
+    '8 4');
+  AssertPrints('the static variable of a generic', '''
+    program prg;
+    type
+      TG<X> = class
+        static var F: Int;
+        function M: Int;
+        static function S: Int;
+      end;
+    var
+      F: Int;
+    function TG<X>.M: Int;
+    begin
+      F := 7;
+      Result := F;
+    end;
+    function TG<X>.S: Int;
+    begin
+      Result := F;
+    end;
+    begin
+      F := 1;
+      Write(TG<Int>.Create().M(), ' ', TG<Int>.S(), ' ', F);
+    end.
+    ''',
+    '7 7 1');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TA = class
+      strict private
+        const H = 9;
+      public
+        const K = 5;
+        N = 'S';
+        A: array[0..1] of Int = (6, 7);
+      end;
+    implementation
+    end.
+    ''');
+  AssertPrints('inherited', '''
+    program prg;
+    uses ua;
+    const
+      H = 1;
+      K = 2;
+      N = 'x';
+      A: array[0..1] of Int = (3, 4);
+    type
+      TB = class(TA)
+        procedure P;
+      end;
+    procedure TB.P;
+    begin
+      Write(K, ' ', A[0], ' ', H, ' ', N, ' ');
+    end;
+    begin
+      TB.Create().P();
+      Write(K);
+    end.
+    ''',
+    '5 6 1 S 2');
 end;
 
 initialization

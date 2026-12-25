@@ -1985,7 +1985,8 @@ type
     { True when a member of the enumeration AExpectedType is taken although
       ASym, of the same name, is declared nearer (ADR-0117): ASym is a
       module's, and no value of that enumeration itself. }
-    function ExpectedEnumWins(ASym: TSymbol; AExpectedType: TTypeDesc): Boolean;
+    function ExpectedEnumWins(const AName: string; ASym: TSymbol;
+      AExpectedType: TTypeDesc): Boolean;
     function TryResolveBareEnumIdent(AExpr: TASTExpr;
                                      AExpectedType: TTypeDesc): Boolean;
 
@@ -2022,6 +2023,12 @@ type
       unit the current one does not use contributes none (GH #248), and nor
       does a routine whose body is not being analysed. }
     function EnumRefVisible(ARef: TEnumMemberRef): Boolean;
+    { True for a symbol of an inner scope: a routine's own declaration, or the
+      static var or constant AName of the type whose method this is. }
+    function IsInnerSym(const AName: string; ASym: TSymbol): Boolean;
+    { The constant or (a generic instance's) static var AName of the type whose
+      method is being analysed, reachable from here; nil when there is none. }
+    function OwnTypeMember(const AName: string): TSymbol;
 
     { Comma-separated names of every enum that declares a member AName, in
       declaration order — used to spell out an ambiguity in diagnostics. }
@@ -3026,17 +3033,15 @@ begin
   Result := Best;
 end;
 
-function TSemanticAnalyser.ExpectedEnumWins(ASym: TSymbol;
+function TSemanticAnalyser.ExpectedEnumWins(const AName: string;
+  ASym: TSymbol;
   AExpectedType: TTypeDesc): Boolean;
 begin
   Result := False;
   if not (AExpectedType is TEnumTypeDesc) then Exit;
   { a routine's own declaration, or a member of the class whose method this
     is, is an inner scope's }
-  if (ASym.IsClassVar and
-      ((FCurrentClass <> nil) or (FCurrentMethodOwner <> nil))) or
-     (FTable.ScopeIndexOf(ASym) >= FModuleScopeDepth) then
-    Exit;
+  if Self.IsInnerSym(AName, ASym) then Exit;
   Result := not ((ASym.Kind in [skVariable, skConstant]) and
     (ASym.TypeDesc is TEnumTypeDesc) and
     (TEnumTypeDesc(ASym.TypeDesc).Host() =
@@ -3056,7 +3061,8 @@ begin
   { a symbol of that name declared as near as the member, or nearer, wins,
     unless the context wants the enumeration (ADR-0117) }
   Sym := Self.LookupValueSym(TIdentExpr(AExpr).Name);
-  if (Sym <> nil) and not Self.ExpectedEnumWins(Sym, AExpectedType) then Exit;
+  if (Sym <> nil) and not Self.ExpectedEnumWins(TIdentExpr(AExpr).Name, Sym,
+    AExpectedType) then Exit;
   { A FIELD of the class whose method we are inside also wins, and fields are
     NOT in the symbol table — so the Lookup above cannot see them.  Without
     this arm, `FM := eA` inside a method of a class owning a field `eA`
@@ -3201,9 +3207,42 @@ begin
 end;
 
 function TSemanticAnalyser.LookupValueSym(const AName: string): TSymbol;
+var
+  Member: TSymbol;
 begin
   Result := FTable.Lookup(AName);
+  { a member of the type whose method this is hides a module's symbol }
+  if (Self.BareMemberOwner() <> nil) and
+     ((Result = nil) or (FTable.ScopeIndexOf(Result) < FModuleScopeDepth)) then
+  begin
+    Member := Self.OwnTypeMember(AName);
+    if Member <> nil then
+      Exit(Member);
+  end;
   if (Result <> nil) and Self.EnumMemberHides(AName, Result) then
+    Result := nil;
+end;
+
+function TSemanticAnalyser.IsInnerSym(const AName: string;
+  ASym: TSymbol): Boolean;
+begin
+  Result := (FTable.ScopeIndexOf(ASym) >= FModuleScopeDepth) or
+    (ASym = Self.OwnTypeMember(AName));
+end;
+
+function TSemanticAnalyser.OwnTypeMember(const AName: string): TSymbol;
+var
+  From: TRecordTypeDesc;
+begin
+  Result := nil;
+  From := Self.BareMemberOwner();
+  if From = nil then Exit;
+  Result := Self.LookupMemberStaticVar(FCurrentClass, AName);
+  if Result = nil then
+    Result := Self.LookupMemberConst(FCurrentClass, AName);
+  if Result = nil then Exit;
+  if not MemberVisibleTo(Result.Visibility, Result.OwningUnit,
+                         Result.OwnerTypeName, FCurrentUnitName, From) then
     Result := nil;
 end;
 
@@ -3354,7 +3393,8 @@ begin
   if TIdentExpr(AArg).IsConstant then Exit;
   { a routine's own declaration of that name wins }
   Sym := Self.LookupValueSym(TIdentExpr(AArg).Name);
-  if (Sym <> nil) and (FTable.ScopeIndexOf(Sym) >= FModuleScopeDepth) then Exit;
+  if (Sym <> nil) and
+    Self.IsInnerSym(TIdentExpr(AArg).Name, Sym) then Exit;
   { Only worth steering when the name is a member of some loaded enum --
     any, not only the visible ones: the parameter type, not this unit's
     uses, then says which enum is meant. }
@@ -11940,7 +11980,7 @@ begin
     Line := FUseLine;
     Col := FUseCol;
   end;
-  Sym := FTable.Lookup(AText);
+  Sym := Self.LookupConstSym(AText);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
   begin
     CheckHasIntValue(Sym.TypeDesc, AText, Line, Col);
