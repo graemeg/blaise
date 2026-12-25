@@ -2194,6 +2194,10 @@ type
       asserts.  ADeclaringUnit / ADeclaringType identify where the member
       was declared; AFromClass is the class whose method body we are in
       (or nil at unit/free-routine level). }
+    { The unit whose code is being analysed: inside a generic's body, the
+      unit declaring that generic, wherever it is instantiated; else the
+      current unit.  Member visibility is judged from it. }
+    function CodeUnitName(): string;
     function MemberVisibleTo(AVisibility: TMemberVisibility;
                              const ADeclaringUnit, ADeclaringType: string;
                              const AFromUnit: string;
@@ -3252,7 +3256,7 @@ begin
     Result := Self.LookupMemberConst(FCurrentClass, AName);
   if Result = nil then Exit;
   if not MemberVisibleTo(Result.Visibility, Result.OwningUnit,
-                         Result.OwnerTypeName, FCurrentUnitName, From) then
+                         Result.OwnerTypeName, Self.CodeUnitName(), From) then
     Result := nil;
 end;
 
@@ -3720,7 +3724,7 @@ begin
       { an ancestor's private static var of another unit is not in reach,
         so it must not hide a global of its name either }
       if not Self.MemberVisibleTo(Member.Visibility, Member.OwningUnit,
-                                  Member.OwnerTypeName, FCurrentUnitName,
+                                  Member.OwnerTypeName, Self.CodeUnitName(),
                                   AType) then
         Continue;
       Sym := TSymbol.Create(StrCopyTail(Member.Name, Length(Walk.Name) + 1),
@@ -6628,6 +6632,13 @@ begin
   Result := True;
 end;
 
+function TSemanticAnalyser.CodeUnitName(): string;
+begin
+  Result := FTable.GenericViewUnit;
+  if Result = '' then
+    Result := FCurrentUnitName;
+end;
+
 function TSemanticAnalyser.MemberVisibleTo(AVisibility: TMemberVisibility;
                                            const ADeclaringUnit, ADeclaringType: string;
                                            const AFromUnit: string;
@@ -6635,12 +6646,6 @@ function TSemanticAnalyser.MemberVisibleTo(AVisibility: TMemberVisibility;
 var
   C: TRecordTypeDesc;
 begin
-  { the body of a generic, analysed for an instance another unit makes, is
-    still code of the generic's own unit }
-  if (AVisibility in [mvPrivate, mvProtected]) and
-     (FTable.GenericViewUnit <> '') and
-     SameText(ADeclaringUnit, FTable.GenericViewUnit) then
-    Exit(True);
   case AVisibility of
     mvPublic, mvPublished:
       Result := True;
@@ -6737,7 +6742,7 @@ begin
   if FClearingSlot then
     Exit;
   if not MemberVisibleTo(AVisibility, ADeclaringUnit, ADeclaringType,
-                         FCurrentUnitName, FCurrentClass) then
+                         Self.CodeUnitName(), FCurrentClass) then
     SemanticError(
       Format('''%s'' is not accessible from here', [AMemberName]),
       ALine, ACol);
@@ -6939,7 +6944,7 @@ begin
   else
     FromClass := FCurrentMethodOwner;
   if not MemberVisibleTo(AVisibility, ADeclaringUnit, ADeclaringType,
-                         FCurrentUnitName, FromClass) then
+                         Self.CodeUnitName(), FromClass) then
     SemanticError(
       Format('''%s'' is not accessible from here', [AMemberName]),
       ALine, ACol);

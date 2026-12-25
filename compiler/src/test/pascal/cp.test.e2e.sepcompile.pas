@@ -90,6 +90,15 @@ type
       asserted here: the private const stays rejected, and the public one
       still resolves. }
     procedure TestClassConstVisibility_SurvivesIfaceRoundTrip;
+    { a generic body sees the private members of its own unit when another
+      unit instantiates it: it was judged as the instantiating unit's code
+      (BUG-20261225-generic-body-private-members) }
+    procedure TestGenericBody_PrivateMembersOfItsUnit_Visible;
+    { a generic class of a unit with a dotted, lower-case name uses its own
+      private fields when a unit and a program instantiate it, as async.sync's
+      TChannel<T> does; a generic body does not reach the private field of a
+      class of the unit that instantiates it }
+    procedure TestGenericClass_OwnPrivateFields_AcrossUnits;
     { GH #175 Stage 3.  A nested type must survive a .bif round trip, or a
       warm (cached-iface) build REJECTS source a cold build accepts.  Both
       halves were real: the enclosing class's own field declared with a
@@ -1390,6 +1399,229 @@ begin
     AssertTrue(Bad[I] + ': error names the inaccessible member (got: ' +
                Captured + ')', Pos('not accessible', Captured) >= 0)
   end
+end;
+
+procedure TSepCompileTests.TestGenericBody_PrivateMembersOfItsUnit_Visible;
+const
+  DepSrc =
+    '''
+    unit GenPriv;
+    interface
+    type
+      TQ = class
+      private
+        F: Int;
+        const C = 4;
+        type
+          TP = record A: Int; end;
+        procedure Bump();
+      end;
+      TBox<T> = class
+        Held: TQ.TP;
+        function Get(X: T): Int;
+      end;
+    function G<T>(X: T): Int;
+    implementation
+    procedure TQ.Bump();
+    begin
+      Self.F := Self.F + 1
+    end;
+    function TBox<T>.Get(X: T): Int;
+    var
+      Q: TQ;
+    begin
+      Q := TQ.Create();
+      Q.Bump();
+      Self.Held.A := Q.F + TQ.C;
+      Result := Self.Held.A
+    end;
+    function G<T>(X: T): Int;
+    var
+      Q: TQ;
+      W: TQ.TP;
+    begin
+      Q := TQ.Create();
+      Q.F := 2;
+      W.A := Q.F + TQ.C;
+      Result := W.A
+    end;
+    end.
+    ''';
+  AppSrc =
+    '''
+    program UseGenPriv;
+    uses GenPriv;
+    begin
+      WriteLn(G<Int>(1));
+      WriteLn(TBox<string>.Create().Get('a'))
+    end.
+    ''';
+var
+  DepPas, DepObj, AppPas, AppBin, Captured: string;
+  Rc, Pass: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  DepPas := FScratch + '/GenPriv.pas';
+  DepObj := FScratch + '/GenPriv.o';
+  AppPas := FScratch + '/use_genpriv.pas';
+  AppBin := FScratch + '/use_genpriv';
+  WriteFile(DepPas, DepSrc);
+  WriteFile(AppPas, AppSrc);
+  { pass 0 compiles the unit from source with the program; pass 1 reads
+    its cached interface, the source hidden }
+  for Pass := 0 to 1 do
+  begin
+    if Pass = 1 then
+    begin
+      Rc := RunBlaise(['--source', DepPas, '--output', DepObj], Captured);
+      AssertEquals('blaise(GenPriv) exit code (out: ' + Captured + ')', 0,
+        Rc);
+      DeleteFile(DepPas);
+    end;
+    Rc := RunBlaise(['--source', AppPas, '--output', AppBin,
+                     '--unit-path', FScratch], Captured);
+    AssertEquals(IntToStr(Pass) + ': blaise(use_genpriv) exit code (out: ' +
+      Captured + ')', 0, Rc);
+    Rc := RunBinary(AppBin, Captured);
+    AssertEquals(IntToStr(Pass) + ': use_genpriv stdout', '6' + #10 + '5' +
+      #10, Captured);
+  end;
+end;
+
+procedure TSepCompileTests.TestGenericClass_OwnPrivateFields_AcrossUnits;
+const
+  DepSrc =
+    '''
+    unit gen.chan;
+    interface
+    type
+      TChan<T> = class
+      private
+        FMtx: array[0..3] of Byte;
+        FBuf: array of T;
+        FCount: Int;
+      public
+        constructor Create();
+        procedure Send(const AValue: T);
+        function Last(): T;
+        property Count: Int read FCount;
+      end;
+    function Peek<T>(X: T): Int;
+    implementation
+    constructor TChan<T>.Create();
+    begin
+      PByte(@Self.FMtx[0])^ := 7;
+      SetLength(Self.FBuf, 4)
+    end;
+    procedure TChan<T>.Send(const AValue: T);
+    begin
+      Self.FBuf[FCount] := AValue;
+      Inc(FCount, Self.FMtx[0] - 6)
+    end;
+    function TChan<T>.Last(): T;
+    begin
+      Result := FBuf[Self.FCount - 1]
+    end;
+    function Peek<T>(X: T): Int;
+    begin
+      Result := X.F
+    end;
+    end.
+    ''';
+  MidSrc =
+    '''
+    unit gen.mid;
+    interface
+    function Mid(): Int64;
+    implementation
+    uses gen.chan;
+    function Mid(): Int64;
+    var
+      C: TChan<Int64>;
+    begin
+      C := TChan<Int64>.Create();
+      C.Send(5);
+      C.Send(6);
+      Result := C.Last() * 10 + C.Count
+    end;
+    end.
+    ''';
+  AppSrc =
+    '''
+    program usechan;
+    uses gen.chan, gen.mid;
+    var
+      C: TChan<string>;
+    begin
+      WriteLn(Mid());
+      C := TChan<string>.Create();
+      C.Send('a');
+      WriteLn(C.Last(), C.Count)
+    end.
+    ''';
+  BadSrc =
+    '''
+    program badchan;
+    uses gen.chan;
+    type
+      TMine = class
+      private
+        F: Int;
+      end;
+    begin
+      WriteLn(Peek<TMine>(TMine.Create()))
+    end.
+    ''';
+var
+  DepPas, DepObj, MidPas, MidObj, AppPas, BadPas, Bin, Captured: string;
+  Rc, Pass: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  DepPas := FScratch + '/gen.chan.pas';
+  DepObj := FScratch + '/gen.chan.o';
+  MidPas := FScratch + '/gen.mid.pas';
+  MidObj := FScratch + '/gen.mid.o';
+  AppPas := FScratch + '/usechan.pas';
+  BadPas := FScratch + '/badchan.pas';
+  Bin := FScratch + '/usechan';
+  WriteFile(DepPas, DepSrc);
+  WriteFile(MidPas, MidSrc);
+  WriteFile(AppPas, AppSrc);
+  WriteFile(BadPas, BadSrc);
+  { pass 0 compiles the units from source with the program; pass 1 reads
+    their cached interfaces, the sources hidden }
+  for Pass := 0 to 1 do
+  begin
+    if Pass = 1 then
+    begin
+      Rc := RunBlaise(['--source', DepPas, '--output', DepObj], Captured);
+      AssertEquals('blaise(gen.chan) (out: ' + Captured + ')', 0, Rc);
+      DeleteFile(DepPas);
+      Rc := RunBlaise(['--source', MidPas, '--output', MidObj,
+                       '--unit-path', FScratch], Captured);
+      AssertEquals('blaise(gen.mid) (out: ' + Captured + ')', 0, Rc);
+      DeleteFile(MidPas);
+    end;
+    Rc := RunBlaise(['--source', AppPas, '--output', Bin,
+                     '--unit-path', FScratch], Captured);
+    AssertEquals(IntToStr(Pass) + ': blaise(usechan) (out: ' + Captured + ')',
+      0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(IntToStr(Pass) + ': usechan stdout', '62' + #10 + 'a1' + #10,
+      Captured);
+    Rc := RunBlaise(['--source', BadPas, '--output', Bin,
+                     '--unit-path', FScratch], Captured);
+    AssertTrue(IntToStr(Pass) + ': badchan refused (out: ' + Captured + ')',
+      (Rc <> 0) and (Pos('''F'' is not accessible from here', Captured) >= 0));
+  end;
 end;
 
 procedure TSepCompileTests.TestGenericClass_RoundTrip_WithoutSource;
