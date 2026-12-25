@@ -72,6 +72,8 @@ type
     procedure TestRun_PrivateTypesOfOneName;
     { no other unit can name what an implementation section declares }
     procedure TestCompile_PrivateNamesAreRefused;
+    { `static var A, B: T` }
+    procedure TestRun_StaticVarNameList;
   end;
 
 implementation
@@ -1317,6 +1319,67 @@ begin
         'unit0 prog2 4' + #10 + 'put 6' + #10 + 'put 8' + #10 + 'put 10' + #10,
         Output);
     end;
+end;
+
+procedure TE2EUnitScopeTests.TestRun_StaticVarNameList;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('in a program', '''
+    program p;
+    type
+      T = class
+        static var A, B: Int;
+      end;
+      R = record
+        static var P, Q: Int;
+        X: Int;
+      end;
+    begin
+      T.A := 2;
+      T.B := 5;
+      R.P := 7;
+      R.Q := 9;
+      WriteLn(T.A, ' ', T.B, ' ', R.P, ' ', R.Q);
+    end.
+    ''',
+    '2 5 7 9' + #10);
+  AddUnit('us', '''
+    unit us;
+    interface
+    type
+      T = class
+        static var A, B: Int;
+        private static var S, U: string;
+        public static function G: string;
+      end;
+      R = record
+        static var P, Q: Int;
+        X: Int;
+      end;
+    implementation
+    function T.G: string;
+    begin
+      U := 'a';
+      Result := S + U;
+    end;
+    end.
+    ''');
+  AssertPrints('of a used unit', '''
+    program p;
+    uses us;
+    begin
+      T.A := 2;
+      T.B := 5;
+      R.P := 7;
+      R.Q := 9;
+      WriteLn(T.A, ' ', T.B, ' ', T.G(), ' ', R.P, ' ', R.Q);
+    end.
+    ''',
+    '2 5 a 7 9' + #10);
 end;
 
 initialization

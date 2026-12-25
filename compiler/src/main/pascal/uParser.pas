@@ -309,6 +309,32 @@ type
 
 implementation
 
+{ `static var A, B: T`: one declaration per name, since each names its slot
+  (TFieldDecl.ClassVarEmitName). }
+procedure SplitStaticVars(AFields: TObjectList; AFrom: Int);
+var
+  I: Int;
+  F, One: TFieldDecl;
+begin
+  for I := AFrom to AFields.Count - 1 do
+  begin
+    F := TFieldDecl(AFields.Items[I]);
+    while F.IsClassVar and (F.Names.Count > 1) do
+    begin
+      One := TFieldDecl.Create();
+      One.Names.Add(F.Names.Strings[1]);
+      F.Names.Delete(1);
+      One.TypeName := F.TypeName;
+      One.Attributes.AddStrings(F.Attributes);
+      One.IsClassVar := True;
+      One.Visibility := F.Visibility;
+      One.Line := F.Line;
+      One.Col := F.Col;
+      AFields.Add(One);
+    end;
+  end;
+end;
+
 constructor TParser.Create(ALexer: TLexer);
 begin
   inherited Create();
@@ -3212,6 +3238,7 @@ begin
             TFieldDecl(Result.Fields.Items[FieldIdx]).IsClassVar := True;
           TFieldDecl(Result.Fields.Items[FieldIdx]).Visibility := CurrVisibility;
         end;
+        SplitStaticVars(Result.Fields, FieldCountBefore);
       end
       else
         Break;
@@ -3539,6 +3566,7 @@ begin
             TFieldDecl(Result.Fields.Items[FieldIdx]).IsClassVar := True;
           TFieldDecl(Result.Fields.Items[FieldIdx]).Visibility := CurrVisibility;
         end;
+        SplitStaticVars(Result.Fields, FieldCountBefore);
         { A pending attribute list captured at the loop top belongs to this
           field decl ([Weak] etc.).  Field attributes stay name-driven — the
           TAttributeUse items are discarded. }
