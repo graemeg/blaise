@@ -10649,10 +10649,13 @@ begin
   if AExpr is TBinaryExpr then
   begin
     Bin := TBinaryExpr(AExpr);
-    if Bin.Op = boSlash then
+    if (Bin.Op = boSlash) or Bin.IsFloatConst then
       Exit(True);
     if IsFloatConstExpr(Bin.Left) or IsFloatConstExpr(Bin.Right) then
+    begin
+      Bin.IsFloatConst := True;
       Exit(True);
+    end;
   end;
 end;
 

@@ -12,7 +12,8 @@ interface
 
 uses
   Classes, SysUtils, blaise.testing,
-  uLexer, uParser, uAST, uSemantic, cp.test.harness, uSymbolTable;
+  Async.Fibers, uLexer, uParser, uAST, uSemantic, cp.test.harness,
+  uSymbolTable;
 
 type
   TConstTests = class(TTestCase)
@@ -67,6 +68,7 @@ type
     { BUG-20261224-const-fold-exponential: each operator folded its operands
       twice and more, so 40 of them never finished }
     procedure TestConst_LongOperatorChains_FoldOnce;
+    procedure TestConst_LongRealSums_InLinearTime;
     { a name in an array constant is checked as the same name in a single
       constant is, and an error names the element's own line }
     procedure TestArrayConst_NamedElement_CheckedAsScalar;
@@ -1613,6 +1615,45 @@ begin
   for J := 1 to 40 do
     Chain := Chain + 'not ';
   Accept(Chain + 'N');
+end;
+
+procedure TConstTests.TestConst_LongRealSums_InLinearTime;
+const
+  Operands = 12800;
+
+  { The least time, of five, to analyse Operands additions divided over sums
+    of ALength }
+  function TimeOf(ALength: Int): Int64;
+  var
+    Sum, Src: string;
+    I: Int;
+    Start, Took: Int64;
+  begin
+    Sum := '1.5';
+    for I := 2 to ALength do
+      Sum := Sum + ' + 1';
+    Src := 'program P; const ';
+    for I := 1 to Operands div ALength do
+      Src := Src + 'K' + IntToStr(I) + ' = ' + Sum + '; ';
+    Src := Src + 'begin end.';
+    Result := High(Int64);
+    for I := 1 to 5 do
+    begin
+      Start := MonotonicNowNs();
+      AssertEquals('', SemanticError(Src));
+      Took := MonotonicNowNs() - Start;
+      if Took < Result then
+        Result := Took
+    end
+  end;
+
+var
+  Short, Long: Int64;
+begin
+  Short := TimeOf(200);
+  Long := TimeOf(3200);
+  AssertTrue(Format('sums of 3,200 took %d ns, as many operands in sums of ' +
+    '200 took %d ns', [Long, Short]), Long < Short * 4)
 end;
 
 procedure TConstTests.TestArrayConst_NamedElement_CheckedAsScalar;

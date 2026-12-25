@@ -292,6 +292,10 @@ type
       SizeOf(T)), so a second analysis of the node does not scale it again
       (GH #262). }
     IsPointerStepScaled: Boolean;
+    { Set by uSemantic once it has found this constant operation to be a real
+      one, so that folding a long chain does not search it again from every
+      operator. }
+    IsFloatConst: Boolean;
     destructor Destroy; override;
   end;
 
