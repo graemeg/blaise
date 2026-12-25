@@ -1757,7 +1757,7 @@ const
   Head = 'program P; type TE = (eA, eB); TF = (fA, fB); TS = set of TE; ' +
     'TS2 = set of TE; TF1 = set of TF; T7 = set of 0..7; ' +
     'const X: TS = [eA]; Y: TS2 = [eB]; ';
-  Cases: array[0..8, 0..1] of string = (
+  Cases: array[0..10, 0..1] of string = (
     ('Z: TF1 = X;', 'incompatible with type ''TF1'''),
     ('Z: Int = X;', 'incompatible with type'),
     ('Z = X + Y;', 'Incompatible set types'),
@@ -1766,6 +1766,8 @@ const
     ('Z = X = X;', 'is not supported in a constant expression'),
     ('Z = X + 1;', 'is not a set constant'),
     ('Z = [1] + [2];', 'type of a set literal is not known'),
+    ('Z = [eA] + [fA];', 'Type mismatch in set member'),
+    ('Z = not X;', 'operand must be Boolean or integer'),
     ('Z: T7 = [9];', 'is outside ''T7'''));
 var
   I: Int;

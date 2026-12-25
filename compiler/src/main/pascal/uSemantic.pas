@@ -506,6 +506,7 @@ type
       of the set. }
     function  EvalConstSet(AExpr: TASTExpr; AHint: TSetTypeDesc;
       var AMembers: TSetMembers; ALine, ACol: Int): TSetTypeDesc;
+    function  ConstSetTypeOf(AExpr: TASTExpr; ANamed: Boolean): TSetTypeDesc;
     procedure EvalConstSetLiteral(ALit: TArrayLiteralExpr; AType: TSetTypeDesc;
       var AMembers: TSetMembers);
     { When the value of CD is a set constant expression, make it the literal
@@ -9930,6 +9931,8 @@ begin
     { not of a Boolean constant is the logical not (bitwise, not 1 is -2) }
     if (AType <> nil) and (AType.Kind = tyBoolean) then
       Exit(Ord(Result = 0));
+    if AType is TSetTypeDesc then
+      SemanticError('''not'' operand must be Boolean or integer', ALine, ACol);
     if not IsIntKindType(AType) then
       AType := nil;
     { of an integer it has the operand's type, as at run time (ADR-0086):
@@ -11880,6 +11883,48 @@ begin
     AMembers[I] := ((StrToInt(Bytes[I div 8]) shr (I mod 8)) and 1) = 1;
 end;
 
+{ The type of set constant expression AExpr where none is written: that of a
+  set constant it names, else, as for a lone literal, the canonical set of
+  its first enumeration member.  Nil when neither is there. }
+function TSemanticAnalyser.ConstSetTypeOf(AExpr: TASTExpr;
+  ANamed: Boolean): TSetTypeDesc;
+var
+  Elem: TASTExpr;
+  T: TTypeDesc;
+begin
+  Result := nil;
+  if AExpr is TBinaryExpr then
+  begin
+    Result := Self.ConstSetTypeOf(TBinaryExpr(AExpr).Left, ANamed);
+    if Result = nil then
+      Result := Self.ConstSetTypeOf(TBinaryExpr(AExpr).Right, ANamed);
+    Exit;
+  end;
+  if ANamed then
+  begin
+    if (AExpr is TArrayLiteralExpr) or not Self.IsSetConstExpr(AExpr) then
+      Exit;
+    if AExpr is TIdentExpr then
+      Exit(TSetTypeDesc(Self.ConstIdentSym(TIdentExpr(AExpr)).TypeDesc));
+    Exit(TSetTypeDesc(AExpr.ResolvedType));
+  end;
+  if not (AExpr is TArrayLiteralExpr) or
+     (TArrayLiteralExpr(AExpr).Elements.Count = 0) then
+    Exit;
+  Elem := TASTExpr(TArrayLiteralExpr(AExpr).Elements.Items[0]);
+  if Elem is TSetRangeExpr then
+    Elem := TSetRangeExpr(Elem).LowExpr;
+  if Elem is TStringLiteral then
+    Exit;
+  Self.EvalConstOrdinal(Elem, Elem.Line, Elem.Col, T);
+  if T is TEnumTypeDesc then
+  begin
+    T := TEnumTypeDesc(T).Host();
+    Self.CheckEnumSetBase(TEnumTypeDesc(T), T.Name, Elem.Line, Elem.Col);
+    Result := FTable.SetTypeFor(T);
+  end;
+end;
+
 function TSemanticAnalyser.FoldSetExpr(CD: TConstDecl;
   AType: TTypeDesc): TSetTypeDesc;
 var
@@ -11892,7 +11937,13 @@ begin
     Exit;
   Hint := nil;
   if AType is TSetTypeDesc then
-    Hint := TSetTypeDesc(AType);
+    Hint := TSetTypeDesc(AType)
+  else if AType = nil then
+  begin
+    Hint := Self.ConstSetTypeOf(CD.IntValueExpr, True);
+    if Hint = nil then
+      Hint := Self.ConstSetTypeOf(CD.IntValueExpr, False);
+  end;
   SetType := Self.EvalConstSet(CD.IntValueExpr, Hint, Members, CD.Line, CD.Col);
   { sets of one base type are assignable to each other, whatever the names of
     their types (CheckTypesMatch) }

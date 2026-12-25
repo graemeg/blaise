@@ -31,6 +31,9 @@ type
   protected
     procedure SetUp; override;
   published
+    { sums of literals take the type a lone literal has
+      (BUG-20261225-set-const-literal-sum) }
+    procedure TestRun_SetConstant_OfLiteralsOnly;
     { the compiler rejects WriteLn of a set with a diagnostic and exit 1
       (x86-64 used to print the raw bitmask; arm64 failed in codegen) }
     procedure TestCompile_WriteOfSet_Rejected;
@@ -1800,6 +1803,20 @@ begin
     '1111' + LE +
     '11110' + LE +
     '101' + LE, 0);
+end;
+
+procedure TE2ESetOpsTests.TestRun_SetConstant_OfLiteralsOnly;
+const
+  Src = '''
+    program P;
+    type TE = (a, b, c); TS = set of TE;
+    const N = [a] + [b]; M = [b..c] - []; K = [] + [c]; J: TS = [a]; L = [a] + J + [c];
+    begin WriteLn(a in N, c in N, b in M, c in K, b in L, c in L) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'TrueFalseTrueTrueFalseTrue' + LE, 0);
 end;
 
 initialization
