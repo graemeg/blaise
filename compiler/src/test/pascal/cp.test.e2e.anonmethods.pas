@@ -27,6 +27,13 @@ type
   protected
     procedure SetUp; override;
   published
+    { of two enclosing constants of one name, the inner one
+      (BUG-20261225-closure-outer-const) }
+    procedure TestRun_InnerConstantHidesOuter_InClosure;
+    { a closure's copy of a constant is the folded value, not analysed again:
+      an untyped set, a cast outside the element type, a large set's data
+      (BUG-20261225-closure-folded-consts) }
+    procedure TestRun_FoldedConstants_InClosures;
     { Captured dyn-array, interface and string variables are shared with the
       declaring routine in both directions, and a for-in inside a closure may use
       the enclosing routine's variables as its loop variable.  x86-64 sent an
@@ -5365,6 +5372,125 @@ begin
     'closure gen 5' + #10 + 'closure gen five5' + #10 +
     'method ab 1 9' + #10 + 'method c x2 9' + #10, 0);
   AssertLeakFreeOnAll(Src, 'method c x2 9');
+end;
+
+procedure TE2EAnonMethodTests.TestRun_FoldedConstants_InClosures;
+const
+  Src = '''
+    program P;
+    type
+      TE = (a, b, c);
+      TS = set of TE;
+      TB = set of Byte;
+      TSub = 0..5;
+      TC = class
+        function M(): Int;
+      end;
+    const
+      X: TS = [a];
+      K: TB = [5, 200];
+      None: TE = TE(-1);
+
+    function F(): Int;
+    const
+      Y = X; Z = X + [c]; Q: TB = [5]; J = K - [200];
+      Arr: array[0..1] of TE = (None, b);
+      D: array[0..1] of TSub = (TSub(9), 1);
+    var
+      G: reference to function(): Int;
+    begin
+      G := function(): Int
+      type
+        TS = set of Boolean;
+      const
+        W = 3;
+      begin
+        WriteLn(TE.a in Y, TE.c in Z, 5 in Q, 200 in J, Ord(Arr[0]), D[0]);
+        Result := Ord(TE.a in Y) + W - W
+      end;
+      WriteLn(a in Y, c in Z, 5 in Q, 200 in J, Ord(Arr[0]), D[0]);
+      Result := G()
+    end;
+
+    function G<T>(V: T): Int;
+    const
+      Y = X; Z = X + [c]; Q: TB = [5]; J = K - [200];
+      Arr: array[0..1] of TE = (None, b);
+      D: array[0..1] of TSub = (TSub(9), 1);
+    var
+      H: reference to function(): Int;
+    begin
+      H := function(): Int
+      type
+        TS = set of Boolean;
+      const
+        W = 3;
+      begin
+        WriteLn(TE.a in Y, TE.c in Z, 5 in Q, 200 in J, Ord(Arr[0]), D[0]);
+        Result := Ord(TE.a in Y) + W - W
+      end;
+      WriteLn(a in Y, c in Z, 5 in Q, 200 in J, Ord(Arr[0]), D[0]);
+      Result := H()
+    end;
+
+    function TC.M(): Int;
+    const
+      Y = X; Z = X + [c]; Q: TB = [5]; J = K - [200];
+      Arr: array[0..1] of TE = (None, b);
+      D: array[0..1] of TSub = (TSub(9), 1);
+    var
+      G: reference to function(): Int;
+    begin
+      G := function(): Int
+      type
+        TS = set of Boolean;
+      const
+        W = 3;
+      begin
+        WriteLn(TE.a in Y, TE.c in Z, 5 in Q, 200 in J, Ord(Arr[0]), D[0]);
+        Result := Ord(TE.a in Y) + W - W
+      end;
+      WriteLn(a in Y, c in Z, 5 in Q, 200 in J, Ord(Arr[0]), D[0]);
+      Result := G()
+    end;
+
+    begin
+      WriteLn(F() + G<Byte>(1) + TC.Create().M())
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'TrueTrueTrueFalse-19' + #10 +
+    'TrueTrueTrueFalse-19' + #10 +
+    'TrueTrueTrueFalse-19' + #10 +
+    'TrueTrueTrueFalse-19' + #10 +
+    'TrueTrueTrueFalse-19' + #10 +
+    'TrueTrueTrueFalse-19' + #10 +
+    '3' + #10, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_InnerConstantHidesOuter_InClosure;
+const
+  Src = '''
+    program P;
+    type TB = set of Byte; TR = record N: Int; end;
+    procedure Outer();
+    const N = 1; A: array[0..1] of Int = (1, 2); S: TB = [1]; R: TR = (N: 1); X = 'x';
+      procedure Q();
+      const N = 'n'; A: array[0..0] of string = ('in'); S: TB = [2]; R: TR = (N: 2); X = 2.5;
+      var G: reference to procedure();
+      begin
+        G := procedure() begin WriteLn(N, A[0], Ord(2 in S), R.N, X) end; G()
+      end;
+    begin Q(); WriteLn(N, A[1], Ord(1 in S), R.N, X) end;
+    begin Outer() end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'nin122.5' + #10 +
+    '1211x' + #10, 0);
 end;
 
 initialization

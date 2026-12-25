@@ -955,6 +955,10 @@ type
       named type, EMBED) is reduced to its ordinal bounds here, so the .bif
       carries one shape.  Empty for non-array consts. }
     ResolvedArrayType: string;
+    { The type of a folded set constant copied into a closure
+      (uSemantic.InheritEnclosingConsts), whose SetElements are ordinals: its
+      name may mean another type there.  Nil otherwise. }
+    [Unretained] FoldedSetType: TTypeDesc;
     { Canonical, mangled data label for a JUMBO set const's byte blob
       (mirrors ResolvedEmitName for array consts). Empty otherwise. }
     ResolvedSetEmitName: string;

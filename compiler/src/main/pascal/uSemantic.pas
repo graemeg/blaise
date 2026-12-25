@@ -1402,6 +1402,7 @@ type
     procedure FinishArrowArgs(AArgs: TObjectList; AMDecl: TMethodDecl);
     function  AnalyseAnonMethodExpr(AExpr: TAnonMethodExpr): TTypeDesc;
     function  IsBorrowedSlot(AExpr: TASTExpr): Boolean;
+    procedure FoldedSetCopy(ACopy: TConstDecl; ASym: TSymbol);
     procedure InheritEnclosingConsts(ADecl: TMethodDecl);
     procedure AnalyseVarDeclStmt(AStmt: TVarDeclStmt);
     procedure PromoteAnonCaptures(AThunk: TMethodDecl);
@@ -11494,7 +11495,9 @@ begin
   if not Fits then
     SemanticError(Format('%s initialiser is incompatible with type ''%s''',
       [What, AElemType.Name]), ACD.Line, ACD.Col);
-  ACD.ArrayElements.Objects[AIndex] := nil;
+  { a number stays marked until it is folded (FoldConstArrayElements) }
+  if What = 'String' then
+    ACD.ArrayElements.Objects[AIndex] := nil;
 end;
 
 procedure TSemanticAnalyser.FoldConstArrayElements(ACD: TConstDecl;
@@ -11517,16 +11520,19 @@ begin
   if AElemType <> nil then
     for J := 0 to ACD.ArrayElements.Count - 1 do
       Self.CheckConstElemKind(ACD, J, AElemType);
-  { the literals first: a folded expression is a value already, checked as
-    one, and a cast may have put it outside the element type's range }
+  { the literals only: a folded expression is a value already, checked as
+    one, and a cast may have put it outside the element type's range.  So is
+    every element of a copy (InheritEnclosingConsts). }
   if (AElemType <> nil) and
      ((AElemType.Kind in [tyBoolean, tyPointer, tyPChar]) or
       AElemType.IsNumeric()) then
     for J := 0 to ACD.ArrayElements.Count - 1 do
-      if (ACD.ArrayElementExprs = nil) or
-         (ACD.ArrayElementExprs.Items[J] = nil) then
+      if ACD.ArrayElements.Objects[J] = TObject(cekNumber) then
+      begin
         ACD.ArrayElements.Put(J, Self.ConstArrayLiteral(
           ACD.ArrayElements[J], AElemType, ACD.Line, ACD.Col));
+        ACD.ArrayElements.Objects[J] := nil;
+      end;
   Self.FoldArrayElementExprs(ACD, AElemType);
   Self.ResolveStringConstArrayElems(ACD, AElemType);
 end;
@@ -12060,7 +12066,7 @@ var
   Sym:     TSymbol;
   I:       Int;
 begin
-  SetDesc := Self.ResolveSetConstValue(ACD, AIsInterface, nil);
+  SetDesc := Self.ResolveSetConstValue(ACD, AIsInterface, ACD.FoldedSetType);
   if SetDesc = nil then
     Exit;
   { an importer of this unit types the constant by the name }
@@ -30347,10 +30353,34 @@ begin
   AME.IsArrow := False;   { inferred — analyse as an ordinary literal }
 end;
 
+{ Makes ACopy, the copy of a set constant, the folded value of its symbol:
+  the members as ordinals, and the type itself.  The data of a large set gets
+  a label of its own. }
+procedure TSemanticAnalyser.FoldedSetCopy(ACopy: TConstDecl; ASym: TSymbol);
+var
+  I: Int;
+  Within: Boolean;
+begin
+  ACopy.IntValueExpr := nil;
+  ACopy.IsSet := True;
+  ACopy.FoldedSetType := ASym.TypeDesc;
+  ACopy.ResolvedSetEmitName := '';
+  ACopy.SetElements := TStringList.Create();
+  for I := 0 to TSetTypeDesc(ASym.TypeDesc).BitCount - 1 do
+  begin
+    if ASym.ConstSetBytes <> nil then
+      Within := ((StrToInt(ASym.ConstSetBytes[I div 8]) shr (I mod 8)) and 1) = 1
+    else
+      Within := ((ASym.ConstValue shr I) and 1) = 1;
+    if Within then
+      ACopy.SetElements.Add(IntToStr(I));
+  end;
+end;
+
 { A literal's body is analysed later, at module scope (DrainPendingAnonDecls),
   where the constants of the routines around it are out of sight.  They are
   values, not storage, so the body gets copies of its own: each enclosing
-  routine's constants (outermost first), unless the literal declares the
+  routine's constants (those of an inner one hide an outer one of the name), unless the literal declares the
   name itself.  An integer or string constant is copied as its value, so it
   means what it meant where it was declared even when the literal shadows a
   name it was computed from.  An array constant is copied whole and gets
@@ -30363,7 +30393,7 @@ var
   Own: TStringList;
   CD, Copy_: TConstDecl;
   Sym: TSymbol;
-  I, J: Int;
+  I, J, At: Int;
 begin
   if (ADecl = nil) or (ADecl.Body = nil) then
     Exit;
@@ -30390,12 +30420,15 @@ begin
         Chain.Add(D);
         D := D.EnclosingDecl;
       end;
-      { Outermost first. }
-      for I := Chain.Count - 1 downto 0 do
+      { Innermost first, since it hides an outer one of the name; each
+        routine's go before those of the routines within it, which may use
+        them. }
+      for I := 0 to Chain.Count - 1 do
       begin
         D := TMethodDecl(Chain.Items[I]);
         if D.Body = nil then
           Continue;
+        At := 0;
         for J := 0 to D.Body.ConstDecls.Count - 1 do
         begin
           CD := TConstDecl(D.Body.ConstDecls.Items[J]);
@@ -30421,9 +30454,12 @@ begin
               Copy_.IsString := False;
               Copy_.IsFloat := False;
               Copy_.IntVal := Sym.ConstValue;
-            end;
+            end
+            else if Sym.TypeDesc is TSetTypeDesc then
+              Self.FoldedSetCopy(Copy_, Sym);
           end;
-          Copies.Add(Copy_);
+          Copies.Insert(At, Copy_);
+          Inc(At);
         end;
       end;
       { The copies go first (the literal's own may use them): take its own
