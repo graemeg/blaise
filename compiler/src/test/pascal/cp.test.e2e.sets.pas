@@ -34,6 +34,7 @@ type
     { a class or record constant names a set constant of its block
       (BUG-20261225-member-const-names-set) }
     procedure TestRun_SetConstant_NamedByMemberConstant;
+    procedure TestRun_In_OperandsInOrder;
     { sums of literals take the type a lone literal has
       (BUG-20261225-set-const-literal-sum) }
     procedure TestRun_SetConstant_OfLiteralsOnly;
@@ -1852,6 +1853,49 @@ begin
     'TrueFalseTrueTrueFalse1True' + LE +
     'TrueTrueFalseTrue' + LE +
     'TrueFalse' + LE, 0);
+end;
+
+procedure TE2ESetOpsTests.TestRun_In_OperandsInOrder;
+const
+  Src = '''
+    program InOrder;
+    uses
+      SysUtils;
+    type
+      TFew = set of 0..7;
+    var
+      L: string;
+    function I(K: Int): Int;
+    begin
+      L := L + IntToStr(K);
+      Result := K
+    end;
+    function Few(K: Int): TFew;
+    begin
+      L := L + IntToStr(K);
+      Result := [K]
+    end;
+    procedure Q(A: Boolean);
+    begin
+      WriteLn(A, ' ', L);
+      L := ''
+    end;
+    begin
+      Q(I(1) in Few(2));
+      Q(I(1) + I(2) in Few(3));
+      Q(I(3) in Few(2) + Few(3));
+      Q(I(1) in Few(2) * Few(3));
+      Q(I(1) in [I(2), I(3)])
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'False 12' + LE +
+    'True 123' + LE +
+    'True 323' + LE +
+    'False 123' + LE +
+    'False 123' + LE, 0);
 end;
 
 initialization

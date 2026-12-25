@@ -8243,11 +8243,10 @@ begin
     if (BE.Op = boIn) and (BE.Right.ResolvedType <> nil) and
        (BE.Right.ResolvedType.Kind = tySet) then
     begin
-      Self.EmitExprToX0(BE.Right);
-      EmitPushX0();
       Self.EmitExprToX0(BE.Left);
-      Self.Emit(#9'mov x1, x0');
-      EmitPopTo('x0');
+      EmitPushX0();
+      Self.EmitExprToX0(BE.Right);
+      EmitPopTo('x1');
       Self.Emit(#9'lsr x0, x0, x1');
       Self.Emit(#9'movz x2, #1');
       Self.Emit(#9'and x0, x0, x2');
