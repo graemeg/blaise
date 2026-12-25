@@ -23,6 +23,8 @@ type
     { a set or array constant declared twice, as a scalar one
       (BUG-20261225-same-named-set-array-consts) }
     procedure TestSetAndArrayConst_DeclaredTwice_Rejected;
+    { an element out of range reports its own line, not the constant's }
+    procedure TestArrayConst_ElementError_ReportsItsLine;
     { a constant of a NAMED array type whose first element is not a single
       token, (-1, 2), is a value list: only a one-token first element was
       seen as one, so it was "Expected ')' but got ','" (GH #274) }
@@ -1650,6 +1652,30 @@ begin
       Err := E.Message;
   end;
   AssertTrue(Err, Pos('cannot begin with a parenthesis', Err) >= 0);
+end;
+
+procedure TConstTests.TestArrayConst_ElementError_ReportsItsLine;
+const
+  Cases: array[0..3, 0..2] of string = (
+    ('T', '300', 'out of range'), ('T', 'N', 'out of range'),
+    ('T', #39 + 'ab' + #39, 'String initialiser'),
+    ('string', 'N', 'is not a string constant'));
+var
+  I: Int;
+  First, Err: string;
+begin
+  for I := 0 to High(Cases) do
+  begin
+    First := '1';
+    if I = 3 then
+      First := #39 + 'a' + #39;
+    Err := SemanticError('program P; type T = 0..5;' + LineEnding +
+      'const N = 300;' + LineEnding + '  A: array[0..1] of ' + Cases[I, 0] +
+      ' = (' + First + ',' + LineEnding + '    ' + Cases[I, 1] + ');' +
+      LineEnding + 'begin end.');
+    AssertTrue(Err, Pos(Cases[I, 2], Err) >= 0);
+    AssertTrue(Err, Pos('line 4 col 5', Err) >= 0);
+  end;
 end;
 
 procedure TConstTests.TestSetAndArrayConst_DeclaredTwice_Rejected;

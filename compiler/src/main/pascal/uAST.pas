@@ -1822,7 +1822,39 @@ function IsArrayConstCopy(AExpr: TASTExpr): Boolean;
 { AExpr is an index check the semantic pass made (INDEX_CHECK_NAME). }
 function IsIndexCheck(AExpr: TASTExpr): Boolean;
 
+function ConstElemMark(AKind: Int64; ALine, ACol: Int): Int64;
+function ConstElemKind(ACD: TConstDecl; AIndex: Int): Int;
+function ConstElemLine(ACD: TConstDecl; AIndex: Int): Int;
+function ConstElemCol(ACD: TConstDecl; AIndex: Int): Int;
+
 implementation
+
+{ The mark of an element of an array constant (TConstDecl.ArrayElements):
+  AKind, a cek value, and where the element stands. }
+function ConstElemMark(AKind: Int64; ALine, ACol: Int): Int64;
+begin
+  Result := AKind or (Int64(ALine) shl 2) or (Int64(ACol) shl 34);
+end;
+
+function ConstElemKind(ACD: TConstDecl; AIndex: Int): Int;
+begin
+  Result := Int(Int64(Pointer(ACD.ArrayElements.Objects[AIndex])) and 3);
+end;
+
+{ The line and column of element AIndex, else those of the declaration. }
+function ConstElemLine(ACD: TConstDecl; AIndex: Int): Int;
+begin
+  Result := Int((Int64(Pointer(ACD.ArrayElements.Objects[AIndex])) shr 2) and $FFFFFFFF);
+  if Result = 0 then
+    Result := ACD.Line;
+end;
+
+function ConstElemCol(ACD: TConstDecl; AIndex: Int): Int;
+begin
+  Result := Int(Int64(Pointer(ACD.ArrayElements.Objects[AIndex])) shr 34);
+  if Result = 0 then
+    Result := ACD.Col;
+end;
 
 function BinaryOpName(AOp: TBinaryOp): string;
 begin

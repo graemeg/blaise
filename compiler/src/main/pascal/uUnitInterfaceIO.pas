@@ -1621,7 +1621,8 @@ begin
     Result := Result + EncodeCount(AStmt.Line) + EncodeCount(AStmt.Col);
 end;
 
-{ v47: a string list that may be nil, with the marks of its entries. }
+{ v47: a string list that may be nil, with the marks of its entries (a cek
+  value; the position of an element stays out). }
 function EncodeMarkedList(AList: TStringList): string;
 var
   I: Int;
@@ -1632,7 +1633,7 @@ begin
   Result := Result + EncodeCount(AList.Count);
   for I := 0 to AList.Count - 1 do
     Result := Result + EncodeLpstr(AList.Strings[I]) +
-              EncodeLpstr(IntToStr(Int(Pointer(AList.Objects[I]))));
+              EncodeLpstr(IntToStr(Int64(Pointer(AList.Objects[I])) and 3));
 end;
 
 { v47: the constants of a generic routine's body as they were written: each

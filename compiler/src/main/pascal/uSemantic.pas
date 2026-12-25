@@ -11376,15 +11376,15 @@ begin
      (ACD.ArrayElements = nil) then
     Exit;
   for J := 0 to ACD.ArrayElements.Count - 1 do
-    if ACD.ArrayElements.Objects[J] = TObject(cekName) then
+    if ConstElemKind(ACD, J) = cekName then
     begin
-      Ref := Self.QualifiedConstRef(ACD.ArrayElements[J], ACD.Line, ACD.Col);
+      Ref := Self.QualifiedConstRef(ACD.ArrayElements[J], ConstElemLine(ACD, J), ConstElemCol(ACD, J));
       if Ref <> nil then
       try
         if not Ref.ResolvedType.IsString() then
           SemanticError(Format(
             'Array const ''%s'' element ''%s'' is not a string constant',
-            [ACD.Name, ACD.ArrayElements[J]]), ACD.Line, ACD.Col);
+            [ACD.Name, ACD.ArrayElements[J]]), ConstElemLine(ACD, J), ConstElemCol(ACD, J));
         ACD.ArrayElements.Put(J, ConstRefString(Ref));
         ACD.ArrayElements.Objects[J] := nil;
         Continue;
@@ -11396,7 +11396,7 @@ begin
          (Sym.TypeDesc.Kind <> tyString) or (Sym.ConstArray <> nil) then
         SemanticError(Format(
           'Array const ''%s'' element ''%s'' is not a string constant',
-          [ACD.Name, ACD.ArrayElements[J]]), ACD.Line, ACD.Col)
+          [ACD.Name, ACD.ArrayElements[J]]), ConstElemLine(ACD, J), ConstElemCol(ACD, J))
       else
       begin
         ACD.ArrayElements.Put(J, Sym.ConstString);
@@ -11447,13 +11447,13 @@ var
   Ref: TASTExpr;
 begin
   Name := ACD.ArrayElements[AIndex];
-  Ref := Self.QualifiedConstRef(Name, ACD.Line, ACD.Col);
+  Ref := Self.QualifiedConstRef(Name, ConstElemLine(ACD, AIndex), ConstElemCol(ACD, AIndex));
   if Ref = nil then
   begin
     Ref := TIdentExpr.Create();
     TIdentExpr(Ref).Name := Name;
-    Ref.Line := ACD.Line;
-    Ref.Col := ACD.Col;
+    Ref.Line := ConstElemLine(ACD, AIndex);
+    Ref.Col := ConstElemCol(ACD, AIndex);
   end;
   if ACD.ArrayElementExprs = nil then
     ACD.ArrayElementExprs := TObjectList.Create(True);
@@ -11473,12 +11473,12 @@ var
   Fits: Boolean;
 begin
   Text := ACD.ArrayElements[AIndex];
-  if ACD.ArrayElements.Objects[AIndex] = TObject(cekString) then
+  if ConstElemKind(ACD, AIndex) = cekString then
   begin
     What := 'String';
     Fits := AElemType.IsString();
   end
-  else if ACD.ArrayElements.Objects[AIndex] = TObject(cekNumber) then
+  else if ConstElemKind(ACD, AIndex) = cekNumber then
   begin
     if IsIntLiteralText(Text) then
     begin
@@ -11495,13 +11495,13 @@ begin
   else
   begin
     { a routine or a class has no constant value to store }
-    if ACD.ArrayElements.Objects[AIndex] = TObject(cekName) then
+    if ConstElemKind(ACD, AIndex) = cekName then
     begin
       if not (AElemType.IsNumeric() or AElemType.IsString() or
               (AElemType.Kind in [tyBoolean, tyPointer, tyPChar])) then
         SemanticError(Format(
           'Array const ''%s'' element ''%s'' is not a constant of type ''%s''',
-          [ACD.Name, Text, AElemType.Name]), ACD.Line, ACD.Col);
+          [ACD.Name, Text, AElemType.Name]), ConstElemLine(ACD, AIndex), ConstElemCol(ACD, AIndex));
       if not AElemType.IsString() then
         Self.ElementNameToExpr(ACD, AIndex);
     end;
@@ -11509,7 +11509,7 @@ begin
   end;
   if not Fits then
     SemanticError(Format('%s initialiser is incompatible with type ''%s''',
-      [What, AElemType.Name]), ACD.Line, ACD.Col);
+      [What, AElemType.Name]), ConstElemLine(ACD, AIndex), ConstElemCol(ACD, AIndex));
   { a number stays marked until it is folded (FoldConstArrayElements) }
   if What = 'String' then
     ACD.ArrayElements.Objects[AIndex] := nil;
@@ -11542,10 +11542,11 @@ begin
      ((AElemType.Kind in [tyBoolean, tyPointer, tyPChar]) or
       AElemType.IsNumeric()) then
     for J := 0 to ACD.ArrayElements.Count - 1 do
-      if ACD.ArrayElements.Objects[J] = TObject(cekNumber) then
+      if ConstElemKind(ACD, J) = cekNumber then
       begin
         ACD.ArrayElements.Put(J, Self.ConstArrayLiteral(
-          ACD.ArrayElements[J], AElemType, ACD.Line, ACD.Col));
+          ACD.ArrayElements[J], AElemType, ConstElemLine(ACD, J),
+          ConstElemCol(ACD, J)));
         ACD.ArrayElements.Objects[J] := nil;
       end;
   Self.FoldArrayElementExprs(ACD, AElemType);

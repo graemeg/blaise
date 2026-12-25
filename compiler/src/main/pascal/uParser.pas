@@ -2325,8 +2325,11 @@ procedure TParser.ParseConstArrayScalar(CD: TConstDecl);
 var
   Expr: TASTExpr;
   Sign: string;
+  Line, Col: Int;
 begin
   Expr := nil;
+  Line := FCurrent.Line;
+  Col := FCurrent.Col;
   if Self.ArrayElementIsExpr() then
   begin
     Expr := Self.ParseExpr();
@@ -2335,7 +2338,8 @@ begin
   else if Check(tkIdent) then
     { named constant or boolean literal; marked, so a string element type
       can tell it from a string literal of the same spelling }
-    CD.ArrayElements.AddObject(Self.ReadQualifiedName(), TObject(cekName))
+    CD.ArrayElements.AddObject(Self.ReadQualifiedName(),
+      TObject(ConstElemMark(cekName, Line, Col)))
   else
   begin
     Sign := '';
@@ -2351,11 +2355,12 @@ begin
     if (Sign <> '') and Check(tkIntLit) then
       Self.NegatedIntLiteral(FCurrent.Value);   { below Low(Int64): an error }
     if Check(tkStringLit) then
-      CD.ArrayElements.AddObject(Sign + FCurrent.Value, TObject(cekString))
+      CD.ArrayElements.AddObject(Sign + FCurrent.Value,
+        TObject(ConstElemMark(cekString, Line, Col)))
     else
       { without the digit separators, which only the literal parsers read }
       CD.ArrayElements.AddObject(Sign + StripUnderscores(FCurrent.Value),
-        TObject(cekNumber));
+        TObject(ConstElemMark(cekNumber, Line, Col)));
     Advance();
   end;
   if (Expr <> nil) and (CD.ArrayElementExprs = nil) then
