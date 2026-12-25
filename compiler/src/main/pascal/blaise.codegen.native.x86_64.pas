@@ -764,6 +764,11 @@ type
       callee-saved %rbx first. }
     procedure EmitIndirectNamedCall(const AName: string;
       AProcType: TProceduralTypeDesc; AArgs: TObjectList);
+    { The same for a result returned in a buffer (a record, an interface, a
+      closure), written to ADest }
+    procedure EmitIndirectNamedCallRec(const AName: string;
+      AProcType: TProceduralTypeDesc; AArgs: TObjectList;
+      const ADest: string; AIndirect: Boolean);
     { Load a variable's base (address or stored value) into ADstReg, handling
       local / global / nested-captured variables uniformly. }
     { %reg := the receiver of @C.M for a bare-variable C (see the body) }
@@ -6942,6 +6947,58 @@ begin
   Self.Emit(#9'popq %rbx');
 end;
 
+procedure TX86_64Backend.EmitIndirectNamedCallRec(const AName: string;
+  AProcType: TProceduralTypeDesc; AArgs: TObjectList;
+  const ADest: string; AIndirect: Boolean);
+var
+  IsFat: Boolean;
+  UnwH: Int;
+begin
+  IsFat := AProcType.IsMethodPtr or AProcType.IsReference;
+  if not (Self.IsCaptured(AName) or
+          ((FFrameVarParams <> nil) and (FFrameVarParams.IndexOf(AName) >= 0))) then
+  begin
+    Self.EmitCallIndirectRec(Self.VarOperand(AName), AProcType, AArgs, IsFat,
+      ADest, AIndirect);
+    Exit;
+  end;
+  { The layout of EmitIndirectExprCallSret: a copy of the callee value at
+    (%rbx) and the destination's address behind it, resolved before %rsp and
+    %rbx move.  The copy holds the environment while the arguments run, which
+    may assign the variable. }
+  if AIndirect then
+    Self.Emit(Format(#9'movq %s, %%rax', [ADest]))
+  else
+    Self.Emit(Format(#9'leaq %s, %%rax', [ADest]));
+  Self.Emit(#9'pushq %rbx');
+  Self.Emit(#9'subq $32, %rsp');
+  Self.Emit(#9'movq %rax, 16(%rsp)');
+  if Self.IsCaptured(AName) then
+    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand('_cap_' + AName)]))
+  else
+    Self.Emit(Format(#9'movq %s, %%rcx', [Self.VarOperand(AName)]));
+  Self.Emit(#9'movq (%rcx), %rax');
+  Self.Emit(#9'movq %rax, (%rsp)');
+  if IsFat then
+  begin
+    Self.Emit(#9'movq 8(%rcx), %rdi');
+    Self.Emit(#9'movq %rdi, 8(%rsp)');
+    if AProcType.IsReference then
+      Self.Emit(#9'callq _ClassAddRef');
+  end;
+  Self.Emit(#9'movq %rsp, %rbx');
+  UnwH := Self.UnwRefEnvOpen(AProcType.IsReference);
+  Self.EmitCallIndirectRec('(%rbx)', AProcType, AArgs, IsFat, '16(%rbx)', True);
+  Self.UnwStrTempClose(UnwH);
+  if AProcType.IsReference then
+  begin
+    Self.Emit(#9'movq 8(%rbx), %rdi');
+    Self.Emit(#9'callq _ClassRelease');
+  end;
+  Self.Emit(#9'addq $32, %rsp');
+  Self.Emit(#9'popq %rbx');
+end;
+
 function TX86_64Backend.IsCaptured(const AName: string): Boolean;
 begin
   { An inline candidate captures nothing; without this, a callee ident
@@ -8619,6 +8676,11 @@ begin
        (TIndirectFuncCallExpr(AExpr).ResolvedProcType <> nil))) and
      (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyRecord) then
     Exit(True);
+  { a record returned through a procedural field (Obj.Handler(X), or
+    Handler(X) of Self) }
+  if IsProcFieldCallExpr(AExpr) and
+     (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyRecord) then
+    Exit(True);
   if (AExpr is TInheritedCallExpr) and
      (TInheritedCallExpr(AExpr).ResolvedMethod <> nil) and
      (TMethodDecl(TInheritedCallExpr(AExpr).ResolvedMethod).ResolvedReturnType <> nil) and
@@ -8726,8 +8788,7 @@ begin
   begin
     { R := G(..) with G a procedural variable or closure }
     IPT := TProceduralTypeDesc(AFC.ResolvedProcType);
-    Self.EmitCallIndirectRec(Self.VarOperand(AFC.Name), IPT, AFC.Args,
-      IPT.IsMethodPtr or IPT.IsReference, ADest, AIndirect);
+    Self.EmitIndirectNamedCallRec(AFC.Name, IPT, AFC.Args, ADest, AIndirect);
     Exit;
   end;
   if AFC.IsImplicitSelfMethod then
@@ -23765,9 +23826,11 @@ begin
   if AArg.ResolvedType.Kind <> tyRecord then Exit;
   if (AArg is TFuncCallExpr) and (TFuncCallExpr(AArg).ResolvedDecl <> nil) then
     Exit(True);
-  { a record returned through a procedural variable or closure }
-  if (AArg is TFuncCallExpr) and TFuncCallExpr(AArg).IsIndirectCall and
-     (TFuncCallExpr(AArg).ResolvedProcType <> nil) then
+  { a record returned through a procedural variable, field or closure }
+  if (AArg is TFuncCallExpr) and
+     (TFuncCallExpr(AArg).IsProcFieldCall or
+      (TFuncCallExpr(AArg).IsIndirectCall and
+       (TFuncCallExpr(AArg).ResolvedProcType <> nil))) then
     Exit(True);
   if (AArg is TMethodCallExpr) and
      not TMethodCallExpr(AArg).IsConstructorCall then
@@ -27237,8 +27300,7 @@ var
 begin
   PT := TProceduralTypeDesc(AFC.ResolvedProcType);
   Dest := Self.NewScratchOperand(AFC.ResolvedType.RawSize());
-  Self.EmitCallIndirectRec(Self.VarOperand(AFC.Name), PT, AFC.Args,
-    PT.IsMethodPtr or PT.IsReference, Dest, False);
+  Self.EmitIndirectNamedCallRec(AFC.Name, PT, AFC.Args, Dest, False);
   Self.Emit(Format(#9'leaq %s, %%rax', [Dest]));
 end;
 
@@ -27253,8 +27315,7 @@ begin
   Self.Emit(#9'pushq %rbx');
   Self.Emit(Format(#9'subq $%d, %%rsp', [BufSz]));
   Self.Emit(#9'movq %rsp, %rbx');
-  Self.EmitCallIndirectRec(Self.VarOperand(AName), APT, AArgs,
-    APT.IsMethodPtr or APT.IsReference, '(%rbx)', False);
+  Self.EmitIndirectNamedCallRec(AName, APT, AArgs, '(%rbx)', False);
   { argument evaluation may have used %rbx; %rsp is balanced and still
     points at the buffer }
   Self.Emit(#9'movq %rsp, %rbx');
@@ -27429,13 +27490,13 @@ begin
       covers a CAPTURED record (a closure body calling R.F() on an outer
       record) and the sret Result buffer. }
     Self.EmitVarBaseToReg(AObjectName, not AIsVarParam, '%rax')
-  else if AIsVarParam then
-  begin
-    Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand(AObjectName)]));
-    Self.Emit(#9'movq (%rax), %rax');
-  end
   else
-    Self.Emit(Format(#9'movq %s, %%rax', [Self.VarOperand(AObjectName)]));
+  begin
+    { the instance, whose variable may be captured }
+    Self.EmitVarBaseToReg(AObjectName, False, '%rax');
+    if AIsVarParam then
+      Self.Emit(#9'movq (%rax), %rax');
+  end;
   { %rax holds the instance pointer; advance to the field (the code pointer
     for a plain function pointer, or the 16-byte (Code, Data) block for a
     method pointer / closure). }
@@ -28402,8 +28463,7 @@ begin
       result pointer }
     IPT := TProceduralTypeDesc(ACall.ResolvedProcType);
     Self.Emit(#9'subq $16, %rsp');
-    Self.EmitCallIndirectRec(Self.VarOperand(ACall.Name), IPT, ACall.Args,
-      IPT.IsMethodPtr or IPT.IsReference, '(%rsp)', False);
+    Self.EmitIndirectNamedCallRec(ACall.Name, IPT, ACall.Args, '(%rsp)', False);
     Exit;
   end;
   MD := TMethodDecl(ACall.ResolvedDecl);

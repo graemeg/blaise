@@ -432,6 +432,10 @@ type
       Exit or by the statement form fills a buffer of its own size, and its
       fields are released once, whatever it is stored in }
     procedure TestDebug_LargeRecordResults;
+    { a record, interface or closure returned through a procedural field,
+      through a captured procedural variable or through a var parameter one:
+      owned once, whatever takes it }
+    procedure TestDebug_RecordThroughProcFields;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6752,6 +6756,116 @@ begin
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertEquals('stdout', 'r11d11 r44d44 r44d44 r77d77 r88d88 r22d22 r2424d2424 ' + LE +
     'r1111d1111 one101 r3030d3030 r3434d3434 r1919d1919 r4242d4242 ' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RecordThroughProcFields;
+const
+  Src = '''
+    program RecProcValues;
+    uses SysUtils;
+    type TRec = record S: string; A, B, C: Int; end;
+      TSm = record A, B: Int; end;
+      INm = interface function Nm(): string; end;
+      TNm = class(TObject, INm) S: string; function Nm(): string; end;
+      TFn = reference to function(const A: string): TRec;
+      TFi = reference to function(const A: string): INm;
+      TFs = reference to function(A: Int): TSm;
+      TFc = reference to function(A: Int): TFn;
+      TFp = function(const A: string): TRec;
+      TMp = function(const A: string): TRec of object;
+      TP = reference to procedure();
+      TO_ = class S: string; function M(const A: string): TRec; end;
+    function TNm.Nm(): string; begin Result := S end;
+    function TO_.M(const A: string): TRec; begin Result.S := S + A; Result.C := 3 end;
+    function Fr(const A: string): TRec; begin Result.S := 'f' + A; Result.C := 7 end;
+    function MkF(A: Int): TFn; begin Result := function(const B: string): TRec begin Result.S := B + IntToStr(A) end end;
+    procedure ByVar(var F: TFn; var P: TFp; var M: TMp; var I: TFi; var C: TFc; var Z: TFs);
+    var R: TRec; Q: TSm;
+    begin
+      R := F('v' + IntToStr(1)); Write(R.S, R.C, ' '); R := P('p' + IntToStr(1)); Write(R.S, R.C, ' '); R := M('m' + IntToStr(1)); Write(R.S, R.C, ' ');
+      F('x' + IntToStr(1)); P('y' + IntToStr(1)); M('z' + IntToStr(1)); I('w' + IntToStr(1)); C(1);
+      Write(I('i' + IntToStr(1)).Nm(), ' ', C(4)('c' + IntToStr(1)).S, ' '); Q := Z(5); WriteLn(Q.A, Q.B, F('g' + IntToStr(1)).S)
+    end;
+    procedure Go();
+    var F: TFn; P: TFp; M: TMp; I: TFi; C: TFc; Z: TFs; H: TP; O: TO_;
+    begin
+      O := TO_.Create(); O.S := 'o' + IntToStr(1);
+      F := function(const A: string): TRec begin Result.S := 'c' + A; Result.C := 9 end;
+      P := @Fr; M := @O.M;
+      I := function(const A: string): INm var X: TNm; begin X := TNm.Create(); X.S := A; Result := X end;
+      C := function(A: Int): TFn begin Result := MkF(A) end;
+      Z := function(A: Int): TSm begin Result.A := A; Result.B := A + 1 end;
+      ByVar(F, P, M, I, C, Z);
+      H := procedure() begin
+        ByVar(F, P, M, I, C, Z);
+        Write(F('v' + IntToStr(1)).S, P('p' + IntToStr(1)).S, M('m' + IntToStr(1)).S, I('i' + IntToStr(1)).Nm(), C(4)('c' + IntToStr(1)).S, Z(8).B);
+        F('x' + IntToStr(1)); P('y' + IntToStr(1)); M('z' + IntToStr(1)); I('w' + IntToStr(1)); C(1); Z(1);
+        WriteLn(F(F('n').S).S);
+      end;
+      H(); F('u'); WriteLn(F('t').S)
+    end;
+    type
+      TBox = class
+        F: TFn;
+        N: reference to function(A: Int): Int;
+        R: TRec;
+        procedure Own();
+      end;
+    function MkBox(): TBox;
+    begin
+      Result := TBox.Create();
+      Result.F := function(const A: string): TRec begin Result.S := 'b' + A; Result.C := 4 end;
+      Result.N := function(A: Int): Int begin Result := A + 1 end
+    end;
+    procedure Show(const R: TRec); begin Write(R.S, R.C, ' ') end;
+    procedure ByValue(R: TRec); begin R.S := R.S + '!'; Show(R) end;
+    procedure TBox.Own();
+    var L: TRec;
+    begin
+      L := F('1'); L := F('2'); R := F('3'); Show(L); Show(R);
+      Show(F('4')); ByValue(F('5')); F('6'); WriteLn(F('7').S, F('8').C)
+    end;
+    procedure VarBox(var B: TBox);
+    var L: TRec;
+    begin L := B.F('v'); Show(L); Write(B.N(1), ' ') end;
+    procedure Boxes();
+    var
+      B: TBox;
+      L: TRec;
+      A: array[0..1] of TRec;
+      P: ^TRec;
+      H: TP;
+    begin
+      B := MkBox();
+      L := B.F('1'); L := B.F('2'); Show(L);
+      B.R := B.F('3'); B.R := B.F('4'); Show(B.R);
+      A[1] := B.F('5'); A[1] := B.F('6'); Show(A[1]);
+      P := @L; P^ := B.F('7'); Show(L);
+      Show(B.F('8')); ByValue(B.F('9')); B.F('0');
+      WriteLn(B.F('a').S, B.F('b').C);
+      B.Own();
+      VarBox(B);
+      H := procedure() begin L := B.F('c'); Show(L); Show(B.F('d')); Write(B.N(2), ' '); VarBox(B) end;
+      H();
+      WriteLn(L.S)
+    end;
+    begin Go(); Boxes() end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'cv19 fp17 o1m13 i1 c14 56cg1' + LE +
+    'cv19 fp17 o1m13 i1 c14 56cg1' + LE +
+    'cv1fp1o1m1i1c149ccn' + LE +
+    'ct' + LE +
+    'b24 b44 b64 b74 b84 b9!4 ba4' + LE +
+    'b24 b34 b44 b5!4 b74' + LE +
+    'bv4 2 bc4 bd4 3 bv4 2 bc' + LE, Output);
 end;
 
 initialization
