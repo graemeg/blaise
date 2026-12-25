@@ -20,7 +20,7 @@ unit cp.test.e2e.intwidth;
 interface
 
 uses
-  blaise.testing, cp.test.e2e.base;
+  blaise.testing, cp.test.e2e.base, cp.test.harness;
 
 type
   [Threaded]
@@ -31,6 +31,7 @@ type
     { High(Integer) + 1 has one value, whatever consumes it }
     procedure TestRun_IntegerOverflow_EveryConsumer;
     procedure TestRun_UInt64Constant_InConstantOperation;
+    procedure TestRun_UInt64ConstantOperation_StoredWhereItFits;
     { the promotion for every narrow kind; storing back truncates }
     procedure TestRun_PromotedArithmetic_EveryKind;
     { shl/shr/sar wrap at 32 bits; narrow operands shift as 32 bits }
@@ -712,6 +713,44 @@ begin
     'True True 3' + LE +
     '-3 3' + LE +
     '11 True' + LE, 0);
+end;
+
+procedure TE2EIntWidthTests.TestRun_UInt64ConstantOperation_StoredWhereItFits;
+const
+  Src = '''
+    program FitsStore;
+    const
+      C7: UInt64 = 7;
+      K = Int8(4) + C7;
+    procedure Show(AValue: Int64);
+    begin
+      WriteLn(AValue)
+    end;
+    var
+      X: Int64;
+    begin
+      X := Int8(4) + C7;
+      WriteLn(X);
+      X := 1 + C7;
+      WriteLn(X);
+      X := C7 - 2;
+      WriteLn(X);
+      X := K;
+      WriteLn(X);
+      Show(C7 * 3)
+    end.
+    ''';
+  Head = 'program P; const C7: UInt64 = 7; var X: Int64; begin X := ';
+begin
+  { an operation on a UInt64 constant whose value fits an Int64 is stored
+    there, as the constant itself is }
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '11' + LE + '8' + LE + '5' + LE + '11' + LE + '21' + LE, 0);
+  { one whose value does not is still refused }
+  AssertTrue('above High(Int64)', Pos('Type mismatch',
+    SemanticError(Head + 'High(Int64) + C7 end.')) >= 0);
+  AssertTrue('below zero', Pos('Type mismatch',
+    SemanticError(Head + 'C7 - 8 end.')) >= 0)
 end;
 
 initialization

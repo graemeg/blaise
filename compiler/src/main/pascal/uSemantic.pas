@@ -3814,6 +3814,11 @@ begin
     ((Self.TryEvalConstIntExpr(AExpr, V) and (V >= 0)) or
      Self.IsNonNegativeInt(AExpr));
   if Result or (AExpected = nil) or (AActual = nil) then Exit;
+  { the converse: an operation on a UInt64 constant whose value fits is
+    stored in an Int64, as the constant itself is ('X := 1 + C') }
+  if (AExpected.Kind = tyInt64) and (AActual.Kind = tyUInt64) and
+     (AExpr <> nil) and Self.TryEvalConst(AExpr, True, V) and (V >= 0) then
+    Exit(True);
   { a bracket literal of integer constants bound for an open array of
     another integer type: each element adapts when it fits }
   if (AExpr is TArrayLiteralExpr) and (AExpected.Kind = tyOpenArray) and

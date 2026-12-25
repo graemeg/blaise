@@ -214,7 +214,9 @@ typed by its context, in the manner of Go's untyped constants:
   array element, a `for` bound or a `case` label to go by, a literal takes
   that integer type when its value fits: `B := 200` with `B: Byte` holds a
   `Byte` literal.  A constant expression (`N - 1`) keeps `Int` and is
-  narrowed on store, which gives the same value.
+  narrowed on store, which gives the same value.  One that is `UInt64`
+  (`1 + C` with `C: UInt64`) is stored in an `Int64` when its value fits,
+  as `C` itself is.
 . *A typed operand.*  Beside a typed integer operand of a binary operator,
   a literal, a negated literal or a constant identifier takes that
   operand's type when its value fits, so `I = 5` with `I: Int32` compares
