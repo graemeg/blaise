@@ -461,6 +461,11 @@ type
       exception's unwinding (which the new exception replaces), at Exit
       from a for-in, and caught next to the release }
     procedure TestDebug_RaisingDestructorFreesInstance;
+    { A temporary open across a try inside its statement (a for-in's array
+      around a try in the loop body) is released when a handler outside
+      the statement, in the same routine, catches (it leaked), and kept
+      when the inner handler lets the loop go on }
+    procedure TestDebug_RangeSpanningInnerTryReleased;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7368,6 +7373,50 @@ begin
     'dtor 4 caught boom local1 kids=0' + LE +
     'dtor 5 caught boom local1 kids=0' + LE +
     'dtor inner no raise' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RangeSpanningInnerTryReleased;
+const
+  Src = '''
+    program SpanningRanges;
+    uses SysUtils;
+    type EA = class(Exception) end; EB = class(Exception) end;
+    function Mk(): array of string;
+    begin
+      SetLength(Result, 2); Result[0] := 'a' + IntToStr(1); Result[1] := 'b' + IntToStr(2)
+    end;
+    procedure Outer();
+    var X: string;
+    begin
+      try
+        for X in Mk() do
+          try raise EB.Create('b') except on E: EA do WriteLn('a') end;
+      except on E: EB do WriteLn('caught outside the loop') end;
+    end;
+    procedure Inner();
+    var X: string;
+    begin
+      try
+        for X in Mk() do
+          try raise EB.Create(X) except on E: EB do Write(E.Message, ' ') end;
+        WriteLn('loop done');
+      except on E: EB do WriteLn('not reached') end;
+    end;
+    begin
+      Outer();
+      Inner();
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'caught outside the loop' + LE +
+    'a1 b2 loop done' + LE, Output);
 end;
 
 initialization

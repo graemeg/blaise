@@ -303,8 +303,10 @@ const
   UNW_F_ABS = 4;              { location = pointer-table index of an address }
 {$IFDEF CPUARM64}
   JB_FP_OFS = 80;             { x29 in the jmp_buf }
+  JB_PC_OFS = 88;             { x30: the return address of the setjmp call }
 {$ELSE}
   JB_FP_OFS = 8;              { %rbp in the jmp_buf }
+  JB_PC_OFS = 56;             { the return address of the setjmp call }
 {$ENDIF}
 
 type
@@ -470,19 +472,25 @@ end;
   every frame; and, unless the frame is the target -- the frame of the try
   that catches, which carries on running -- its own slots. }
 procedure UnwCleanFrame(ABlk, ARtn: Pointer; AFrame: Pointer; APC: UInt;
-  AIsTarget: Boolean);
+  AIsTarget: Boolean; ATryPC: UInt);
 var
-  Off, Lo, Hi: UInt;
+  Off, TryOff, Lo, Hi: UInt;
   NRtn, NPtrs, NSlotsAll, First, N, I: Int;
   S: UInt;
   W: UInt32;
 begin
   Off := APC - UInt(PPointer(ABlk + 8)^) - PUInt32(ARtn)^;
+  TryOff := ATryPC - UInt(PPointer(ABlk + 8)^) - PUInt32(ARtn)^;
   NRtn := PUInt32(ABlk + 20)^;
   NPtrs := PUInt32(ABlk + 24)^;
   NSlotsAll := PUInt32(ABlk + 28)^;
-  { temporaries: a range whose statement spans a try is left to that
-    statement when its handler is in this very frame }
+  { temporaries: a range whose statement spans the try whose handler
+    catches, in this very frame, is left to that statement, which carries
+    on after the handler.  Only that try: a range open across another try
+    of the frame (one nested in it, or a finally's saved exception around
+    a try in the finally body) is released, as its statement is left (it
+    leaked).  The catching try is the one whose setjmp call returns to
+    ATryPC. }
   First := PUInt32(ARtn + 20)^;
   N := PUInt32(ARtn + 28)^;
   S := UInt(ABlk) + UNW_HDR_SIZE + UInt(NPtrs) * 8 +
@@ -494,7 +502,8 @@ begin
     Hi := PUInt32(Pointer(S + 4))^;
     W := PUInt32(Pointer(S + 12))^;
     if (Off >= Lo) and (Off < Hi) and
-       not (AIsTarget and (((W shr 8) and UNW_F_SPANS_TRY) <> 0)) then
+       not (AIsTarget and (((W shr 8) and UNW_F_SPANS_TRY) <> 0) and
+            (TryOff >= Lo) and (TryOff < Hi)) then
     begin
       if ((W shr 8) and UNW_F_ABS) <> 0 then
         { a static slot: its address is in the block's pointer table }
@@ -523,13 +532,14 @@ end;
 
 procedure _UnwindCleanup(ATarget: Pointer);
 var
-  TargetFP, Callee, FP: UInt;
+  TargetFP, TryPC, Callee, FP: UInt;
   RA, PC: UInt;
   Blk, Rtn: Pointer;
 begin
   g_unw_frames := 0;
   if g_unw_start = nil then Exit;
   TargetFP := UInt(PPointer(ATarget + JB_FP_OFS)^);
+  TryPC := UInt(PPointer(ATarget + JB_PC_OFS)^) - 1;
   { this frame, then _Raise's: the walk starts in _Raise's caller }
   Callee := UInt(_blaise_getfp());
   Callee := UInt(PPointer(Pointer(Callee))^);
@@ -547,7 +557,7 @@ begin
     g_unw_frames := g_unw_frames + 1;
     Rtn := UnwFindRoutine(Blk, PC);
     if Rtn <> nil then
-      UnwCleanFrame(Blk, Rtn, Pointer(FP), PC, FP = TargetFP);
+      UnwCleanFrame(Blk, Rtn, Pointer(FP), PC, FP = TargetFP, TryPC);
     if FP = TargetFP then Exit;
     Callee := FP;
   end;
