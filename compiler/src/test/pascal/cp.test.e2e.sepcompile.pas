@@ -594,6 +594,9 @@ type
     { set and array constants of one name in two units, as scalar ones
       (BUG-20261225-same-named-set-array-consts) }
     procedure TestSameNamedConstants_LastUnitWins_ColdAndWarm;
+    { a generic's body names a constant or variable of one of two units
+      (BUG-20261225-generic-body-unit-qualifier) }
+    procedure TestGenericBody_KeepsUnitQualifier;
     { The consumer's type argument shares its name with a type the generic's
       declaring unit can see: the instance must use the CONSUMER's type. }
     procedure TestGenericBody_TypeArgShadowsDeclaringUnitName;
@@ -9591,6 +9594,100 @@ begin
       '7hi2.5 4 22 18446744073709551615hi!' + #10 + '14hi3441118y4' + #10 +
       '7hi2.5 1 22 18446744073709551615hi!' + #10 + '14hi3441118y4' + #10 +
       '53' + #10 + '50' + #10 + 'c' + #10 + '59' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestGenericBody_KeepsUnitQualifier;
+const
+  OneSrc =
+    '''
+    unit QOne;
+    interface
+    type
+      TB = set of Byte;
+      TS = set of 0..7;
+    const
+      N = 1;
+      F = 1.5;
+      ST = 's1';
+      BS: TB = [1, 100];
+      SS: TS = [1];
+      AR: array[0..1] of Int = (1, 5);
+    var
+      V: Int = 1;
+    implementation
+    end.
+    ''';
+  UnitSrc =
+    '''
+    unit QTwo;
+    interface
+    type
+      TB = set of Byte;
+      TS = set of 0..7;
+    const
+      N = 2;
+      F = 2.5;
+      ST = 's2';
+      BS: TB = [2, 100];
+      SS: TS = [2];
+      AR: array[0..1] of Int = (2, 5);
+    var
+      V: Int = 2;
+    implementation
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program QProg;
+    uses QOne, QTwo;
+    type
+      TG<T> = class
+      public
+        const M = QOne.N + 40;
+        procedure P();
+      end;
+    procedure TG<T>.P();
+    const
+      L = QOne.N * 7;
+      A: array[0..1] of Int = (QOne.N, QTwo.N);
+    begin
+      QOne.V := 9;
+      WriteLn(L, A[0], A[1], QOne.ST, QOne.F, QOne.V, QTwo.V, QOne.AR[0]);
+      case QOne.V - 8 of
+        QOne.N: WriteLn('one');
+        QTwo.N: WriteLn('two');
+      end
+    end;
+    begin
+      TG<Byte>.Create().P();
+      WriteLn(TG<Byte>.M)
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/QOne.pas', OneSrc);
+  WriteFile(FScratch + '/QTwo.pas', UnitSrc);
+  ProgPas := FScratch + '/qprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/qprog';
+  CacheDir := FScratch + '/units-qprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '712s11.5921' + #10 + 'one' + #10 + '41' + #10, Captured);
   end
 end;
 

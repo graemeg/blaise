@@ -2871,6 +2871,7 @@ begin
   else if AExpr is TIdentExpr then
   begin
     IE := TIdentExpr.Create();
+    IE.QualifierUnit := TIdentExpr(AExpr).QualifierUnit;
     IE.Name := TIdentExpr(AExpr).Name;
     { Note: leave IsConstant/ParamMode/IsImplicitSelf/etc. nil/false —
       semantic analyser must re-resolve in the new instance's scope. }
@@ -2879,6 +2880,7 @@ begin
   else if AExpr is TFieldAccessExpr then
   begin
     FA := TFieldAccessExpr.Create();
+    FA.QualifierUnit := TFieldAccessExpr(AExpr).QualifierUnit;
     FA.RecordName    := TFieldAccessExpr(AExpr).RecordName;
     FA.FieldName     := TFieldAccessExpr(AExpr).FieldName;
     FA.Base          := CloneExpr(TFieldAccessExpr(AExpr).Base);
@@ -2959,6 +2961,7 @@ begin
   else if AExpr is TMethodCallExpr then
   begin
     MCE := TMethodCallExpr.Create();
+    MCE.QualifierUnit := TMethodCallExpr(AExpr).QualifierUnit;
     MCE.ObjectName := TMethodCallExpr(AExpr).ObjectName;
     MCE.Name       := TMethodCallExpr(AExpr).Name;
     MCE.ObjExpr    := CloneExpr(TMethodCallExpr(AExpr).ObjExpr);
@@ -3065,6 +3068,7 @@ begin
   if AStmt is TAssignment then
   begin
     AS_ := TAssignment.Create();
+    AS_.QualifierUnit := TAssignment(AStmt).QualifierUnit;
     AS_.Name := TAssignment(AStmt).Name;
     AS_.Expr := CloneExpr(TAssignment(AStmt).Expr);
     Result := AS_;
