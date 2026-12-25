@@ -443,6 +443,10 @@ type
       to the unwinder, which releases it once: raised there, from a call
       after it, in a case, nested, caught or re-raised in the loop }
     procedure TestDebug_RaiseInForIn_NoLeak;
+    { a loop condition reading a field of any type off a call result releases
+      the object on every pass (x86-64 leaked one per pass for fields that are
+      not objects) }
+    procedure TestDebug_LoopConditionFieldOfTransient;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7082,6 +7086,64 @@ begin
     '~f c ~f c 0' + LE +
     '~g 5:in 0' + LE +
     'f ~h 6:fin 0' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_LoopConditionFieldOfTransient;
+const
+  Src = '''
+    program LoopConditions;
+    uses SysUtils;
+    type
+      TE = (eA, eB, eC);
+      TObj = class
+        I8: Int8; I16: Int16; I32: Int32; I64: Int; U8: Byte; U16: UInt16; U32: UInt32;
+        U64: UInt64; F: Float64; B: Boolean; E: TE; S: string;
+        constructor Create();
+        destructor Destroy; override;
+        function Me(): TObj;
+      end;
+    var Live: Int;
+    constructor TObj.Create(); begin Inc(Live); I8 := -1; B := True; E := eC; S := 'abc' end;
+    destructor TObj.Destroy; begin Dec(Live); inherited Destroy() end;
+    function TObj.Me(): TObj; begin Result := Self end;
+    function Mk(): TObj; begin Result := TObj.Create() end;
+    procedure Check(const N: string; A: Int);
+    begin
+      Write(N, A, ':', Live, ' ');
+      Live := 0
+    end;
+    procedure Go();
+    var A: Int;
+    begin
+      A := 3; while Mk().I8 < A do A := A - 1; Check('i8 ', A);
+      A := 3; while Mk().I16 < A do A := A - 1; Check('i16 ', A);
+      A := 3; while Mk().I32 < A do A := A - 1; Check('i32 ', A);
+      A := 3; while Mk().I64 < A do A := A - 1; Check('i64 ', A);
+      A := 3; while Mk().U8 < A do A := A - 1; Check('u8 ', A);
+      A := 3; while Mk().U16 < A do A := A - 1; Check('u16 ', A);
+      A := 3; while Mk().U32 < A do A := A - 1; Check('u32 ', A);
+      A := 3; while Mk().U64 < UInt64(A) do A := A - 1; Check('u64 ', A);
+      A := 3; while Mk().F < A do A := A - 1; Check('f ', A);
+      A := 3; while Mk().B and (A > 0) do A := A - 1; Check('b ', A);
+      A := 3; while (Mk().E = eC) and (A > 0) do A := A - 1; Check('e ', A);
+      A := 3; while Length(Mk().S) < A do A := A - 1; Check('s ', A);
+      A := 3; while Mk().Me().I8 < A do A := A - 1; Check('me ', A);
+      A := 3; repeat A := A - 1 until Mk().I8 >= A; Check('rep ', A);
+      WriteLn()
+    end;
+    begin
+      Go()
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'i8 -1:0 i16 0:0 i32 0:0 i64 0:0 u8 0:0 u16 0:0 u32 0:0 u64 0:0 f 0:0 b 0:0 e 0:0 s 3:0 me -1:0 rep -1:0 ' + LE, Output);
 end;
 
 initialization

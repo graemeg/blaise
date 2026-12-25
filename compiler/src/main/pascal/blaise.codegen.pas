@@ -384,10 +384,10 @@ function InstancesHaveManagedStatics(AInstances, ARecInstances: TObjectList): Bo
 function UnitNeedsInit(AUnit: TUnit): Boolean;
 
 { True if evaluating AExpr MIGHT defer a release to the statement end: a
-  retained class/interface field read whose base is an owned transient
-  (MakeObj().ClassField), or a call that holds its receiver for the call (a
-  method, getter or interface call on a receiver the caller does not own, a
-  call through a method pointer or closure).  The backends use this to decide
+  field read whose base is an owned transient (MakeObj().Field), or a call
+  that holds its receiver for the call (a method, getter or interface call
+  on a receiver the caller does not own, a call through a method pointer or
+  closure).  The backends use this to decide
   whether a condition/branch site needs the flush-and-materialise path
   (BUG-049): when it returns False the fast fused compare-branch is safe (no
   deferred base to leak).  Conservative — a false positive only costs the
@@ -1209,12 +1209,10 @@ begin
   if AExpr is TFieldAccessExpr then
   begin
     FA := TFieldAccessExpr(AExpr);
-    { a retained class/interface field read whose base is an owned transient
-      (MakeObj().ClassField).  Interface fields defer on x86-64 too, so
-      include tyInterface. }
+    { a field read whose base is an owned transient (MakeObj().Field):
+      x86-64 defers the base's release for a field of any type, an ordinal
+      as well as a class or interface }
     if (FA.Base <> nil) and FA.IsClassAccess and (FA.FieldInfo <> nil) and
-       (FA.FieldInfo.TypeDesc <> nil) and
-       (FA.FieldInfo.TypeDesc.Kind in [tyClass, tyInterface]) and
        (not FA.IsConstant) and ArcExprOwnsRef(FA.Base) then
       Exit(True);
     { a getter or a parenless method call holds its receiver unless that is

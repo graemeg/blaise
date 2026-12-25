@@ -54,6 +54,7 @@ type
     procedure TestCodegen_OverflowingMethodCall_NilClosureIsAPair;
     procedure TestCodegen_PointerCastOfCallResult_ReleasedX86;
     procedure TestCodegen_LoopConditionParkedOperand_FlushedX86;
+    procedure TestCodegen_LoopConditionFieldOfTransient_FlushedX86;
     { ------------------------------------------------------------------ }
     { Parser                                                               }
     { ------------------------------------------------------------------ }
@@ -727,6 +728,43 @@ begin
     Pos('jne .Lwbody', Code) + 1);
   AssertTrue('the subscripted string is released before the branch: ' + Loop,
     Pos('callq _StringRelease', Loop) >= 0);
+end;
+
+{ A loop condition reading a field that is not an object off a call
+  result -- Mk().N < I -- releases the object before it branches: the
+  fused branch skipped the flush, and x86-64 leaked one object per pass. }
+procedure TProcFuncTests.TestCodegen_LoopConditionFieldOfTransient_FlushedX86;
+const
+  Src = '''
+    program P;
+    type
+      TObj = class
+        N: Int8;
+      end;
+    var
+      I: Int;
+    function Mk(): TObj;
+    begin
+      Result := TObj.Create();
+    end;
+    begin
+      I := 0;
+      while Mk().N < I do
+        I := I - 1;
+    end.
+    ''';
+var
+  Code, Loop: string;
+  A, B: Int;
+begin
+  Code := GenAsm(Src, TargetX86_64);
+  A := Pos('callq Mk', Code);
+  AssertTrue('Mk called', A >= 0);
+  B := Pos(' .Lwbody', Copy(Code, A, Length(Code)));
+  AssertTrue('the loop branches', B >= 0);
+  Loop := Copy(Code, A, B);
+  AssertTrue('the object is released before the branch: ' + Loop,
+    Pos('callq _ClassRelease', Loop) >= 0);
 end;
 
 procedure TProcFuncTests.TestCodegen_PointerCastOfCallResult_ReleasedX86;
