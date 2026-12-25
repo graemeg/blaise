@@ -8891,7 +8891,7 @@ begin
         if NewFDecl.IsUnretained then
           RT.FindField(FldName).IsUnretained := True;
         RT.FindField(FldName).Visibility    := NewFDecl.Visibility;
-        RT.FindField(FldName).DeclaringUnit := FCurrentUnitName;
+        RT.FindField(FldName).DeclaringUnit := Templ.DefUnitName;
         RT.FindField(FldName).DeclaringType := ATypeName;
       end;
     end;
@@ -9014,7 +9014,7 @@ begin
       PropInfo.IsDefault := NewPDecl.IsDefault;
       PropInfo.IsStatic := NewPDecl.IsStatic;
       PropInfo.Visibility    := NewPDecl.Visibility;
-      PropInfo.DeclaringUnit := FCurrentUnitName;
+      PropInfo.DeclaringUnit := Templ.DefUnitName;
       PropInfo.DeclaringType := ATypeName;
       Self.CheckPropertyAccessors(RT, PropInfo, NewPDecl.Line, NewPDecl.Col);
       RT.AddProperty(PropInfo);
@@ -9246,7 +9246,7 @@ begin
         RT.FindField(FldName).IsWeak := NewFDecl.IsWeak;
         RT.FindField(FldName).IsUnretained := NewFDecl.IsUnretained;
         RT.FindField(FldName).Visibility    := NewFDecl.Visibility;
-        RT.FindField(FldName).DeclaringUnit := FCurrentUnitName;
+        RT.FindField(FldName).DeclaringUnit := Templ.DefUnitName;
         RT.FindField(FldName).DeclaringType := ATypeName;
       end;
     end;
@@ -9326,7 +9326,7 @@ begin
       RPInfo.IsDefault := RPDecl.IsDefault;
       RPInfo.IsStatic := RPDecl.IsStatic;
       RPInfo.Visibility    := RPDecl.Visibility;
-      RPInfo.DeclaringUnit := FCurrentUnitName;
+      RPInfo.DeclaringUnit := Templ.DefUnitName;
       RPInfo.DeclaringType := ATypeName;
       Self.CheckPropertyAccessors(RT, RPInfo, RPDecl.Line, RPDecl.Col);
       RT.AddProperty(RPInfo);

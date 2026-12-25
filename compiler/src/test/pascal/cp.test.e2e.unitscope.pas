@@ -95,6 +95,9 @@ type
     { a call qualified by a unit's name }
     procedure TestRun_QualifiedCall;
     procedure TestRun_QualifiedProceduralVariable;
+    { the private members of a used unit's generic }
+    procedure TestCompile_PrivateFieldOfAUnitsGeneric;
+    procedure TestRun_PrivateFieldInAGenericsUnit;
   end;
 
 implementation
@@ -2827,6 +2830,227 @@ begin
     end.
     ''',
     '11 12 11 12 12 11 12 ');
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_PrivateFieldOfAUnitsGeneric;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TG<T> = class
+      private
+        FV: T;
+      public
+        X: Int;
+      end;
+    implementation
+    end.
+    ''');
+  AssertRefused('read', '''
+    program p;
+    uses ua;
+    var
+      G: TG<Int>;
+    begin
+      G := TG<Int>.Create();
+      WriteLn(G.FV);
+    end.
+    ''',
+    '''FV'' is not accessible from here');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TG<T> = class
+      private
+        FV: T;
+      public
+        X: Int;
+      end;
+    implementation
+    end.
+    ''');
+  AssertRefused('written', '''
+    program p;
+    uses ua;
+    var
+      G: TG<Int>;
+    begin
+      G := TG<Int>.Create();
+      G.FV := 3;
+    end.
+    ''',
+    '''FV'' is not accessible from here');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TG<T> = class
+      private
+        FV: T;
+        property PV: T read FV write FV;
+      end;
+    implementation
+    end.
+    ''');
+  AssertRefused('a property', '''
+    program p;
+    uses ua;
+    var
+      G: TG<Int>;
+    begin
+      G := TG<Int>.Create();
+      G.PV := 3;
+    end.
+    ''',
+    '''PV'' is not accessible from here');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TG<T> = record
+      private
+        FV: T;
+      end;
+    implementation
+    end.
+    ''');
+  AssertRefused('of a record', '''
+    program p;
+    uses ua;
+    var
+      G: TG<Int>;
+    begin
+      G.FV := 3;
+    end.
+    ''',
+    '''FV'' is not accessible from here');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TG<T> = class
+      protected
+        PT: T;
+      end;
+    implementation
+    end.
+    ''');
+  AssertRefused('protected', '''
+    program p;
+    uses ua;
+    var
+      G: TG<Int>;
+    begin
+      G := TG<Int>.Create();
+      G.PT := 3;
+    end.
+    ''',
+    '''PT'' is not accessible from here');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PrivateFieldInAGenericsUnit;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TG<T> = class
+      private
+        FV: T;
+      protected
+        PT: T;
+      public
+        procedure Cp(O: TG<T>);
+        function Get: T;
+      end;
+      TH<T> = class
+      private
+        FH: T;
+      public
+        function Peek(G: TG<T>): T;
+      end;
+    function Own: Int;
+    function Gen<T>(A: T): T;
+    implementation
+    procedure TG<T>.Cp(O: TG<T>);
+    begin
+      FV := O.FV;
+      Self.FV := O.FV;
+    end;
+    function TG<T>.Get: T;
+    begin
+      Result := FV;
+    end;
+    function TH<T>.Peek(G: TG<T>): T;
+    begin
+      Result := G.FV;
+    end;
+    function Own: Int;
+    var
+      G: TG<Int>;
+    begin
+      G := TG<Int>.Create();
+      G.FV := 4;
+      Result := G.FV;
+    end;
+    function Gen<T>(A: T): T;
+    var
+      G: TG<T>;
+    begin
+      G := TG<T>.Create();
+      G.FV := A;
+      Result := G.FV;
+    end;
+    end.
+    ''');
+  AssertPrints('in the unit, a descendant and the program', '''
+    program p;
+    uses ua;
+    type
+      TD = class(TG<Int>)
+        procedure S;
+      end;
+      TL<T> = class
+      private
+        FL: T;
+      end;
+    procedure TD.S;
+    begin
+      PT := 3;
+      Self.PT := 3;
+      Write(Self.PT, ' ');
+    end;
+    var
+      D: TD;
+      L: TL<Int>;
+      H: TH<string>;
+      G: TG<string>;
+    begin
+      D := TD.Create();
+      D.S();
+      Write(Own(), ' ', Gen<Int>(5), ' ');
+      L := TL<Int>.Create();
+      L.FL := 6;
+      Write(L.FL, ' ');
+      D.Cp(D);
+      H := TH<string>.Create();
+      G := TG<string>.Create();
+      WriteLn(Gen<string>('7'), H.Peek(G), ' ', Length(H.Peek(G)) + 7);
+    end.
+    ''',
+    '3 4 5 6 7 7' + #10);
 end;
 
 initialization
