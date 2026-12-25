@@ -20,6 +20,9 @@ type
     function ParseUnit(const ASrc: string): TUnit;
     function IRContains(const AIR, AFragment: string): Boolean;
   published
+    { a set or array constant declared twice, as a scalar one
+      (BUG-20261225-same-named-set-array-consts) }
+    procedure TestSetAndArrayConst_DeclaredTwice_Rejected;
     { a constant of a NAMED array type whose first element is not a single
       token, (-1, 2), is a value list: only a one-token first element was
       seen as one, so it was "Expected ')' but got ','" (GH #274) }
@@ -1647,6 +1650,24 @@ begin
       Err := E.Message;
   end;
   AssertTrue(Err, Pos('cannot begin with a parenthesis', Err) >= 0);
+end;
+
+procedure TConstTests.TestSetAndArrayConst_DeclaredTwice_Rejected;
+const
+  Cases: array[0..3] of string = (
+    'const X: TS = [1]; X: TS = [2];', 'const X: TS = [1]; X = 3;',
+    'const X: array[0..0] of Int = (1); X: array[0..0] of Int = (2);',
+    'type X = Int; const X: TS = [1];');
+var
+  I: Int;
+  Err: string;
+begin
+  for I := 0 to High(Cases) do
+  begin
+    Err := SemanticError('program P; type TS = set of 0..7; ' + Cases[I] +
+      ' begin end.');
+    AssertTrue(Cases[I] + ': ' + Err, Pos('Duplicate identifier', Err) >= 0);
+  end;
 end;
 
 initialization

@@ -514,7 +514,10 @@ type
     function  FoldSetExpr(CD: TConstDecl; AType: TTypeDesc): TSetTypeDesc;
     { Resolve a set-valued const decl (IsSet): fold the member bitmask into
       CD.IntVal and register the const symbol with its tySet type. }
-    procedure AnalyseSetConstDecl(ACD: TConstDecl; AIsInterface: Boolean = False);
+    procedure AnalyseSetConstDecl(ABlock: TBlock; AIndex: Int; ACD: TConstDecl;
+      AIsInterface: Boolean = False);
+    procedure DefineConstSym(ABlock: TBlock; AIndex: Int; CD: TConstDecl;
+      Sym: TSymbol);
     function  ResolveSetConstValue(ACD: TConstDecl; AIsInterface: Boolean;
       AVarSet: TTypeDesc): TSetTypeDesc;
     function  ResolveSetMemberOrd(const AMember: string; ACD: TConstDecl;
@@ -12060,7 +12063,8 @@ begin
   Result := SetDesc;
 end;
 
-procedure TSemanticAnalyser.AnalyseSetConstDecl(ACD: TConstDecl; AIsInterface: Boolean);
+procedure TSemanticAnalyser.AnalyseSetConstDecl(ABlock: TBlock; AIndex: Int;
+  ACD: TConstDecl; AIsInterface: Boolean);
 var
   SetDesc: TSetTypeDesc;
   Sym:     TSymbol;
@@ -12090,8 +12094,7 @@ begin
   end
   else
     Sym.ConstValue := ACD.IntVal;
-  if not FTable.Define(Sym) then
-    Sym.Free();   { duplicate — cross-unit shadowing tolerated, like scalar consts }
+  Self.DefineConstSym(ABlock, AIndex, ACD, Sym);
 end;
 
 procedure TSemanticAnalyser.FoldStringParts(CD: TConstDecl);
@@ -12264,29 +12267,16 @@ begin
   end;
 end;
 
-{ Define the folded scalar constant CD (the AIndex-th of ABlock) with type TD:
-  a same-block duplicate is an error, a cross-unit collision last-wins. }
-procedure TSemanticAnalyser.DefineScalarConst(ABlock: TBlock; AIndex: Int;
-  CD: TConstDecl; TD: TTypeDesc);
+{ Define the symbol of constant CD, entry AIndex of ABlock.  A same-named
+  constant of a unit used earlier gives way to it, and stays in reach as
+  Unit.Name; a second declaration of the name in the block is an error. }
+procedure TSemanticAnalyser.DefineConstSym(ABlock: TBlock; AIndex: Int;
+  CD: TConstDecl; Sym: TSymbol);
 var
-  I, J:   Int;
-  Sym:    TSymbol;
-  RefSym: TSymbol;
-  Prev:   TSymbol;
+  J: Int;
+  RefSym, Prev: TSymbol;
   IsSameBlockDup: Boolean;
 begin
-  I := AIndex;
-  { An untyped constant whose type is not the one its literal kind implies
-    (an alias, an enum member, Int64 by magnitude) records that type, so a
-    unit that imports it from the cached .bif types it identically
-    (RegisterConsts falls back to the literal kind: string / Double /
-    Integer). }
-  if (CD.TypeName = '') and (TD <> nil) and (TD <> FTable.TypeString) and
-     (TD <> FTable.TypeDouble) and (TD <> FTable.TypeInteger) then
-    CD.TypeName := TD.Name;
-  Sym              := TSymbol.Create(CD.Name, skConstant, TD);
-  Sym.ConstValue   := CD.IntVal;
-  Sym.ConstString  := CD.StrVal;
   if not FTable.Define(Sym) then
   begin
     { A module-name marker blocking the Define is always a hard error
@@ -12301,12 +12291,13 @@ begin
     { Same-block duplicate (the unit declares the name twice itself) is a
       hard error. }
     IsSameBlockDup := False;
-    for J := 0 to I - 1 do
-      if SameText(TConstDecl(ABlock.ConstDecls.Items[J]).Name, CD.Name) then
-      begin
+    for J := 0 to ABlock.ConstDecls.Count - 1 do
+      if (J <> AIndex) and
+         SameText(TConstDecl(ABlock.ConstDecls.Items[J]).Name, CD.Name) then
         IsSameBlockDup := True;
-        Break;
-      end;
+    for J := 0 to ABlock.TypeDecls.Count - 1 do
+      if SameText(TTypeDecl(ABlock.TypeDecls.Items[J]).Name, CD.Name) then
+        IsSameBlockDup := True;
     if IsSameBlockDup then
     begin
       Sym.Free();
@@ -12327,6 +12318,26 @@ begin
     value regardless of which unit won the bare (flat) slot. }
   if Sym.OwningUnit <> '' then
     RegisterUnitSymbol(Sym.OwningUnit, Sym);
+end;
+
+{ Define the folded scalar constant CD (the AIndex-th of ABlock) with type TD. }
+procedure TSemanticAnalyser.DefineScalarConst(ABlock: TBlock; AIndex: Int;
+  CD: TConstDecl; TD: TTypeDesc);
+var
+  Sym: TSymbol;
+begin
+  { An untyped constant whose type is not the one its literal kind implies
+    (an alias, an enum member, Int64 by magnitude) records that type, so a
+    unit that imports it from the cached .bif types it identically
+    (RegisterConsts falls back to the literal kind: string / Double /
+    Integer). }
+  if (CD.TypeName = '') and (TD <> nil) and (TD <> FTable.TypeString) and
+     (TD <> FTable.TypeDouble) and (TD <> FTable.TypeInteger) then
+    CD.TypeName := TD.Name;
+  Sym := TSymbol.Create(CD.Name, skConstant, TD);
+  Sym.ConstValue := CD.IntVal;
+  Sym.ConstString := CD.StrVal;
+  Self.DefineConstSym(ABlock, AIndex, CD, Sym);
 end;
 
 procedure TSemanticAnalyser.DefineGlobalLastWins(ASym: TSymbol;
@@ -12668,7 +12679,7 @@ begin
       scope (AnalyseTypeDecls ran before this pass). }
     if CD.IsSet or Self.IsSetConstExpr(CD.IntValueExpr) then
     begin
-      AnalyseSetConstDecl(CD, AIsInterface);
+      AnalyseSetConstDecl(ABlock, I, CD, AIsInterface);
       Continue;
     end;
     if not CD.IsArrayConst then Continue;
@@ -12758,16 +12769,7 @@ begin
     Sym.ConstArray := TStringList.Create();
     for J := 0 to CD.ArrayElements.Count - 1 do
       Sym.ConstArray.Add(CD.ArrayElements[J]);
-    if not FTable.Define(Sym) then
-    begin
-      Sym.Free();
-      { A module-name marker blocking the Define is a hard error
-        (issue #84); other clashes keep the silent-skip tolerance. }
-      RefSym := FTable.CurrentScope.LookupLocal(CD.Name);
-      if (RefSym <> nil) and (RefSym.Kind = skModule) then
-        SemanticError(Format('Duplicate identifier ''%s''', [CD.Name]),
-          CD.Line, CD.Col);
-    end;
+    Self.DefineConstSym(ABlock, I, CD, Sym);
   end;
   FConstBlock := OuterBlock;
   FConstDecl := OuterDecl;
