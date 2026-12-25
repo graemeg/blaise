@@ -24,6 +24,9 @@ type
     procedure SetUp; override;
   published
     procedure TestRun_ExternalAssembler_InternalLinker;
+    { the debug records: packed, with pointers that are not aligned, and a
+      comment on most lines }
+    procedure TestRun_DebugOpdf_EachAssemblerAndLinker;
   end;
 
 implementation
@@ -130,6 +133,46 @@ begin
     put 10
     ''', Output);
   AssertEquals('exit code', 0, Code);
+end;
+
+procedure TE2EAssemblersTests.TestRun_DebugOpdf_EachAssemblerAndLinker;
+const
+  Ids: array[0..1] of string = ('internal', 'external');
+var
+  Output, What: string;
+  Code, A, L: Int;
+begin
+  if not E2ERunsOnHost() or not ToolchainAvailable() then
+  begin
+    Ignore('<no assembler for the target>');
+    Exit;
+  end;
+  WriteScratchUnit(UnitSrc);
+  for A := 0 to 1 do
+    for L := 0 to 1 do
+    begin
+      What := Ids[A] + ' assembler, ' + Ids[L] + ' linker: ';
+      SetLength(FCompilerArgs, 5);
+      FCompilerArgs[0] := '--assembler';
+      FCompilerArgs[1] := Ids[A];
+      FCompilerArgs[2] := '--linker';
+      FCompilerArgs[3] := Ids[L];
+      FCompilerArgs[4] := '--debug-opdf';
+      CompileAndRunInScratch('''
+        program p;
+        uses AsmBox;
+        const
+          Text = 'a "quoted" # and \ text';
+        begin
+          WriteLn(UnitBox(False), ' ', Text);
+        end.
+        ''', Output, Code);
+      FCompilerArgs := nil;
+      AssertEquals(What + 'output', '''
+        unit0 a "quoted" # and \ text
+        ''', Output);
+      AssertEquals(What + 'exit code', 0, Code);
+    end;
 end;
 
 initialization

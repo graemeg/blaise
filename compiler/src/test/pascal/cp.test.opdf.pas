@@ -11,7 +11,7 @@ unit cp.test.opdf;
 interface
 
 uses
-  Classes, SysUtils, blaise.testing,
+  Classes, SysUtils, StrUtils, blaise.testing,
   uLexer, uParser, uAST, uSemantic, uDebugOPDF, uDebugFacts,
   blaise.codegen.native, blaise.codegen.target, cp.test.harness, uStrCompat;
 
@@ -1038,7 +1038,7 @@ begin
       end.
       ''');
   AssertTrue('method gets a function scope record',
-    Pos('recFunctionScope: TThing..Bump', O) > 0);
+    Pos('recFunctionScope: TThing_Bump', O) > 0);
 end;
 
 procedure TOPDFTests.TestOPDF_DestructorScope_Emitted;
@@ -1375,7 +1375,8 @@ begin
         E.DarwinSymbols := Tgt.OS = osMacOS;
         E.SetFacts(CG.GetDebugFacts());
         Lines.Text := E.GetOutput();
-        FOPDF := Lines.Text;
+        { '//' starts a trailing comment on macOS }
+        FOPDF := ReplaceAll(Lines.Text, '  // ', '  # ');
       finally
         E.Free();
       end;
