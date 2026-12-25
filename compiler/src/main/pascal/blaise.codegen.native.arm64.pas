@@ -4916,7 +4916,9 @@ begin
     Self.EmitManagedAddRefAt(T, 'x19');
     Self.Emit(#9'b ' + LNext);
     Self.Emit(LRel + ':');
-    Self.EmitManagedReleaseAt(T, 'x19', False);
+    { nil each slot before its release: when a destructor raises,
+      _DynArrayRelease runs the hook again for the rest }
+    Self.EmitManagedReleaseAt(T, 'x19', True);
     Self.Emit(LNext + ':');
     EmitAddSubImm('add', 'x19', 'x19', T.RawSize());
     Self.Emit(#9'sub x22, x22, #1');

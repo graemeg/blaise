@@ -185,6 +185,8 @@ procedure _RuntimeError(ACode: Int32; const AMsg: string); external name '_Runti
 procedure _BlaiseFreeMem(Ptr: Pointer);          external name '_BlaiseFreeMem';
 function  _CleanupGuarded(Cleanup, Obj: Pointer; AFieldsOnly: Int64): Pointer;
   external name '_CleanupGuarded';
+function  _ElemsReleaseGuarded(Hook, Data: Pointer; Count: Int64): Pointer;
+  external name '_ElemsReleaseGuarded';
 procedure _Raise(Obj: Pointer); external name '_Raise';
 procedure _WeakZeroSlots(Target: Pointer);       external name '_WeakZeroSlots';
 
@@ -821,7 +823,7 @@ var
   OldRC:  Int;
   HookP:  ^Pointer;
   LenP:   PDaLen;
-  Hook:   TDynElemHook;
+  Raised, Again: Pointer;
 begin
   if Ptr = nil then Exit;
   RC := PInteger(Ptr + DA_RC_OFS);
@@ -832,13 +834,34 @@ begin
     if GLTEnabled then LTDelete(Ptr);
     { the last reference: release the managed elements first }
     HookP := Ptr + DA_HOOK_OFS;
-    if HookP^ <> nil then
+    Raised := nil;
+    if HookP^ = Pointer(@_DynElemsString) then
     begin
+      { a string's release runs no code that can raise }
       LenP := PDaLen(Ptr + DA_LEN_OFS);
-      Hook := TDynElemHook(HookP^);
-      Hook(Ptr, LenP^, 0);
+      _DynElemsString(Ptr, LenP^, 0);
+    end
+    else if HookP^ <> nil then
+    begin
+      { An element whose destructor raises does not leave the rest behind:
+        the hook runs again for them (every hook nils an element before
+        releasing it, so none is released twice), the block is freed, and
+        the exception propagates; one raised later replaces it, as in
+        _ClassRelease. }
+      LenP := PDaLen(Ptr + DA_LEN_OFS);
+      Raised := _ElemsReleaseGuarded(HookP^, Ptr, LenP^);
+      while Raised <> nil do
+      begin
+        Again := _ElemsReleaseGuarded(HookP^, Ptr, LenP^);
+        if Again = nil then
+          Break;
+        _ClassRelease(Raised);
+        Raised := Again;
+      end;
     end;
     _BlaiseFreeMem(Ptr - DA_HDR_SIZE);
+    if Raised <> nil then
+      _Raise(Raised);
   end;
 end;
 
@@ -859,11 +882,21 @@ procedure _DynElemsClass(Data: Pointer; Count: Int64; ARetain: Int32);
 var
   I: Int64;
   P: ^Pointer;
+  Q: Pointer;
 begin
   P := Data;
   for I := 0 to Count - 1 do
   begin
-    if ARetain <> 0 then _ClassAddRef(P^) else _ClassRelease(P^);
+    if ARetain <> 0 then
+      _ClassAddRef(P^)
+    else
+    begin
+      { nil first: a destructor that raises leaves the rest to a second
+        pass (_DynArrayRelease), which must not release this one again }
+      Q := P^;
+      P^ := nil;
+      _ClassRelease(Q);
+    end;
     P := Pointer(P) + 8;
   end;
 end;
@@ -872,11 +905,19 @@ procedure _DynElemsDynArray(Data: Pointer; Count: Int64; ARetain: Int32);
 var
   I: Int64;
   P: ^Pointer;
+  Q: Pointer;
 begin
   P := Data;
   for I := 0 to Count - 1 do
   begin
-    if ARetain <> 0 then _DynArrayAddRef(P^) else _DynArrayRelease(P^);
+    if ARetain <> 0 then
+      _DynArrayAddRef(P^)
+    else
+    begin
+      Q := P^;
+      P^ := nil;
+      _DynArrayRelease(Q);
+    end;
     P := Pointer(P) + 8;
   end;
 end;
@@ -885,13 +926,21 @@ procedure _DynElemsIntf(Data: Pointer; Count: Int64; ARetain: Int32);
 var
   I: Int64;
   P: ^Pointer;
+  Q: Pointer;
 begin
   { an interface element is the 16-byte (obj, itab) pair; only the obj
     half is counted }
   P := Data;
   for I := 0 to Count - 1 do
   begin
-    if ARetain <> 0 then _ClassAddRef(P^) else _ClassRelease(P^);
+    if ARetain <> 0 then
+      _ClassAddRef(P^)
+    else
+    begin
+      Q := P^;
+      P^ := nil;
+      _ClassRelease(Q);
+    end;
     P := Pointer(P) + 16;
   end;
 end;
@@ -900,13 +949,21 @@ procedure _DynElemsRefEnv(Data: Pointer; Count: Int64; ARetain: Int32);
 var
   I: Int64;
   P: ^Pointer;
+  Q: Pointer;
 begin
   { a 'reference to' closure element is (Code, Env); the Env at +8 is the
     counted object }
   P := Data + 8;
   for I := 0 to Count - 1 do
   begin
-    if ARetain <> 0 then _ClassAddRef(P^) else _ClassRelease(P^);
+    if ARetain <> 0 then
+      _ClassAddRef(P^)
+    else
+    begin
+      Q := P^;
+      P^ := nil;
+      _ClassRelease(Q);
+    end;
     P := Pointer(P) + 16;
   end;
 end;

@@ -42,6 +42,9 @@ procedure _PopExcFrame;
   it (a destructor, or the destructor of a field it released, raised):
   _ClassRelease then completes the destruction and raises it again. }
 function _CleanupGuarded(Cleanup, Obj: Pointer; AFieldsOnly: Int64): Pointer;
+{ The same for a dynamic array's element hook releasing Count elements
+  at Data (_DynArrayRelease). }
+function _ElemsReleaseGuarded(Hook, Data: Pointer; Count: Int64): Pointer;
 
 { Program teardown and Halt (ADR-0054).  A program's main registers its
   teardown routine once every unit is initialised: the main thread's
@@ -249,6 +252,28 @@ begin
   end;
   { _Raise left this frame on top and the exception in its slot; the walk
     released what the frames above it owned }
+  _PopExcFrame();
+  ExcSlot := PPointer(Pointer(@Frame[0]) + OFS_EXCEPTION);
+  Result := ExcSlot^;
+end;
+
+type
+  TGuardedElems = procedure(Data: Pointer; Count: Int64; ARetain: Int32);
+
+function _ElemsReleaseGuarded(Hook, Data: Pointer; Count: Int64): Pointer;
+var
+  Frame: array[0..23] of Int64;
+  ExcSlot: PPointer;
+  Run: TGuardedElems;
+begin
+  Run := TGuardedElems(Hook);
+  _PushExcFrame(@Frame[0]);
+  if _blaise_setjmp(@Frame[0]) = 0 then
+  begin
+    Run(Data, Count, 0);
+    _PopExcFrame();
+    Exit(nil);
+  end;
   _PopExcFrame();
   ExcSlot := PPointer(Pointer(@Frame[0]) + OFS_EXCEPTION);
   Result := ExcSlot^;

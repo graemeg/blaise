@@ -3130,7 +3130,9 @@ begin
     Self.EmitManagedAddRefAt(T, '%rbx');
     Self.Emit(#9'jmp ' + LNext);
     Self.Emit(LRel + ':');
-    Self.EmitManagedReleaseAt(T, '%rbx', False);
+    { nil each slot before its release: when a destructor raises,
+      _DynArrayRelease runs the hook again for the rest }
+    Self.EmitManagedReleaseAt(T, '%rbx', True);
     Self.Emit(LNext + ':');
     Self.Emit(Format(#9'addq $%d, %%rbx', [T.RawSize()]));
     Self.Emit(#9'decq %r12');

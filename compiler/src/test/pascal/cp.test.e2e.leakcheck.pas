@@ -472,6 +472,12 @@ type
       finally, Exit and Continue out of the finally, nested finally
       bodies, and a loop }
     procedure TestDebug_FinallyReplacesException;
+    { An element whose destructor raises while a dynamic array is released:
+      the other elements are released, the array freed, and the exception
+      propagates (the rest leaked).  Arrays of objects, of records holding
+      objects, of interfaces and of arrays, and a local array released at
+      the routine's end }
+    procedure TestDebug_RaisingElementDestructors;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7474,6 +7480,74 @@ begin
     '5 5 caught first3' + LE +
     '6 6 caught last' + LE +
     '7 rb1b2b3' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RaisingElementDestructors;
+const
+  Src = '''
+    program RaisingElements;
+    uses SysUtils;
+    type
+      IThing = interface function N(): Int; end;
+      TKid = class(IThing)
+        Id: Int;
+        Boom: Boolean;
+        function N(): Int;
+        destructor Destroy; override;
+      end;
+      TRec = record S: string; K: TKid; end;
+    var Live: Int;
+    function TKid.N(): Int; begin Result := Id end;
+    destructor TKid.Destroy;
+    begin
+      Dec(Live);
+      if Boom then raise Exception.Create('kid ' + IntToStr(Id));
+      inherited Destroy();
+    end;
+    function K(AId: Int; ABoom: Boolean): TKid;
+    begin
+      Result := TKid.Create(); Result.Id := AId; Result.Boom := ABoom; Inc(Live)
+    end;
+    procedure Run(C: Int);
+    var
+      A: array of TKid;
+      R: array of TRec;
+      I: array of IThing;
+      N: array of array of TKid;
+      J: Int;
+    begin
+      case C of
+      1: begin SetLength(A, 4); for J := 0 to 3 do A[J] := K(J, J in [1, 2]); A := nil end;
+      2: begin SetLength(R, 3); for J := 0 to 2 do begin R[J].S := 's' + IntToStr(J); R[J].K := K(J, J = 0) end; R := nil end;
+      3: begin SetLength(I, 3); for J := 0 to 2 do I[J] := K(J, J = 1); I := nil end;
+      4: begin SetLength(N, 2); for J := 0 to 1 do begin SetLength(N[J], 2); N[J][0] := K(J, J = 0); N[J][1] := K(J + 10, False) end; N := nil end;
+      5: begin SetLength(A, 3); for J := 0 to 2 do A[J] := K(J, J = 2) end;
+      end;
+    end;
+    var C: Int;
+    begin
+      for C := 1 to 5 do
+        try
+          Run(C);
+          WriteLn(C, ' no raise live=', Live);
+        except
+          on E: Exception do WriteLn(C, ' caught ', E.Message, ' live=', Live);
+        end;
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1 caught kid 2 live=0' + LE +
+    '2 caught kid 0 live=0' + LE +
+    '3 caught kid 1 live=0' + LE +
+    '4 caught kid 0 live=0' + LE +
+    '5 caught kid 2 live=0' + LE, Output);
 end;
 
 initialization
