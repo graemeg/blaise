@@ -776,8 +776,9 @@ begin
       end;
       { the code labels, and the _UnwindInit call with its two bound
         arguments (named after the section) }
-      if (Pos('unw_', S) >= 0) or (Pos('_UnwindInit', S) >= 0) or
-         (Pos('blaise_unw', S) >= 0) then Continue;
+      if (Pos('unw_', S) >= 0) or (Pos('Lunw.lo:', S) >= 0) or
+         (Pos('_UnwindInit', S) >= 0) or (Pos('blaise_unw', S) >= 0) then
+        Continue;
       R.Add(S);
     end;
     Result := R.Text;
