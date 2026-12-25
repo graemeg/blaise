@@ -1680,15 +1680,21 @@ type
     procedure AnalyseDefaultValueExpr(APar: TMethodParam;
       const AContext: string; ALine, ACol: Int);
     { AnalyseDefaultValueExpr in the view of ADeclUnit, the unit that
-      declared the parameter: a default names constants as that unit sees
-      them, not as the calling unit does. }
+      declared the parameter, and in the scope of its declaration: a default
+      names constants as that unit sees them and as the type AOwner ('' for
+      a routine) does, not as the calling unit or routine does.  ANested: a
+      nested routine's, which may name the constants of the routine around
+      it. }
     procedure AnalyseDefaultInDeclUnit(APar: TMethodParam;
-      const ADeclUnit, AContext: string; ALine, ACol: Int);
+      const ADeclUnit, AOwner: string; ANested: Boolean;
+      const AContext: string; ALine, ACol: Int);
     { Check the defaults of the routines, methods and interface methods that
       ABlock declares, called or not.  A generic one is checked when an
       instance is called: its parameter types are not known before. }
     procedure CheckDefaultValues(ABlock: TBlock);
     procedure CheckDefaultsOf(ADecls: TObjectList);
+    procedure CheckParamDefaults(AParams: TObjectList; const AOwner, AName:
+      string; ANested: Boolean; ALine, ACol: Int);
     { Check that each type named in the heading of a generic that ABlock
       declares, instantiated or not, exists and is visible: constraints,
       fields, parameters and results.  Its bodies are analysed per instance.
@@ -2017,18 +2023,18 @@ type
     { FTable.Lookup of a name used as a value: nil when an enumeration's
       member hides the symbol. }
     function LookupValueSym(const AName: string): TSymbol;
-    { True when ARef's enum is visible from the unit being analysed, so its
-      members are candidates for a bare member name.  FEnumMemberIndex holds
-      every enum the compilation has loaded, but, as for any other name, a
-      unit the current one does not use contributes none (GH #248), and nor
-      does a routine whose body is not being analysed. }
-    function EnumRefVisible(ARef: TEnumMemberRef): Boolean;
     { True for a symbol of an inner scope: a routine's own declaration, or the
       static var or constant AName of the type whose method this is. }
     function IsInnerSym(const AName: string; ASym: TSymbol): Boolean;
     { The constant or (a generic instance's) static var AName of the type whose
       method is being analysed, reachable from here; nil when there is none. }
     function OwnTypeMember(const AName: string): TSymbol;
+    { True when ARef's enum is visible from the unit being analysed, so its
+      members are candidates for a bare member name.  FEnumMemberIndex holds
+      every enum the compilation has loaded, but, as for any other name, a
+      unit the current one does not use contributes none (GH #248), and nor
+      does a routine whose body is not being analysed. }
+    function EnumRefVisible(ARef: TEnumMemberRef): Boolean;
 
     { Comma-separated names of every enum that declares a member AName, in
       declaration order — used to spell out an ambiguity in diagnostics. }
@@ -22721,7 +22727,8 @@ begin
       Par.ResolvedType := Self.ResolveIntfParam(Info);
     FXrefSuspended := FXrefSuspended + 1;
     try
-      Self.AnalyseDefaultInDeclUnit(Par, Info.DeclUnit, AName, ALine, ACol);
+      Self.AnalyseDefaultInDeclUnit(Par, Info.DeclUnit, '', False, AName,
+        ALine, ACol);
     finally
       FXrefSuspended := FXrefSuspended - 1;
     end;
@@ -24124,9 +24131,13 @@ begin
 end;
 
 procedure TSemanticAnalyser.AnalyseDefaultInDeclUnit(APar: TMethodParam;
-  const ADeclUnit, AContext: string; ALine, ACol: Int);
+  const ADeclUnit, AOwner: string; ANested: Boolean; const AContext: string;
+  ALine, ACol: Int);
 var
   Viewed, Hidden: Boolean;
+  SavedHideFrom, SavedHideTo: Int;
+  SavedClass, SavedOwner: TRecordTypeDesc;
+  Owner: TTypeDesc;
 begin
   { Only the first call that omits the argument analyses the default; the
     resolved node is then cloned at every call site.  Analysed in the
@@ -24142,21 +24153,71 @@ begin
   if Viewed then
     TGenericViewFrame(FGenericViews.Items[FGenericViews.Count - 1]).AtCallSite :=
       True;
+  SavedHideFrom := FTable.HideFrom;
+  SavedHideTo := FTable.HideTo;
+  SavedClass := FCurrentClass;
+  SavedOwner := FCurrentMethodOwner;
   try
+    if not ANested then
+    begin
+      { the caller's locals and its class's members are not in scope }
+      if FTable.ScopeDepth > FModuleScopeDepth then
+        FTable.HideScopes(FModuleScopeDepth, FTable.ScopeDepth);
+      FCurrentClass := nil;
+      FCurrentMethodOwner := nil;
+      if AOwner <> '' then
+      begin
+        Owner := FindTypeOrInstantiate(AOwner);
+        if Owner is TRecordTypeDesc then
+          FCurrentMethodOwner := TRecordTypeDesc(Owner);
+      end;
+    end;
     Self.AnalyseDefaultValueExpr(APar, AContext, ALine, ACol);
   finally
+    FCurrentClass := SavedClass;
+    FCurrentMethodOwner := SavedOwner;
+    FTable.HideScopes(SavedHideFrom, SavedHideTo);
     if Viewed then
       Self.LeaveGenericView();
   end;
 end;
 
-procedure TSemanticAnalyser.CheckDefaultsOf(ADecls: TObjectList);
+procedure TSemanticAnalyser.CheckParamDefaults(AParams: TObjectList;
+  const AOwner, AName: string; ANested: Boolean; ALine, ACol: Int);
 var
-  I, J: Int;
-  Decl: TMethodDecl;
+  J: Int;
   Par: TMethodParam;
   Default: TASTExpr;
   ParType: TTypeDesc;
+begin
+  for J := 0 to AParams.Count - 1 do
+  begin
+    Par := TMethodParam(AParams.Items[J]);
+    Default := Par.DefaultValue;
+    if (Default = nil) or (Default.ResolvedType <> nil) then
+      Continue;
+    { a copy is analysed: the first call that omits the argument resolves
+      the declaration's own, and the unit's interface keeps it as written }
+    ParType := Par.ResolvedType;
+    if ParType = nil then
+      Par.ResolvedType := ResolveParamType(Par, ALine, ACol);
+    Par.DefaultValue := CloneExpr(Default);
+    FXrefSuspended := FXrefSuspended + 1;
+    try
+      Self.AnalyseDefaultInDeclUnit(Par, '', AOwner, ANested, AName, ALine,
+        ACol);
+    finally
+      FXrefSuspended := FXrefSuspended - 1;
+      Par.DefaultValue := Default;
+      Par.ResolvedType := ParType;
+    end;
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckDefaultsOf(ADecls: TObjectList);
+var
+  I: Int;
+  Decl: TMethodDecl;
 begin
   if ADecls = nil then Exit;
   for I := 0 to ADecls.Count - 1 do
@@ -24164,27 +24225,8 @@ begin
     Decl := TMethodDecl(ADecls.Items[I]);
     if (Decl.TypeParams <> nil) or (Decl.OwnerTypeParams <> nil) then
       Continue;
-    for J := 0 to Decl.Params.Count - 1 do
-    begin
-      Par := TMethodParam(Decl.Params.Items[J]);
-      Default := Par.DefaultValue;
-      if (Default = nil) or (Default.ResolvedType <> nil) then
-        Continue;
-      { a copy is analysed: the first call that omits the argument resolves
-        the declaration's own, and the unit's interface keeps it as written }
-      ParType := Par.ResolvedType;
-      if ParType = nil then
-        Par.ResolvedType := ResolveParamType(Par, Decl.Line, Decl.Col);
-      Par.DefaultValue := CloneExpr(Default);
-      FXrefSuspended := FXrefSuspended + 1;
-      try
-        Self.AnalyseDefaultValueExpr(Par, Decl.Name, Decl.Line, Decl.Col);
-      finally
-        FXrefSuspended := FXrefSuspended - 1;
-        Par.DefaultValue := Default;
-        Par.ResolvedType := ParType;
-      end;
-    end;
+    Self.CheckParamDefaults(Decl.Params, Decl.OwnerTypeName, Decl.Name,
+      Decl.EnclosingDecl <> nil, Decl.Line, Decl.Col);
   end;
 end;
 
@@ -24202,7 +24244,11 @@ begin
     else if Def is TRecordTypeDef then
       CheckDefaultsOf(TRecordTypeDef(Def).Methods)
     else if Def is TInterfaceTypeDef then
-      CheckDefaultsOf(TInterfaceTypeDef(Def).Methods);
+      CheckDefaultsOf(TInterfaceTypeDef(Def).Methods)
+    else if Def is TProceduralTypeDef then
+      { of a type declared in a routine, too: its scope is open }
+      CheckParamDefaults(TProceduralTypeDef(Def).Params, '',
+        TTypeDecl(ABlock.TypeDecls.Items[I]).Name, True, Def.Line, Def.Col);
   end;
 end;
 
@@ -24642,8 +24688,11 @@ var
   I:        Int;
   Par:      TMethodParam;
   CloneEx:  TASTExpr;
+  Nested:   Boolean;
 begin
   if ADecl = nil then Exit;
+  { a routine of a routine, or a method of a type declared in one }
+  Nested := (ADecl.EnclosingDecl <> nil);
   for I := AArgs.Count to ADecl.Params.Count - 1 do
   begin
     Par := TMethodParam(ADecl.Params.Items[I]);
@@ -24655,11 +24704,11 @@ begin
     FXrefSuspended := FXrefSuspended + 1;
     try
       if ADecl.VisibilityUnit <> '' then
-        Self.AnalyseDefaultInDeclUnit(Par, ADecl.VisibilityUnit, AContext,
-          ALine, ACol)
+        Self.AnalyseDefaultInDeclUnit(Par, ADecl.VisibilityUnit,
+          ADecl.OwnerTypeName, Nested, AContext, ALine, ACol)
       else
-        Self.AnalyseDefaultInDeclUnit(Par, ADecl.OwningUnit, AContext,
-          ALine, ACol);
+        Self.AnalyseDefaultInDeclUnit(Par, ADecl.OwningUnit,
+          ADecl.OwnerTypeName, Nested, AContext, ALine, ACol);
     finally
       FXrefSuspended := FXrefSuspended - 1;
     end;
@@ -29158,7 +29207,8 @@ begin
       if Result <> nil then
         Exit;
     end;
-    if Sym = nil then
+    if (Sym = nil) or
+       ((Sym.Kind = skConstant) and (Sym.OwnerTypeName <> '')) then
     begin
       { Not a normal symbol — try a member const of the type whose method we
         are inside, walking the ancestor chain.  A const member is registered

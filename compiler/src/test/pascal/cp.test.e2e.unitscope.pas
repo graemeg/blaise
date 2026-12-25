@@ -103,6 +103,10 @@ type
     procedure TestRun_PropertyOverStaticVar_Called;
     { a type's own constant is nearer than a module's }
     procedure TestRun_OwnConstantInAMethod;
+    { a parameter's default is resolved where the parameter is declared }
+    procedure TestRun_DefaultNamesOwnConstant;
+    procedure TestRun_DefaultPastTheCallersNames;
+    procedure TestCompile_DefaultInAProceduralType;
   end;
 
 implementation
@@ -3533,6 +3537,276 @@ begin
     end.
     ''',
     '5 6 1 S 2');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_DefaultNamesOwnConstant;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('of a class', '''
+    program p;
+    type
+      T = class
+        const K = 5;
+        function M(X: Int = K): Int;
+        static function S(X: Int = K): Int;
+      end;
+      R = record
+        const K = 6;
+        function M(X: Int = K): Int;
+        Y: Int;
+      end;
+    function T.M(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    function T.S(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    function R.M(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    var
+      V: R;
+    begin
+      WriteLn(T.Create().M(), ' ', T.S(), ' ', V.M());
+    end.
+    ''',
+    '5 5 6' + #10);
+  AssertPrints('beside a global one', '''
+    program prg;
+    const
+      K = 1;
+    type
+      T = class
+        const K = 5;
+        function M(X: Int = K): Int;
+        static function S(X: Int = K): Int;
+      end;
+      U = record
+        const K = 5;
+        function M(X: Int = K): Int;
+      end;
+    function T.M(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    function T.S(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    function U.M(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    var
+      R: U;
+    begin
+      Write(T.Create().M(), ' ', T.S(), ' ', R.M());
+    end.
+    ''',
+    '5 5 5');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      T = class
+      strict private
+        const K = 5;
+      public
+        function M(X: Int = K): Int;
+        static function S(X: Int = K): Int;
+      end;
+      TG<X> = class
+        const Z = 7;
+        function M(A: Int = Z): Int;
+      end;
+      TD = class(T)
+        const J = 6;
+        function N(X: Int = J): Int;
+      end;
+    implementation
+    function T.M(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    function T.S(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    function TG<X>.M(A: Int): Int;
+    begin
+      Result := A;
+    end;
+    function TD.N(X: Int): Int;
+    begin
+      Result := X;
+    end;
+    end.
+    ''');
+  AssertPrints('of a used unit''s class', '''
+    program prg;
+    uses ua;
+    const
+      K = 1;
+      Z = 2;
+      J = 3;
+    type
+      TX = class(TD)
+        const K = 9;
+        function Q: Int;
+      end;
+    function TX.Q: Int;
+    begin
+      Result := Self.M();
+    end;
+    begin
+      Write(T.S(), ' ', TX.Create().Q(), ' ', TD.Create().N(), ' ', TG<Int>.Create().M(), ' ', TG<string>.Create().M());
+    end.
+    ''',
+    '5 5 6 7 7');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_DefaultPastTheCallersNames;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('the class of the caller', '''
+    program prg;
+    const
+      K = 5;
+    type
+      T = class
+        procedure M(X: Int = K);
+      end;
+      C2 = class
+        const K = 7;
+        procedure R;
+      end;
+    procedure P(X: Int = K);
+    begin
+      Write(X, ' ');
+    end;
+    procedure T.M(X: Int);
+    begin
+      Write(X, ' ');
+    end;
+    procedure C2.R;
+    begin
+      P();
+      T.Create().M();
+    end;
+    begin
+      C2.Create().R();
+    end.
+    ''',
+    '5 5 ');
+  AssertPrints('a local of the caller', '''
+    program prg;
+    const
+      K = 5;
+    procedure P(X: Int = K);
+    begin
+      Write(X, ' ');
+    end;
+    procedure Q;
+    const
+      K = 9;
+    begin
+      P();
+    end;
+    begin
+      Q();
+      P();
+    end.
+    ''',
+    '5 5 ');
+  AssertPrints('both', '''
+    program prg;
+    const
+      K = 5;
+    type
+      T = class
+        procedure M(X: Int = K);
+      end;
+    procedure T.M(X: Int);
+    begin
+      Write(X, ' ');
+    end;
+    type
+      U = class
+        const K = 8;
+        procedure R;
+      end;
+    procedure U.R;
+    const
+      K = 9;
+    begin
+      T.Create().M();
+    end;
+    procedure O;
+    const
+      E = 3;
+    procedure N(X: Int = E);
+    begin
+      Write(X, ' ');
+    end;
+    const
+      E2 = 4;
+    begin
+      N();
+    end;
+    begin
+      U.Create().R();
+      T.Create().M();
+      O();
+    end.
+    ''',
+    '5 5 3 ');
+  AssertPrints('a nested routine', '''
+    program prg;
+    procedure O;
+    const
+      E = 3;
+    type
+      F = procedure(X: Int = E);
+    procedure N(X: Int = E);
+    begin
+      Write(X);
+    end;
+    begin
+      N();
+    end;
+    begin
+      O();
+    end.
+    ''',
+    '3');
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_DefaultInAProceduralType;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertRefused('unknown name', '''
+    program p;
+    type
+      F = procedure(X: Int = Zz) of object;
+    begin
+    end.
+    ''',
+    'Undeclared identifier ''Zz''');
 end;
 
 initialization
