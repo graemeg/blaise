@@ -1911,6 +1911,11 @@ type
       first, then the unit's interface as a fallback for symbols not yet
       harvested into the cache. }
     function ResolveQualified(const AUnit, AName: string): TSymbol;
+    { True when a type argument of an open generic view is or contains AName,
+      the canonical 'unit.type'.  The body names a private type of another
+      unit then only through its parameter; one that its source spells out
+      is refused as anywhere else. }
+    function IsInTypeArgument(const AName: string): Boolean;
     { AName looked up with every routine scope hidden: the module-level
       symbol a qualified reference can name, never a local, parameter or
       nested routine that shares its name. }
@@ -6079,6 +6084,38 @@ begin
     Result := nil;
 end;
 
+{ True when AText, the spelling of a type, has the name AName in it. }
+function HasTypeName(const AText, AName: string): Boolean;
+var
+  I, Start: Int;
+begin
+  Start := 0;
+  for I := 0 to Length(AText) do
+    if (I = Length(AText)) or not (IsIdentStart(StrAt(AText, I)) or
+         IsDigitByte(StrAt(AText, I)) or (StrAt(AText, I) = Ord('.'))) then
+    begin
+      if SameText(Copy(AText, Start, I - Start), AName) then
+        Exit(True);
+      Start := I + 1;
+    end;
+  Result := False;
+end;
+
+function TSemanticAnalyser.IsInTypeArgument(const AName: string): Boolean;
+var
+  I, J: Int;
+  Pins: TStringList;
+begin
+  for I := FGenericViews.Count - 1 downto 0 do
+  begin
+    Pins := TGenericViewFrame(FGenericViews.Items[I]).Pins;
+    for J := 0 to Pins.Count - 1 do
+      if HasTypeName(Pins.Strings[J], AName) then
+        Exit(True);
+  end;
+  Result := False;
+end;
+
 function TSemanticAnalyser.ResolveQualified(const AUnit,
                                             AName: string): TSymbol;
 var
@@ -6101,7 +6138,9 @@ begin
   Result := FindUnitSymbol(AUnit, AName);
   if (Result <> nil) and Result.IsImplPrivate and
      not SameText(AUnit, FCurrentUnitName) and
-     not SameText(AUnit, FTable.GenericViewUnit) then
+     not SameText(AUnit, FTable.GenericViewUnit) and
+     (FTable.SuppressVisibility = 0) and
+     not Self.IsInTypeArgument(AUnit + '.' + AName) then
     Exit(nil);
   if Result <> nil then Exit;
   { 1a. A System name that a declaration displaced from the flat table:
@@ -32800,6 +32839,10 @@ begin
   if (StrPos('<', AName) >= 0) and
      Self.HidesGeneric(GenericTypeBaseName(AName),
        FTable.GenericDeclUnit(GenericTypeBaseName(AName))) then
+    Exit(nil);
+  { an instance is found by its canonical name (InstanceSymbol): the program
+    may have one of this spelling, of a type of its own }
+  if (StrPos('<', AName) >= 0) and (FTable.GenericViewUnit <> '') then
     Exit(nil);
   Result := FTable.Lookup(AName);
   if (Result <> nil) and (Result.StorageName <> '') then

@@ -76,6 +76,11 @@ type
     procedure TestRun_StaticVarNameList;
     { an anonymous enumeration in the heading of a generic }
     procedure TestRun_EnumerationInAGenericsHeading;
+    { a generic's body binds its own unit's types and instances; private names
+      of a used unit are refused there as anywhere }
+    procedure TestRun_GenericBindsItsUnitsInstance;
+    procedure TestRun_PrivateTypeInAListOfAGeneric;
+    procedure TestCompile_GenericNamesNoPrivateOfAUsedUnit;
   end;
 
 implementation
@@ -1414,6 +1419,493 @@ begin
     end.
     ''',
     'True 3' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_GenericBindsItsUnitsInstance;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    type
+      TBag<T> = class
+        static var Cnt: Int;
+        static function Sz: Int;
+      end;
+    implementation
+    function TBag<T>.Sz: Int;
+    begin
+      Result := SizeOf(T);
+    end;
+    end.
+    ''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    uses ub;
+    type
+      TRec = record
+        A, B, C: Int64;
+      end;
+    function Q<X>: Int;
+    function Z<X>: Int;
+    implementation
+    function Q<X>: Int;
+    begin
+      Inc(TBag<TRec>.Cnt);
+      Result := TBag<TRec>.Cnt;
+    end;
+    function Z<X>: Int;
+    begin
+      Result := TBag<TRec>.Sz();
+    end;
+    end.
+    ''');
+  AssertPrints('static members', '''
+    program p;
+    uses ua, ub;
+    type
+      TRec = record
+        A: Byte;
+      end;
+    begin
+      TBag<TRec>.Cnt := 100;
+      Inc(TBag<TRec>.Cnt);
+      WriteLn(TBag<TRec>.Cnt);
+      WriteLn(101);
+      WriteLn(Q<Int>());
+      WriteLn(Z<Int>());
+    end.
+    ''',
+    '101' + #10 + '101' + #10 + '1' + #10 + '24' + #10);
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    uses Generics.Collections;
+    type
+      TNode = class
+        V: Int;
+      end;
+    function Q<X>: Int;
+    implementation
+    function Q<X>: Int;
+    var
+      L: TList<TNode>;
+    begin
+      L := TList<TNode>.Create();
+      L.Add(TNode.Create());
+      L[0].V := 5;
+      Result := L[0].V;
+    end;
+    end.
+    ''');
+  AssertPrints('a list', '''
+    program p;
+    uses ua, Generics.Collections;
+    type
+      TNode = class
+        W: string;
+      end;
+    var
+      L: TList<TNode>;
+    begin
+      L := TList<TNode>.Create();
+      L.Add(TNode.Create());
+      WriteLn(Q<Int>());
+    end.
+    ''',
+    '5' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_PrivateTypeInAListOfAGeneric;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    uses Generics.Collections;
+    function Q<X>(A: X): Int;
+    implementation
+    type
+      TNode = class
+        V: Int;
+        Sub: TList<TNode>;
+      end;
+      TNodeList = TList<TNode>;
+    function Q<X>(A: X): Int;
+    var
+      L: TNodeList;
+      N: TNode;
+    begin
+      L := TNodeList.Create();
+      N := TNode.Create();
+      N.V := 3;
+      L.Add(N);
+      Result := 0;
+      for N in L do Inc(Result, N.V);
+    end;
+    end.
+    ''');
+  AssertPrints('for-in over a list', '''
+    program p;
+    uses ua;
+    begin
+      WriteLn(Q<Int>(1));
+    end.
+    ''',
+    '3' + #10);
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    uses Generics.Collections;
+    function Q<X>(A: X): Int;
+    implementation
+    type
+      TNode = class
+        V: Int;
+      end;
+      TR = record
+        A: Int;
+      end;
+      TNodes = TList<TNode>;
+    function Q<X>(A: X): Int;
+    var
+      D: TDictionary<string, TList<TNode>>;
+      L: TList<TR>;
+      R: TR;
+    begin
+      D := TDictionary<string, TList<TNode>>.Create();
+      D.Add('a', TNodes.Create());
+      D.Items['a'].Add(TNode.Create());
+      D.Items['a'][0].V := 4;
+      WriteLn(D.Items['a'][0].V);
+      L := TList<TR>.Create();
+      R.A := 4;
+      L.Add(R);
+      WriteLn(L[0].A);
+      Result := 0;
+    end;
+    end.
+    ''');
+  AssertPrints('a dictionary of lists, a list of records', '''
+    program p;
+    uses ua;
+    begin
+      WriteLn(Q<Int>(1));
+    end.
+    ''',
+    '4' + #10 + '4' + #10 + '0' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_GenericNamesNoPrivateOfAUsedUnit;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Dummy: Int;
+    implementation
+    type
+      TNode = class
+        V: Int;
+      end;
+    function Dummy: Int;
+    begin
+      Result := TNode.Create().V;
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    function Q<X>(A: X): Int;
+    implementation
+    function Q<X>(A: X): Int;
+    var
+      N: ua.TNode;
+    begin
+      N := nil;
+      Result := 1;
+    end;
+    end.
+    ''');
+  AssertRefused('a routine, qualified', '''
+    program p;
+    uses ub;
+    begin
+      WriteLn(Q<Int>(1));
+    end.
+    ''',
+    'Unknown type ''ua.TNode''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Dummy: Int;
+    implementation
+    type
+      TNode = class
+        V: Int;
+      end;
+    function Dummy: Int;
+    begin
+      Result := TNode.Create().V;
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    type
+      TB<X> = class
+        function Q: Int;
+      end;
+    implementation
+    function TB<X>.Q: Int;
+    begin
+      Result := ua.TNode.Create().V;
+    end;
+    end.
+    ''');
+  AssertRefused('a method, qualified', '''
+    program p;
+    uses ub;
+    begin
+      WriteLn(TB<Int>.Create().Q());
+    end.
+    ''',
+    'Undeclared identifier ''TNode''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Dummy: Int;
+    implementation
+    type
+      TNode = class
+        V: Int;
+      end;
+    function Dummy: Int;
+    begin
+      Result := TNode.Create().V;
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    function Q<X>(A: X): Int;
+    implementation
+    function Q<X>(A: X): Int;
+    var
+      N: TNode;
+    begin
+      N := nil;
+      Result := 1;
+    end;
+    end.
+    ''');
+  AssertRefused('a routine', '''
+    program p;
+    uses ub;
+    begin
+      WriteLn(Q<Int>(1));
+    end.
+    ''',
+    'Unknown type ''TNode''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Dummy: Int;
+    implementation
+    type
+      TNode = class
+        V: Int;
+      end;
+    function Dummy: Int;
+    begin
+      Result := TNode.Create().V;
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    type
+      TB<X> = class
+        function Q: Int;
+      end;
+    implementation
+    function TB<X>.Q: Int;
+    begin
+      Result := TNode.Create().V;
+    end;
+    end.
+    ''');
+  AssertRefused('a method', '''
+    program p;
+    uses ub;
+    begin
+      WriteLn(TB<Int>.Create().Q());
+    end.
+    ''',
+    'Undeclared identifier ''TNode''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Dummy: Int;
+    implementation
+    var
+      G: Int;
+    const
+      K = 4;
+    function Dummy: Int;
+    begin
+      Result := G;
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    type
+      TB<X> = class
+        function Q: Int;
+      end;
+    implementation
+    function TB<X>.Q: Int;
+    begin
+      Result := ua.G;
+    end;
+    end.
+    ''');
+  AssertRefused('a variable', '''
+    program p;
+    uses ub;
+    begin
+      WriteLn(TB<Int>.Create().Q());
+    end.
+    ''',
+    'Identifier ''G'' not declared in unit ''ua''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Dummy: Int;
+    implementation
+    const
+      K = 4;
+    function Dummy: Int;
+    begin
+      Result := K;
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    type
+      TB<X> = class
+        function Q: Int;
+      end;
+    implementation
+    function TB<X>.Q: Int;
+    begin
+      Result := K;
+    end;
+    end.
+    ''');
+  AssertRefused('a constant', '''
+    program p;
+    uses ub;
+    begin
+      WriteLn(TB<Int>.Create().Q());
+    end.
+    ''',
+    'Undeclared identifier ''K''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Dummy: Int;
+    implementation
+    type
+      TNode = class
+        V: Int;
+      end;
+    function Dummy: Int;
+    begin
+      Result := TNode.Create().V;
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua, Generics.Collections;
+    type
+      TB<X> = class
+        function Q: Int;
+      end;
+    implementation
+    function TB<X>.Q: Int;
+    begin
+      Result := TList<TNode>.Create().Count;
+    end;
+    end.
+    ''');
+  AssertRefused('a type argument', '''
+    program p;
+    uses ub;
+    begin
+      WriteLn(TB<Int>.Create().Q());
+    end.
+    ''',
+    'Unknown type ''^TNode'' for field in ''TList<TNode>''');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    uses Generics.Collections;
+    function Q<X>(A: X): Int;
+    implementation
+    type
+      TNode = class
+        V: Int;
+      end;
+    function Q<X>(A: X): Int;
+    var
+      L: TList<TNode>;
+    begin
+      L := nil;
+      Result := 1;
+    end;
+    end.
+    ''');
+  AssertRefused('the program', '''
+    program p;
+    uses ua, Generics.Collections;
+    var
+      L: TList<ua.TNode>;
+    begin
+      L := TList<ua.TNode>.Create();
+      WriteLn(Q<Int>(1), L.Count);
+    end.
+    ''',
+    'Unknown type ''^ua.TNode'' for field in ''TList<ua.TNode>''');
 end;
 
 initialization

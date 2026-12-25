@@ -3632,7 +3632,7 @@ begin
       if Result = nil then
         Result := FUsesChainProvider.LookupViaUsesChain(AName);
       if (Result = nil) and (Sym <> nil) and (Sym.Kind <> skModule)
-         and (Sym.OwningUnit <> '')
+         and (Sym.OwningUnit <> '') and not Sym.IsImplPrivate
          and FUsesChainProvider.IsUnitInViewChain(Sym.OwningUnit) then
         Result := Sym;
     end;
@@ -3708,9 +3708,10 @@ begin
     for "classes in unit implementation section").  Interface symbols are left
     untouched here so existing transitive-visibility behaviour is unchanged.
 
-    The check only runs while a unit/program is being analysed
-    (FDefineOwningUnit <> '') and the chain walker is not mid-callback; outside
-    analysis (some codegen-side lookups clear FDefineOwningUnit) the residue is
+    The check only runs while a unit is being analysed (FDefineOwningUnit <>
+    ''), or a generic's body for whatever module instantiates it, and the
+    chain walker is not mid-callback; outside analysis (some codegen-side
+    lookups clear FDefineOwningUnit) the residue is
     returned unchanged so unit-prefix mangling still resolves owned symbols.
 
     It is also disabled during code emission (FInCodegen): the leak it guards is
@@ -3719,7 +3720,7 @@ begin
     _FieldCleanup.  FDefineOwningUnit can have drifted to a dependency unit
     mid-emit, which would otherwise make this suppression wrongly fire and drop
     the class's typeinfo, leaving a dangling symbol the linker binds to garbage. }
-  if (Sym <> nil) and Sym.IsImplPrivate and (DOU <> '')
+  if (Sym <> nil) and Sym.IsImplPrivate and ((DOU <> '') or ViewOn)
      and not Bypass and not FInCodegen
      and not SameText(Sym.OwningUnit, DOU)
      and not (ViewOn and SameText(Sym.OwningUnit, FGenericViewUnit)) then
