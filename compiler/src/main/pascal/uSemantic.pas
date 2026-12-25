@@ -184,8 +184,11 @@ type
     { the routines behind TEnum.NameOf and FromName made so far, keyed
       kind:descriptor (EnumNameRoutine); not owned }
     FEnumNameRoutines:     TStringList;
-    FDeferredConsts:       TObjectList;  { not owned: scalar TConstDecls that wait for
-                                           the block's types (FoldScalarConst) }
+    FDeferredConsts:       TObjectList;  { not owned: scalar and set TConstDecls that
+                                           wait for the block's types }
+    FTypeBlock:            TBlock;       { not owned: the block whose types are being
+                                           analysed (AnalyseTypeDecls), or nil }
+    FTypeBlockIsInterface: Boolean;
     FConstBlock:           TBlock;       { not owned: the block whose second constant
                                            pass is running (AnalyseArrayConstDecls),
                                            nil otherwise }
@@ -525,6 +528,9 @@ type
                                   AWritten: TTypeDesc;
                                   var AEnumDesc: TEnumTypeDesc): Int;
     procedure AnalyseArrayConstDecls(ABlock: TBlock; AIsInterface: Boolean = False);
+    procedure AnalyseDeferredConst(ABlock: TBlock; AIndex: Int;
+      AIsInterface: Boolean);
+    procedure SettleDeferredConst(const AName: string);
     { Build the (possibly nested) static-array type for a range-indexed array
       const and validate that the flat row-major element count matches the
       product of the dimension sizes.  Single-dimension constants build one
@@ -746,7 +752,8 @@ type
       AExpectedType: TTypeDesc): TEnumMemberRef;
     function  ConstArrayLiteral(const AElem: string; AElemType: TTypeDesc;
       ALine, ACol: Int): string;
-    procedure AnalyseTypeDecls(ABlock: TBlock);
+    procedure AnalyseTypeDecls(ABlock: TBlock; AIsInterface: Boolean = False);
+    procedure AnalyseTypeDeclsOf(ABlock: TBlock);
     procedure LinkClassMethodImpls(ABlock: TBlock);
     procedure LinkGenericClassMethodImpls(ABlock: TBlock);
     procedure CheckClassMethodsImplemented(ABlock: TBlock);
@@ -4548,7 +4555,7 @@ begin
 
     { Resolve interface type and constant declarations. }
     AnalyseConstDecls(AUnit.IntfBlock);
-    AnalyseTypeDecls(AUnit.IntfBlock);
+    AnalyseTypeDecls(AUnit.IntfBlock, True);
     AnalyseArrayConstDecls(AUnit.IntfBlock, True);
 
     { Generic class templates must receive their impl-section method bodies
@@ -5235,7 +5242,7 @@ begin
     making these symbols visible to callers of this unit. }
 
   AnalyseConstDecls(AUnit.IntfBlock);
-  AnalyseTypeDecls(AUnit.IntfBlock);
+  AnalyseTypeDecls(AUnit.IntfBlock, True);
   AnalyseArrayConstDecls(AUnit.IntfBlock, True);
 
   { Transfer impl-section bodies to generic class templates *before* any
@@ -10340,6 +10347,8 @@ end;
 function TSemanticAnalyser.LookupConstSym(const AName: string): TSymbol;
 begin
   Result := nil;
+  if (FTypeBlock <> nil) and (FDeferredConsts.Count > 0) then
+    Self.SettleDeferredConst(AName);
   if FConstOwner <> '' then
   begin
     Result := FTable.Lookup(FConstOwner + '.' + AName);
@@ -12306,13 +12315,12 @@ begin
       until AnalyseTypeDecls runs — so they are resolved in the second pass
       (AnalyseArrayConstDecls), like array consts.  So is a scalar one that
       names an enum member or a type the block declares. }
-    if CD.IsSet then Continue;
-    if Self.ConstAwaitsTypes(CD) then
+    if CD.IsSet or Self.ConstAwaitsTypes(CD) or
+       Self.IsSetConstExpr(CD.IntValueExpr) then
     begin
       FDeferredConsts.Add(CD);
       Continue;
     end;
-    if Self.IsSetConstExpr(CD.IntValueExpr) then Continue;
     TD := Self.FoldScalarConst(CD);
     Self.DefineScalarConst(ABlock, I, CD, TD);
   end;
@@ -12690,6 +12698,69 @@ begin
     Result := '';
 end;
 
+procedure TSemanticAnalyser.AnalyseDeferredConst(ABlock: TBlock; AIndex: Int;
+  AIsInterface: Boolean);
+var
+  CD: TConstDecl;
+begin
+  CD := TConstDecl(ABlock.ConstDecls.Items[AIndex]);
+  FDeferredConsts.Remove(CD);
+  if CD.IsSet or Self.IsSetConstExpr(CD.IntValueExpr) then
+    Self.AnalyseSetConstDecl(ABlock, AIndex, CD, AIsInterface)
+  else
+    Self.DefineScalarConst(ABlock, AIndex, CD, Self.FoldScalarConst(CD));
+end;
+
+{ Settles constant AName of the block whose types are being analysed, a set or
+  an enumeration member, if it is still deferred: a constant of a class or a
+  record names it.  One with a call in it stays deferred: SizeOf may ask for a
+  type not laid out yet. }
+procedure TSemanticAnalyser.SettleDeferredConst(const AName: string);
+var
+  I: Int;
+  CD: TConstDecl;
+  Owner: string;
+  Depth: Int;
+  ImplPrivate: Boolean;
+
+  function IsPlainSet(AExpr: TASTExpr): Boolean;
+  begin
+    if AExpr is TBinaryExpr then
+      Exit(IsPlainSet(TBinaryExpr(AExpr).Left) and
+           IsPlainSet(TBinaryExpr(AExpr).Right));
+    Result := (AExpr is TArrayLiteralExpr) or Self.IsSetConstExpr(AExpr);
+  end;
+
+begin
+  for I := 0 to FTypeBlock.ConstDecls.Count - 1 do
+  begin
+    CD := TConstDecl(FTypeBlock.ConstDecls.Items[I]);
+    if not SameText(CD.Name, AName) or (FDeferredConsts.IndexOf(CD) < 0) or
+       ((CD.TypeName <> '') and (LookupDeclaredType(CD.TypeName) = nil)) then
+      Continue;
+    { taken out first, so that a constant naming itself ends the search }
+    FDeferredConsts.Remove(CD);
+    Owner := FConstOwner;
+    Depth := FTable.DefineAtGlobalDepth;
+    ImplPrivate := FTable.DefineImplPrivate;
+    FConstOwner := '';
+    FTable.DefineAtGlobalDepth := 0;
+    FTable.DefineImplPrivate := False;
+    try
+      if CD.IsSet or (CD.IntValueExpr is TIdentExpr) or
+         IsPlainSet(CD.IntValueExpr) then
+        Self.AnalyseDeferredConst(FTypeBlock, I, FTypeBlockIsInterface)
+      else
+        FDeferredConsts.Add(CD);
+    finally
+      FConstOwner := Owner;
+      FTable.DefineAtGlobalDepth := Depth;
+      FTable.DefineImplPrivate := ImplPrivate;
+    end;
+    Exit;
+  end;
+end;
+
 procedure TSemanticAnalyser.AnalyseArrayConstDecls(ABlock: TBlock;
   AIsInterface: Boolean);
 { Second-pass constant analysis for array-typed constants.
@@ -12715,22 +12786,11 @@ begin
   begin
     CD := TConstDecl(ABlock.ConstDecls.Items[I]);
     FConstDecl := CD;
-    { A scalar constant deferred by AnalyseConstDecls (it names an enum
+    { A constant deferred by AnalyseConstDecls (a set, or it names an enum
       member or a type of this block): the types are registered now. }
     if FDeferredConsts.IndexOf(CD) >= 0 then
     begin
-      FDeferredConsts.Remove(CD);
-      if not Self.IsSetConstExpr(CD.IntValueExpr) then
-      begin
-        Self.DefineScalarConst(ABlock, I, CD, Self.FoldScalarConst(CD));
-        Continue;
-      end;
-    end;
-    { Set-valued constants are resolved here too — enum members are now in
-      scope (AnalyseTypeDecls ran before this pass). }
-    if CD.IsSet or Self.IsSetConstExpr(CD.IntValueExpr) then
-    begin
-      AnalyseSetConstDecl(ABlock, I, CD, AIsInterface);
+      Self.AnalyseDeferredConst(ABlock, I, AIsInterface);
       Continue;
     end;
     if not CD.IsArrayConst then Continue;
@@ -13022,7 +13082,25 @@ begin
   Result := False;
 end;
 
-procedure TSemanticAnalyser.AnalyseTypeDecls(ABlock: TBlock);
+procedure TSemanticAnalyser.AnalyseTypeDecls(ABlock: TBlock;
+  AIsInterface: Boolean);
+var
+  OuterBlock: TBlock;
+  OuterIsInterface: Boolean;
+begin
+  OuterBlock := FTypeBlock;
+  OuterIsInterface := FTypeBlockIsInterface;
+  FTypeBlock := ABlock;
+  FTypeBlockIsInterface := AIsInterface;
+  try
+    Self.AnalyseTypeDeclsOf(ABlock);
+  finally
+    FTypeBlock := OuterBlock;
+    FTypeBlockIsInterface := OuterIsInterface;
+  end;
+end;
+
+procedure TSemanticAnalyser.AnalyseTypeDeclsOf(ABlock: TBlock);
 var
   ELo, EHi: Int;
   I, J, K:    Int;

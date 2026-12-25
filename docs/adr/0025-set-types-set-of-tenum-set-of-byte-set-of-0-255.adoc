@@ -221,12 +221,14 @@ An expression of literals alone (`[dNorth] + [dEast]`) has the type a lone
 literal has: the canonical set of its members' enumeration.
 
 Sets of every size fold, a `set of Byte` as well as a small enumeration's, and
-a set constant may be a member of a class or a record.  In a generic class or
+a set constant may be a member of a class or a record, whose value may name a
+set constant of the block that declares the type.  In a generic class or
 record it is limited to 64 values.  Comparisons and `in` do not fold.
 
 Set-const resolution runs in the second constant-analysis pass (alongside
 array constants), after enum types and their members have been registered —
-the member identifiers are not in scope during the first pass.
+the member identifiers are not in scope during the first pass.  One that a
+constant of a class or a record names is resolved when that constant is.
 
 == Rejected alternatives
 

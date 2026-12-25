@@ -31,6 +31,9 @@ type
   protected
     procedure SetUp; override;
   published
+    { a class or record constant names a set constant of its block
+      (BUG-20261225-member-const-names-set) }
+    procedure TestRun_SetConstant_NamedByMemberConstant;
     { sums of literals take the type a lone literal has
       (BUG-20261225-set-const-literal-sum) }
     procedure TestRun_SetConstant_OfLiteralsOnly;
@@ -1817,6 +1820,38 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src,
     'TrueFalseTrueTrueFalseTrue' + LE, 0);
+end;
+
+procedure TE2ESetOpsTests.TestRun_SetConstant_NamedByMemberConstant;
+const
+  Src = '''
+    program P;
+    type TE = (a, b, c); TS = set of TE; TB = set of Byte;
+    const X: TS = [a]; J: TB = [5, 200]; EE = b; Y: TS = Z + [b]; Z: TS = [c];
+    type
+      T = class
+        const M: TS = X; const K = X + [c]; const B: TB = J - [5]; const E = EE; const L = Y;
+      end;
+      R = record const M: TS = T.M + [b]; end;
+    const W = T.M + [c];
+    procedure Local();
+    const X: TS = [c];
+    type L = record const M = X; end;
+    begin
+      WriteLn(c in L.M, a in L.M)
+    end;
+    begin
+      WriteLn(a in T.M, b in T.M, c in T.K, 200 in T.B, 5 in T.B, Ord(T.E), c in T.L);
+      WriteLn(a in R.M, b in R.M, c in R.M, c in W);
+      Local()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'TrueFalseTrueTrueFalse1True' + LE +
+    'TrueTrueFalseTrue' + LE +
+    'TrueFalse' + LE, 0);
 end;
 
 initialization
