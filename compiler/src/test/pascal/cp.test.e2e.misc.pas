@@ -28,6 +28,7 @@ type
     { An overload for the enumeration of the argument beats one for another
       enumeration, or for a subrange of it; routines and methods. }
     procedure TestRun_OverloadOnEnumerations;
+    procedure TestRun_SizeOf_NestedType;
     procedure TestRun_Subrange_NamedBounds;
     { ADR-0152: an enumeration still converts to and from an integer and its
       subranges, a cast converts between two enumerations, and an argument of
@@ -6948,6 +6949,59 @@ begin
     '13 32 8 4 24' + LE +
     'True True True 5 6' + LE +
     '8 4' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_SizeOf_NestedType;
+const
+  Src = '''
+    program NestedSizes;
+    type
+      TOwner = class
+      type
+        TItem = record
+          A, B, C: Int;
+        end;
+        TIdx = 2..5;
+        PItem = ^TItem;
+      public
+        F: TItem;
+        procedure Show();
+      end;
+      THold = record
+      type
+        TByteRec = record
+          X: Byte;
+        end;
+      public
+        F: Int;
+      end;
+    const
+      Size = SizeOf(TOwner.TItem);
+      Top = High(TOwner.TIdx);
+    var
+      A: array[Low(TOwner.TIdx)..High(TOwner.TIdx)] of Byte;
+      O: TOwner;
+    procedure TOwner.Show();
+    begin
+      WriteLn(SizeOf(TItem), ' ', High(TIdx), ' ', SizeOf(TOwner.TItem))
+    end;
+    begin
+      WriteLn(SizeOf(TOwner.TItem), ' ', SizeOf(NestedSizes.TOwner.TItem), ' ', Size);
+      WriteLn(Low(TOwner.TIdx), ' ', High(TOwner.TIdx), ' ', SizeOf(TOwner.TIdx), ' ', Top);
+      WriteLn(SizeOf(THold.TByteRec), ' ', SizeOf(TOwner.PItem), ' ', SizeOf(A));
+      O := TOwner.Create();
+      O.Show();
+      WriteLn(SizeOf(O.F), ' ', SizeOf(O.F.B))
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '24 24 24' + LE +
+    '2 5 1 5' + LE +
+    '1 8 4' + LE +
+    '24 5 24' + LE +
+    '24 8' + LE, 0);
 end;
 
 initialization

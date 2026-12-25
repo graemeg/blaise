@@ -2042,6 +2042,10 @@ type
       flat symbol, else a nested type of the enclosing type, as
       FindTypeOrInstantiate resolves a declared type name }
     function LookupIntrinsicArgName(const AName: string): TSymbol;
+    { The symbol an intrinsic's argument (SizeOf, High, Low) names: a name,
+      unit-qualified or not, or a nested type written TOwner.TInner; nil for
+      any other expression. }
+    function IntrinsicArgSym(AArg: TASTExpr): TSymbol;
 
     { Register a type's nested `type` section under QUALIFIED names
       (TOuter.TInner), so the enclosing type acts as a namespace.  Runs
@@ -6354,6 +6358,37 @@ begin
     Result := LookupMemberType(FCurrentClass, AName);
 end;
 
+function TSemanticAnalyser.IntrinsicArgSym(AArg: TASTExpr): TSymbol;
+var
+  Id: TIdentExpr;
+  Acc: TFieldAccessExpr;
+  Owner: TSymbol;
+begin
+  Result := nil;
+  if AArg is TIdentExpr then
+  begin
+    Id := TIdentExpr(AArg);
+    if Id.QualifierUnit <> '' then
+      Result := Self.ResolveQualified(Id.QualifierUnit, Id.Name);
+    if Result = nil then
+      Result := Self.LookupIntrinsicArgName(Id.Name);
+    Exit;
+  end;
+  if not (AArg is TFieldAccessExpr) then
+    Exit;
+  Acc := TFieldAccessExpr(AArg);
+  if (Acc.Base <> nil) or (Acc.PropIndexExpr <> nil) then
+    Exit;
+  if Acc.QualifierUnit <> '' then
+    Owner := Self.ResolveQualified(Acc.QualifierUnit, Acc.RecordName)
+  else
+    Owner := FTable.Lookup(Acc.RecordName);
+  if (Owner <> nil) and (Owner.Kind = skType) and
+     (Owner.TypeDesc is TRecordTypeDesc) then
+    Result := Self.LookupMemberType(TRecordTypeDesc(Owner.TypeDesc),
+      Acc.FieldName);
+end;
+
 function TSemanticAnalyser.LookupMemberType(AFromClass: TRecordTypeDesc;
                                             const AName: string): TSymbol;
 var
@@ -9769,12 +9804,11 @@ var
   Sym: TSymbol;
 begin
   Result := nil;
-  if not (AArg is TIdentExpr) then
-    Exit;
-  Result := Self.PendingRecordConstType(TIdentExpr(AArg).Name);
+  if AArg is TIdentExpr then
+    Result := Self.PendingRecordConstType(TIdentExpr(AArg).Name);
   if Result <> nil then
     Exit;
-  Sym := Self.LookupIntrinsicArgName(TIdentExpr(AArg).Name);
+  Sym := Self.IntrinsicArgSym(AArg);
   if (Sym <> nil) and
      ((Sym.Kind in [skType, skConstant]) or Sym.IsTypedConst) then
     Result := Sym.TypeDesc;
@@ -9804,7 +9838,8 @@ var
   Sym: TSymbol;
 begin
   if not (TASTExpr(AFC.Args.Items[0]) is TIdentExpr) then
-    Exit;
+    SemanticError(Format('%s() in a constant expression takes the name of a ' +
+      'type or of a constant', [AFC.Name]), ALine, ACol);
   { A variable has no value yet when constants are folded (a block's
     constants are analysed before its variables), so the constant form
     takes a type. }
@@ -10571,7 +10606,8 @@ begin
         IsBuiltinCall(TFuncCallExpr(AExpr), 'Low')) and
        (TFuncCallExpr(AExpr).Args <> nil) and
        (TFuncCallExpr(AExpr).Args.Count = 1) and
-       (TFuncCallExpr(AExpr).Args.Items[0] is TIdentExpr) then
+       ((TFuncCallExpr(AExpr).Args.Items[0] is TIdentExpr) or
+        (TFuncCallExpr(AExpr).Args.Items[0] is TFieldAccessExpr)) then
       Exit(Self.ConstArgType(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])) = nil);
     if not IsBuiltinCall(TFuncCallExpr(AExpr), 'Ord') and
        (FTable.Lookup(TFuncCallExpr(AExpr).Name) = nil) then
@@ -25870,11 +25906,9 @@ begin
   begin
     if AExpr.Args.Count <> 1 then
       SemanticError('SizeOf requires exactly one argument', AExpr.Line, AExpr.Col);
-    Sym := nil;
-    if AExpr.Args.Items[0] is TIdentExpr then
-      Sym := Self.LookupIntrinsicArgName(TIdentExpr(AExpr.Args.Items[0]).Name);
+    Sym := Self.IntrinsicArgSym(TASTExpr(AExpr.Args.Items[0]));
     if (Sym <> nil) and (Sym.Kind = skType) then
-      TIdentExpr(AExpr.Args.Items[0]).ResolvedType := Sym.TypeDesc
+      TASTExpr(AExpr.Args.Items[0]).ResolvedType := Sym.TypeDesc
     else
       Self.AnalyseListSlot(AExpr.Args, 0);
     if TASTExpr(AExpr.Args.Items[0]).ResolvedType = nil then
@@ -25955,13 +25989,11 @@ begin
     { Accept either a type-name identifier (e.g. High(Integer)) or a typed
       expression (e.g. High(SomeVar)).  For type-name form, record the type
       on the argument node so codegen can read ResolvedType directly. }
-    Sym := nil;
-    if AExpr.Args.Items[0] is TIdentExpr then
-      Sym := Self.LookupIntrinsicArgName(TIdentExpr(AExpr.Args.Items[0]).Name);
+    Sym := Self.IntrinsicArgSym(TASTExpr(AExpr.Args.Items[0]));
     if (Sym <> nil) and (Sym.Kind = skType) then
     begin
       ArgType := Sym.TypeDesc;
-      TIdentExpr(AExpr.Args.Items[0]).ResolvedType := ArgType;
+      TASTExpr(AExpr.Args.Items[0]).ResolvedType := ArgType;
     end
     else
       ArgType := Self.AnalyseListSlot(AExpr.Args, 0);

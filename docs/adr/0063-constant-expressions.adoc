@@ -73,7 +73,8 @@ type
   TSigned = array[Low(Int8)..High(Int8)] of Byte;
 ----
 
-*The argument must be a type, or a typed constant.*  A variable is
+*The argument must be a type, or a typed constant.*  A type may be named with
+its unit or as a nested type: `SizeOf(TOwner.TItem)`.  A variable is
 rejected with a message naming the fix, `SizeOf(<its type>)`: a block's
 constants are folded before its variables are declared, so a variable has
 no type yet, and FPC's acceptance of `SizeOf(V)` would mean folding constants

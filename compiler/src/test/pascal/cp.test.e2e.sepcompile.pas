@@ -599,6 +599,7 @@ type
       the constants of a routine in a generic, or of a record's method, have
       their data, and with its nested routines they survive the unit cache }
     procedure TestGenericBodyConstants_ColdAndWarm;
+    procedure TestSizeOfQualifiedType_OfItsUnit;
     procedure TestSubrangeNamedBounds_ColdAndWarm;
     procedure TestNestedTypesOfSiblings_ColdAndWarm;
     { the program and a unit it uses both emit the instance, which names the
@@ -10281,6 +10282,58 @@ begin
       '3 7 -2 600 2' + #10 +
       '5 5 3 1 True' + #10 +
       '8 -2 6' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestSizeOfQualifiedType_OfItsUnit;
+const
+  UnitSrc =
+    '''
+    unit SqUnit;
+    interface
+    type
+      TNum = 1..3;
+    implementation
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program sqprog;
+    uses
+      SqUnit;
+    type
+      TNum = 1..9000;
+    const
+      Size = SizeOf(SqUnit.TNum);
+    begin
+      WriteLn(SizeOf(SqUnit.TNum), ' ', High(SqUnit.TNum), ' ', Size);
+      WriteLn(SizeOf(TNum), ' ', High(TNum))
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/SqUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/sqprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/sqprog';
+  CacheDir := FScratch + '/units-sqprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '1 3 1' + #10 +
+      '2 9000' + #10, Captured);
   end
 end;
 
