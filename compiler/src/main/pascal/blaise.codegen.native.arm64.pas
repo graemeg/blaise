@@ -20071,10 +20071,11 @@ var
   I: Int;
   TD: TTypeDecl;
   RT, Walk: TRecordTypeDesc;
-  Sym: string;
+  Sym, SkipLbl: string;
 begin
-  { _FieldCleanup_<T>(self): invoked by _ClassRelease at refcount zero.
-    Calls the nearest user Destroy in the chain once, then releases the
+  { _FieldCleanup_<T>(self, fieldsonly): invoked by _ClassRelease at
+    refcount zero.  Calls the nearest user Destroy in the chain once,
+    unless fieldsonly is not 0 (the destructor raised), then releases the
     managed fields (inherited fields are merged into this class's list
     by the semantic pass, so one walk covers everything). }
   Self.Emit('');
@@ -20106,12 +20107,17 @@ begin
     begin
       if Walk.HasDestroyMethod then
       begin
+        { x1 <> 0: the destructor raised, and _ClassRelease asks for the
+          fields alone }
+        SkipLbl := NewLabel('fcfields');
+        Self.Emit(#9'cbnz x1, ' + SkipLbl);
         if Walk.DestroyResolvedEmitName <> '' then
           Self.Emit(Format(#9'bl %s',
             [DarwinSym(CodegenMangle(Walk.DestroyResolvedEmitName))]))
         else
           Self.Emit(Format(#9'bl %s',
             [DarwinSym(CodegenMangle(Walk.Name) + '_Destroy')]));
+        Self.Emit(SkipLbl + ':');
         Break;
       end;
       Walk := Walk.Parent;

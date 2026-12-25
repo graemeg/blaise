@@ -4887,7 +4887,7 @@ procedure TX86_64Backend.EmitFieldCleanupFn(const AMangledName: string;
                                             AWeak: Boolean);
 var
   Walk: TRecordTypeDesc;
-  DestroyName: string;
+  DestroyName, SkipLbl: string;
 begin
   Self.Emit('.text');
   { AWeak: generic-instance cleanup fns are bare-named and may be carried
@@ -4912,8 +4912,14 @@ begin
           DestroyName := NativeMangle(Walk.DestroyResolvedEmitName)
         else
           DestroyName := NativeMangle(Walk.Name) + '_Destroy';
+        { %rsi <> 0: the destructor raised, and _ClassRelease asks for
+          the fields alone }
+        SkipLbl := Self.NewLabel('fcfields');
+        Self.Emit(#9'testq %rsi, %rsi');
+        Self.Emit(#9'jnz ' + SkipLbl);
         Self.Emit(#9'movq %rbx, %rdi');
         Self.Emit(#9'callq ' + DestroyName);
+        Self.Emit(SkipLbl + ':');
         Break;
       end;
       Walk := Walk.Parent;

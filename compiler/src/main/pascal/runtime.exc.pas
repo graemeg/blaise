@@ -37,6 +37,11 @@ interface
 
 procedure _PushExcFrame(Frame: Pointer);
 procedure _PopExcFrame;
+{ Runs Cleanup(Obj, AFieldsOnly), an instance's field cleanup, under an
+  exception frame of its own.  Returns nil, or the exception that escaped
+  it (a destructor, or the destructor of a field it released, raised):
+  _ClassRelease then completes the destruction and raises it again. }
+function _CleanupGuarded(Cleanup, Obj: Pointer; AFieldsOnly: Int64): Pointer;
 
 { Program teardown and Halt (ADR-0054).  A program's main registers its
   teardown routine once every unit is initialised: the main thread's
@@ -166,6 +171,7 @@ type
   PPointer = ^Pointer;
 
 procedure _blaise_longjmp(Buf: Pointer; Val: Int32); external name '_blaise_longjmp';
+function _blaise_setjmp(Buf: Pointer): Int32; external name '_blaise_setjmp';
 
 function  _BlaiseGetMem(Size: Int64): Pointer; external name '_BlaiseGetMem';
 function  _libc_write(Fd: Int32; Buf: Pointer; Count: Int64): Int64; external name 'write';
@@ -220,6 +226,32 @@ begin
     PrevSlot := g_exc_top + OFS_PREV;
     g_exc_top := PrevSlot^;
   end;
+end;
+
+type
+  TGuardedCleanup = procedure(Obj: Pointer; AFieldsOnly: Int64);
+
+function _CleanupGuarded(Cleanup, Obj: Pointer; AFieldsOnly: Int64): Pointer;
+var
+  { a jmp_buf with the exception and prev links after it (OFS_PREV + 8
+    bytes on either CPU) }
+  Frame: array[0..23] of Int64;
+  ExcSlot: PPointer;
+  Run: TGuardedCleanup;
+begin
+  Run := TGuardedCleanup(Cleanup);
+  _PushExcFrame(@Frame[0]);
+  if _blaise_setjmp(@Frame[0]) = 0 then
+  begin
+    Run(Obj, AFieldsOnly);
+    _PopExcFrame();
+    Exit(nil);
+  end;
+  { _Raise left this frame on top and the exception in its slot; the walk
+    released what the frames above it owned }
+  _PopExcFrame();
+  ExcSlot := PPointer(Pointer(@Frame[0]) + OFS_EXCEPTION);
+  Result := ExcSlot^;
 end;
 
 function _ExcGetTop: Pointer;

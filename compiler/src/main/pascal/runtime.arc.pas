@@ -39,7 +39,9 @@ unit runtime.arc;
 interface
 
 type
-  TFieldCleanupProc = procedure(Self: Pointer);
+  { _FieldCleanup_<T>: runs the destructor, unless AFieldsOnly is not 0,
+    then releases the managed fields, nil-ing each before its release }
+  TFieldCleanupProc = procedure(Self: Pointer; AFieldsOnly: Int64);
   { Signature of the compiler-synthesised attribute factory thunks stored in
     the typeinfo attrs tables — each constructs one attribute instance with
     its declared constructor arguments and returns it. }
@@ -181,6 +183,9 @@ function  _BlaiseTryGetMem(Size: Int64): Pointer; external name '_BlaiseTryGetMe
 { runtime.exc: a fatal runtime error, reported and exited with ACode }
 procedure _RuntimeError(ACode: Int32; const AMsg: string); external name '_RuntimeError';
 procedure _BlaiseFreeMem(Ptr: Pointer);          external name '_BlaiseFreeMem';
+function  _CleanupGuarded(Cleanup, Obj: Pointer; AFieldsOnly: Int64): Pointer;
+  external name '_CleanupGuarded';
+procedure _Raise(Obj: Pointer); external name '_Raise';
 procedure _WeakZeroSlots(Target: Pointer);       external name '_WeakZeroSlots';
 
 function  _AtomicAddInt32(Ptr: PInteger; Delta: Int32): Int32;
@@ -663,8 +668,8 @@ var
   RC: PInteger;
   OldRC, NewRC, Seen: Int32;
   CleanupSlot: PPointer;
-  Cleanup: TFieldCleanupProc;
   ClassName: Pointer;
+  Raised, Again: Pointer;
 begin
   if UserPtr = nil then Exit;
   Base := PChar(UserPtr) - CLASS_HDR;
@@ -696,10 +701,25 @@ begin
       ClassName := LTTake(UserPtr);
     _WeakZeroSlots(UserPtr);
     CleanupSlot := PPointer(Base + 8);
+    Raised := nil;
     if CleanupSlot^ <> nil then
     begin
-      Cleanup := TFieldCleanupProc(CleanupSlot^);
-      Cleanup(UserPtr);
+      { A destructor that raises, or the destructor of a field released
+        here, does not leave the instance half destroyed: its remaining
+        fields are released (each field is nil-ed before its release, so
+        none is released twice), the block is freed below, and the
+        exception propagates from here.  A field whose destructor raises
+        in turn replaces the exception in flight, as during unwinding
+        (exception-unwind-cleanup-design D1). }
+      Raised := _CleanupGuarded(CleanupSlot^, UserPtr, 0);
+      while Raised <> nil do
+      begin
+        Again := _CleanupGuarded(CleanupSlot^, UserPtr, 1);
+        if Again = nil then
+          Break;
+        _ClassRelease(Raised);
+        Raised := Again;
+      end;
     end;
     { Every retain made while the instance was being destroyed must have
       been released by now, and nothing else: a count above CLASS_DYING
@@ -711,6 +731,8 @@ begin
     if PInteger(Base)^ <> CLASS_DYING then
       DestructorCountMismatch(ClassName, PInteger(Base)^);
     _BlaiseFreeMem(Pointer(Base));
+    if Raised <> nil then
+      _Raise(Raised);
   end;
 end;
 

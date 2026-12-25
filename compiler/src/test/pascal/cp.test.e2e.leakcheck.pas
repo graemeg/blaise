@@ -454,6 +454,13 @@ type
     { A string key from a call in an indexed property read, D[K()].N,
       D[Self.T()], D[inherited T()] and D.Items[K()]: the key leaked }
     procedure TestDebug_PropertyKeyFromCall;
+    { A destructor that raises: the instance's fields are released and its
+      memory freed, and the exception propagates (the fields of the
+      instance leaked, children included).  Plain release, a discarded
+      call result, a release in a try..finally, during another
+      exception's unwinding (which the new exception replaces), at Exit
+      from a for-in, and caught next to the release }
+    procedure TestDebug_RaisingDestructorFreesInstance;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7273,6 +7280,94 @@ begin
     CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertEquals('stdout', '5 5 5 6 6 6 7 7 7 8 8' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RaisingDestructorFreesInstance;
+const
+  Src = '''
+    program r1;
+    uses SysUtils, Generics.Collections;
+    type
+      EBoom = class(Exception) end;
+      TKid = class
+        N: Int;
+        destructor Destroy; override;
+      end;
+      TBase = class
+        BS: string;
+        BK: TKid;
+        destructor Destroy; override;
+      end;
+      TObj = class(TBase)
+        S: string;
+        K: TKid;
+        L: TList<TKid>;
+        A: array of string;
+        Mode: Int;
+        destructor Destroy; override;
+      end;
+    var Kids: Int;
+    destructor TKid.Destroy; begin Dec(Kids); inherited Destroy() end;
+    destructor TBase.Destroy; begin Write('base '); inherited Destroy() end;
+    destructor TObj.Destroy;
+    var T: string;
+    begin
+      T := 'local' + IntToStr(Mode);
+      Write('dtor ');
+      if Mode = 1 then raise EBoom.Create('boom ' + T);
+      inherited Destroy();
+    end;
+    function Mk(AMode: Int): TObj;
+    begin
+      Result := TObj.Create();
+      Result.Mode := AMode;
+      Result.S := 'abc' + IntToStr(AMode);
+      Result.BS := 'base' + IntToStr(AMode);
+      Result.K := TKid.Create(); Inc(Kids);
+      Result.BK := TKid.Create(); Inc(Kids);
+      Result.L := TList<TKid>.Create();
+      Result.L.Add(TKid.Create()); Inc(Kids);
+      SetLength(Result.A, 2); Result.A[0] := 'x' + IntToStr(AMode);
+    end;
+    procedure Run(C: Int);
+    var O: TObj; K: TKid;
+    begin
+      case C of
+      1: begin O := Mk(1); O := nil end;
+      2: Mk(1);
+      3: begin O := Mk(1); try O := nil; finally Write('fin ') end end;
+      4: begin O := Mk(1); raise Exception.Create('first') end;
+      5: for K in Mk(1).L do if K <> nil then Exit;
+      6: begin O := Mk(1); try O := nil except on E: EBoom do Write('inner ') end end;
+      end;
+    end;
+    var C: Int;
+    begin
+      for C := 1 to 6 do
+      begin
+        try
+          Run(C);
+          WriteLn('no raise');
+        except
+          on E: EBoom do WriteLn(C, ' caught ', E.Message, ' kids=', Kids);
+        end;
+      end;
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'dtor 1 caught boom local1 kids=0' + LE +
+    'dtor 2 caught boom local1 kids=0' + LE +
+    'dtor fin 3 caught boom local1 kids=0' + LE +
+    'dtor 4 caught boom local1 kids=0' + LE +
+    'dtor 5 caught boom local1 kids=0' + LE +
+    'dtor inner no raise' + LE, Output);
 end;
 
 initialization
