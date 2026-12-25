@@ -421,6 +421,9 @@ type
     { the managed result of inherited F(...) is owned like any call's: stored,
       returned, passed, concatenated, compared, a receiver, or dropped }
     procedure TestDebug_InheritedCallResult_NoLeak;
+    { Exit from a for-in releases the base its collection was read off, once,
+      through nested loops and finally blocks, after the finally ran }
+    procedure TestDebug_ExitFromForIn_NoLeak;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6450,6 +6453,113 @@ begin
   AssertEquals('stdout', '11x1named1' + LE + '22x2named1' + LE + '4' + LE +
     '5 12' + LE + 'False' + LE + '10x' + LE + 'a11x12x3True' + LE +
     '1315' + LE + 'case' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ExitFromForIn_NoLeak;
+const
+  Src = '''
+    program ForInExit;
+    uses SysUtils, Generics.Collections;
+    type
+      TItem = class
+        V: Int;
+        destructor Destroy; override;
+      end;
+      TMaker = class
+        FList: TList<TItem>;
+        FFixed: array[0..2] of TItem;
+        constructor Create;
+        destructor Destroy; override;
+        function Oids(): TList<Int>;
+      end;
+      THold = class
+        FM: TMaker;
+        function Find(A: Int): string;
+        procedure Leave(A: Int);
+      end;
+    destructor TItem.Destroy; begin inherited Destroy() end;
+    constructor TMaker.Create;
+    var K: Int;
+    begin
+      FList := TList<TItem>.Create();
+      for K := 0 to 2 do
+      begin
+        FFixed[K] := TItem.Create();
+        FFixed[K].V := K;
+        FList.Add(FFixed[K]);
+      end;
+    end;
+    destructor TMaker.Destroy; begin WriteLn('gone'); inherited Destroy() end;
+    function TMaker.Oids(): TList<Int>;
+    begin
+      Result := TList<Int>.Create();
+      Result.Add(1); Result.Add(2); Result.Add(3);
+    end;
+    function Mk(): TMaker; begin Result := TMaker.Create() end;
+    function THold.Find(A: Int): string;
+    var O: Int;
+    begin
+      for O in FM.Oids() do
+        if O = A then Exit('found' + IntToStr(O));
+      Result := 'none';
+    end;
+    procedure THold.Leave(A: Int);
+    var O, P: Int; X: TItem;
+    begin
+      for O in FM.Oids() do
+        for X in Mk().FList do
+          for P in FM.Oids() do
+            try
+              if O + X.V + P = A then Exit;
+            finally
+              if O + X.V + P = A then WriteLn('finally ', X.V);
+            end;
+    end;
+    function Fixed(A: Int): Int;
+    var X: TItem;
+    begin
+      for X in Mk().FFixed do
+        if X.V = A then Exit(X.V * 10);
+      Result := -1;
+    end;
+    function Field(A: Int): Int;
+    var X: TItem;
+    begin
+      for X in Mk().FList do
+        if X.V = A then Exit(X.V * 10);
+      Result := -1;
+    end;
+    procedure Go();
+    var H: THold; K: Int;
+    begin
+      H := THold.Create();
+      H.FM := Mk();
+      WriteLn(H.Find(2), H.Find(9));
+      H.Leave(3);
+      H.Leave(99);
+      for K := 1 to 2 do
+        WriteLn(Fixed(K), ' ', Field(K));
+      WriteLn(Fixed(7), ' ', Field(7));
+      WriteLn('end');
+    end;
+    begin
+      Go();
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  { WriteLn writes each argument as it is evaluated }
+  AssertEquals('stdout', 'found2none' + LE + 'finally 0' + LE + 'gone' + LE +
+    'gone' + LE + 'gone' + LE + 'gone' + LE +
+    'gone' + LE + '10 gone' + LE + '10' + LE +
+    'gone' + LE + '20 gone' + LE + '20' + LE +
+    'gone' + LE + '-1 gone' + LE + '-1' + LE + 'end' + LE + 'gone' + LE, Output);
 end;
 
 initialization

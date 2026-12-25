@@ -485,6 +485,13 @@ type
       (BUG-20261222-pointer-cast-transient-leak: it leaked).  x0 is kept. }
     procedure DeferCastOperandRelease(AOperand: TASTExpr);
     procedure FlushNativePendingReleases(AMark: Int);
+    { The release code of pending slot AIdx, for a flush or for a way out }
+    procedure EmitPendingRelease(AIdx: Int; ALeaving: Boolean);
+    { Exit leaves the enclosing statements without reaching their flush: a
+      for-in holds the base its collection was read off for the whole loop.
+      Releases every slot from AMark up, which stay pending for the code
+      after the Exit. }
+    procedure EmitLeavePendingReleases(AMark: Int);
     procedure EmitPendRelSlotsZero;
     { Load a captured var's field-access base / method receiver through its
       hidden '_cap_' slot (leg 19).  Returns True when AName was captured. }
@@ -2316,33 +2323,52 @@ begin
     EmitStoreSlot('xzr', Format('_pendrel_%d', [I]));
 end;
 
-procedure TArm64Backend.FlushNativePendingReleases(AMark: Int);
+procedure TArm64Backend.EmitPendingRelease(AIdx: Int; ALeaving: Boolean);
 var
-  SkipLbl: string;
+  SkipLbl, Slot: string;
+begin
+  Slot := Format('_pendrel_%d', [AIdx]);
+  EmitLoadSlot('x0', Slot);
+  { on a way out the slot's unwind range stays open: a raise from the release
+    must not find the pointer there }
+  if ALeaving then
+    EmitStoreSlot('xzr', Slot)
+  else
+    UnwPendClose(AIdx);
+  if FPendingRelTypes[AIdx] <> nil then
+  begin
+    { an aggregate scratch: release its managed content in place (a nil
+      slot -- the deferring operand was skipped -- releases nothing) }
+    SkipLbl := NewLabel('pendagg');
+    Self.Emit(#9'cbz x0, ' + SkipLbl);
+    Self.Emit(#9'str x19, [sp, #-16]!');
+    Self.Emit(#9'mov x19, x0');
+    Self.EmitManagedReleaseAt(FPendingRelTypes[AIdx], 'x19', True);
+    Self.Emit(#9'ldr x19, [sp], #16');
+    Self.Emit(SkipLbl + ':');
+  end
+  else
+    EmitCallSym(FPendingRelSyms[AIdx]);
+  if not ALeaving then
+    EmitStoreSlot('xzr', Slot);
+end;
+
+procedure TArm64Backend.EmitLeavePendingReleases(AMark: Int);
+var
+  I: Int;
+begin
+  for I := FPendingRelCount - 1 downto AMark do
+    Self.EmitPendingRelease(I, True);
+end;
+
+procedure TArm64Backend.FlushNativePendingReleases(AMark: Int);
 begin
   { LIFO-release every base deferred since the mark, resetting the count.
     Emitted at the leaf-statement boundary where x0 is free. }
   while FPendingRelCount > AMark do
   begin
     FPendingRelCount := FPendingRelCount - 1;
-    EmitLoadSlot('x0', Format('_pendrel_%d', [FPendingRelCount]));
-    UnwPendClose(FPendingRelCount);
-    if FPendingRelTypes[FPendingRelCount] <> nil then
-    begin
-      { an aggregate scratch: release its managed content in place (a nil
-        slot -- the deferring operand was skipped -- releases nothing) }
-      SkipLbl := NewLabel('pendagg');
-      Self.Emit(#9'cbz x0, ' + SkipLbl);
-      Self.Emit(#9'str x19, [sp, #-16]!');
-      Self.Emit(#9'mov x19, x0');
-      Self.EmitManagedReleaseAt(FPendingRelTypes[FPendingRelCount], 'x19',
-        True);
-      Self.Emit(#9'ldr x19, [sp], #16');
-      Self.Emit(SkipLbl + ':');
-    end
-    else
-      EmitCallSym(FPendingRelSyms[FPendingRelCount]);
-    EmitStoreSlot('xzr', Format('_pendrel_%d', [FPendingRelCount]));
+    Self.EmitPendingRelease(FPendingRelCount, False);
   end;
 end;
 
@@ -15377,6 +15403,7 @@ begin
       'end builds one for every function)', AStmt);
   { leaving through try regions runs their finally bodies on the way out }
   EmitNonLocalLeave(0, 0);
+  Self.EmitLeavePendingReleases(0);
   Self.Emit(Format(#9'b %s', [FExitLabel]));
 end;
 

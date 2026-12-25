@@ -179,6 +179,7 @@ type
     FInlineMap: TDictionary<string, Int>;     { callee name → rbp offset }
     FInlineTypes: TDictionary<string, TTypeDesc>; { callee name → type }
     FInlineEndLbl: string;
+    FInlinePendMark: Int;     { FPendingRelCount where the inlined body starts }
     FInlineSlotCount: Int;  { _inl_s slots reserved this function }
     FInlineCount: Int;      { sites inlined so far (bisection aid) }
     FInlineLimit: Int;      { BLAISE_INLINE_LIMIT (-1 = unlimited) }
@@ -1423,6 +1424,13 @@ type
       (Length(MakeArr())) is released once its length is read. }
     procedure EmitDynArrayLengthOf(AArg: TASTExpr);
     procedure FlushNativePendingReleases(AMark: Int);
+    { The release code of pending slot AIdx, for a flush or for a way out }
+    procedure EmitPendingRelease(AIdx: Int; ALeaving: Boolean);
+    { Exit leaves the enclosing statements without reaching their flush: a
+      for-in holds the base its collection was read off for the whole loop.
+      Releases every slot from AMark up, which stay pending for the code
+      after the Exit. }
+    procedure EmitLeavePendingReleases(AMark: Int);
     { Evaluate a boolean condition and branch: if true jump ATrueLabel, else
       fall through to AFalseLabel (a jmp is emitted to it). }
     procedure EmitCondBranch(AExpr: TASTExpr;
@@ -9311,9 +9319,53 @@ begin
   Result := True;
 end;
 
-procedure TX86_64Backend.FlushNativePendingReleases(AMark: Int);
+procedure TX86_64Backend.EmitPendingRelease(AIdx: Int; ALeaving: Boolean);
 var
-  SkipLbl: string;
+  SkipLbl, Slot: string;
+begin
+  Slot := Self.VarOperand(Format('_pendrel_%d', [AIdx]));
+  if FPendingRelTypes[AIdx] <> nil then
+  begin
+    { an aggregate scratch: release its managed content in place (a nil
+      slot -- the deferring operand was skipped -- releases nothing) }
+    SkipLbl := Self.NewLabel('pendagg');
+    Self.Emit(#9'pushq %rbx');
+    Self.Emit(#9'pushq %rbx');
+    Self.Emit(Format(#9'movq %s, %%rbx', [Slot]));
+    if ALeaving then
+      Self.Emit(Format(#9'movq $0, %s', [Slot]));
+    Self.Emit(#9'testq %rbx, %rbx');
+    Self.Emit(#9'jz ' + SkipLbl);
+    Self.EmitManagedReleaseAt(FPendingRelTypes[AIdx], '%rbx', True);
+    Self.Emit(SkipLbl + ':');
+    Self.Emit(#9'popq %rbx');
+    Self.Emit(#9'popq %rbx');
+  end
+  else
+  begin
+    Self.Emit(Format(#9'movq %s, %%rdi', [Slot]));
+    { on a way out the slot's unwind range is still open: a raise from the
+      release must not find the pointer there }
+    if ALeaving then
+      Self.Emit(Format(#9'movq $0, %s', [Slot]));
+    Self.Emit(#9'callq ' + FPendingRelSyms[AIdx]);
+  end;
+  { re-nil the slot: a later evaluation of this statement that skips the
+    deferring operand (a short-circuit `and`) must release nil, not the
+    pointer already released here (BUG-20261009-pendrel-stale-slot) }
+  if not ALeaving then
+    Self.Emit(Format(#9'movq $0, %s', [Slot]));
+end;
+
+procedure TX86_64Backend.EmitLeavePendingReleases(AMark: Int);
+var
+  I: Int;
+begin
+  for I := FPendingRelCount - 1 downto AMark do
+    Self.EmitPendingRelease(I, True);
+end;
+
+procedure TX86_64Backend.FlushNativePendingReleases(AMark: Int);
 begin
   { Release every deferred base at slot index >= AMark (LIFO), then shrink the
     count back to the mark.  Called at leaf-statement boundaries AFTER the store,
@@ -9323,34 +9375,7 @@ begin
   begin
     FPendingRelCount := FPendingRelCount - 1;
     Self.UnwPendClose(FPendingRelCount);
-    if FPendingRelTypes[FPendingRelCount] <> nil then
-    begin
-      { an aggregate scratch: release its managed content in place (a nil
-        slot -- the deferring operand was skipped -- releases nothing) }
-      SkipLbl := Self.NewLabel('pendagg');
-      Self.Emit(#9'pushq %rbx');
-      Self.Emit(#9'pushq %rbx');
-      Self.Emit(Format(#9'movq %s, %%rbx',
-        [Self.VarOperand(Format('_pendrel_%d', [FPendingRelCount]))]));
-      Self.Emit(#9'testq %rbx, %rbx');
-      Self.Emit(#9'jz ' + SkipLbl);
-      Self.EmitManagedReleaseAt(FPendingRelTypes[FPendingRelCount], '%rbx',
-        True);
-      Self.Emit(SkipLbl + ':');
-      Self.Emit(#9'popq %rbx');
-      Self.Emit(#9'popq %rbx');
-    end
-    else
-    begin
-      Self.Emit(Format(#9'movq %s, %%rdi',
-        [Self.VarOperand(Format('_pendrel_%d', [FPendingRelCount]))]));
-      Self.Emit(#9'callq ' + FPendingRelSyms[FPendingRelCount]);
-    end;
-    { re-nil the slot: a later evaluation of this statement that skips the
-      deferring operand (a short-circuit `and`) must release nil, not the
-      pointer already released here (BUG-20261009-pendrel-stale-slot) }
-    Self.Emit(Format(#9'movq $0, %s',
-      [Self.VarOperand(Format('_pendrel_%d', [FPendingRelCount]))]));
+    Self.EmitPendingRelease(FPendingRelCount, False);
   end;
 end;
 
@@ -20797,11 +20822,13 @@ begin
       contain try) and no caller-epilogue involvement. }
     if FInlineActive then
     begin
+      Self.EmitLeavePendingReleases(FInlinePendMark);
       Self.Emit(#9'jmp ' + FInlineEndLbl);
       Exit;
     end;
     SavedSP := FSPDepth;
     Self.EmitNonLocalLeave(0, 0);
+    Self.EmitLeavePendingReleases(0);
     if FExitLabel <> '' then
       Self.Emit(#9'jmp ' + FExitLabel)
     else
@@ -24332,6 +24359,7 @@ var
   OldMap: TDictionary<string, Int>;
   OldTypes: TDictionary<string, TTypeDesc>;
   OldEnd: string;
+  OldMark: Int;
   OldNext: Int;
 
 begin
@@ -24434,6 +24462,7 @@ begin
   OldMap := FInlineMap;
   OldTypes := FInlineTypes;
   OldEnd := FInlineEndLbl;
+  OldMark := FInlinePendMark;
   OldNext := FInlineNextIdx;
   FInlineMap := TDictionary<string, Int>.Create();
   FInlineTypes := TDictionary<string, TTypeDesc>.Create();
@@ -24449,6 +24478,7 @@ begin
     FInlineTypes.Add('Result', RetTy);
   end;
   FInlineEndLbl := EndL;
+  FInlinePendMark := FPendingRelCount;
   FInlineNextIdx := MyBase + Need;
   FInlineDepth := FInlineDepth + 1;
   FInlineActive := True;
@@ -24463,6 +24493,7 @@ begin
     FInlineMap := OldMap;
     FInlineTypes := OldTypes;
     FInlineEndLbl := OldEnd;
+    FInlinePendMark := OldMark;
     FInlineNextIdx := OldNext;
   end;
   Self.Emit(EndL + ':');
