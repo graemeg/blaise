@@ -451,6 +451,9 @@ type
       in a for-in and discarded: the elements leaked on arm64, and on
       x86-64 an argument got no result buffer and crashed }
     procedure TestDebug_StaticArrayFromInheritedCall;
+    { A string key from a call in an indexed property read, D[K()].N,
+      D[Self.T()], D[inherited T()] and D.Items[K()]: the key leaked }
+    procedure TestDebug_PropertyKeyFromCall;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7212,6 +7215,64 @@ begin
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertEquals('stdout', 'a1b1c1 6 a2b2c2 36 a4b4c4 vb5 b6c716 a9b9c9' + LE +
     'a2a11c2 3' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_PropertyKeyFromCall;
+const
+  Src = '''
+    program StringKeyFromCall;
+    uses SysUtils, Generics.Collections;
+    type
+      TN = class
+        N: Int;
+      end;
+      TB = class
+        function T(A: Int): string; virtual;
+      end;
+      TS = class(TB)
+        function T(A: Int): string; override;
+        procedure P();
+      end;
+    function K(A: Int): string;
+    begin
+      Result := IntToStr(A) + 'x'
+    end;
+    function TB.T(A: Int): string; begin Result := K(A) end;
+    function TS.T(A: Int): string; begin Result := inherited T(A) end;
+    procedure TS.P();
+    var
+      D: TDictionary<string, TN>;
+      I: Int;
+    begin
+      D := TDictionary<string, TN>.Create();
+      D.Add('26x', TN.Create());
+      D['26x'].N := 5;
+      for I := 1 to 3 do
+      begin
+        Write(D[Self.T(26)].N, ' ');
+        Write(D[inherited T(26)].N, ' ');
+        Write(D[K(26)].N, ' ');
+        D[K(26)].N := D[K(26)].N + 1
+      end;
+      WriteLn(D[T(26)].N, ' ', D.Items[K(26)].N)
+    end;
+    var
+      X: TS;
+    begin
+      X := TS.Create();
+      X.P();
+      X := nil
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '5 5 5 6 6 6 7 7 7 8 8' + LE, Output);
 end;
 
 initialization

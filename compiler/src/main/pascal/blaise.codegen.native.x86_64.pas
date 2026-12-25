@@ -12813,6 +12813,9 @@ begin
     begin
       Self.Emit(#9'pushq %rdi');
       Self.EmitExprToEax(FAE.PropIndexExpr);
+      { a key the caller owns (D[K()], a call's +1) is released at the
+        statement end, as any borrowed argument (it leaked) }
+      Self.DeferCastOperandRelease(FAE.PropIndexExpr);
       Self.Emit(#9'popq %rdi');
       Self.Emit(#9'movq %rax, %rsi');
     end;

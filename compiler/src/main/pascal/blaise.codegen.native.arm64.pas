@@ -10667,6 +10667,9 @@ begin
   if (AFld.PropIndexExpr <> nil) and not RecvFirst then
   begin
     Self.EmitExprToX0(AFld.PropIndexExpr);
+    { a key the caller owns (D[K()], a call's +1) is released at the
+      statement end, as any borrowed argument (it leaked) }
+    DeferCastOperandRelease(AFld.PropIndexExpr);
     EmitPushX0();
   end;
   { ---- receiver, in two stages ------------------------------------------
