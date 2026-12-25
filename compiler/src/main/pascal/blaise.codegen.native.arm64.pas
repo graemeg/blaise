@@ -821,7 +821,6 @@ type
     procedure UnwParkClose(AIdx: Int; const AShape: string);
     procedure UnwPendOpen(AIdx: Int);
     procedure UnwPendClose(AIdx: Int);
-    procedure UnwPendCloseAll;
     procedure EmitUnwindBlock;
     procedure EmitNestedRoutines(ADecl: TMethodDecl; AWeakBind: Boolean);
     procedure EmitFunctionDef(ADecl: TMethodDecl;
@@ -13660,14 +13659,15 @@ begin
     read parked by _WeakLoad -- are released now, as at the end of any
     statement: _Raise never returns to the statement's end.  The exception
     holds its own reference by now, so releasing a base whose graph also
-    holds it cannot free it (BUG-049).  Mirrors the x86-64 backend. }
+    holds it cannot free it (BUG-049).  Mirrors the x86-64 backend.
+    What the enclosing statements hold -- a for-in's collection -- stays
+    pending: its unwind range is still open, so the unwinder releases it. }
   if FPendingRelCount > Mark then
   begin
     EmitPushX0();
     FlushNativePendingReleases(Mark);
     EmitPopTo('x0');
   end;
-  UnwPendCloseAll();
   EmitCallSym('_Raise');
 end;
 
@@ -17281,25 +17281,6 @@ begin
   FUnw.CloseRange(H, Lbl);
   if Lbl <> '' then Self.Emit(Lbl + ':');
   FUnwPend.SetItem(AIdx, -1);
-end;
-
-{ A raise statement: its operand's deferred bases are left to leak, as the
-  flush after the raise never runs; their ranges end (unreleased) here. }
-procedure TArm64Backend.UnwPendCloseAll;
-var
-  I, H: Int;
-  Lbl: string;
-begin
-  if FUnw = nil then Exit;
-  for I := 0 to FUnwPend.Count - 1 do
-  begin
-    H := FUnwPend.Get(I);
-    if H < 0 then Continue;
-    FUnw.SetRangeShape(H, 0, 0, 0);
-    FUnw.CloseRange(H, Lbl);
-    if Lbl <> '' then Self.Emit(Lbl + ':');
-    FUnwPend.SetItem(I, -1);
-  end;
 end;
 
 { The pointer-table index of AType's unwind release hook, one per distinct

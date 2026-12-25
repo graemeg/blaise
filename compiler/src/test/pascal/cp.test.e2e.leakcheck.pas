@@ -439,6 +439,10 @@ type
     { a dynamic array a for-in walks, from a call or held while the loop
       runs, is released once by the end of the loop, Exit, Break and a raise }
     procedure TestDebug_ForInArrayFromCall_NoLeak;
+    { a raise statement in the body of a for-in leaves what the loop holds
+      to the unwinder, which releases it once: raised there, from a call
+      after it, in a case, nested, caught or re-raised in the loop }
+    procedure TestDebug_RaiseInForIn_NoLeak;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6981,6 +6985,103 @@ begin
     'bang2 bang2 ' + LE +
     '9' + LE +
     '42' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RaiseInForIn_NoLeak;
+const
+  Src = '''
+    program RaiseInForIn;
+    uses SysUtils, Generics.Collections;
+    type
+      TProc = reference to procedure();
+      TItem = class
+        T: string;
+        FL: TList<Int>;
+        Err: Exception;
+        constructor Create(const A: string);
+        destructor Destroy; override;
+      end;
+    var Live: Int;
+    constructor TItem.Create(const A: string);
+    begin
+      T := A; Inc(Live);
+      FL := TList<Int>.Create(); FL.Add(1); FL.Add(2);
+      Err := Exception.Create('err ' + A)
+    end;
+    destructor TItem.Destroy; begin Dec(Live); Write('~', T, ' '); inherited Destroy() end;
+    procedure Bang(); begin raise Exception.Create('b') end;
+    procedure R1(); var X: Int; begin for X in TItem.Create('a').FL do raise Exception.Create('r') end;
+    procedure R2(A: Int); var X: Int;
+    begin
+      for X in TItem.Create('b').FL do
+      begin
+        if A = X then raise Exception.Create('r');
+        Bang()
+      end
+    end;
+    procedure R3(); var X, Y: Int;
+    begin
+      for X in TItem.Create('c').FL do
+        for Y in TItem.Create('d').FL do
+          case X + Y of 3: raise TItem.Create('e').Err end
+    end;
+    procedure R4(); var X, K: Int;
+    begin
+      for K := 1 to 2 do
+        try
+          for X in TItem.Create('f').FL do raise Exception.Create('r')
+        except
+          on E: Exception do Write('c ')
+        end;
+    end;
+    procedure R5(); var X: Int;
+    begin
+      for X in TItem.Create('g').FL do
+        try
+          raise Exception.Create('in')
+        except
+          on E: Exception do if X = 2 then raise
+        end
+    end;
+    procedure R6(); var X: Int;
+    begin
+      for X in TItem.Create('h').FL do
+        try
+          raise Exception.Create('fin')
+        finally
+          Write('f ')
+        end
+    end;
+    procedure Run(const N: string; P: TProc);
+    begin
+      try P() except on E: Exception do Write(N, ':', E.Message, ' ') end;
+      WriteLn(Live)
+    end;
+    begin
+      Run('1', @R1);
+      Run('2a', procedure() begin R2(1) end);
+      Run('2b', procedure() begin R2(5) end);
+      Run('3', @R3);
+      Run('4', @R4);
+      Run('5', @R5);
+      Run('6', @R6)
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '~a 1:r 0' + LE +
+    '~b 2a:r 0' + LE +
+    '~b 2b:b 0' + LE +
+    '~e ~c ~d 3:err e 0' + LE +
+    '~f c ~f c 0' + LE +
+    '~g 5:in 0' + LE +
+    'f ~h 6:fin 0' + LE, Output);
 end;
 
 initialization

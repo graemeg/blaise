@@ -1665,7 +1665,6 @@ type
     procedure UnwStrTempClose(var AHandle: Int);
     procedure UnwPendOpen(AIdx: Int);
     procedure UnwPendClose(AIdx: Int);
-    procedure UnwPendCloseAll;
     procedure EmitFunctionCore(ADecl: TMethodDecl; AExported: Boolean);
     procedure EmitUnwindBlock;
     { Prologue init for a promoted param that arrived on the STACK (7th+
@@ -18789,7 +18788,9 @@ begin
       the end of any statement: _Raise never returns to the statement's end.
       The exception holds its own reference by now, so releasing a base whose
       graph also holds it cannot free it (BUG-049; leaking the base was the
-      old answer, from before the in-flight reference was taken). }
+      old answer, from before the in-flight reference was taken).  What the
+      enclosing statements hold -- a for-in's collection -- stays pending: its
+      unwind range is still open, so the unwinder releases it. }
     if FPendingRelCount > Mark then
     begin
       Self.Emit(#9'pushq %rax');
@@ -18799,7 +18800,6 @@ begin
       Self.Emit(#9'popq %rax');
     end;
     Self.Emit(#9'movq %rax, %rdi');
-    Self.UnwPendCloseAll();
     Self.Emit(#9'callq _Raise');
   end
   else
@@ -29491,23 +29491,6 @@ begin
   FUnw.CloseRange(H, Lbl);
   if Lbl <> '' then Self.Emit(Lbl + ':');
   FUnwPend.SetItem(AIdx, -1);
-end;
-
-procedure TX86_64Backend.UnwPendCloseAll;
-var
-  I, H: Int;
-  Lbl: string;
-begin
-  if FUnw = nil then Exit;
-  for I := 0 to FUnwPend.Count - 1 do
-  begin
-    H := FUnwPend.Get(I);
-    if H < 0 then Continue;
-    FUnw.SetRangeShape(H, 0, 0, 0);
-    FUnw.CloseRange(H, Lbl);
-    if Lbl <> '' then Self.Emit(Lbl + ':');
-    FUnwPend.SetItem(I, -1);
-  end;
 end;
 
 { A string operand just stored at (%rsp) that the frame owns -- an rc = 1
