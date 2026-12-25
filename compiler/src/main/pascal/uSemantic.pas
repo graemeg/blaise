@@ -1184,6 +1184,11 @@ type
       l-value): a variable, a field access, a pointer deref, or an array
       element subscript a[i]. }
     function  IsVarArgLValue(AExpr: TASTExpr): Boolean;
+    { True when a var or out formal among ACand's first ACount parameters
+      meets an argument that is not a variable: overload resolution does
+      not choose ACand while another candidate fits }
+    function  VarArgsBlock(ACand: TMethodDecl; AArgs: TObjectList;
+      ACount: Int): Boolean;
     { 'Weak' or 'Unretained' when AExpr is the slot of a [Weak] or
       [Unretained] variable, field or static var, else ''. }
     function  NonOwningSlotAttr(AExpr: TASTExpr): string;
@@ -15157,6 +15162,19 @@ end;
 { Scoring + tie-breaking, shared by ordinary method-overload resolution and
   operator-overload resolution (see the declaration comment).  ACandidates
   must already be filtered to the right arity. }
+function TSemanticAnalyser.VarArgsBlock(ACand: TMethodDecl; AArgs: TObjectList;
+  ACount: Int): Boolean;
+var
+  J: Int;
+begin
+  for J := 0 to ACount - 1 do
+    if (J < ACand.Params.Count) and
+       TMethodParam(ACand.Params.Items[J]).IsVarParam and
+       not Self.IsVarArgLValue(TASTExpr(AArgs.Items[J])) then
+      Exit(True);
+  Result := False;
+end;
+
 function TSemanticAnalyser.PickBestCandidate(ACandidates, AArgs: TObjectList;
   out AAmbiguous: Boolean): TMethodDecl;
 var
@@ -15175,6 +15193,7 @@ var
   CostNew: Int;
   CostBest: Int;
   S1, S2:    Int;
+  VarBlocked: TMethodDecl;
 begin
   AAmbiguous := False;
   Result     := nil;
@@ -15182,6 +15201,7 @@ begin
   BestScore  := -1;
   BestCount  := 0;
   Best       := nil;
+  VarBlocked := nil;
   for K := 0 to ACandidates.Count - 1 do
   begin
     Cand  := TMethodDecl(ACandidates.Items[K]);
@@ -15197,6 +15217,14 @@ begin
         Break;
       end;
       Score := Score + ArgScore;
+    end;
+    { a var or out formal meeting a value rules the candidate out (see
+      ResolveOverloadInGroup) }
+    if (Score >= 0) and Self.VarArgsBlock(Cand, AArgs, Arity) then
+    begin
+      if VarBlocked = nil then
+        VarBlocked := Cand;
+      Continue;
     end;
     if Score < 0 then Continue;
     { Primary tie-break: prefer fewer defaulted slots. }
@@ -15247,6 +15275,8 @@ begin
       { ExactNew < ExactBest: keep current Best, don't increment BestCount }
     end;
   end;
+  if (BestScore < 0) and (VarBlocked <> nil) then
+    Exit(VarBlocked);
   if BestScore < 0 then Exit;
   AAmbiguous := BestCount > 1;
   Result     := Best;
@@ -24500,9 +24530,11 @@ var
   FixedN:      Int;
   DefaultedN:  Int;
   WinUnit:     string;
+  VarBlocked:  TMethodDecl;
 begin
   Result    := nil;
   TotalCnt  := 0;
+  VarBlocked := nil;
   WinUnit := AWinUnit;
   ArityMatch := TObjectList.Create(False);
   try
@@ -24581,6 +24613,15 @@ begin
         end;
         Score := Score + ArgScore;
       end;
+      if (Score >= 0) and Self.VarArgsBlock(Cand, AArgs, FixedN) then
+      begin
+        { a var or out formal meets a value: not a candidate (Ov(5) takes
+          Ov(A: Float64), not Ov(var A: Int)); kept to report on when no
+          other candidate fits }
+        if VarBlocked = nil then
+          VarBlocked := Cand;
+        Continue;
+      end;
       if Score < 0 then Continue;
       { Tie-break: prefer the candidate that needs the fewest defaulted
         parameters — i.e. Params.Count closest to AArity.  Score in the
@@ -24644,6 +24685,14 @@ begin
       end;
     end;
 
+    { only a candidate whose var or out formal met a value fits: take it,
+      so the call reports that argument (CheckVarArg) }
+    if (BestScore < 0) and (VarBlocked <> nil) then
+    begin
+      Best := VarBlocked;
+      BestScore := 0;
+      BestCount := 1;
+    end;
     if BestScore < 0 then
       Self.RejectCallArgs(ArityMatch, AArgs, AName, ALine, ACol);
     if BestCount > 1 then

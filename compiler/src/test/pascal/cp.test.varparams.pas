@@ -43,6 +43,12 @@ type
       Checked on every call path (standalone, function in an expression,
       method, interface, procedural variable, inherited, generic class) }
     procedure TestSemantic_NonVariableToVarOrOut_NamesParameter;
+    { overload resolution does not choose a candidate whose var or out
+      formal meets a value: Ov(5) with Ov(var A: Int) and Ov(A: Float64)
+      calls the Float64 one, as in Delphi (the var one was chosen and the
+      call refused).  When only such candidates fit, the call reports the
+      argument as before. }
+    procedure TestSemantic_OverloadSkipsVarForValue;
     { x86-64: a var parameter's slot is a pointer, whatever its type: an
       empty record's was 0 bytes and lay on the saved %rbp, an array's was
       the size of the array }
@@ -692,6 +698,50 @@ begin
     '''False'' is a constant');
   Expect('generic class method', CallOk + 'begin G := TG<Boolean>.Create(); G.Put3(False) end.', 'False',
     'argument 1 of ''Put3'' must be a variable for var parameter ''X''');
+end;
+
+procedure TVarParamTests.TestSemantic_OverloadSkipsVarForValue;
+const
+  Head = '''
+    program P;
+    type
+      TC = class
+        procedure M(var A: Int); overload;
+        procedure M(A: Float64); overload;
+        procedure W(var A: Int); overload;
+        procedure W(var A: Float64); overload;
+      end;
+    procedure Ov(var A: Int); overload; begin A := 1 end;
+    procedure Ov(A: Float64); overload; begin end;
+    procedure Ob(out A: Boolean); overload; begin A := True end;
+    procedure Ob(A: string); overload; begin end;
+    procedure Both(var A: Int); overload; begin end;
+    procedure Both(var A: string); overload; begin end;
+    procedure TC.M(var A: Int); begin end;
+    procedure TC.M(A: Float64); begin end;
+    procedure TC.W(var A: Int); begin end;
+    procedure TC.W(var A: Float64); begin end;
+    const K = 5;
+    var O: TC; I: Int;
+    ''';
+var
+  Prog: TProgram;
+begin
+  AssertEquals('literal and constant take the value overload', '',
+    SemanticError(Head + 'begin Ov(5); Ov(K); Ov(I + 1); end.'));
+  AssertEquals('method overloads too', '',
+    SemanticError(Head + 'begin O := TC.Create(); O.M(5); O.M(K) end.'));
+  AssertEquals('a variable still takes the var overload', '',
+    SemanticError(Head + 'begin Ov(I); O := TC.Create(); O.M(I) end.'));
+  AssertTrue('only var candidates: the argument is reported',
+    Pos('must be a variable for var parameter ''A'': a literal',
+      SemanticError(Head + 'begin Both(5) end.')) >= 0);
+  AssertTrue('only var method candidates: the argument is reported',
+    Pos('must be a variable for var parameter ''A''',
+      SemanticError(Head + 'begin O := TC.Create(); O.W(5) end.')) >= 0);
+  { the Float64 overload is the one called }
+  Prog := AnalyseSrc(Head + 'begin Ov(5) end.');
+  Prog.Free();
 end;
 
 procedure TVarParamTests.TestCodegen_VarParamSlot_IsPointerSized;
