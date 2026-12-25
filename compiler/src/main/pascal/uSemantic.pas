@@ -21509,6 +21509,7 @@ procedure TSemanticAnalyser.CheckVarArg(AArg: TASTExpr; AIndex: Int;
   const ARoutine, AParName, AMode: string; ALine, ACol: Int);
 var
   Par: string;
+  Start: TASTExpr;
 begin
   if Self.IsVarArgSlot(AArg) then
     Exit;
@@ -21520,10 +21521,15 @@ begin
     Par := Format('%s ''%s''', [Par, AParName])
   else
     Par := 'a ' + Par;
-  if AArg.Line > 0 then
+  { at the argument's start: a binary expression's position is its
+    operator's, so step to its leftmost operand }
+  Start := AArg;
+  while (Start is TBinaryExpr) and (TBinaryExpr(Start).Left <> nil) do
+    Start := TBinaryExpr(Start).Left;
+  if Start.Line > 0 then
   begin
-    ALine := AArg.Line;
-    ACol := AArg.Col;
+    ALine := Start.Line;
+    ACol := Start.Col;
   end;
   SemanticError(Format('argument %d of ''%s'' must be a variable for %s: %s',
     [AIndex + 1, ARoutine, Par, Self.VarArgRefusal(AArg)]), ALine, ACol);

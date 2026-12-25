@@ -676,6 +676,8 @@ begin
     'for var parameter ''A'': ''KT'' is a constant');
   Expect('call result', CallOk + 'begin VarB(F()) end.', 'F()',
     'for var parameter ''A'': the result of a call is a value');
+  Expect('binary expression, at its start', CallOk + 'begin VarB(V and V) end.',
+    'V and V', 'for var parameter ''A'': an expression is a value');
   Expect('expression', CallOk + 'begin VarB(not V) end.', 'not V',
     'for var parameter ''A'': an expression is a value');
   Expect('getter', CallOk + 'begin K := TK.Create(); VarB(K.B) end.', 'K.B',
