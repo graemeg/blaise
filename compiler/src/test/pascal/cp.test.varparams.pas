@@ -36,6 +36,13 @@ type
       inherited, generic class); an alias of the parameter's type is
       accepted }
     procedure TestSemantic_VarArgWidth_MustMatch;
+    { a constant, a literal, a typed constant, a call result or a getter
+      read passed to a var or out parameter is an error that names the
+      parameter and the reason, at the argument: P(False) for an out
+      parameter ended in "arm64: internal error: address of 'False'".
+      Checked on every call path (standalone, function in an expression,
+      method, interface, procedural variable, inherited, generic class) }
+    procedure TestSemantic_NonVariableToVarOrOut_NamesParameter;
     { x86-64: a var parameter's slot is a pointer, whatever its type: an
       empty record's was 0 bytes and lay on the saved %rbp, an array's was
       the size of the array }
@@ -597,6 +604,94 @@ begin
       'procedure TC.Call; var X: Int64; begin inherited Put2(X) end;' +
       Tail + 'begin end.')) > 0);
   Rejects('generic class method', 'G := TG<Int32>.Create(); G.Put3(L)');
+end;
+
+procedure TVarParamTests.TestSemantic_NonVariableToVarOrOut_NamesParameter;
+const
+  Head = '''
+    program P;
+    type
+      IK = interface procedure Put(var X: Boolean); end;
+      TK = class(IK)
+        FB: Boolean;
+        procedure Put(var X: Boolean);
+        function GetB(): Boolean;
+        property B: Boolean read GetB;
+      end;
+      TPP = procedure(var X: Boolean);
+      TB = class procedure Put2(out X: Boolean); end;
+      TC = class(TB) procedure Call; end;
+      TG<T> = class procedure Put3(var X: T); end;
+    const
+      KB = False;
+      KT: Boolean = True;
+    procedure OutB(out A: Boolean); begin A := True end;
+    procedure VarB(var A: Boolean); begin A := True end;
+    function GetV(var A: Boolean): Boolean; begin Result := A end;
+    function F(): Boolean; begin Result := True end;
+    procedure TK.Put(var X: Boolean); begin X := True end;
+    function TK.GetB(): Boolean; begin Result := FB end;
+    procedure TB.Put2(out X: Boolean); begin X := True end;
+    procedure TG<T>.Put3(var X: T); begin end;
+    var
+      K: TK; IntfK: IK; PP: TPP; G: TG<Boolean>; V: Boolean;
+    ''';
+  CallOk = 'procedure TC.Call; begin end; ';
+
+  { the message for ABody, which is the last line of the program; the
+    argument named AArg (its first occurrence in ABody) is where the error
+    must point }
+  procedure Expect(const ALabel, ABody, AArg, AWant: string);
+  var
+    Src, Msg, At: string;
+    Line, I: Int;
+  begin
+    Src := Head + #10 + ABody;
+    Line := 2;
+    for I := 0 to Length(Head) - 1 do
+      if Head[I] = #10 then
+        Line := Line + 1;
+    At := Format(' at line %d col %d', [Line, Pos(AArg, ABody) + 1]);
+    Msg := SemanticError(Src);
+    AssertTrue(ALabel + ': ' + Msg, Pos(AWant, Msg) >= 0);
+    AssertTrue(ALabel + ' (position' + At + '): ' + Msg, Pos(At, Msg) >= 0);
+  end;
+
+begin
+  Expect('Boolean constant to out', CallOk + 'begin OutB(False) end.', 'False',
+    'argument 1 of ''OutB'' must be a variable for out parameter ''A'': ' +
+    '''False'' is a constant');
+  Expect('Boolean constant to var', CallOk + 'begin VarB(True) end.', 'True',
+    'argument 1 of ''VarB'' must be a variable for var parameter ''A'': ' +
+    '''True'' is a constant');
+  Expect('named constant', CallOk + 'begin OutB(KB) end.', 'KB',
+    'for out parameter ''A'': ''KB'' is a constant');
+  Expect('typed constant', CallOk + 'begin VarB(KT) end.', 'KT',
+    'for var parameter ''A'': ''KT'' is a constant');
+  Expect('call result', CallOk + 'begin VarB(F()) end.', 'F()',
+    'for var parameter ''A'': the result of a call is a value');
+  Expect('expression', CallOk + 'begin VarB(not V) end.', 'not V',
+    'for var parameter ''A'': an expression is a value');
+  Expect('getter', CallOk + 'begin K := TK.Create(); VarB(K.B) end.', 'K.B',
+    'for var parameter ''A'': property ''B'' is read through a getter');
+  Expect('function in an expression', CallOk + 'begin V := GetV(False) end.',
+    'False', 'argument 1 of ''GetV'' must be a variable for var ' +
+    'parameter ''A'': ''False'' is a constant');
+  Expect('method', CallOk + 'begin K := TK.Create(); K.Put(False) end.', 'False',
+    'argument 1 of ''Put'' must be a variable for var parameter ''X''');
+  Expect('interface method', CallOk + 'begin IntfK := TK.Create(); IntfK.Put(KB) end.',
+    'KB', 'argument 1 of ''Put'' must be a variable for a var or out ' +
+    'parameter: ' +
+    '''KB'' is a constant');
+  Expect('procedural variable', CallOk + 'begin PP := @VarB; PP(True) end.', 'True',
+    'must be a variable for var or out parameter ''X'': ''True'' is ' +
+    'a constant');
+  Expect('inherited call',
+    'procedure TC.Call; begin inherited Put2(False) end; begin end.', 'False',
+    'argument 1 of ''Put2'' must be a variable for out parameter ''X'': ' +
+    '''False'' is a constant');
+  Expect('generic class method', CallOk + 'begin G := TG<Boolean>.Create(); G.Put3(False) end.', 'False',
+    'argument 1 of ''Put3'' must be a variable for var parameter ''X''');
 end;
 
 procedure TVarParamTests.TestCodegen_VarParamSlot_IsPointerSized;

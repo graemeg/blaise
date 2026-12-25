@@ -1192,6 +1192,18 @@ type
       releasing a reference it never held and retaining one it must not
       keep.  Swift-style copy-in/copy-out is not done (ADR-0014). }
     function  IsVarArgSlot(AExpr: TASTExpr): Boolean;
+    { Why AArg, refused by IsVarArgSlot, has no storage to pass: 'X' is a
+      constant, the result of a call is a value, and so on. }
+    function  VarArgRefusal(AArg: TASTExpr): string;
+    { Refuses AArg for parameter AIndex (0-based) of ARoutine when it is not
+      a variable, naming the parameter (AParName; '' when the routine's
+      type does not record it), its mode (AMode: 'var', 'out', or '' when
+      the mode is not recorded) and the reason, at the argument's position
+      (the call's, ALine/ACol, if the argument has none).  A constant passed
+      to an out parameter used to reach the back end: "arm64: internal
+      error: address of 'False'". }
+    procedure CheckVarArg(AArg: TASTExpr; AIndex: Int;
+      const ARoutine, AParName, AMode: string; ALine, ACol: Int);
     { A var/out argument must have its parameter's width: the callee
       writes the parameter's width through the address. }
     procedure CheckVarArgWidth(AFormal: TTypeDesc; AArg: TASTExpr;
@@ -21406,6 +21418,87 @@ begin
   Result := Self.IsVarArgLValue(AExpr);
 end;
 
+{ 'out' or 'var', for a by-reference parameter's diagnostics }
+function ParamModeName(APar: TMethodParam): string;
+begin
+  if APar.IsOutParam then
+    Result := 'out'
+  else
+    Result := 'var';
+end;
+
+function TSemanticAnalyser.VarArgRefusal(AArg: TASTExpr): string;
+var
+  Fld: TFieldAccessExpr;
+  Root: string;
+begin
+  if (AArg is TIdentExpr) and TIdentExpr(AArg).IsConstant then
+    Exit(Format('''%s'' is a constant', [TIdentExpr(AArg).Name]));
+  if Self.IsConstStorage(AArg) then
+  begin
+    Root := Self.ValueStorageRoot(AArg);
+    if Root = '' then
+      Root := Self.ConstBlobName(AArg);
+    if Root <> '' then
+      Exit(Format('''%s'' is a constant', [Root]));
+    Exit('it is part of a constant');
+  end;
+  if (AArg is TIntLiteral) or (AArg is TFloatLiteral) or
+     (AArg is TStringLiteral) or (AArg is TNilLiteral) or
+     (AArg is TArrayLiteralExpr) then
+    Exit('a literal is a value, not a variable');
+  if (AArg is TFuncCallExpr) or (AArg is TMethodCallExpr) or
+     (AArg is TInheritedCallExpr) or (AArg is TIndirectFuncCallExpr) then
+    Exit('the result of a call is a value, not a variable');
+  if AArg is TFieldAccessExpr then
+  begin
+    Fld := TFieldAccessExpr(AArg);
+    if Fld.IsConstant then
+      Exit(Format('''%s'' is a constant', [Fld.FieldName]));
+    if Fld.IsMethodCall then
+      Exit('the result of a call is a value, not a variable');
+    if (Fld.PropRead <> nil) or Fld.IsStaticPropGet then
+      Exit(Format('property ''%s'' is read through a getter, which ' +
+        'yields a value', [Fld.FieldName]));
+    if Fld.IsCharAccess then
+      Exit('a character of a string is a value, not a variable');
+    Exit('it is part of a temporary value');
+  end;
+  if AArg is TStringSubscriptExpr then
+  begin
+    if (TStringSubscriptExpr(AArg).StrExpr.ResolvedType <> nil) and
+       (TStringSubscriptExpr(AArg).StrExpr.ResolvedType.Kind in
+         [tyStaticArray, tyDynArray, tyOpenArray]) then
+      Exit('it is part of a temporary value');
+    Exit('a character of a string is a value, not a variable');
+  end;
+  Result := 'an expression is a value, not a variable';
+end;
+
+procedure TSemanticAnalyser.CheckVarArg(AArg: TASTExpr; AIndex: Int;
+  const ARoutine, AParName, AMode: string; ALine, ACol: Int);
+var
+  Par: string;
+begin
+  if Self.IsVarArgSlot(AArg) then
+    Exit;
+  if AMode = '' then
+    Par := 'var or out parameter'
+  else
+    Par := AMode + ' parameter';
+  if AParName <> '' then
+    Par := Format('%s ''%s''', [Par, AParName])
+  else
+    Par := 'a ' + Par;
+  if AArg.Line > 0 then
+  begin
+    ALine := AArg.Line;
+    ACol := AArg.Col;
+  end;
+  SemanticError(Format('argument %d of ''%s'' must be a variable for %s: %s',
+    [AIndex + 1, ARoutine, Par, Self.VarArgRefusal(AArg)]), ALine, ACol);
+end;
+
 function TSemanticAnalyser.IsVarArgLValue(AExpr: TASTExpr): Boolean;
 var
   BaseKind: TTypeKind;
@@ -21413,6 +21506,10 @@ var
 begin
   { the storage of a record or array constant is read-only }
   if Self.IsConstStorage(AExpr) then
+    Exit(False);
+  { a constant (False, a named or a typed scalar constant, an enum member)
+    is a value folded into the code, with no storage behind it }
+  if (AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant then
     Exit(False);
   if (AExpr is TIdentExpr) or (AExpr is TDerefExpr) then
     Exit(True);
@@ -21856,10 +21953,8 @@ begin
     Par := TMethodParam(AMDecl.Params.Items[I]);
     if Par.IsVarParam then
     begin
-      if not IsVarArgSlot(TASTExpr(AArgs.Items[I])) then
-        SemanticError(
-          Format('var argument %d of ''%s'' must be a variable', [I + 1, AName]),
-          ALine, ACol);
+      CheckVarArg(TASTExpr(AArgs.Items[I]), I, AName,
+        Par.ParamName, ParamModeName(Par), ALine, ACol);
       CheckVarArgWidth(Par.ResolvedType, TASTExpr(AArgs.Items[I]),
         I, AName, ALine, ACol);
       WarnIfVarArgIsForInLoopVar(TASTExpr(AArgs.Items[I]));
@@ -21995,10 +22090,7 @@ begin
   begin
     if AIntf.MethodParamIsVar(MIdx, I) then
     begin
-      if not IsVarArgSlot(TASTExpr(AArgs.Items[I])) then
-        SemanticError(
-          Format('var argument %d of ''%s'' must be a variable', [I + 1, AName]),
-          ALine, ACol);
+      CheckVarArg(TASTExpr(AArgs.Items[I]), I, AName, '', '', ALine, ACol);
       WarnIfVarArgIsForInLoopVar(TASTExpr(AArgs.Items[I]));
     end;
   end;
@@ -23836,12 +23928,9 @@ begin
     RetypeBracketLiteralArg(Slot, PPar.TypeDesc);
     if Slot is TArrayLiteralExpr then
       ArgType := Slot.ResolvedType;
-    if PPar.IsVarParam and not IsVarArgSlot(Slot) then
-      SemanticError(
-        Format('var argument %d of ''%s'' must be a variable', [I + 1, AName]),
-        ALine, ACol);
     if PPar.IsVarParam then
     begin
+      CheckVarArg(Slot, I, AName, PPar.Name, '', ALine, ACol);
       CheckVarArgWidth(PPar.TypeDesc, Slot, I, AName, ALine, ACol);
       WarnIfVarArgIsForInLoopVar(Slot);
     end;
@@ -24893,11 +24982,8 @@ begin
         Par := TMethodParam(MDecl.Params.Items[I]);
         if Par.IsVarParam then
         begin
-          if not IsVarArgSlot(TASTExpr(ACall.Args.Items[I])) then
-            SemanticError(
-              Format('var argument %d of ''%s'' must be a variable',
-                [I + 1, ACall.Name]),
-              ACall.Line, ACall.Col);
+          CheckVarArg(TASTExpr(ACall.Args.Items[I]), I, ACall.Name,
+            Par.ParamName, ParamModeName(Par), ACall.Line, ACall.Col);
           CheckVarArgWidth(Par.ResolvedType, TASTExpr(ACall.Args.Items[I]),
             I, ACall.Name, ACall.Line, ACall.Col);
           ArgType := TASTExpr(ACall.Args.Items[I]).ResolvedType;
@@ -25092,11 +25178,8 @@ begin
       begin
         { Var argument must be an L-value: simple ident, field access,
           pointer-deref-then-field (P^.F), or pointer deref (P^). }
-        if not IsVarArgSlot(TASTExpr(ACall.Args.Items[I])) then
-          SemanticError(
-            Format('var argument %d of ''%s'' must be a variable',
-              [I + 1, ACall.Name]),
-            ACall.Line, ACall.Col);
+        CheckVarArg(TASTExpr(ACall.Args.Items[I]), I, ACall.Name,
+          Par.ParamName, ParamModeName(Par), ACall.Line, ACall.Col);
         CheckVarArgWidth(Par.ResolvedType, TASTExpr(ACall.Args.Items[I]),
           I, ACall.Name, ACall.Line, ACall.Col);
         WarnIfVarArgIsForInLoopVar(TASTExpr(ACall.Args.Items[I]));
@@ -25597,11 +25680,8 @@ begin
     Par := TMethodParam(MDecl.Params.Items[I]);
     if Par.IsVarParam then
     begin
-      if not IsVarArgSlot(TASTExpr(AExpr.Args.Items[I])) then
-        SemanticError(
-          Format('var argument %d of ''%s'' must be a variable',
-            [I + 1, AExpr.Name]),
-          AExpr.Line, AExpr.Col);
+      CheckVarArg(TASTExpr(AExpr.Args.Items[I]), I, AExpr.Name,
+        Par.ParamName, ParamModeName(Par), AExpr.Line, AExpr.Col);
       CheckVarArgWidth(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]),
         I, AExpr.Name, AExpr.Line, AExpr.Col);
       ArgType := TASTExpr(AExpr.Args.Items[I]).ResolvedType;
@@ -25684,11 +25764,8 @@ begin
     Par := TMethodParam(MDecl.Params.Items[I]);
     if Par.IsVarParam then
     begin
-      if not IsVarArgSlot(TASTExpr(AExpr.Args.Items[I])) then
-        SemanticError(
-          Format('var argument %d of ''%s'' must be a variable',
-            [I + 1, AExpr.Name]),
-          AExpr.Line, AExpr.Col);
+      CheckVarArg(TASTExpr(AExpr.Args.Items[I]), I, AExpr.Name,
+        Par.ParamName, ParamModeName(Par), AExpr.Line, AExpr.Col);
       CheckVarArgWidth(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]),
         I, AExpr.Name, AExpr.Line, AExpr.Col);
       WarnIfVarArgIsForInLoopVar(TASTExpr(AExpr.Args.Items[I]));
@@ -26095,11 +26172,8 @@ begin
         Par := TMethodParam(MDecl.Params.Items[I]);
         if Par.IsVarParam then
         begin
-          if not IsVarArgSlot(TASTExpr(AExpr.Args.Items[I])) then
-            SemanticError(
-              Format('var argument %d of ''%s'' must be a variable',
-                [I + 1, AExpr.Name]),
-              AExpr.Line, AExpr.Col);
+          CheckVarArg(TASTExpr(AExpr.Args.Items[I]), I, AExpr.Name,
+            Par.ParamName, ParamModeName(Par), AExpr.Line, AExpr.Col);
           CheckVarArgWidth(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]),
             I, AExpr.Name, AExpr.Line, AExpr.Col);
           ArgType := TASTExpr(AExpr.Args.Items[I]).ResolvedType;
@@ -27368,11 +27442,8 @@ begin
         Par := TMethodParam(MDecl.Params.Items[I]);
         if Par.IsVarParam then
         begin
-          if not IsVarArgSlot(TASTExpr(AExpr.Args.Items[I])) then
-            SemanticError(
-              Format('var argument %d of ''%s'' must be a variable',
-                [I + 1, AExpr.Name]),
-              AExpr.Line, AExpr.Col);
+          CheckVarArg(TASTExpr(AExpr.Args.Items[I]), I, AExpr.Name,
+            Par.ParamName, ParamModeName(Par), AExpr.Line, AExpr.Col);
           CheckVarArgWidth(Par.ResolvedType, TASTExpr(AExpr.Args.Items[I]),
             I, AExpr.Name, AExpr.Line, AExpr.Col);
           ArgType := TASTExpr(AExpr.Args.Items[I]).ResolvedType;
