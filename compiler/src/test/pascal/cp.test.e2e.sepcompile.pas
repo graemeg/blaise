@@ -2808,14 +2808,14 @@ procedure TSepCompileTests.AssertNotStrongDef(const ANm, ASym, AWhere: string);
   collision is an 'external' (strong) definition and the fix is 'weak
   external'.  Names carry the C '_' prefix and a unit global is '_g.<Name>'.
   A table the backend keeps object-LOCAL (arm64's published-method table is
-  local '__pm_' labels, so there is no methods. symbol) cannot collide, so on
-  Mach-O an absent symbol passes. }
+  object-local, and so is its methods. label) cannot collide, so on Mach-O
+  that symbol alone may be absent. }
 var
   MName: string;
 begin
   if HostTarget().OS = osMacOS then
   begin
-    if ASym = 'rtl.platform.abi.GGh174' then
+    if ASym = 'rtl.platform.abi.0.GGh174' then
       MName := '_g.' + ASym
     else
       MName := '_' + ASym;
@@ -2823,7 +2823,7 @@ begin
     AssertTrue(ASym + ' must not be a strong external def in ' + AWhere +
       ' — GH #174', (Pos(') external ' + MName + #10, ANm + #10) < 0) or
       (Pos('(undefined) external ' + MName + #10, ANm + #10) >= 0));
-    if Pos(' ' + MName + #10, ANm + #10) >= 0 then
+    if Copy(ASym, 0, 8) <> 'methods.' then
       AssertTrue(ASym + ' must be weak in ' + AWhere + ' — GH #174',
         Pos(') weak external ' + MName + #10, ANm + #10) >= 0);
     Exit
@@ -2903,10 +2903,10 @@ const
     ''';
 
   Syms: array[0..6] of string = (
-    'typeinfo.rtl.platform.abi.TGh174Base', 'vtable.rtl.platform.abi.TGh174Base',
-    '_FieldCleanup.rtl.platform.abi.TGh174Base',
-    'methods.rtl.platform.abi.TGh174Base', 'impllist.rtl.platform.abi.TGh174Base',
-    'typeinfo.rtl.platform.abi.IGh174', 'rtl.platform.abi.GGh174');
+    'typeinfo.rtl.platform.abi.0.TGh174Base', 'vtable.rtl.platform.abi.0.TGh174Base',
+    '_FieldCleanup.rtl.platform.abi.0.TGh174Base',
+    'methods.rtl.platform.abi.0.TGh174Base', 'impllist.rtl.platform.abi.0.TGh174Base',
+    'typeinfo.rtl.platform.abi.0.IGh174', 'rtl.platform.abi.0.GGh174');
 var
   BasePas, LeafAPas, LeafBPas: string;
   BaseObj, LeafAObj, LeafBObj: string;
@@ -2953,9 +2953,9 @@ begin
 
   { arm64 names the interface without its unit }
   if HostTarget().CPU = cpuArm64 then
-    Itab := 'itab.rtl.platform.abi.TGh174Base.IGh174'
+    Itab := 'itab.rtl.platform.abi.0.TGh174Base.IGh174'
   else
-    Itab := 'itab.rtl.platform.abi.TGh174Base.rtl.platform.abi.IGh174';
+    Itab := 'itab.rtl.platform.abi.0.TGh174Base.rtl.platform.abi.0.IGh174';
 
   { Both leaf objects inline the base unit, so each re-defines the base class's
     symbols and the global.  None of these may be a STRONG local

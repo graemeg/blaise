@@ -2245,10 +2245,10 @@ begin
     ''', TargetArm64);
   { the unit routine is defined under its unit-mangled symbol and the
     program's call site targets the same symbol }
-  AssertTrue('unit routine defined', Pos('mathu_AddTwo:', AsmT) >= 0);
-  AssertTrue('cross-unit call mangled', Pos(#9'bl _mathu_AddTwo', AsmT) >= 0);
+  AssertTrue('unit routine defined', Pos('mathu.0.AddTwo:', AsmT) >= 0);
+  AssertTrue('cross-unit call mangled', Pos(#9'bl _mathu.0.AddTwo', AsmT) >= 0);
   AssertTrue('string-returning unit routine defined',
-    Pos('mathu_Banner:', AsmT) >= 0);
+    Pos('mathu.0.Banner:', AsmT) >= 0);
   { the unit's string literal lands in the shared rodata dump }
   AssertTrue('unit string literal emitted', Pos('sum=', AsmT) >= 0);
   { and the multi-unit module assembles to a valid Mach-O object }
@@ -2293,13 +2293,13 @@ begin
     ''', TargetArm64);
   { the unit var gets an owning-unit-prefixed symbol — same-named vars in
     other units or the program cannot collide }
-  AssertTrue('unit var symbol prefixed', Pos('_g.counters_Total:', AsmT) >= 0);
+  AssertTrue('unit var symbol prefixed', Pos('_g.counters.0.Total:', AsmT) >= 0);
   AssertTrue('references target the prefixed symbol',
-    Pos('_g.counters_Total@PAGE', AsmT) >= 0);
+    Pos('_g.counters.0.Total@PAGE', AsmT) >= 0);
   { the init section becomes <unit>__init, and _main calls it }
-  AssertTrue('init routine emitted', Pos('counters.init:', AsmT) >= 0);
+  AssertTrue('init routine emitted', Pos('counters.0init:', AsmT) >= 0);
   AssertTrue('main calls the init routine',
-    Pos(#9'bl _counters.init', AsmT) >= 0);
+    Pos(#9'bl _counters.0init', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestUnit_FinalizationStillNotYet;
@@ -2373,7 +2373,7 @@ begin
     end.
     ''', TargetArm64);
   { the method reaches the impl global through its owning-unit-prefixed symbol }
-  AssertTrue('impl global prefixed', Pos('_g.boxu_GCount', AsmT) >= 0);
+  AssertTrue('impl global prefixed', Pos('_g.boxu.0.GCount', AsmT) >= 0);
   { the method body label is emitted exactly ONCE (no double-emit) }
   PosFirst := Pos('TBox..Get:', AsmT);
   AssertTrue('method body emitted', PosFirst >= 0);
@@ -2703,12 +2703,12 @@ begin
     ''', TargetArm64);
   { the unit class's metadata symbols carry the owning-unit prefix, and
     the Create site targets the same typeinfo }
-  AssertTrue('prefixed typeinfo', Pos('_typeinfo.zoo_TCat:', AsmT) >= 0);
-  AssertTrue('prefixed vtable', Pos('_vtable.zoo_TCat:', AsmT) >= 0);
+  AssertTrue('prefixed typeinfo', Pos('_typeinfo.zoo.0.TCat:', AsmT) >= 0);
+  AssertTrue('prefixed vtable', Pos('_vtable.zoo.0.TCat:', AsmT) >= 0);
   { The ctor path allocates via __ClassAlloc (eddb5c18), so the unit-prefixed
     symbol to look for is the field-cleanup fn, not typeinfo. }
   AssertTrue('create targets prefixed field-cleanup',
-    Pos('__FieldCleanup.zoo_TCat@PAGEOFF', AsmT) >= 0);
+    Pos('__FieldCleanup.zoo.0.TCat@PAGEOFF', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestClass_StaticsConstsInheritedToString;
@@ -3103,13 +3103,13 @@ begin
     ''', TargetArm64);
   { the typeinfo is defined under the unit-prefixed symbol }
   AssertTrue('prefixed typeinfo defined',
-    Pos('_typeinfo.intfu_IGreeter:', AsmT) >= 0);
+    Pos('_typeinfo.intfu.0.IGreeter:', AsmT) >= 0);
   { the impllist references the SAME prefixed symbol }
   AssertTrue('impllist uses the prefixed typeinfo',
-    Pos(#9'.quad _typeinfo.intfu_IGreeter', AsmT) >= 0);
+    Pos(#9'.quad _typeinfo.intfu.0.IGreeter', AsmT) >= 0);
   { Supports loads the SAME prefixed symbol }
   AssertTrue('Supports uses the prefixed typeinfo',
-    Pos('_typeinfo.intfu_IGreeter@PAGE', AsmT) >= 0);
+    Pos('_typeinfo.intfu.0.IGreeter@PAGE', AsmT) >= 0);
   { and NO bare _typeinfo.IGreeter reference dangles }
   AssertTrue('no bare typeinfo reference',
     Pos('_typeinfo.IGreeter@PAGE', AsmT) < 0);
@@ -3526,10 +3526,10 @@ begin
   end;
   { the dep WITH an initialization section is called from _main ... }
   AssertTrue('separately-compiled dep unit init is called from _main',
-    Pos(#9'bl _some.dep.unit.init', AsmT) >= 0);
+    Pos(#9'bl _some.dep.unit.0init', AsmT) >= 0);
   { ... and one without an initialization section is not }
   AssertTrue('a dep with no initialization section is not called',
-    Pos('quiet.unit.init', AsmT) < 0);
+    Pos('quiet.unit.0init', AsmT) < 0);
 end;
 
 procedure TArm64BackendTests.TestReceiverCall_NestedArcArg_ReceiverNotClobbered;
@@ -4323,7 +4323,7 @@ begin
   Body := Copy(AsmT, P, Length(AsmT) - P);
 
   { the getter is called (unit-prefixed symbol) ... }
-  GetP := Pos(#9'bl _DPU_TBox..GetItem', Body);
+  GetP := Pos(#9'bl _DPU.0.TBox..GetItem', Body);
   AssertTrue('the default-property getter is called', GetP >= 0);
 
   { ... and the Box FIELD is loaded as the receiver before it, not a bare load
@@ -4503,7 +4503,7 @@ begin
   Body := Copy(AsmT, P, Length(AsmT) - P);
   { the default-property getter is dispatched for the plain-var subscript }
   AssertTrue('the default-property getter is called for a plain-var subscript',
-    Pos(#9'bl _DPV_TBag..GetItem', Body) >= 0);
+    Pos(#9'bl _DPV.0.TBag..GetItem', Body) >= 0);
 end;
 
 procedure TArm64BackendTests.TestWriteLnInteger_PassesSignExtended;
@@ -4606,7 +4606,7 @@ begin
   NL := PosEx(#10, Body, R2);  Store2 := Copy(Body, R2, NL - R2);
 
   { the two disposal reloads (after the call) name the SAME two slots }
-  P := Pos(#9'bl _STU_Store', Body);
+  P := Pos(#9'bl _STU.0.Store', Body);
   AssertTrue('the Store call is emitted', P >= 0);
   L1 := PosEx(#9'ldur x0, [x29, #', Body, P);
   AssertTrue('first transient reloaded', L1 >= 0);

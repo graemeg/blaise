@@ -54,7 +54,10 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 54; { v54: '<', '$' and their like are a dot and a digit in
+  IFACE_VERSION = 55; { v55: the same format; a unit's symbols are its name
+                          and '.0.' before the declaration's (ua.0.Foo), its
+                          initialisation ua.0init.
+                        v54: '<', '$' and their like are a dot and a digit in
                           a symbol (TBox.1Int64.3).
                         v53: a member of a type is named X..Member, and a
                           nested routine Outer..Inner.

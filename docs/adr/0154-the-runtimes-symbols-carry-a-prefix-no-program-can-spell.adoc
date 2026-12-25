@@ -30,10 +30,11 @@ spelt like identifiers too, and a declaration could coincide with them.
 
 == Decision
 
-. A routine, variable or type of a runtime unit has the symbol
-  `<unit>.<name>`, with the unit's name in lower case:
-  `runtime.str.WriteDecimal`. This applies to the interface section and the
-  implementation section alike.
+. A routine, variable or type of a unit has the symbol `<unit>.0.<name>`:
+  `Classes.0.TStringList`, and with the unit's name in lower case for a runtime
+  unit, `runtime.str.0.WriteDecimal`. No name contains `.0`, so the unit's name
+  ends where it is first found. This applies to the interface section and the
+  implementation section alike. A unit's initialisation is `<unit>.0init`.
 . The exceptions are listed one by one in `uRtlNames.pas`. They are the names
   that something reaches by their bare spelling: the code the backends emit, an
   `external name` clause, an `asm` block, or the linker. The names of the system
@@ -49,7 +50,7 @@ spelt like identifiers too, and a declaration could coincide with them.
   the routine `join` of a unit `pthread`, and the program's own `asm` blocks.
   The rule changes no other symbol of a program.
 . Every global label the compiler makes contains a dot (`typeinfo.TFoo`,
-  `Classes.init`), and so does every hidden variable or slot (`__sret.`,
+  `Classes.0init`), and so does every hidden variable or slot (`__sret.`,
   `A.high`).
 . A method, static variable or constant of a type and a nested routine have two
   dots between the names that make up the symbol: `TFoo..Bar`, `Outer..Inner`.
@@ -94,8 +95,13 @@ linked, and the tests find it earlier.
   compiles the runtime into every object that imports it, and relies on weak
   definitions to merge the copies. Interface names, which a program can declare
   as well, would not be covered.
-* *Use the prefix of ordinary units, `runtime_str_`.* A program can declare a
-  name that starts like that.
+* *Use the prefix that ordinary units had, `runtime_str_`.* A program can
+  declare a name that starts like that, and so could another unit: unit `a`'s
+  `b_c` had the symbol of unit `a_b`'s `c`.
+* *A single dot after the unit's name, `runtime.str.WriteDecimal`.* A nested
+  type `b.c` of unit `a` would have the symbols of type `c` of a unit `a.b`, and
+  the initialisation `typeinfo.init` of a unit `typeinfo` was the type
+  information of a class `init`.
 * *Prefix every symbol of a program instead.* Private helpers of two runtime
   units would still collide, and every symbol of a program would differ from its
   declared name.
@@ -116,16 +122,13 @@ linked, and the tests find it earlier.
   the symbol table show the symbols, `program.write` for example.
 * The debug records keep `TFoo_Bar` for a method, the form debuggers look it up
   by. An `asm` block that names a method uses the symbol, `TFoo..Bar`.
-* The format version of cached interfaces is 54. Objects made by earlier
+* The format version of cached interfaces is 55. Objects made by earlier
   compilers refer to the earlier symbols and are compiled again. Adding a name
   to the list that had a prefix before requires a new version.
 * The following limits remain:
 ** The listed names are bare and, in the runtime, bound weak. A foreign object
    file that defines one of them and is linked in replaces the runtime's
    definition.
-** Ordinary units have prefixes that end in an underscore. A program's routine
-   `SysUtils_GetEnvironmentString` has the symbol of that routine in `SysUtils`.
-   The link then fails with a duplicate symbol; it does not choose one.
 ** A unit whose name is exactly that of a shipped runtime unit is taken for it.
 
 == References

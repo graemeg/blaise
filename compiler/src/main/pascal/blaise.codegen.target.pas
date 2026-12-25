@@ -263,10 +263,9 @@ end;
 
 function PlatformLayoutInitSym(const ATarget: TTargetDesc): string;
 begin
-  { NativeMangle mangling of an rtl.* unit keeps the dotted name verbatim
-    and appends '.init'; the layout unit is rtl.platform.layout.<suffix>.
+  { UnitInitSym of the layout unit, rtl.platform.layout.<suffix>.
     RTLOSSuffix, not TargetOSName — see the note on RTLOSSuffix. }
-  Result := 'rtl.platform.layout.' + RTLOSSuffix(ATarget.OS) + '.init';
+  Result := 'rtl.platform.layout.' + RTLOSSuffix(ATarget.OS) + '.0init';
 end;
 
 function TargetLineEnding(const ATarget: TTargetDesc): string;

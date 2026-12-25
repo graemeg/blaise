@@ -227,7 +227,7 @@ begin
 end;
 
 { Assign GPlatformLayout to this target's layout, once.  Called both from this
-  unit's initialization (rtl.platform.layout.linux.init, which main invokes
+  unit's initialization (rtl.platform.layout.linux.0init, which main invokes
   by-name for a Linux --target) and from the weak _BlaisePlatformInit trampoline
   below. }
 procedure AssignLayoutLinux;

@@ -207,13 +207,13 @@ begin
   X := GenAsmWithUnit(USrc, PSrc, TargetX86_64);
   A := GenAsmWithUnit(USrc, PSrc, TargetArm64);
   AssertTrue('x86-64 bare call', Pos(#9'callq Foo' + #10, X) >= 0);
-  AssertTrue('x86-64 qualified call', Pos(#9'callq UA_Foo' + #10, X) >= 0);
+  AssertTrue('x86-64 qualified call', Pos(#9'callq UA.0.Foo' + #10, X) >= 0);
   AssertTrue('x86-64 bare proc', Pos(#9'callq Bar' + #10, X) >= 0);
-  AssertTrue('x86-64 qualified proc', Pos(#9'callq UA_Bar' + #10, X) >= 0);
+  AssertTrue('x86-64 qualified proc', Pos(#9'callq UA.0.Bar' + #10, X) >= 0);
   AssertTrue('arm64 bare call', Pos(#9'bl _Foo' + #10, A) >= 0);
-  AssertTrue('arm64 qualified call', Pos(#9'bl _UA_Foo' + #10, A) >= 0);
+  AssertTrue('arm64 qualified call', Pos(#9'bl _UA.0.Foo' + #10, A) >= 0);
   AssertTrue('arm64 bare proc', Pos(#9'bl _Bar' + #10, A) >= 0);
-  AssertTrue('arm64 qualified proc', Pos(#9'bl _UA_Bar' + #10, A) >= 0);
+  AssertTrue('arm64 qualified proc', Pos(#9'bl _UA.0.Bar' + #10, A) >= 0);
 end;
 
 procedure TOverloadTests.TestCodegen_QualifiedCall_PastSameNamedLocal;
@@ -260,10 +260,10 @@ var
 begin
   X := GenAsmWithUnit(USrc, PSrc, TargetX86_64);
   A := GenAsmWithUnit(USrc, PSrc, TargetArm64);
-  AssertTrue('x86-64 qualified call', Pos(#9'callq UA_Twice' + #10, X) >= 0);
-  AssertTrue('x86-64 qualified proc', Pos(#9'callq UA_Bump' + #10, X) >= 0);
-  AssertTrue('arm64 qualified call', Pos(#9'bl _UA_Twice' + #10, A) >= 0);
-  AssertTrue('arm64 qualified proc', Pos(#9'bl _UA_Bump' + #10, A) >= 0);
+  AssertTrue('x86-64 qualified call', Pos(#9'callq UA.0.Twice' + #10, X) >= 0);
+  AssertTrue('x86-64 qualified proc', Pos(#9'callq UA.0.Bump' + #10, X) >= 0);
+  AssertTrue('arm64 qualified call', Pos(#9'bl _UA.0.Twice' + #10, A) >= 0);
+  AssertTrue('arm64 qualified proc', Pos(#9'bl _UA.0.Bump' + #10, A) >= 0);
 end;
 
 procedure TOverloadTests.TestCodegen_QualifiedAssignment_PastSameNamedField;
@@ -298,9 +298,9 @@ begin
   X := GenAsmWithUnit(USrc, PSrc, TargetX86_64);
   A := GenAsmWithUnit(USrc, PSrc, TargetArm64);
   AssertTrue('x86-64 stores to the unit variable',
-    Pos(#9'movq %rax, ug_GV(%rip)' + #10, X) >= 0);
+    Pos(#9'movq %rax, ug.0.GV(%rip)' + #10, X) >= 0);
   AssertTrue('arm64 stores to the unit variable',
-    Pos(#9'str x0, [x9, _g.ug_GV@PAGEOFF]' + #10, A) >= 0);
+    Pos(#9'str x0, [x9, _g.ug.0.GV@PAGEOFF]' + #10, A) >= 0);
 end;
 
 procedure TOverloadTests.TestCodegen_UnitQualifiesOwnRoutine_PastMembers;
@@ -342,13 +342,13 @@ begin
   X := GenAsmWithUnit(USrc, PSrc, TargetX86_64);
   A := GenAsmWithUnit(USrc, PSrc, TargetArm64);
   AssertTrue('x86-64 the unit routine past a field',
-    Pos(#9'callq UA_CheckHost' + #10, X) >= 0);
+    Pos(#9'callq UA.0.CheckHost' + #10, X) >= 0);
   AssertTrue('x86-64 the unit routine past a method',
-    Pos(#9'callq UA_Twice' + #10, X) >= 0);
+    Pos(#9'callq UA.0.Twice' + #10, X) >= 0);
   AssertTrue('arm64 the unit routine past a field',
-    Pos(#9'bl _UA_CheckHost' + #10, A) >= 0);
+    Pos(#9'bl _UA.0.CheckHost' + #10, A) >= 0);
   AssertTrue('arm64 the unit routine past a method',
-    Pos(#9'bl _UA_Twice' + #10, A) >= 0);
+    Pos(#9'bl _UA.0.Twice' + #10, A) >= 0);
   AssertTrue('x86-64 never calls the method TV.Twice',
     Pos(#9'callq TV..Twice' + #10, X) < 0);
   AssertTrue('arm64 never calls the method TV.Twice',

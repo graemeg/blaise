@@ -164,11 +164,11 @@ var
   AsmT: string;
 begin
   AsmT := GenAsmWithUnit(UnitSrc, ProgSrc, TargetX86_64);
-  AssertTrue('x86-64: unit routine defined', Pos('mathu_AddTwo:', AsmT) >= 0);
+  AssertTrue('x86-64: unit routine defined', Pos('mathu.0.AddTwo:', AsmT) >= 0);
   AssertTrue('x86-64: cross-unit call', Pos('call', AsmT) >= 0);
   AsmT := GenAsmWithUnit(UnitSrc, ProgSrc, TargetArm64);
-  AssertTrue('arm64: unit routine defined', Pos('mathu_AddTwo:', AsmT) >= 0);
-  AssertTrue('arm64: cross-unit call', Pos(#9'bl _mathu_AddTwo', AsmT) >= 0);
+  AssertTrue('arm64: unit routine defined', Pos('mathu.0.AddTwo:', AsmT) >= 0);
+  AssertTrue('arm64: cross-unit call', Pos(#9'bl _mathu.0.AddTwo', AsmT) >= 0);
 end;
 
 procedure THarnessTests.TestAsmMissing_BothPresent_IsEmpty;

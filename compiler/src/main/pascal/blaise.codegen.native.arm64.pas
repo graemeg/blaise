@@ -20141,10 +20141,7 @@ begin
   Result := '';
   if AOwner = '' then Exit;
   if (FProgramName <> '') and SameText(AOwner, FProgramName) then Exit;
-  if IsRtlUnit(AOwner) then
-    Result := MangleUnitPrefix(AOwner)
-  else
-    Result := CodegenMangle(AOwner) + '_';
+  Result := MangleUnitPrefix(AOwner);
 end;
 
 function TArm64Backend.PropAccessorSym(const AOwnerType: string;
@@ -20160,14 +20157,9 @@ begin
   D := AOwnerDesc;
   if (D = nil) and (FSymTable <> nil) then
     D := FSymTable.FindType(AOwnerType);
-  { The prefix must be spelled exactly as the method DEFINITION's name is:
-    that comes from the semantic pass's MangleUnitPrefix, which turns a
-    DOTTED unit's dots into underscores ('async.fibers' -> 'async_fibers_').
-    ClassPrefixOwner keeps the dot (right for typeinfo / class-name
-    symbols, wrong here), so the getter reference dangled -- the Mach-O
-    linker bound it to libSystem and dyld aborted at launch
-    (TTimerHeap.Count in the fiber scheduler).  ClassPrefixOwner still
-    decides WHETHER a prefix applies (program / System / RTL units: none). }
+  { The prefix is spelled exactly as the method DEFINITION's name is, by the
+    semantic pass's MangleUnitPrefix ('async.fibers.0.').  ClassPrefixOwner
+    decides WHETHER a prefix applies (the program and System: none). }
   { A generic instance's methods are emitted unprefixed in whichever unit
     instantiates it (InstantiateGenericCore names them '<Type>_<Method>'), so
     its getter takes no prefix either -- as x86-64's ClassSymOf.  An instance

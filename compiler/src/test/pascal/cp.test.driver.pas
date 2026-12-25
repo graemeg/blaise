@@ -796,7 +796,7 @@ begin
     IsCompilerEmittedSymbol('_FieldCleanup.TFoo'));
   { nothing but the RTL defines these }
   AssertTrue('an RTL symbol',
-    IsCompilerEmittedSymbol('runtime.str.WriteDecimal'));
+    IsCompilerEmittedSymbol('runtime.str.0.WriteDecimal'));
   AssertTrue('a reserved RTL name', IsCompilerEmittedSymbol('_StringRelease'));
 end;
 

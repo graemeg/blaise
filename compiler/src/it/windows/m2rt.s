@@ -25,8 +25,8 @@ _BlaiseInit:
         .globl _UnwindInit
 _UnwindInit:
         ret
-        .globl rtl.platform.layout.windows.init
-rtl.platform.layout.windows.init:
+        .globl rtl.platform.layout.windows.0init
+rtl.platform.layout.windows.0init:
         ret
         .globl _ThreadVarsRelease
 _ThreadVarsRelease:

@@ -10,7 +10,7 @@ unit cp.test.rtlnames;
 
 { The names of the RTL's symbols (BUG-20261223-program-names-bind-rtl).
 
-  What an RTL unit declares carries the unit's name ('runtime.str.StrLen'),
+  What an RTL unit declares carries the unit's name ('runtime.str.0.StrLen'),
   except the names listed in uRtlNames; a program keeps off those.  The tests
   here read the RTL's own sources and objects, so a routine added there is
   covered as it lands. }
@@ -370,19 +370,19 @@ end;
 
 procedure TRtlNamesTests.TestUnitSymName_RtlNameCarriesItsUnit;
 begin
-  AssertEquals('RTL routine', 'runtime.str.StrLen',
+  AssertEquals('RTL routine', 'runtime.str.0.StrLen',
     UnitSymName('runtime.str', 'StrLen'));
-  AssertEquals('however the unit is spelled', 'runtime.str.StrLen',
+  AssertEquals('however the unit is spelled', 'runtime.str.0.StrLen',
     UnitSymName('Runtime.Str', 'StrLen'));
-  AssertEquals('platform unit', 'rtl.platform.GRtlPlatform',
+  AssertEquals('platform unit', 'rtl.platform.0.GRtlPlatform',
     UnitSymName('rtl.platform', 'GRtlPlatform'));
   AssertEquals('called by the backends', '_StringConcat',
     UnitSymName('runtime.str', '_StringConcat'));
-  AssertEquals('an ordinary unit', 'Net_Tcp_write',
+  AssertEquals('an ordinary unit', 'Net.Tcp.0.write',
     UnitSymName('Net.Tcp', 'write'));
-  AssertEquals('a composed name', 'program.pthread_join',
+  AssertEquals('no longer a C name', 'pthread.0.join',
     UnitSymName('pthread', 'join'));
-  AssertEquals('a user unit called runtime.*', 'runtime_helper_Sleep',
+  AssertEquals('a user unit called runtime.*', 'runtime.helper.0.Sleep',
     UnitSymName('runtime.helper', 'Sleep'));
 end;
 
@@ -509,17 +509,17 @@ var
 begin
   X86 := GenUnitAsm(Src, 'linux-x86_64');
   A64 := GenUnitAsm(Src, 'macos-arm64');
-  AssertTrue('x86-64 routine', Pos(#10 + 'runtime.civil.Helper:', X86) >= 0);
-  AssertTrue('x86-64 call', Pos('callq runtime.civil.Helper' + #10, X86) >= 0);
-  AssertTrue('x86-64 variable', Pos('runtime.civil.Locks(%rip)', X86) >= 0);
-  AssertTrue('x86-64 threadvar', Pos('runtime.civil.Depth', X86) >= 0);
+  AssertTrue('x86-64 routine', Pos(#10 + 'runtime.civil.0.Helper:', X86) >= 0);
+  AssertTrue('x86-64 call', Pos('callq runtime.civil.0.Helper' + #10, X86) >= 0);
+  AssertTrue('x86-64 variable', Pos('runtime.civil.0.Locks(%rip)', X86) >= 0);
+  AssertTrue('x86-64 threadvar', Pos('runtime.civil.0.Depth', X86) >= 0);
   AssertTrue('x86-64 no bare routine', Pos(#10 + 'Helper:', X86) < 0);
   AssertTrue('x86-64 no bare variable', Pos(#10 + 'Locks:', X86) < 0);
   AssertTrue('x86-64 listed name', Pos(#10 + '_IntToStr:', X86) >= 0);
-  AssertTrue('arm64 routine', Pos(#10 + '_runtime.civil.Helper:', A64) >= 0);
-  AssertTrue('arm64 call', Pos('bl _runtime.civil.Helper' + #10, A64) >= 0);
-  AssertTrue('arm64 variable', Pos('_g.runtime.civil.Locks', A64) >= 0);
-  AssertTrue('arm64 threadvar', Pos('runtime.civil.Depth', A64) >= 0);
+  AssertTrue('arm64 routine', Pos(#10 + '_runtime.civil.0.Helper:', A64) >= 0);
+  AssertTrue('arm64 call', Pos('bl _runtime.civil.0.Helper' + #10, A64) >= 0);
+  AssertTrue('arm64 variable', Pos('_g.runtime.civil.0.Locks', A64) >= 0);
+  AssertTrue('arm64 threadvar', Pos('runtime.civil.0.Depth', A64) >= 0);
   AssertTrue('arm64 no bare variable', Pos('_g.Locks', A64) < 0);
   AssertTrue('arm64 listed name', Pos(#10 + '__IntToStr:', A64) >= 0);
 end;
@@ -958,13 +958,13 @@ procedure TRtlNamesTests.TestLink_Elf_RefusesWhatItCannotMean;
 const
   Sources: array[0..3] of string = (
     'program p; procedure Go; external name ''WriteDecimal''; begin Go(); end.',
-    'program p; procedure Go; external name ''runtime.str.Gone''; begin Go(); end.',
+    'program p; procedure Go; external name ''runtime.str.0.Gone''; begin Go(); end.',
     'program p; uses SysUtils; procedure SysUtils_GetEnvironmentString; begin end; begin end.',
     'program p; procedure Go; external name ''qsort''; begin Go(); end.');
   Expected: array[0..3] of string = (
-    'has the symbol ''runtime.str.WriteDecimal''',
-    'never defined (runtime.str.Gone)',
-    'duplicate symbol SysUtils_GetEnvironmentString',
+    'has the symbol ''runtime.str.0.WriteDecimal''',
+    'never defined (runtime.str.0.Gone)',
+    '',
     'linking dynamically against libc: unresolved C symbols (qsort)');
 var
   Root, Dir, Out_: string;
@@ -986,9 +986,11 @@ begin
       '--unit-cache', Dir + '/units', '--rtl-src',
       Root + 'compiler/src/main/pascal', '--unit-path',
       Root + 'stdlib/src/main/pascal'], Out_);
-    AssertTrue(Expected[I] + ' in: ' + Out_, Pos(Expected[I], Out_) >= 0);
-    { the last one is a program for the C library }
-    AssertEquals(Expected[I] + ', linked', I = 3, Rc = 0);
+    if Expected[I] <> '' then
+      AssertTrue(Expected[I] + ' in: ' + Out_, Pos(Expected[I], Out_) >= 0);
+    { A program's SysUtils_GetEnvironmentString is not the unit's
+      routine (ADR-0154), and the last one is a program for the C library. }
+    AssertEquals(Sources[I] + ', linked: ' + Out_, (I = 2) or (I = 3), Rc = 0);
   end;
 end;
 
@@ -1031,7 +1033,7 @@ begin
     Root + 'compiler/src/main/pascal', '--unit-path',
     Root + 'stdlib/src/main/pascal'], Out_);
   AssertTrue('refused: ' + Out_, (Rc <> 0) and
-    (Pos('has the symbol ''runtime.mem.AllocArena''', Out_) >= 0));
+    (Pos('has the symbol ''runtime.mem.0.AllocArena''', Out_) >= 0));
 end;
 
 procedure TRtlNamesTests.TestLink_Elf_TakesNamesAUnitBinds;

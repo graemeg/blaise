@@ -336,9 +336,14 @@ begin
 end;
 
 function IsRtlSymbol(const AName: string): Boolean;
+var
+  P: Int;
 begin
-  Result := GRtlDefined.Contains(AName) or StartsStr('runtime.', AName) or
-    StartsStr('rtl.', AName);
+  if GRtlDefined.Contains(AName) then
+    Exit(True);
+  { the unit's name ends at the first '.0' (MangleUnitPrefix, UnitInitSym) }
+  P := Pos('.0', AName);
+  Result := (P > 0) and GRtlUnits.Contains(Copy(AName, 0, P));
 end;
 
 function IsRtlUnitName(const AName: string): Boolean;

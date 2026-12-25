@@ -1218,10 +1218,12 @@ var
   that uses the unit (GH #174, #180). }
 function IsRtlUnit(const AUnitName: string): Boolean;
 
-{ The prefix of the symbols of a unit's declarations: 'UnitName_' with dots
-  made underscores, 'unitname.' for a unit of the RTL, '' for the program and
-  the built-ins.  Both the defining and the using site take it, so they agree
-  on the symbol. }
+{ The prefix of the symbols of a unit's declarations: the unit's name and
+  '.0.' ('Net.Tcp.0.Connect'), in lower case for a unit of the RTL
+  ('runtime.str.0.WriteDecimal'), '' for the program and the built-ins.  No
+  name contains '.0', so the prefix ends where it is first found, and no
+  other symbol has it.  Both the defining and the using site take it, so they
+  agree on the symbol. }
 function MangleUnitPrefix(const AUnitName: string): string;
 
 { The symbol of a unit's routine or variable: its name behind that prefix,
@@ -3987,27 +3989,15 @@ begin
 end;
 
 function MangleUnitPrefix(const AUnitName: string): string;
-var
-  I:  Int;
-  Ch: string;
 begin
   { built-ins, and what the backends emit for System themselves }
   if (AUnitName = '') or SameText(AUnitName, 'System') then
     Exit('');
-  { An RTL unit is linked into every program, whether the program knows of it
-    or not, so its prefix must be one no declaration can spell: the unit name
-    as it is, and a dot ('runtime.str.WriteDecimal').  Another unit's dots
-    turn into underscores ('Net_Tcp_Connect'). }
+  { A prefix no declaration can spell (ADR-0154): with underscores, unit ua's
+    Foo was a program's ua_Foo, and unit a's b_c unit a_b's c. }
   if IsRtlUnit(AUnitName) then
-    Exit(LowerCase(AUnitName) + '.');
-  Result := '';
-  for I := 0 to Length(AUnitName) - 1 do
-  begin
-    Ch := Copy(AUnitName, I, 1);
-    if Ch = '.' then Result := Result + '_'
-    else             Result := Result + Ch;
-  end;
-  Result := Result + '_';
+    Exit(LowerCase(AUnitName) + '.0.');
+  Result := AUnitName + '.0.';
 end;
 
 function UnitSymName(const AUnitName, AName: string): string;

@@ -125,6 +125,8 @@ type
     procedure TestRun_GenericBodyDeclarationsFromCache;
     { a member's large set and a variable named as its symbol was }
     procedure TestRun_LargeSetMemberBesideAComposedName;
+    { a unit's symbols are no program's or other unit's }
+    procedure TestRun_UnitSymbolBesideAComposedName;
   end;
 
 implementation
@@ -4842,6 +4844,192 @@ begin
     end.
     ''',
     'True False True 5 6');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_UnitSymbolBesideAComposedName;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Foo: Int;
+    implementation
+    function Foo: Int;
+    begin
+      Result := 1;
+    end;
+    end.
+    ''');
+  AssertPrints('a routine named as a unit routine''s symbol was', '''
+    program prg;
+    uses ua;
+    function ua_Foo: Int;
+    begin
+      Result := 2;
+    end;
+    begin
+      Write(ua.Foo(), ' ', ua_Foo());
+    end.
+    ''',
+    '1 2');
+  AddUnit('a', '''
+    unit a;
+    interface
+    function b_c: Int;
+    implementation
+    function b_c: Int;
+    begin
+      Result := 1;
+    end;
+    end.
+    ''');
+  AddUnit('a_b', '''
+    unit a_b;
+    interface
+    function c: Int;
+    implementation
+    function c: Int;
+    begin
+      Result := 2;
+    end;
+    end.
+    ''');
+  AssertPrints('unit a''s b_c beside unit a_b''s c', '''
+    program prg;
+    uses a, a_b;
+    begin
+      Write(a.b_c(), ' ', a_b.c());
+    end.
+    ''',
+    '1 2');
+  AddUnit('a', '''
+    unit a;
+    interface
+    type
+      b = class
+        type c = record
+          N: Int;
+          S: string;
+        end;
+      end;
+    function Mk: string;
+    implementation
+    function Mk: string;
+    var
+      R: b.c;
+    begin
+      R.N := 1;
+      R.S := 'x';
+      Result := IntToStr(R.N) + R.S;
+    end;
+    end.
+    ''');
+  AddUnit('a.b', '''
+    unit a.b;
+    interface
+    type
+      c = record
+        N: Int;
+        S: string;
+      end;
+    function Mk2: string;
+    implementation
+    function Mk2: string;
+    var
+      R: c;
+    begin
+      R.N := 2;
+      R.S := 'y';
+      Result := IntToStr(R.N) + R.S;
+    end;
+    end.
+    ''');
+  AssertPrints('a nested record beside a dotted unit''s', '''
+    program prg;
+    uses a, a.b;
+    begin
+      Write(Mk(), ' ', Mk2());
+    end.
+    ''',
+    '1x 2y');
+  AddUnit('typeinfo', '''
+    unit typeinfo;
+    interface
+    var
+      G: Int;
+    implementation
+    initialization
+    G := 1;
+    end.
+    ''');
+  AssertPrints('a unit named typeinfo beside a class init', '''
+    program prg;
+    uses typeinfo;
+    type
+      init = class
+        N: Int;
+      end;
+    var
+      O: init;
+    begin
+      O := init.Create();
+      O.N := 2;
+      Write(G, ' ', O.N);
+    end.
+    ''',
+    '1 2');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    var
+      V: Int = 1;
+    implementation
+    end.
+    ''');
+  AssertPrints('a variable named as a unit variable''s symbol was', '''
+    program prg;
+    uses ua;
+    var
+      ua_V: Int = 2;
+    begin
+      Write(ua.V, ' ', ua_V);
+    end.
+    ''',
+    '1 2');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TFoo = class
+        function M: Int; virtual;
+      end;
+    implementation
+    function TFoo.M: Int;
+    begin
+      Result := 3;
+    end;
+    end.
+    ''');
+  AssertPrints('a class named as a unit class''s symbol was', '''
+    program prg;
+    uses ua;
+    type
+      ua_TFoo = class
+        function M: Int; virtual;
+      end;
+    function ua_TFoo.M: Int;
+    begin
+      Result := 2;
+    end;
+    begin
+      Write(TFoo.Create().M(), ' ', ua_TFoo.Create().M());
+    end.
+    ''',
+    '3 2');
 end;
 
 initialization

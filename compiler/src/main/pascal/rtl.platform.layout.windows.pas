@@ -7,7 +7,7 @@
 }
 unit rtl.platform.layout.windows;
 // The Windows platform layout: the initialiser main calls by name
-// (rtl.platform.layout.windows.init, from PlatformLayoutInitSym), the flat
+// (rtl.platform.layout.windows.0init, from PlatformLayoutInitSym), the flat
 // pre-init leaf runtime.mem binds, and a TPlatformLayout.
 //
 // TPlatformLayout describes POSIX facts -- open(2) flags, struct stat and

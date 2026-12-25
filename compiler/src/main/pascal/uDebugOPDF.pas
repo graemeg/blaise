@@ -731,14 +731,10 @@ var
   Owner: string;
 begin
   { The class part of AType's vtable / typeinfo symbol, spelled exactly
-    as the backend DEFINES it.  The ISAs differ for a dotted unit: x86-64's
-    ClassOwnerPrefix turns the dots into underscores (vtable.My_Unit_TFoo),
-    while arm64's ClassPrefixOwner keeps them (vtable.My.Unit_TFoo). }
+    as the backend DEFINES it (vtable.My.Unit.0.TFoo). }
   Owner := ClassOwnerUnit(AType);
   if Owner = '' then
     Result := CodegenMangle(AType.Name)
-  else if (FTargetArch = 4) and not IsRtlUnit(Owner) then
-    Result := CodegenMangle(Owner) + '_' + CodegenMangle(AType.Name)
   else
     Result := MangleUnitPrefix(Owner) + CodegenMangle(AType.Name);
 end;
@@ -805,15 +801,29 @@ end;
 
 { The name a debugger's user types for a symbol, as the records always had it:
   TFoo_Bar for the member TFoo..Bar (uRtlNames.MemberSymName), TBox_Int64 for
-  TBox.1Int64.3 and F_D_S for F.5S (CodegenMangle). }
+  TBox.1Int64.3, F_D_S for F.5S (CodegenMangle), Net_Tcp_Connect for
+  Net.Tcp.0.Connect, u.init for u.0init and runtime.str.WriteDecimal for runtime.str.0.WriteDecimal
+  (MangleUnitPrefix). }
 function ShownMember(const ASymbol: string): string;
 const
   Shown: array[0..9] of string = ('m', '_', '_', '', '_', '_D_', '_V_', '_P_',
     '_', '');
 var
-  I: Int;
+  I, P: Int;
+  UnitPart: string;
 begin
-  Result := ReplaceAll(ASymbol, '..', '_');
+  Result := ReplaceAll(ASymbol, '.0init', '.init');
+  P := Pos('.0.', Result);
+  if P > 0 then
+  begin
+    UnitPart := Copy(Result, 0, P);
+    if IsRtlUnit(UnitPart) then
+      UnitPart := UnitPart + '.'
+    else
+      UnitPart := ReplaceAll(UnitPart, '.', '_') + '_';
+    Result := UnitPart + Copy(Result, P + 3, Length(Result) - P - 3);
+  end;
+  Result := ReplaceAll(Result, '..', '_');
   for I := Ord('a') to Ord('d') do
     Result := ReplaceAll(Result, '.0' + Chr(I), '_');
   for I := 0 to High(Shown) do

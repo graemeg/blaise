@@ -1370,7 +1370,7 @@ begin
     'function wait(N: Int64): Int64;' + #10 +
     'begin if N > 1000 then WriteLn(N); Result := N + 2; end;' + #10 +
     'function Go(N: Int64): Int64; assembler; nostackframe;' + #10 +
-    AsmCall('epoll_wait') + 'end.' + #10);
+    AsmCall('epoll.0.wait') + 'end.' + #10);
   AssertWorks('program p;' + #10 + 'uses RtlWork, epoll;' + #10 +
     'function Go1(N: Int64): Int64; assembler; nostackframe;' + #10 +
     AsmCall('send') +

@@ -848,11 +848,11 @@ begin
   { A unit's interface var of a generic instance type is a unit-mangled
     global; the instance's typeinfo is bare and weak (BUG-004). }
   X86 := GenAsmWithUnit(SrcUnitIntfGenericVar, Prog, TargetX86_64);
-  AssertTrue('x86-64: global U_G defined', Pos(#10 + 'U_G:', X86) >= 0);
+  AssertTrue('x86-64: global U.0.G defined', Pos(#10 + 'U.0.G:', X86) >= 0);
   AssertTrue('x86-64: weak instance typeinfo',
     Pos('.weak typeinfo.TBox.1Int32.3', X86) >= 0);
   A64 := GenAsmWithUnit(SrcUnitIntfGenericVar, Prog, TargetArm64);
-  AssertTrue('arm64: global g_U_G defined', Pos(#10 + '_g.U_G:', A64) >= 0);
+  AssertTrue('arm64: global g_U.0.G defined', Pos(#10 + '_g.U.0.G:', A64) >= 0);
   AssertTrue('arm64: weak instance typeinfo',
     Pos('.weak_definition _typeinfo.TBox.1Int32.3', A64) >= 0);
 end;
@@ -969,9 +969,9 @@ begin
       Pos('.weak_definition _' + Syms[I], A64) >= 0);
   end;
   AssertTrue('x86-64: no unit-prefixed instance constructor',
-    Pos('UPair_TPair.1Int32.2Int32.3..Create', X86) < 0);
+    Pos('UPair.0.TPair.1Int32.2Int32.3..Create', X86) < 0);
   AssertTrue('arm64: no unit-prefixed instance constructor',
-    Pos('UPair_TPair.1Int32.2Int32.3..Create', A64) < 0);
+    Pos('UPair.0.TPair.1Int32.2Int32.3..Create', A64) < 0);
   AssertTrue('x86-64: no raw angle-bracket symbol', not AngleBracketSymbol(X86));
   AssertTrue('arm64: no raw angle-bracket symbol', not AngleBracketSymbol(A64));
 end;
@@ -1163,13 +1163,13 @@ var
   I: Int;
   Syms: array[0..6] of string;
 begin
-  Syms[0] := 'typeinfo.rtl.platform.abi.TTestPlat';
-  Syms[1] := 'vtable.rtl.platform.abi.TTestPlat';
-  Syms[2] := '_FieldCleanup.rtl.platform.abi.TTestPlat';
-  Syms[3] := 'itab.rtl.platform.abi.TTestPlat.';
-  Syms[4] := 'impllist.rtl.platform.abi.TTestPlat';
-  Syms[5] := 'typeinfo.rtl.platform.abi.ITestPlat';
-  Syms[6] := 'rtl.platform.abi.TTestPlat..Kind';
+  Syms[0] := 'typeinfo.rtl.platform.abi.0.TTestPlat';
+  Syms[1] := 'vtable.rtl.platform.abi.0.TTestPlat';
+  Syms[2] := '_FieldCleanup.rtl.platform.abi.0.TTestPlat';
+  Syms[3] := 'itab.rtl.platform.abi.0.TTestPlat.';
+  Syms[4] := 'impllist.rtl.platform.abi.0.TTestPlat';
+  Syms[5] := 'typeinfo.rtl.platform.abi.0.ITestPlat';
+  Syms[6] := 'rtl.platform.abi.0.TTestPlat..Kind';
   X86 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetX86_64);
   A64 := GenAsmWithUnit(BareUnitSrc, ProgUsesBare, TargetArm64);
   { Every per-class symbol a referencing object re-defines is WEAK on both ISAs. }
@@ -1183,11 +1183,11 @@ begin
   { The published-methods table: weak on x86-64; arm64 keeps it local to the
     object (no .globl), which collapses duplicates just as well. }
   AssertTrue('x86-64: methods table weak',
-    Pos('.weak methods.rtl.platform.abi.TTestPlat', X86) >= 0);
+    Pos('.weak methods.rtl.platform.abi.0.TTestPlat', X86) >= 0);
   AssertTrue('arm64: methods table defined',
-    Pos(#10 + 'methods.rtl.platform.abi.TTestPlat:', A64) >= 0);
+    Pos(#10 + 'methods.rtl.platform.abi.0.TTestPlat:', A64) >= 0);
   AssertTrue('arm64: methods table not exported',
-    Pos('.globl methods.rtl.platform.abi.TTestPlat', A64) < 0);
+    Pos('.globl methods.rtl.platform.abi.0.TTestPlat', A64) < 0);
 end;
 
 { ------------------------------------------------------------------ }

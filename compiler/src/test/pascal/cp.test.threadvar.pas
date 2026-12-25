@@ -491,9 +491,9 @@ const
     ''';
 begin
   AssertTrue('x86-64: arms tvu''s node',
-    Pos(#9'leaq _tvn.tvu_S(%rip), %rdi', GenAsmWithUnit(USrc, PSrc, TargetX86_64)) >= 0);
+    Pos(#9'leaq _tvn.tvu.0.S(%rip), %rdi', GenAsmWithUnit(USrc, PSrc, TargetX86_64)) >= 0);
   AssertTrue('arm64: arms tvu''s node',
-    Pos(#9'adrp x0, _tvn.tvu_S@PAGE', GenAsmWithUnit(USrc, PSrc, TargetArm64)) >= 0);
+    Pos(#9'adrp x0, _tvn.tvu.0.S@PAGE', GenAsmWithUnit(USrc, PSrc, TargetArm64)) >= 0);
 end;
 
 initialization

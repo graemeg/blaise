@@ -470,7 +470,9 @@ function CompareNeeds64Bits(ALeft, ARight: TTypeDesc): Boolean;
   character is returned unchanged. }
 function CodegenMangle(const AName: string): string;
 
-{ The symbol of unit AUnitName's initialisation routine. }
+{ The symbol of unit AUnitName's initialisation routine: 'Net.Tcp.0init'.
+  '.init' was also the type label of a class init when a unit was called
+  typeinfo. }
 function UnitInitSym(const AUnitName: string): string;
 
 { The interface name a typeinfo REFERENCE must be emitted under: the resolved
@@ -1511,8 +1513,7 @@ end;
 
 function UnitInitSym(const AUnitName: string): string;
 begin
-  { unit `pthread_mutex` }
-  Result := ProgramSymName(CodegenMangle(AUnitName) + '.init');
+  Result := CodegenMangle(AUnitName) + '.0init';
 end;
 
 { What stands for the character C in an assembler's symbol; '' when C stays. }

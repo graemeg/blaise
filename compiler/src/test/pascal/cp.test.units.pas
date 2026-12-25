@@ -549,20 +549,20 @@ begin
     binding is invisible within one program -- it decides what links. }
   X86 := GenUnitAsm(SrcUnitFuncs, TargetX86_64);
   A64 := GenUnitAsm(SrcUnitFuncs, TargetArm64);
-  AssertTrue('x86-64: MathUtils_Add defined', Pos(#10 + 'MathUtils_Add:', X86) >= 0);
-  AssertTrue('x86-64: MathUtils_Mul exported', Pos('.globl MathUtils_Mul', X86) >= 0);
-  AssertTrue('arm64: MathUtils_Add defined', Pos(#10 + '_MathUtils_Add:', A64) >= 0);
-  AssertTrue('arm64: MathUtils_Mul exported', Pos('.globl _MathUtils_Mul', A64) >= 0);
+  AssertTrue('x86-64: MathUtils.0.Add defined', Pos(#10 + 'MathUtils.0.Add:', X86) >= 0);
+  AssertTrue('x86-64: MathUtils.0.Mul exported', Pos('.globl MathUtils.0.Mul', X86) >= 0);
+  AssertTrue('arm64: MathUtils.0.Add defined', Pos(#10 + '_MathUtils.0.Add:', A64) >= 0);
+  AssertTrue('arm64: MathUtils.0.Mul exported', Pos('.globl _MathUtils.0.Mul', A64) >= 0);
   X86 := GenUnitAsm(SrcUnitImplOnly, TargetX86_64);
   A64 := GenUnitAsm(SrcUnitImplOnly, TargetArm64);
-  AssertTrue('x86-64: Internals_Pub exported', Pos('.globl Internals_Pub', X86) >= 0);
-  AssertTrue('x86-64: Internals_Helper defined', Pos(#10 + 'Internals_Helper:', X86) >= 0);
-  AssertTrue('x86-64: Internals_Helper not exported',
-    Pos('.globl Internals_Helper', X86) < 0);
-  AssertTrue('arm64: Internals_Pub exported', Pos('.globl _Internals_Pub', A64) >= 0);
+  AssertTrue('x86-64: Internals.0.Pub exported', Pos('.globl Internals.0.Pub', X86) >= 0);
+  AssertTrue('x86-64: Internals.0.Helper defined', Pos(#10 + 'Internals.0.Helper:', X86) >= 0);
+  AssertTrue('x86-64: Internals.0.Helper not exported',
+    Pos('.globl Internals.0.Helper', X86) < 0);
+  AssertTrue('arm64: Internals.0.Pub exported', Pos('.globl _Internals.0.Pub', A64) >= 0);
   { arm64 exports every routine; the unit-prefixed name cannot collide, so
     only its definition is pinned there }
-  AssertTrue('arm64: Internals_Helper defined', Pos(#10 + '_Internals_Helper:', A64) >= 0);
+  AssertTrue('arm64: Internals.0.Helper defined', Pos(#10 + '_Internals.0.Helper:', A64) >= 0);
 end;
 
 procedure TUnitTests.TestCodegen_Unit_ImplCaseDiffers_StillExported;
@@ -582,10 +582,10 @@ var
 begin
   X86 := GenUnitAsm(USrc, TargetX86_64);
   A64 := GenUnitAsm(USrc, TargetArm64);
-  AssertTrue('x86-64: CaseU_Capitalized exported',
-    Pos('.globl CaseU_Capitalized', X86) >= 0);
-  AssertTrue('arm64: CaseU_Capitalized exported',
-    Pos('.globl _CaseU_Capitalized', A64) >= 0);
+  AssertTrue('x86-64: CaseU.0.Capitalized exported',
+    Pos('.globl CaseU.0.Capitalized', X86) >= 0);
+  AssertTrue('arm64: CaseU.0.Capitalized exported',
+    Pos('.globl _CaseU.0.Capitalized', A64) >= 0);
 end;
 
 procedure TUnitTests.TestCodegen_Unit_TypeDirectivesNameLabels;
@@ -782,7 +782,7 @@ var
 begin
   AsmT := GenAsmWithUnit(UnitSrc, ProgSrc, TargetX86_64);
   AssertTrue('the unit''s itab names the unit''s interface',
-    Pos('itab.KU_TCls.KU_IGr:', AsmT) >= 0);
+    Pos('itab.KU.0.TCls.KU.0.IGr:', AsmT) >= 0);
   AssertTrue('nothing names the program''s interface with a unit prefix',
     Pos('KP_IGr', AsmT) < 0);
 end;
@@ -818,11 +818,11 @@ begin
   AsmX := GenAsmWithUnit(UnitSrc, ProgSrc, TargetX86_64);
   AsmA := GenAsmWithUnit(UnitSrc, ProgSrc, TargetArm64);
   AssertTrue('x86-64: is/as load the unit''s typeinfo',
-    Pos('leaq typeinfo.KU_TMine(%rip)', AsmX) >= 0);
+    Pos('leaq typeinfo.KU.0.TMine(%rip)', AsmX) >= 0);
   AssertTrue('x86-64: nothing tests for the program''s TMine',
     Pos('leaq typeinfo.TMine(%rip)', AsmX) < 0);
   AssertTrue('arm64: is/as load the unit''s typeinfo',
-    Pos('typeinfo.KU_TMine@PAGE', AsmA) >= 0);
+    Pos('typeinfo.KU.0.TMine@PAGE', AsmA) >= 0);
   AssertTrue('arm64: nothing tests for the program''s TMine',
     Pos('typeinfo.TMine@PAGE', AsmA) < 0);
 end;

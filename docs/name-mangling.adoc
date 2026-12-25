@@ -13,19 +13,21 @@ same-named entities can't collide at link time. Without prefixing, a
 user library defining `function Foo` and another library doing the same
 would produce duplicate `$Foo` definitions in their respective `.o`
 files, and the linker would either error or silently bind to the wrong
-one. With prefixing, those become `$UnitA_Foo` and `$UnitB_Foo` —
+one. With prefixing, those become `$UnitA.0.Foo` and `$UnitB.0.Foo` —
 distinct global symbols, each resolvable independently.
 
 The scheme is *unit-name-as-prefix*: the assembler symbol for entity `Bar`
-declared in unit `Foo.Sub` becomes `Foo_Sub_Bar`. Dots in unit names
-collapse to underscores. Case from the source is preserved (Pascal is
+declared in unit `Foo.Sub` becomes `Foo.Sub.0.Bar`: the unit's name, `.0.`,
+and the entity's. No name contains `.0`, so the unit's name ends where `.0` is
+first found, and no declaration of a program or of another unit has the
+symbol. Case from the source is preserved (Pascal is
 case-insensitive at the language level, but linker symbols are
 case-sensitive and the mangler treats them literally).
 
 NOTE: The examples in this document write symbols with the `$` sigil of the
 QBE IR the scheme was first designed for.  The native backends spell the same
-names without it (`Foo_Sub_Bar`), and with Darwin's extra leading underscore
-on macOS (`_Foo_Sub_Bar`).
+names without it (`Foo.Sub.0.Bar`), and with Darwin's extra leading underscore
+on macOS (`_Foo.Sub.0.Bar`).
 
 For most user code this prefixing is invisible — every reference site
 goes through the same mangler at codegen time, so producer and consumer
@@ -43,51 +45,51 @@ list:
 
 | Free routine
 | `$SplitIntoList`
-| `$Classes_SplitIntoList`
+| `$Classes.0.SplitIntoList`
 
 | Method, static variable or constant of a type
 | `$TStringList..Add`
-| `$Classes_TStringList..Add`
+| `$Classes.0.TStringList..Add`
 
 | Nested routine
 | `$SplitIntoList..Trim`
-| `$Classes_SplitIntoList..Trim`
+| `$Classes.0.SplitIntoList..Trim`
 
 | Class typeinfo
 | `$typeinfo.TStringList`
-| `$typeinfo.Classes_TStringList`
+| `$typeinfo.Classes.0.TStringList`
 
 | Class vtable
 | `$vtable.TStringList`
-| `$vtable.Classes_TStringList`
+| `$vtable.Classes.0.TStringList`
 
 | Class name data string
 | `$__cn.TStringList`
-| `$__cn.Classes_TStringList`
+| `$__cn.Classes.0.TStringList`
 
 | Field-cleanup function
 | `$_FieldCleanup.TStringList`
-| `$_FieldCleanup.Classes_TStringList`
+| `$_FieldCleanup.Classes.0.TStringList`
 
 | Published methods table
 | `$methods.TStringList`
-| `$methods.Classes_TStringList`
+| `$methods.Classes.0.TStringList`
 
 | Class attributes table
 | `$attrs.TStringList`
-| `$attrs.Classes_TStringList`
+| `$attrs.Classes.0.TStringList`
 
 | Interface impl list
 | `$impllist.TStringList`
-| `$impllist.Classes_TStringList`
+| `$impllist.Classes.0.TStringList`
 
 | Interface tab
 | `$itab.TStringList.IList`
-| `$itab.Classes_TStringList.IList`
+| `$itab.Classes.0.TStringList.IList`
 
 | Generic instance
 | `$typeinfo.TBox.1Int64.3`
-| `$typeinfo.Classes_TBox.1Int64.3`
+| `$typeinfo.Classes.0.TBox.1Int64.3`
 |===
 
 Local symbols inside a function body — branch labels and frame-relative
@@ -102,16 +104,15 @@ are linked into every program, whether the program uses them or not, and
 their definitions are bound weak.  A symbol of theirs that a program could
 also define would therefore be replaced by the program's, silently.
 
-Their prefix is the unit's name in lower case followed by a dot:
+Their prefix is that of any unit, with the unit's name in lower case:
 
 ----
-runtime.str.WriteDecimal
-typeinfo.rtl.platform.posix.TRtlPlatformPosix
+runtime.str.0.WriteDecimal
+typeinfo.rtl.platform.posix.0.TRtlPlatformPosix
 ----
 
-A Pascal identifier has no dot in it, so no declaration in a program or in
-another unit can spell such a symbol, and two RTL units may each have a
-private helper of one name.
+No declaration in a program or in another unit can spell such a symbol, and
+two RTL units may each have a private helper of one name.
 
 `IsRtlUnit` in `uSymbolTable.pas` says which units these are, from the list
 in `uRtlNames.pas`; any other unit called `runtime.*` or `rtl.*` is an ordinary
@@ -173,7 +174,7 @@ spell one:
 | `gsv.<instance>.<field>`
 | static variable of a generic instance
 
-| `<unit>.init`, `<unit>.fini` (x86-64), `<unit>.final` (arm64)
+| `<unit>.0init`, `<unit>.fini` (x86-64), `<unit>.final` (arm64)
 | initialisation and teardown of a unit
 
 | `_g.<name>`, `_tv.<name>`, `_ts.<name>`, `_tvn.<name>`, `_tvf.<name>`
@@ -186,7 +187,7 @@ spell one:
 | string and floating-point literals
 |===
 
-`<type>` includes the prefix of the unit: `typeinfo.Classes_TStringList`.
+`<type>` includes the prefix of the unit: `typeinfo.Classes.0.TStringList`.
 
 The numbered labels inside a function body on arm64 (`Lelse109`) have no dot.
 They are local to the object, and every symbol of a declaration has an
@@ -232,7 +233,8 @@ A single underscore would give the static variable `V` of a class `T` and a
 program's variable `T_V` one symbol, and with it one storage.  Two dots keep
 members apart from the labels above as well, whatever a type or a member is
 called: the member `init` of a type `u1` is `u1..init`, the initialisation of a
-unit `u1` is `u1.init`.
+unit `u1` is `u1.0init`.  It was `u1.init` until 2026-12-25, which was also
+the type information of a class `init` when a unit was called `typeinfo`.
 
 The debug records (OPDF) keep the form `TFoo_Bar`, which debuggers look
 routines up by.  An `asm` block that calls a method names the symbol with the
@@ -298,13 +300,13 @@ end.
 Emitted symbols:
 
 ----
-$Classes_TStringList..Add
-$Classes_TStringList..Get
-$Classes_SplitIntoList
-$typeinfo.Classes_TStringList
-$vtable.Classes_TStringList
-$__cn.Classes_TStringList
-$_FieldCleanup.Classes_TStringList
+$Classes.0.TStringList..Add
+$Classes.0.TStringList..Get
+$Classes.0.SplitIntoList
+$typeinfo.Classes.0.TStringList
+$vtable.Classes.0.TStringList
+$__cn.Classes.0.TStringList
+$_FieldCleanup.Classes.0.TStringList
 ----
 
 A consumer `program P` using `Classes`:
@@ -319,8 +321,8 @@ begin
 end.
 ----
 
-Codegen produces a call to `$Classes_TStringList..Get`, allocates via
-`$_ClassAlloc` (literal — `System` unit), stores `$vtable.Classes_TStringList`
+Codegen produces a call to `$Classes.0.TStringList..Get`, allocates via
+`$_ClassAlloc` (literal — `System` unit), stores `$vtable.Classes.0.TStringList`
 into the new instance's vtable slot. All names match exactly.
 
 === Program-scope routine
@@ -367,10 +369,10 @@ entries are stored as `$TObject_Destroy` because `TObject` is in
 Source unit `Collections.pas` instantiates `TBox<Int>` somewhere:
 
 ----
-$typeinfo.Collections_TBox.1Int64.3    { class typeinfo }
-$vtable.Collections_TBox.1Int64.3
-$_FieldCleanup.Collections_TBox.1Int64.3
-$Collections_TBox.1Int64.3..Get         { method on the instance }
+$typeinfo.Collections.0.TBox.1Int64.3    { class typeinfo }
+$vtable.Collections.0.TBox.1Int64.3
+$_FieldCleanup.Collections.0.TBox.1Int64.3
+$Collections.0.TBox.1Int64.3..Get         { method on the instance }
 ----
 
 The characters `<` and `>` become `.1` and `.3`, see <<_other_characters>>.
@@ -417,7 +419,7 @@ Properties don't have their own symbols — they expand at call sites to
 calls into the read/write method. The backends' property-access emission
 inserts the prefix of the property's owner type
 so `MyList.Strings[0]` compiles to a call like
-`$Classes_TStringList..GetStrings`.
+`$Classes.0.TStringList..GetStrings`.
 
 === Inherited destructor calls
 
@@ -433,7 +435,7 @@ System class. When the destructor is on a user class, the call emits
 When a consumer compiles a call to `TStringList.Get`, semantic does
 `FindMethodDecl('TStringList', 'Get')` and gets back a `TMethodDecl`
 whose `ResolvedEmitName` was deserialised from the imported `.bif`.
-That name is the *fully prefixed* form `Classes_TStringList..Get`.
+That name is the *fully prefixed* form `Classes.0.TStringList..Get`.
 Codegen emits it as-is. The prefix never has to be reconstructed
 consumer-side.
 
@@ -472,3 +474,7 @@ consumer-side.
   `TFoo_Bar`.
   The angle brackets of an instance and the other characters that a symbol
   cannot hold are a dot and a digit.
+* 2026-12-26 — a unit's prefix is its name and `.0.` (`Classes.0.TStringList`),
+  where the underscores of `Classes_TStringList` gave a unit `ua`'s `Foo` the
+  symbol of a program's `ua_Foo`, and unit `a`'s `b_c` that of unit `a_b`'s
+  `c`.  The initialisation of a unit is `<unit>.0init`.

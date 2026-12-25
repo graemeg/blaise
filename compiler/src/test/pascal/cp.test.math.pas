@@ -758,7 +758,7 @@ begin
     checks the value); a Float64 one calls the kernel itself, as the
     overload is bound to it by external name -- no wrapper in between. }
   AssertEquals('Float32 -> the Float32 overload', '',
-    MathAsmMissing(SrcS, #9'callq Math_Exp.5s', #9'bl _Math_Exp.5s'));
+    MathAsmMissing(SrcS, #9'callq Math.0.Exp.5s', #9'bl _Math.0.Exp.5s'));
   AssertTrue('Float32 does not call the kernel directly',
     Pos(#9'callq _BlaiseExp', MathGenAsm(SrcS, TargetX86_64)) < 0);
   AssertEquals('Float64 -> the kernel directly', '',

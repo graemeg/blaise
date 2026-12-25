@@ -250,7 +250,7 @@ begin
 end;
 
 { Assign GPlatformLayout to the FreeBSD layout, once.  Called from this unit's
-  initialization (rtl.platform.layout.freebsd.init, which main invokes by-name
+  initialization (rtl.platform.layout.freebsd.0init, which main invokes by-name
   for a FreeBSD --target) and from the weak _BlaisePlatformInit trampoline. }
 procedure AssignLayoutFreeBSD;
 begin

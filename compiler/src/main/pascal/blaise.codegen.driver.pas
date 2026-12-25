@@ -537,7 +537,7 @@ begin
     object was ever recognised as already provided and a program that
     compiled an RTL unit itself linked it twice -- harmless for the weak RTL
     routines, a duplicate-symbol link error for a unit with an
-    initialization section (rtl.platform.layout.darwin.init). }
+    initialization section (rtl.platform.layout.darwin.0init). }
   Bytes := ReadFile(AObjPath);
   if (Length(Bytes) >= 4) and (StrAt(Bytes, 0) = $CF) and
      (StrAt(Bytes, 1) = $FA) and (StrAt(Bytes, 2) = $ED) and
@@ -941,7 +941,7 @@ begin
           (flat leaves + initialization).  Without this the child compiles the
           FreeBSD layout unit with the HOST defines, its guarded sections drop
           out, and the cross link dies with an undefined
-          rtl.platform.layout.freebsd.init / _MapAnonFlag. }
+          rtl.platform.layout.freebsd.0init / _MapAnonFlag. }
         Args.Add('--target');      Args.Add(TargetName(AOpts.Target));
         Args.Add('--source');      Args.Add(SrcFile);
         Args.Add('--unit-path');   Args.Add(SrcDir);
