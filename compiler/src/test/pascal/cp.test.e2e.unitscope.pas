@@ -84,6 +84,8 @@ type
     { names that compose to the symbol of another declaration }
     procedure TestRun_ClassNamedLikeTheUnwindLabel;
     procedure TestRun_MemberBesideAComposedName;
+    { a static variable of a floating-point type }
+    procedure TestRun_FloatStaticVar;
   end;
 
 implementation
@@ -2008,6 +2010,30 @@ begin
     end.
     ''',
     '1' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_FloatStaticVar;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('read by name', '''
+    program p;
+    type
+      T = class
+        static var F: Float64;
+        static var G: Float32;
+      end;
+    begin
+      T.F := 1.5;
+      T.G := 2.5;
+      Write(T.F:0:1, ' ');
+      WriteLn((T.G * 2):0:1);
+    end.
+    ''',
+    '1.5 5.0' + #10);
 end;
 
 initialization

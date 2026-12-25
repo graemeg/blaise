@@ -10190,6 +10190,14 @@ begin
     Self.EmitLoadFloat('(%rcx)', AExpr.ResolvedType);
     Exit;
   end;
+  if (AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsClassVarRead then
+  begin
+    { TFoo.F, a static var: its shared global (it has no FieldInfo) }
+    Self.EmitVarArgAddrToRax(AExpr);
+    Self.Emit(#9'movq %rax, %rcx');
+    Self.EmitLoadFloat('(%rcx)', AExpr.ResolvedType);
+    Exit;
+  end;
   if AExpr is TFieldAccessExpr then
   begin
     Ty := TFieldAccessExpr(AExpr).FieldInfo.TypeDesc;
