@@ -14261,7 +14261,6 @@ begin
     ESz := Elem.RawSize();
     { a call collection: once, into a slot }
     Tmp := '';
-    CollOwned := False;
     if not AStmt.IsOpenArrayIter and
        not ((AStmt.CollExpr is TIdentExpr) or
             (AStmt.CollExpr is TFieldAccessExpr) or
@@ -14283,18 +14282,19 @@ begin
       else
       begin
         Self.EmitExprToX0(AStmt.CollExpr);
-        CollOwned := ArcExprOwnsRef(AStmt.CollExpr);
-        if not CollOwned then
+        if not ArcExprOwnsRef(AStmt.CollExpr) then
         begin
           { a BORROWED dyn array held across the loop: take a reference,
             so the body resizing or dropping the original cannot free the
             elements still being walked (Delphi holds the array the same
-            way); released after the loop like an owned one }
+            way) }
           EmitPushX0();
           EmitCallSym('_DynArrayAddRef');
           EmitPopTo('x0');
-          CollOwned := True;
         end;
+        { released behind the statement, or by an Exit or a raise on the
+          way out of the loop }
+        DeferNativeRelease('_DynArrayRelease');
       end;
       EmitStoreSlot('x0', Tmp);
     end;
@@ -14368,13 +14368,6 @@ begin
     EmitStoreSlot('x0', AStmt.IdxVarName);
     Self.Emit(Format(#9'b %s', [CondL]));
     Self.Emit(EndL + ':');
-    if CollOwned then
-    begin
-      EmitLoadSlot('x0', Tmp);
-      EmitCallSym('_DynArrayRelease');
-      Self.Emit(#9'movz x0, #0');
-      EmitStoreSlot('x0', Tmp);
-    end;
     Exit;
   end;
 

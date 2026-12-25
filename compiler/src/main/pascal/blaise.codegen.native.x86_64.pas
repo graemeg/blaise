@@ -17632,6 +17632,9 @@ begin
         Self.Emit(#9'popq %rax');
       end;
       Self.Emit(Format(#9'movq %%rax, %s', [CollTmp]));
+      { released behind the statement, or by an Exit or a raise on the way
+        out of the loop }
+      Self.DeferNativeRelease('_DynArrayRelease');
     end;
     Self.Emit(Format(#9'movq $0, %s', [IdxOp]));
 
@@ -17712,12 +17715,6 @@ begin
     Self.Emit(Format(#9'movq %%rax, %s', [IdxOp]));
     Self.Emit(#9'jmp ' + LCond);
     Self.Emit(LEnd + ':');
-    if CollTmp <> '' then
-    begin
-      Self.Emit(Format(#9'movq %s, %%rdi', [CollTmp]));
-      Self.Emit(#9'callq _DynArrayRelease');
-      Self.Emit(Format(#9'movq $0, %s', [CollTmp]));
-    end;
     Exit;
   end;
 

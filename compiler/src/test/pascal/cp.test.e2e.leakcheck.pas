@@ -436,6 +436,9 @@ type
       through a captured procedural variable or through a var parameter one:
       owned once, whatever takes it }
     procedure TestDebug_RecordThroughProcFields;
+    { a dynamic array a for-in walks, from a call or held while the loop
+      runs, is released once by the end of the loop, Exit, Break and a raise }
+    procedure TestDebug_ForInArrayFromCall_NoLeak;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6866,6 +6869,118 @@ begin
     'b24 b44 b64 b74 b84 b9!4 ba4' + LE +
     'b24 b34 b44 b5!4 b74' + LE +
     'bv4 2 bc4 bd4 3 bv4 2 bc' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ForInArrayFromCall_NoLeak;
+const
+  Src = '''
+    program ForInArray;
+    uses SysUtils;
+    type
+      TItem = class
+        N: Int;
+        destructor Destroy; override;
+      end;
+      TBox = class
+        FA: array of TItem;
+        destructor Destroy; override;
+        function Copies(): array of TItem;
+      end;
+    var Gone: Int;
+    destructor TItem.Destroy; begin Gone := Gone + 1; inherited Destroy() end;
+    destructor TBox.Destroy; begin Write('box '); inherited Destroy() end;
+    function Item(A: Int): TItem; begin Result := TItem.Create(); Result.N := A end;
+    function MkArr(): array of TItem; begin Result := [Item(1), Item(2), Item(3)] end;
+    function Strs(): array of string; begin Result := ['a' + IntToStr(1), 'b' + IntToStr(2)] end;
+    function MkBox(): TBox; begin Result := TBox.Create(); Result.FA := MkArr() end;
+    function TBox.Copies(): array of TItem; begin Result := FA end;
+    procedure Bang(A: Int); begin if A = 2 then raise Exception.Create('bang') end;
+    function Own(A: Int): Int;
+    var X: TItem;
+    begin
+      for X in MkArr() do
+        if X.N = A then Exit(X.N * 10);
+      Result := -1
+    end;
+    function Lent(A: Int): TItem;
+    var X: TItem;
+    begin
+      for X in MkBox().FA do
+        if X.N = A then Exit(X);
+      Result := nil
+    end;
+    function Texts(const A: string): string;
+    var S, T: string;
+    begin
+      for S in Strs() do
+        for T in Strs() do
+          try
+            if S + T = A then Exit(T + S)
+          finally
+            for T in Strs() do if T = 'a1' then Break
+          end;
+      Result := 'none'
+    end;
+    procedure Raising(A: Int);
+    var X: TItem;
+    begin
+      for X in MkBox().Copies() do Bang(X.N * A)
+    end;
+    procedure Caught();
+    var X, Y: TItem; K: Int;
+    begin
+      for K := 1 to 2 do
+        try
+          for X in MkArr() do for Y in MkArr() do Bang(X.N + Y.N - 3)
+        except
+          on E: Exception do Write(E.Message, X.N, ' ')
+        end;
+      WriteLn()
+    end;
+    procedure Again();
+    var X: TItem; K, N: Int;
+    begin
+      for K := 1 to 3 do
+        for X in MkArr() do
+        begin
+          if X.N = 2 then Continue;
+          N := N + X.N;
+          if K = 2 then Break
+        end;
+      WriteLn(N)
+    end;
+    procedure Go();
+    var L: TItem;
+    begin
+      WriteLn(Own(2), ' ', Own(9));
+      L := Lent(3); WriteLn(L.N);
+      WriteLn(Lent(9) = nil);
+      WriteLn(Texts('b2a1'), Texts('zz'));
+      try Raising(1) except on E: Exception do WriteLn(E.Message) end;
+      Caught();
+      Again();
+    end;
+    begin
+      Go();
+      WriteLn(Gone)
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '20 -1' + LE +
+    'box 3' + LE +
+    'box True' + LE +
+    'a1b2none' + LE +
+    'box bang' + LE +
+    'bang2 bang2 ' + LE +
+    '9' + LE +
+    '42' + LE, Output);
 end;
 
 initialization
