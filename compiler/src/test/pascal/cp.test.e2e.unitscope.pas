@@ -107,6 +107,9 @@ type
     procedure TestRun_DefaultNamesOwnConstant;
     procedure TestRun_DefaultPastTheCallersNames;
     procedure TestCompile_DefaultInAProceduralType;
+    { a property's accessor must be accessible from the property's type }
+    procedure TestCompile_AccessorPrivateToAnAncestor;
+    procedure TestRun_AccessorsInReach;
   end;
 
 implementation
@@ -3807,6 +3810,239 @@ begin
     end.
     ''',
     'Undeclared identifier ''Zz''');
+end;
+
+procedure TE2EUnitScopeTests.TestCompile_AccessorPrivateToAnAncestor;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TA = class
+      private
+        FV: Int;
+      end;
+    implementation
+    end.
+    ''');
+  AssertRefused('a field', '''
+    program p;
+    uses ua;
+    type
+      TB = class(TA)
+        property V: Int read FV;
+      end;
+    begin
+      WriteLn(TB.Create().V);
+    end.
+    ''',
+    '''FV'' is not accessible from here');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TA = class
+      strict private
+        FV: Int;
+      public
+        function G: Int;
+      end;
+    implementation
+    function TA.G: Int;
+    begin
+      Result := FV;
+    end;
+    end.
+    ''');
+  AssertRefused('written', '''
+    program p;
+    uses ua;
+    type
+      TB = class(TA)
+        property V: Int read G write FV;
+      end;
+    begin
+      WriteLn(TB.Create().V);
+    end.
+    ''',
+    '''FV'' is not accessible from here');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TA = class
+      private
+        function GetV: Int;
+      end;
+    implementation
+    function TA.GetV: Int;
+    begin
+      Result := 1;
+    end;
+    end.
+    ''');
+  AssertRefused('a method', '''
+    program p;
+    uses ua;
+    type
+      TB = class(TA)
+        property V: Int read GetV;
+      end;
+    begin
+      WriteLn(TB.Create().V);
+    end.
+    ''',
+    '''GetV'' is not accessible from here');
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TA = class
+        private static var FS: Int;
+      end;
+    implementation
+    end.
+    ''');
+  AssertRefused('a static variable', '''
+    program p;
+    uses ua;
+    type
+      TB = class(TA)
+        property V: Int read FS;
+      end;
+    begin
+      WriteLn(TB.Create().V);
+    end.
+    ''',
+    '''FS'' is not accessible from here');
+  AssertRefused('strict private', '''
+    program p;
+    type
+      TA = class
+      strict private
+        FW: Int;
+      end;
+      TB = class(TA)
+        property W: Int read FW;
+      end;
+    begin
+      WriteLn(TB.Create().W);
+    end.
+    ''',
+    '''FW'' is not accessible from here');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_AccessorsInReach;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('of the unit', '''
+    program p;
+    type
+      TA = class
+      private
+        FV: Int;
+      strict private
+        FW: Int;
+      protected
+        FP: Int;
+      public
+        property W: Int read FW;
+      end;
+      TB = class(TA)
+        property V: Int read FV;
+        property P: Int read FP;
+      end;
+    begin
+      WriteLn(TB.Create().V, ' ', TB.Create().P, ' ', TB.Create().W);
+    end.
+    ''',
+    '0 0 0' + #10);
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TA<X> = class
+      private
+        FV: Int;
+        function GV: Int;
+      strict private
+        static var FS: Int;
+        function GS: Int;
+      protected
+        FP: Int;
+      public
+        constructor Create;
+        property V: Int read FV;
+        property W: Int read GV;
+        property S: Int read FS;
+        property Z: Int read GS;
+      end;
+      TD<X> = class(TA<X>)
+      public
+        property DV: Int read FV;
+        property DW: Int read GV;
+        property DP: Int read FP;
+      end;
+      TR<X> = record
+      private
+        FV: Int;
+      public
+        property V: Int read FV write FV;
+      end;
+    implementation
+    constructor TA<X>.Create;
+    begin
+      FV := 1;
+      FS := 3;
+      FP := 5;
+    end;
+    function TA<X>.GV: Int;
+    begin
+      Result := 2;
+    end;
+    function TA<X>.GS: Int;
+    begin
+      Result := 4;
+    end;
+    end.
+    ''');
+  AssertPrints('of a generic', '''
+    program prg;
+    uses ua;
+    type
+      T = class(TA<string>)
+        property PP: Int read FP;
+      end;
+    procedure Q;
+    var
+      A: TA<Int>;
+      B: TA<string>;
+      R: TR<Int>;
+      D: TD<Int>;
+      E: T;
+    begin
+      D := TD<Int>.Create();
+      R.V := D.DV + D.DW + D.DP + R.V;
+      E := T.Create();
+      R.V := E.PP;
+      A := TA<Int>.Create();
+      B := TA<string>.Create();
+      Write(A.V, ' ', A.W, ' ', A.S, ' ', A.Z, ' ', B.V, ' ', B.W, ' ', B.S, ' ', B.Z);
+    end;
+    begin
+      Q();
+    end.
+    ''',
+    '1 2 3 4 1 2 3 4');
 end;
 
 initialization

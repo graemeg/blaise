@@ -15450,22 +15450,39 @@ end;
 procedure TSemanticAnalyser.CheckPropertyAccessors(AOwner: TRecordTypeDesc;
   AProp: TPropertyInfo; ALine, ACol: Int);
 
+  { a property is code of its type: an ancestor's private member is out of
+    its reach as it is out of its methods' }
+  procedure CheckReach(AVisibility: TMemberVisibility; const AUnit, AType,
+    AName: string);
+  begin
+    if not Self.MemberVisibleTo(AVisibility, AUnit, AType,
+                                AProp.DeclaringUnit, AOwner) then
+      SemanticError(Format('''%s'' is not accessible from here', [AName]),
+        ALine, ACol);
+  end;
+
   procedure CheckField(const AFieldName: string);
   var
     Fld: TFieldInfo;
     Kind: string;
     Typ: TTypeDesc;
+    Member: TSymbol;
   begin
     Fld := AOwner.FindField(AFieldName);
     if Fld <> nil then
     begin
       Kind := 'field';
       Typ := Fld.TypeDesc;
+      CheckReach(Fld.Visibility, Fld.DeclaringUnit, Fld.DeclaringType,
+        AFieldName);
     end
     else
     begin
       Kind := 'static var';
-      Typ := Self.InheritedMember(AOwner, AFieldName).TypeDesc;
+      Member := Self.InheritedMember(AOwner, AFieldName);
+      Typ := Member.TypeDesc;
+      CheckReach(Member.Visibility, Member.OwningUnit, Member.OwnerTypeName,
+        AFieldName);
     end;
     if AccessorTypeMatches(AProp.TypeDesc, Typ) then
       Exit;
@@ -15475,16 +15492,29 @@ procedure TSemanticAnalyser.CheckPropertyAccessors(AOwner: TRecordTypeDesc;
        ShownTypeName(Typ)]), ALine, ACol);
   end;
 
+  procedure CheckMethod(const AMethodName: string; AIsRead: Boolean);
+  var
+    Decl: TMethodDecl;
+    DeclUnit: string;
+  begin
+    Self.CheckAccessorMethod(AOwner, AProp, AMethodName, AIsRead, ALine, ACol);
+    Decl := Self.FindMethodDecl(AOwner, AMethodName);
+    if Decl = nil then Exit;
+    DeclUnit := Decl.VisibilityUnit;
+    if DeclUnit = '' then
+      DeclUnit := Decl.OwningUnit;
+    CheckReach(Decl.Visibility, DeclUnit, Decl.OwnerTypeName, AMethodName);
+  end;
+
 begin
   if AProp.ReadField <> '' then
     CheckField(AProp.ReadField);
   if AProp.WriteField <> '' then
     CheckField(AProp.WriteField);
   if AProp.ReadMethod <> '' then
-    Self.CheckAccessorMethod(AOwner, AProp, AProp.ReadMethod, True, ALine, ACol);
+    CheckMethod(AProp.ReadMethod, True);
   if AProp.WriteMethod <> '' then
-    Self.CheckAccessorMethod(AOwner, AProp, AProp.WriteMethod, False, ALine,
-      ACol);
+    CheckMethod(AProp.WriteMethod, False);
 end;
 
 procedure TSemanticAnalyser.CheckAccessorMethod(AOwner: TRecordTypeDesc;
