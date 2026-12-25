@@ -27,6 +27,9 @@ type
   protected
     procedure SetUp; override;
   published
+    { a nested routine's own variable has the name of one an outer closure
+      captures: it is a plain slot, not a field of the closure's record }
+    procedure TestRun_NestedVariable_NamedAsCapturedOne;
     { of two enclosing constants of one name, the inner one
       (BUG-20261225-closure-outer-const) }
     procedure TestRun_InnerConstantHidesOuter_InClosure;
@@ -5491,6 +5494,43 @@ begin
   AssertRunsOnAll(Src,
     'nin122.5' + #10 +
     '1211x' + #10, 0);
+end;
+
+procedure TE2EAnonMethodTests.TestRun_NestedVariable_NamedAsCapturedOne;
+const
+  Src = '''
+    program P;
+    procedure Outer();
+    var
+      X: Int8;
+      G: reference to procedure();
+      procedure Mid();
+      var
+        X: Int8;
+        procedure Inner();
+        begin
+          X := -1
+        end;
+      begin
+        X := 5;
+        Inner();
+        WriteLn(X, X < 0)
+      end;
+    begin
+      X := 7;
+      G := procedure() begin WriteLn(X) end;
+      Mid();
+      G()
+    end;
+    begin
+      Outer()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '-1True' + #10 +
+    '7' + #10, 0);
 end;
 
 initialization

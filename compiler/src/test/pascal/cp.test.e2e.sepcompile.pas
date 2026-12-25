@@ -597,6 +597,8 @@ type
     { set and array constants of one name in two units, as scalar ones
       (BUG-20261225-same-named-set-array-consts) }
     procedure TestSameNamedConstants_LastUnitWins_ColdAndWarm;
+    { an unsigned and a signed constant of one name in two units }
+    procedure TestQualifiedConstant_TypeOfItsUnit;
     { a generic's body names a constant or variable of one of two units
       (BUG-20261225-generic-body-unit-qualifier) }
     procedure TestGenericBody_KeepsUnitQualifier;
@@ -9839,6 +9841,56 @@ begin
     Rc := RunBinary(Bin, Captured);
     AssertEquals(Format('run %d', [Pass]),
       '88' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestQualifiedConstant_TypeOfItsUnit;
+const
+  OneSrc = 'unit QOne; interface const N: UInt64 = 18446744073709551615; ' +
+    'implementation end.';
+  UnitSrc =
+    '''
+    unit QTwo;
+    interface
+    const N: Int8 = 3;
+    implementation
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program QProg;
+    uses QOne, QTwo;
+    const
+      Q = QOne.N div 2;
+      R = QTwo.N - 5;
+    begin
+      WriteLn(Q, ' ', R, ' ', QOne.N div 2 > 0)
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/QOne.pas', OneSrc);
+  WriteFile(FScratch + '/QTwo.pas', UnitSrc);
+  ProgPas := FScratch + '/qprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/qprog';
+  CacheDir := FScratch + '/units-qprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '9223372036854775807 -2 True' + #10, Captured);
   end
 end;
 

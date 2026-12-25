@@ -23,6 +23,9 @@ type
   protected
     procedure SetUp; override;
   published
+    { the type and the rounding of constants, and a negative member constant
+      beside a UInt64 }
+    procedure TestRun_ConstantTypesAndRounding;
     procedure TestRun_IntegerInit;
     procedure TestRun_StringInit;
     { a named string constant, a member constant and a concatenation, for a
@@ -576,6 +579,36 @@ begin
     'b10' + LE +
     '8' + LE +
     '54 51' + LE, 0);
+end;
+
+procedure TE2EVarInitTests.TestRun_ConstantTypesAndRounding;
+const
+  Src = '''
+    program P;
+    type TC = class const T: Int8 = -1; const S = Int8(-3); end;
+    const
+      Sh = UInt64(1) shl 63; ShI = Byte(200) shl 1;
+      F1: Float32 = 16777217.0; F2: Float32 = 16777219.0; F3: Float32 = 16777217;
+    var U: UInt64;
+    procedure D(A: Float64 = 18446744073709551615);
+    begin
+      WriteLn(A > 0)
+    end;
+    begin
+      U := 5;
+      WriteLn(U > TC.T, U < TC.T, U > TC.S, U = TC.T);
+      WriteLn(Sh > 0, ' ', Sh, ' ', ShI);
+      WriteLn(F1:0:1, ' ', F2:0:1, ' ', F3:0:1);
+      D()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'TrueFalseTrueFalse' + LE +
+    'True 9223372036854775808 400' + LE +
+    '16777216.0 16777220.0 16777216.0' + LE +
+    'True' + LE, 0);
 end;
 
 initialization
