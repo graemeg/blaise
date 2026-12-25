@@ -15785,7 +15785,7 @@ begin
 end;
 
 { Recv.GetX(Index) for an INTERFACE-typed indexed property read, or one
-  whose index is a float or an aggregate, whose receiver is a class
+  whose index is neither ordinal nor a string, whose receiver is a class
   instance: the ordinary method-call expression, so the
   (obj, itab) result pair and an owned transient receiver are handled exactly
   as for an explicit call.  The hand-written indexed-getter paths in the
@@ -15850,16 +15850,17 @@ begin
   else
     RecvKind := tyClass;
   { For a class: the shapes the hand-written getter paths cannot marshal --
-    an INTERFACE result (an (obj, itab) pair), or an index that does not ride
-    in one integer register, a FLOAT or an AGGREGATE index (arm64 refused
-    it, x86-64 crashed on a float literal). }
+    an INTERFACE result (an (obj, itab) pair), or any index that is neither
+    ordinal nor a string: a FLOAT or an AGGREGATE (arm64 refused it, x86-64
+    crashed on a float literal), a CLASS or an INTERFACE (arm64 refused it,
+    x86-64 crashed; an owned key from a call needs the release the call
+    path gives its arguments). }
   if not RecProp then
     if (AAccess.PropIndexExpr = nil) or (AAccess.ResolvedType = nil) or
        not ((AAccess.ResolvedType.Kind = tyInterface) or
             ((AAccess.PropRead.IndexTypeDesc <> nil) and
-             (AAccess.PropRead.IndexTypeDesc.IsFloat() or
-              (AAccess.PropRead.IndexTypeDesc.Kind in
-                 [tyRecord, tyStaticArray])))) then
+             not (AAccess.PropRead.IndexTypeDesc.IsOrdinal() or
+                  AAccess.PropRead.IndexTypeDesc.IsString()))) then
       Exit;
   if AAccess.Base <> nil then
   begin

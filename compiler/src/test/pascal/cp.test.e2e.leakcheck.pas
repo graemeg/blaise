@@ -478,6 +478,10 @@ type
       objects, of interfaces and of arrays, and a local array released at
       the routine's end }
     procedure TestDebug_RaisingElementDestructors;
+    { An indexed property keyed by a class or an interface is read through
+      its getter, and an owned interface key from a call is released:
+      arm64 refused the read and x86-64 crashed }
+    procedure TestDebug_IndexedPropertyKeyedByReference;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7548,6 +7552,63 @@ begin
     '3 caught kid 1 live=0' + LE +
     '4 caught kid 0 live=0' + LE +
     '5 caught kid 2 live=0' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_IndexedPropertyKeyedByReference;
+const
+  Src = '''
+    program IdxKeys;
+    type
+      TKey = class N: Int; end;
+      IKey = interface function N(): Int; end;
+      TIKey = class(TObject, IKey) function N(): Int; end;
+      TStore = class
+        function GetO(K: TKey): Int;
+        function GetI(const K: IKey): Int;
+        function GetS(const K: IKey): string;
+        property O[K: TKey]: Int read GetO;
+        property I[const K: IKey]: Int read GetI;
+        property S[const K: IKey]: string read GetS;
+      end;
+    function TIKey.N(): Int; begin Result := 3 end;
+    function TStore.GetO(K: TKey): Int; begin Result := K.N end;
+    function TStore.GetI(const K: IKey): Int; begin Result := K.N() end;
+    function TStore.GetS(const K: IKey): string; begin Result := 'k' + IntToStr(K.N()) end;
+    function MkKey(A: Int): TKey; begin Result := TKey.Create(); Result.N := A end;
+    function MkI(): IKey; begin Result := TIKey.Create() end;
+    var
+      D: TStore;
+      K: TKey;
+      IK: IKey;
+    begin
+      D := TStore.Create();
+      K := TKey.Create();
+      K.N := 4;
+      IK := TIKey.Create();
+      WriteLn(D.O[K]);
+      WriteLn(D.O[MkKey(5)]);
+      WriteLn(D.I[IK]);
+      WriteLn(D.I[MkI()]);
+      WriteLn(D.I[TIKey.Create() as IKey]);
+      WriteLn(D.S[MkI()]);
+      WriteLn(D.O[MkKey(6)] + D.I[MkI()])
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '4' + LE +
+    '5' + LE +
+    '3' + LE +
+    '3' + LE +
+    '3' + LE +
+    'k3' + LE +
+    '9' + LE, Output);
 end;
 
 initialization
