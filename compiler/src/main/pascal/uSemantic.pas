@@ -2219,6 +2219,19 @@ type
                                      const ADeclaringUnit, ADeclaringType: string;
                                      const AMemberName: string;
                                      ALine, ACol: Int);
+    { Refuses a nested type ASym that its visibility section hides from
+      here, at the use being analysed (ADR-0132). }
+    procedure AssertNestedTypeVisible(ASym: TSymbol);
+    { True when the nested type ASym (or any other symbol) may be named
+      here. }
+    function NestedTypeVisible(ASym: TSymbol): Boolean;
+    { The body of ResolveParamType, which places it at the parameter. }
+    function ResolveParamTypeAt(APar: TMethodParam; ALoc: Int;
+      ACol: Int): TTypeDesc;
+    { FindTypeOrInstantiate for a name written at ALine and ACol: a check
+      reached by the name (a nested type's visibility) is reported there
+      when nothing nearer is known. }
+    function FindTypeAt(const AName: string; ALine, ACol: Int): TTypeDesc;
 
     { Qualified instance/class method-call visibility enforcement.  AMDecl is
       the resolved TMethodDecl (via ResolveMethodOverload or FindMethodDecl);
@@ -5082,7 +5095,7 @@ begin
 
       if MDecl.ReturnTypeName <> '' then
       begin
-        ParType := FindTypeOrInstantiate(MDecl.ReturnTypeName);
+        ParType := Self.FindTypeAt(MDecl.ReturnTypeName, MDecl.Line, MDecl.Col);
         if ParType = nil then
           SemanticError(
             Format('Unknown return type ''%s'' for ''%s''',
@@ -5185,7 +5198,7 @@ begin
 
       if ImplDecl.ReturnTypeName <> '' then
       begin
-        ParType := FindTypeOrInstantiate(ImplDecl.ReturnTypeName);
+        ParType := Self.FindTypeAt(ImplDecl.ReturnTypeName, ImplDecl.Line, ImplDecl.Col);
         if ParType = nil then
           SemanticError(
             Format('Unknown return type ''%s'' for ''%s''',
@@ -5775,7 +5788,7 @@ begin
 
     if MDecl.ReturnTypeName <> '' then
     begin
-      ParType := FindTypeOrInstantiate(MDecl.ReturnTypeName);
+      ParType := Self.FindTypeAt(MDecl.ReturnTypeName, MDecl.Line, MDecl.Col);
       if ParType = nil then
         SemanticError(
           Format('Unknown return type ''%s'' for ''%s''',
@@ -5942,7 +5955,7 @@ begin
 
       if ImplDecl.ReturnTypeName <> '' then
       begin
-        ParType := FindTypeOrInstantiate(ImplDecl.ReturnTypeName);
+        ParType := Self.FindTypeAt(ImplDecl.ReturnTypeName, ImplDecl.Line, ImplDecl.Col);
         if ParType = nil then
           SemanticError(
             Format('Unknown return type ''%s'' for ''%s''',
@@ -6893,8 +6906,13 @@ begin
     Owner := FTable.Lookup(Acc.RecordName);
   if (Owner <> nil) and (Owner.Kind = skType) and
      (Owner.TypeDesc is TRecordTypeDesc) then
+  begin
     Result := Self.LookupMemberType(TRecordTypeDesc(Owner.TypeDesc),
       Acc.FieldName);
+    if (Result <> nil) and not Self.NestedTypeVisible(Result) then
+      SemanticError(Format('''%s'' is not accessible from here',
+        [Result.Name]), Acc.Line, Acc.Col);
+  end;
 end;
 
 function TSemanticAnalyser.LookupMemberType(AFromClass: TRecordTypeDesc;
@@ -6926,6 +6944,30 @@ begin
     Result := nil;
     RT := RT.Parent;
   end;
+end;
+
+function TSemanticAnalyser.NestedTypeVisible(ASym: TSymbol): Boolean;
+var
+  FromClass: TRecordTypeDesc;
+begin
+  if (ASym = nil) or (ASym.Kind <> skType) or (ASym.OwnerTypeName = '') then
+    Exit(True);
+  { from the type whose method or body is being analysed, as for a static
+    variable; while a type's own body is analysed, from that type }
+  FromClass := FCurrentClass;
+  if FromClass = nil then
+    FromClass := FCurrentMethodOwner;
+  if FromClass = nil then
+    FromClass := FNestedTypeOwner;
+  Result := MemberVisibleTo(ASym.Visibility, ASym.OwningUnit,
+    ASym.OwnerTypeName, Self.CodeUnitName(), FromClass);
+end;
+
+procedure TSemanticAnalyser.AssertNestedTypeVisible(ASym: TSymbol);
+begin
+  if not Self.NestedTypeVisible(ASym) then
+    Self.UseSiteError(Format('''%s'' is not accessible from here',
+      [ASym.Name]));
 end;
 
 procedure TSemanticAnalyser.AssertStaticVarVisible(AVisibility: TMemberVisibility;
@@ -8218,14 +8260,23 @@ begin
     Sym := ResolveQualified(Copy(AName, 0, DotPos),
                             StrCopyTail(AName, DotPos + 1));
     if (Sym <> nil) and (Sym.Kind = skType) and (Sym.TypeDesc <> nil) then
+    begin
+      Self.AssertNestedTypeVisible(Sym);
       Exit(Sym.TypeDesc);
+    end;
   end;
   { A generic instance is found under its canonical name below: the bare
     spelling may name another unit's same-named argument type. }
   if StrPos('<', AName) < 0 then
   begin
     Result := FTable.FindType(AName);
-    if Result <> nil then Exit;
+    if Result <> nil then
+    begin
+      { TOuter.TInner: a nested type, registered under that name }
+      if DotPos >= 0 then
+        Self.AssertNestedTypeVisible(FTable.Lookup(AName));
+      Exit;
+    end;
   end;
   { A bare nested-type name, reached from inside the enclosing type (its own
     body, its methods, or a descendant's).  Registered qualified-only, so the
@@ -8236,7 +8287,10 @@ begin
     as well as local var declarations. }
   Sym := LookupMemberType(FCurrentClass, AName);
   if (Sym <> nil) and (Sym.TypeDesc <> nil) then
+  begin
+    Self.AssertNestedTypeVisible(Sym);
     Exit(Sym.TypeDesc);
+  end;
   { Qualified type name 'UnitName.TypeName' — the unit qualifier may itself be
     dotted (System.SysUtils.TFormatSettings).  A type is a single identifier,
     so strip everything up to the final '.' that precedes any generic '<...>'
@@ -8262,7 +8316,10 @@ begin
     Sym := ResolveQualified(Copy(AName, 0, DotPos),
                             StrCopyTail(AName, DotPos + 1));
     if (Sym <> nil) and (Sym.Kind = skType) and (Sym.TypeDesc <> nil) then
+    begin
+      Self.AssertNestedTypeVisible(Sym);
       Exit(Sym.TypeDesc);
+    end;
     { Bare-tail fallback — sound only when the qualifier names a UNIT, where
       it is informational by design.  A qualifier naming a TYPE is
       authoritative: `TOuter.TInner` means the TInner declared inside TOuter,
@@ -8303,6 +8360,41 @@ begin
 end;
 
 function TSemanticAnalyser.ResolveParamType(APar: TMethodParam;
+  ALoc: Int; ACol: Int): TTypeDesc;
+var
+  ElemType: TTypeDesc;
+  Placed: Boolean;
+begin
+  { a check reached by the type's name (a nested type's visibility) is
+    reported at the parameter when nothing nearer is known }
+  Placed := (FUseLine = 0) and (ALoc > 0);
+  if Placed then
+    SetUsePos(ALoc, ACol);
+  try
+    Result := Self.ResolveParamTypeAt(APar, ALoc, ACol);
+  finally
+    if Placed then
+      SetUsePos(0, 0);
+  end;
+end;
+
+function TSemanticAnalyser.FindTypeAt(const AName: string;
+  ALine, ACol: Int): TTypeDesc;
+var
+  Placed: Boolean;
+begin
+  Placed := (FUseLine = 0) and (ALine > 0);
+  if Placed then
+    SetUsePos(ALine, ACol);
+  try
+    Result := Self.FindTypeOrInstantiate(AName);
+  finally
+    if Placed then
+      SetUsePos(0, 0);
+  end;
+end;
+
+function TSemanticAnalyser.ResolveParamTypeAt(APar: TMethodParam;
   ALoc: Int; ACol: Int): TTypeDesc;
 var
   ElemType: TTypeDesc;
@@ -14283,7 +14375,12 @@ begin
         begin
           BaseSym := FTable.Lookup(BaseName);
           if (BaseSym <> nil) and (BaseSym.Kind = skType) then
+          begin
+            if not Self.NestedTypeVisible(BaseSym) then
+              SemanticError(Format('''%s'' is not accessible from here',
+                [BaseSym.Name]), TD.Line, TD.Col);
             BaseType := BaseSym.TypeDesc;
+          end;
         end;
         AliasDesc := FTable.NewPointerType(TD.Name, BaseType);
       end
@@ -14501,7 +14598,7 @@ begin
           end;
           if MDecl.ReturnTypeName <> '' then
           begin
-            ParType := FindTypeOrInstantiate(MDecl.ReturnTypeName);
+            ParType := Self.FindTypeAt(MDecl.ReturnTypeName, MDecl.Line, MDecl.Col);
             if ParType = nil then
               SemanticError(
                 Format('Unknown return type ''%s'' for method ''%s''',
@@ -14677,7 +14774,7 @@ begin
           end;
           if MDecl.ReturnTypeName <> '' then
           begin
-            ParType := FindTypeOrInstantiate(MDecl.ReturnTypeName);
+            ParType := Self.FindTypeAt(MDecl.ReturnTypeName, MDecl.Line, MDecl.Col);
             if ParType = nil then
               SemanticError(
                 Format('Unknown return type ''%s'' for method ''%s''',
@@ -17413,9 +17510,11 @@ begin
           Par.ResolvedType := ResolveParamType(Par, Fwd.Line, Fwd.Col);
         end;
         if ADecl.ReturnTypeName <> '' then
-          ADecl.ResolvedReturnType := FindTypeOrInstantiate(ADecl.ReturnTypeName);
+          ADecl.ResolvedReturnType := Self.FindTypeAt(ADecl.ReturnTypeName,
+            ADecl.Line, ADecl.Col);
         if Fwd.ReturnTypeName <> '' then
-          Fwd.ResolvedReturnType := FindTypeOrInstantiate(Fwd.ReturnTypeName);
+          Fwd.ResolvedReturnType := Self.FindTypeAt(Fwd.ReturnTypeName,
+            Fwd.Line, Fwd.Col);
         CheckImplMatchesDecl(Fwd, ADecl, MangleParamSig(Fwd));
         TransferDefaultValues(ADecl, Fwd);
         { the body may omit the directive, as at the top level }
@@ -17431,7 +17530,8 @@ begin
     { Resolve return type for functions }
     if ADecl.ReturnTypeName <> '' then
     begin
-      RetType := FindTypeOrInstantiate(ADecl.ReturnTypeName);
+      RetType := Self.FindTypeAt(ADecl.ReturnTypeName, ADecl.Line,
+        ADecl.Col);
       if RetType = nil then
         SemanticError(
           Format('Unknown return type ''%s'' for function ''%s''',

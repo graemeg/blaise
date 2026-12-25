@@ -64,6 +64,13 @@ type
     procedure TestSem_PrivateMethod_SameUnitOtherType_OK;
 
     { strict private — type-scoped }
+    { a nested type obeys its visibility section, as a field does
+      (ADR-0132); a strict private or strict protected one was reachable
+      from anywhere in the unit (BUG-20261225-nested-type-visibility) }
+    procedure TestSem_StrictPrivateNestedType_Outside_Rejected;
+    procedure TestSem_StrictPrivateNestedType_OwnBodyAndMethod_OK;
+    procedure TestSem_StrictProtectedNestedType_Descendant_OK;
+    procedure TestSem_PrivateNestedType_SameUnit_OK;
     procedure TestSem_StrictPrivateField_CrossType_Rejected;
     procedure TestSem_StrictPrivateField_OwnMethod_OK;
     procedure TestSem_StrictPrivateMethod_CrossType_Rejected;
@@ -515,6 +522,104 @@ const
         ''';
 begin
   AnalyseExpectOK(Src);
+end;
+
+const
+  NestedTypesDecl =
+    '''
+    program P;
+    type
+      TOwn = class
+      strict private
+        type
+          TS = record A: Int; end;
+      strict protected
+        type
+          TP = 1..9;
+      private
+        type
+          TV = record B: Int; end;
+      public
+        F: TOwn.TS;
+        G: TS;
+        procedure Run();
+      end;
+      TKid = class(TOwn)
+        procedure Go();
+      end;
+
+    ''';
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateNestedType_Outside_Rejected;
+const
+  Bad: array[0..6] of string = (
+    'procedure TKid.Go(); begin end; var V: TOwn.TS; begin end.',
+    'procedure TKid.Go(); begin end; function F(): TOwn.TS; begin end; begin end.',
+    'procedure TKid.Go(); begin end; type PS = ^TOwn.TS; var Q: PS; begin end.',
+    'procedure TKid.Go(); begin end; var V: TOwn.TP; begin end.',
+    'procedure TKid.Go(); begin end; procedure Q(A: TOwn.TS); begin end; begin end.',
+    'procedure TKid.Go(); begin end; var I: Int; begin I := SizeOf(TOwn.TS) end.',
+    'procedure TKid.Go(); var V: TOwn.TS; begin end; begin end.');
+  Impls =
+    '''
+    procedure TOwn.Run(); begin end;
+
+    ''';
+var
+  I: Int;
+begin
+  for I := 0 to High(Bad) do
+    AnalyseExpectReject(NestedTypesDecl + Impls + Bad[I], 'not accessible');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateNestedType_OwnBodyAndMethod_OK;
+begin
+  AnalyseExpectOK(NestedTypesDecl +
+    '''
+    procedure TOwn.Run();
+    var
+      V: TOwn.TS;
+      W: TS;
+    begin
+      V.A := 1;
+      W := V
+    end;
+    procedure TKid.Go(); begin end;
+    begin
+    end.
+    ''');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictProtectedNestedType_Descendant_OK;
+begin
+  AnalyseExpectOK(NestedTypesDecl +
+    '''
+    procedure TOwn.Run(); begin end;
+    procedure TKid.Go();
+    var
+      V: TOwn.TP;
+      W: TP;
+    begin
+      V := 3;
+      W := V
+    end;
+    begin
+    end.
+    ''');
+end;
+
+procedure TVisibilitySemTests.TestSem_PrivateNestedType_SameUnit_OK;
+begin
+  AnalyseExpectOK(NestedTypesDecl +
+    '''
+    procedure TOwn.Run(); begin end;
+    procedure TKid.Go(); begin end;
+    var
+      V: TOwn.TV;
+    begin
+      V.B := 1
+    end.
+    ''');
 end;
 
 procedure TVisibilitySemTests.TestSem_StrictPrivateField_CrossType_Rejected;

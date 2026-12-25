@@ -90,6 +90,11 @@ type
       asserted here: the private const stays rejected, and the public one
       still resolves. }
     procedure TestClassConstVisibility_SurvivesIfaceRoundTrip;
+    { a private or protected nested type is refused outside its unit, as
+      a field is (ADR-0132), whether its unit is compiled with the program
+      or read from its cached interface; a protected one is reachable
+      from a descendant's methods (BUG-20261225-nested-type-visibility) }
+    procedure TestNestedTypeVisibility_AcrossUnits;
     { a generic body sees the private members of its own unit when another
       unit instantiates it: it was judged as the instantiating unit's code
       (BUG-20261225-generic-body-private-members) }
@@ -1621,6 +1626,119 @@ begin
                      '--unit-path', FScratch], Captured);
     AssertTrue(IntToStr(Pass) + ': badchan refused (out: ' + Captured + ')',
       (Rc <> 0) and (Pos('''F'' is not accessible from here', Captured) >= 0));
+  end;
+end;
+
+procedure TSepCompileTests.TestNestedTypeVisibility_AcrossUnits;
+const
+  DepSrc =
+    '''
+    unit VisNest;
+    interface
+    type
+      TLib = class
+      private
+        type
+          TPriv = record A: Int; end;
+      protected
+        type
+          TProt = 1..9;
+      public
+        type
+          TPub = record C: Int; end;
+        var
+          Hold: TPriv;
+      end;
+      TRec = record
+      private
+        type
+          TRPriv = record D: Int; end;
+      public
+        X: Int;
+      end;
+    implementation
+    end.
+    ''';
+  OkSrc =
+    '''
+    program UseNestOk;
+    uses VisNest;
+    type
+      TSub = class(TLib)
+        procedure Go();
+      end;
+    procedure TSub.Go();
+    var
+      P: TLib.TProt;
+      Q: TProt;
+    begin
+      P := 4;
+      Q := P;
+      WriteLn(Q)
+    end;
+    var
+      V: TLib.TPub;
+    begin
+      V.C := 1;
+      WriteLn(V.C);
+      TSub.Create().Go()
+    end.
+    ''';
+  Bad: array[0..7] of string = (
+    'var V: TLib.TPriv; begin end.',
+    'function F(): TLib.TPriv; begin end; begin end.',
+    'type PP = ^TLib.TPriv; var Q: PP; begin end.',
+    'var V: TLib.TProt; begin end.',
+    'var V: TRec.TRPriv; begin end.',
+    'var I: Int; begin I := SizeOf(TLib.TPriv) end.',
+    'procedure Q(A: TLib.TPriv); begin end; begin end.',
+    'type TSub = class(TLib) procedure Go(); end; ' +
+      'procedure TSub.Go(); var V: TPriv; begin end; begin end.');
+var
+  DepPas, DepObj, OkPas, OkBin, BadPas, BadBin: string;
+  Captured: string;
+  Rc, I, Pass: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  DepPas := FScratch + '/VisNest.pas';
+  DepObj := FScratch + '/VisNest.o';
+  OkPas := FScratch + '/use_nest_ok.pas';
+  OkBin := FScratch + '/use_nest_ok';
+  BadPas := FScratch + '/use_nest_bad.pas';
+  BadBin := FScratch + '/use_nest_bad';
+  WriteFile(DepPas, DepSrc);
+  WriteFile(OkPas, OkSrc);
+  { pass 0 compiles the unit from source with each program; pass 1 reads
+    its cached interface, the source hidden }
+  for Pass := 0 to 1 do
+  begin
+    if Pass = 1 then
+    begin
+      Rc := RunBlaise(['--source', DepPas, '--output', DepObj], Captured);
+      AssertEquals('blaise(VisNest) exit code (out: ' + Captured + ')', 0,
+        Rc);
+      DeleteFile(DepPas);
+    end;
+    Rc := RunBlaise(['--source', OkPas, '--output', OkBin,
+                     '--unit-path', FScratch], Captured);
+    AssertEquals(IntToStr(Pass) + ': blaise(use_nest_ok) exit code (out: ' +
+      Captured + ')', 0, Rc);
+    Rc := RunBinary(OkBin, Captured);
+    AssertEquals(IntToStr(Pass) + ': use_nest_ok stdout', '1' + #10 + '4' +
+      #10, Captured);
+    for I := 0 to High(Bad) do
+    begin
+      WriteFile(BadPas, 'program UseNestBad; uses VisNest; ' + Bad[I] + #10);
+      Rc := RunBlaise(['--source', BadPas, '--output', BadBin,
+                       '--unit-path', FScratch], Captured);
+      AssertTrue(IntToStr(Pass) + ': ' + Bad[I] +
+        ' is refused as not accessible (rc=' + IntToStr(Rc) + ', out: ' +
+        Captured + ')', (Rc <> 0) and (Pos('not accessible', Captured) >= 0));
+    end;
   end;
 end;
 
