@@ -121,6 +121,10 @@ type
     { the symbols of instances and overloads are no plain name's }
     procedure TestRun_InstanceBesideAComposedName;
     procedure TestRun_OverloadBesideAComposedName;
+    { the bodies of a unit's generics, cold and warm }
+    procedure TestRun_GenericBodyDeclarationsFromCache;
+    { a member's large set and a variable named as its symbol was }
+    procedure TestRun_LargeSetMemberBesideAComposedName;
   end;
 
 implementation
@@ -4587,6 +4591,257 @@ begin
     end.
     ''',
     '2 1');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_GenericBodyDeclarationsFromCache;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    type
+      TNode = class
+        V: Int;
+      end;
+      TG<T> = class
+        N: T;
+        function Run(X: Int): Int;
+        function Name: string;
+        function W: string;
+      end;
+    function F<T>(A: T): Int;
+    implementation
+    function TG<T>.Run(X: Int): Int;
+    const
+      K = 3;
+      A: array[0..1] of Int = (4, 7);
+    var
+      S: Int;
+    procedure Add(D: Int);
+    const
+      L = K + 1;
+    function Twice(Q: Int): Int;
+    begin
+      Result := Q * 2;
+    end;
+    begin
+      S := S + Twice(D) + L - 4;
+    end;
+    begin
+      S := K;
+      Add(A[1] - 3);
+      Add(X);
+      Result := S + 1;
+    end;
+    function TG<T>.Name: string;
+    const
+      P = 'hi';
+    function Q: string;
+    begin
+      Result := P + 'x';
+    end;
+    begin
+      Result := Q();
+    end;
+    function TG<T>.W: string;
+    var
+      [Weak] R: TNode;
+      H: TNode;
+    begin
+      H := TNode.Create();
+      R := H;
+      H := nil;
+      if R = nil then Result := 'nil' else Result := 'alive';
+    end;
+    function F<T>(A: T): Int;
+    const
+      M = 2;
+    var
+      G: Int;
+    procedure Inc3;
+    begin
+      G := G + 3 * M;
+    end;
+    begin
+      G := SizeOf(T) div 4;
+      Inc3();
+      Result := G;
+    end;
+    end.
+    ''');
+  AssertPrints('nested routines, constants, a weak variable', '''
+    program prg;
+    uses ub;
+    var
+      G: TG<Int>;
+    begin
+      G := TG<Int>.Create();
+      Write(G.Run(1), ' ');
+      Write(TG<string>.Create().Run(1) + 11, ' ', TG<Byte>.Create().Name(), ' ', F<Int>(1), ' ', G.W(), ' ', F<Byte>(1) - 3);
+    end.
+    ''',
+    '14 25 hix 8 nil 3');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    type
+      TR<T> = record
+        V: T;
+        function Go: Int;
+      end;
+    function Pick<T>(A: T): Int;
+    function UseIt: Int;
+    const
+      Hid = 5;
+    procedure Help(var X: Int);
+    implementation
+    procedure Help(var X: Int);
+    begin
+      X := X + Hid;
+    end;
+    function TR<T>.Go: Int;
+    var
+      S: Int;
+    procedure In1;
+    procedure In2;
+    begin
+      Help(S);
+    end;
+    begin
+      In2();
+      S := S + 4;
+    end;
+    begin
+      S := 0;
+      In1();
+      Result := S;
+    end;
+    function Pick<T>(A: T): Int;
+    const
+      C: array[0..2] of string = ('a', 'bb', 'ccccc');
+    function Len(I: Int): Int;
+    begin
+      Result := Length(C[I]);
+    end;
+    begin
+      Result := Len(2);
+    end;
+    function UseIt: Int;
+    var
+      R: TR<Int>;
+    begin
+      Result := R.Go();
+    end;
+    end.
+    ''');
+  AssertPrints('two levels in a record, a string array', '''
+    program prg;
+    uses ub;
+    const
+      Hid = 100;
+    var
+      R: TR<Int>;
+      Q: TR<string>;
+    begin
+      Write(UseIt(), ' ', Q.Go(), ' ', Pick<Int>(1));
+    end.
+    ''',
+    '9 9 5');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    type
+      TFn = reference to function: Int;
+      TG<T> = class
+        function Mk(X: Int): TFn;
+      end;
+    implementation
+    function TG<T>.Mk(X: Int): TFn;
+    const
+      K = 5;
+    var
+      Y: Int;
+    function Nest: Int;
+    begin
+      Result := Y + K;
+    end;
+    begin
+      Y := X;
+      Result := function: Int
+      begin
+        Result := Y + K;
+      end;
+      if X > 5 then Y := Nest() - K;
+    end;
+    end.
+    ''');
+  AddUnit('uc', '''
+    unit uc;
+    interface
+    function U: Int;
+    implementation
+    uses ub;
+    function U: Int;
+    begin
+      Result := TG<Int>.Create().Mk(1)();
+    end;
+    end.
+    ''');
+  AssertPrints('a closure beside a nested routine', '''
+    program prg;
+    uses ub, uc;
+    var
+      F: TFn;
+    begin
+      F := TG<Int>.Create().Mk(6);
+      Write(U(), ' ', F());
+    end.
+    ''',
+    '6 11');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_LargeSetMemberBesideAComposedName;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    type
+      TB = set of Byte;
+      TC = class
+      public
+        const S: TB = [3, 200];
+      end;
+    implementation
+    end.
+    ''');
+  AssertPrints('a class in each module', '''
+    program prg;
+    uses ub;
+    type
+      TS = set of Byte;
+      T = class
+      public
+        const S: TS = [3, 200];
+      end;
+    var
+      T_S: Int;
+      ub_TC_S: Int;
+    begin
+      T_S := 5;
+      ub_TC_S := 6;
+      Write(200 in T.S, ' ', 4 in T.S, ' ', 200 in TC.S, ' ', T_S, ' ', ub_TC_S);
+    end.
+    ''',
+    'True False True 5 6');
 end;
 
 initialization
