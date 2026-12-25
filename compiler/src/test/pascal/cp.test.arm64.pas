@@ -34,6 +34,12 @@ type
     { last (rightmost) 0-based index of ASub in AStr, or -1 if absent }
     function RPos(const ASub, AStr: string): Int;
   published
+    { a record result's scratch is reused by the next statement: a routine
+      with twenty record-call statements kept a slot per call site (2512
+      bytes of frame for a 56-byte record; about 480 KB for a 4 KiB one,
+      past a thread's stack).  Two calls in one statement keep their own
+      slots. }
+    procedure TestRecordScratch_ReusedAcrossStatements;
     { @Routine of an external routine reads its address from a GOT slot:
       the routine may be in a dylib, where only dyld knows the address }
     procedure TestAddrOfExternalRoutine_LoadsFromGot;
@@ -621,6 +627,36 @@ begin
     if Next > Length(AStr) then break;
     P := PosEx(ASub, AStr, Next);
   end;
+end;
+
+procedure TArm64BackendTests.TestRecordScratch_ReusedAcrossStatements;
+var
+  Src, AsmT, Num: string;
+  I, At: Int;
+begin
+  Src := 'program P; type TV = record S: string; A, B, C, D, E, F: Int64; end; ' +
+    'function Mk(A: Int): TV; begin Result.A := A; Result.S := ''x'' end; ' +
+    'function Sum(N: Int): Int64; var L: TV; begin Result := 0; ';
+  for I := 0 to 19 do
+    Src := Src + Format('L := Mk(%d); Result := Result + L.A + Mk(%d).B; ',
+      [I, I]);
+  Src := Src + 'end; begin WriteLn(Sum(1)) end.';
+  AsmT := GenAsm(Src, TargetArm64);
+  At := Pos('_Sum:', AsmT);
+  AssertTrue('Sum emitted', At >= 0);
+  AsmT := Copy(AsmT, At, Length(AsmT) - At);
+  At := Pos(#9'sub sp, sp, #', AsmT);
+  AssertTrue('Sum reserves its frame with an immediate', At >= 0);
+  At := At + Length(#9'sub sp, sp, #');
+  Num := '';
+  while (At < Length(AsmT)) and
+        (Pos(Copy(AsmT, At, 1), '0123456789') >= 0) do
+  begin
+    Num := Num + Copy(AsmT, At, 1);
+    At := At + 1;
+  end;
+  AssertTrue('frame of ' + Num + ' bytes is at most 512',
+    StrToInt(Num) <= 512);
 end;
 
 procedure TArm64BackendTests.TestHello_PrologueAndFrameChain;

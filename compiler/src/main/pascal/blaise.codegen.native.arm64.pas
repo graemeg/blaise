@@ -165,6 +165,15 @@ type
     FFloatLits:   TStringList;   { .rodata double-literal texts }
     FStrLocals:   TStringList;   { string locals of the current routine —
                                    released at the shared exit label }
+    { Record-result scratch slots ('__rtmp_N') of the current routine: the
+      ones a statement being emitted holds (FRtmpBusy, with their sizes in
+      FRtmpBusySize) and the ones free for the next statement to reuse
+      (FRtmpFree / FRtmpFreeSize).  A site takes a free slot of its size or
+      a new one; EmitStmt returns what the statement took once it has
+      flushed its pending releases, so the frame holds one slot per record
+      size and nesting depth, not one per site. }
+    FRtmpBusy, FRtmpBusySize: TStringList;
+    FRtmpFree, FRtmpFreeSize: TStringList;
     FCurrentUnitName: string;    { '' = program context; else the unit being emitted }
     FModuleVarNames: TStringList; { unit-level var names (both sections) — these
                                     take the owning-unit symbol prefix }
@@ -568,6 +577,11 @@ type
     procedure EmitRecAddrToX0(AExpr: TASTExpr);
     procedure EmitRecCallToRret(AExpr: TASTExpr);
     function EmitRecCallToRretSlot(AExpr: TASTExpr): string;
+    { a record-result scratch of ASize bytes for the statement being
+      emitted: a free one of that size, else a new frame slot }
+    function TakeRecScratch(ASize: Int): string;
+    { return the scratches taken since AMark (a FRtmpBusy count) }
+    procedure FreeRecScratch(AMark: Int);
     function FloatArgIsFloatClass(ADecl: TMethodDecl; AIdx: Int;
       AArg: TASTExpr): Boolean;
     procedure EmitRecCallFieldReadCleanup(ART: TRecordTypeDesc;
@@ -1395,6 +1409,10 @@ begin
   FFloatLits   := TStringList.Create();
   FFloatNames  := TStringList.Create();
   FStrLocals   := TStringList.Create();
+  FRtmpBusy := TStringList.Create();
+  FRtmpBusySize := TStringList.Create();
+  FRtmpFree := TStringList.Create();
+  FRtmpFreeSize := TStringList.Create();
   FStrGlobals  := TStringList.Create();
   FModuleVarNames := TStringList.Create();
   FOwnModuleVars := TStringList.Create();
@@ -1508,6 +1526,10 @@ begin
   FDynLocals.Free();
   FDynGlobals.Free();
   FStrLocals.Free();
+  FRtmpBusy.Free();
+  FRtmpBusySize.Free();
+  FRtmpFree.Free();
+  FRtmpFreeSize.Free();
   FFloatNames.Free();
   FFloatLits.Free();
   FContLbls.Free();
@@ -2101,6 +2123,10 @@ begin
   end;
   FPendingRelCount := 0;
   FPendRelUsed := False;
+  FRtmpBusy.Clear();
+  FRtmpBusySize.Clear();
+  FRtmpFree.Clear();
+  FRtmpFreeSize.Clear();
   { Owned-string-transient CALL-ARG park slots (x29-relative, STABLE across the
     call's own arg pushes/pops and the post-call result spills).  A call parks
     each owned-string-transient arg here pre-call and reloads it post-call for
@@ -3753,6 +3779,45 @@ begin
   Self.Emit(#9'ldp x0, x1, [sp], #16');
 end;
 
+function TArm64Backend.TakeRecScratch(ASize: Int): string;
+var
+  I: Int;
+  Want: string;
+begin
+  Want := IntToStr(ASize);
+  Result := '';
+  { a free slot of this routine's frame (the names are unique to the
+    compilation, so a slot of another routine is never found here) }
+  for I := FRtmpFree.Count - 1 downto 0 do
+    if (FRtmpFreeSize.Strings[I] = Want) and
+       FFrame.ContainsKey(FRtmpFree.Strings[I]) then
+    begin
+      Result := FRtmpFree.Strings[I];
+      FRtmpFree.Delete(I);
+      FRtmpFreeSize.Delete(I);
+      Break;
+    end;
+  if Result = '' then
+  begin
+    Result := '__rtmp_' + IntToStr(FJArgN);
+    FJArgN := FJArgN + 1;
+    AddLocal(Result, ASize);
+  end;
+  FRtmpBusy.Add(Result);
+  FRtmpBusySize.Add(Want);
+end;
+
+procedure TArm64Backend.FreeRecScratch(AMark: Int);
+begin
+  while FRtmpBusy.Count > AMark do
+  begin
+    FRtmpFree.Add(FRtmpBusy.Strings[FRtmpBusy.Count - 1]);
+    FRtmpFreeSize.Add(FRtmpBusySize.Strings[FRtmpBusy.Count - 1]);
+    FRtmpBusy.Delete(FRtmpBusy.Count - 1);
+    FRtmpBusySize.Delete(FRtmpBusySize.Count - 1);
+  end;
+end;
+
 function TArm64Backend.EmitRecCallToRretSlot(AExpr: TASTExpr): string;
 var
   Shape: Int;
@@ -3766,11 +3831,9 @@ begin
     body, sized by a scan of its statements: a call the scan did not know (a
     24-byte record's method receiver, `inherited F(..)`, Exit(F(..))) overran
     it into the neighbouring slot.  Per site also means two such
-    calls in one expression keep separate results. }
-  Tmp := '__rtmp_' + IntToStr(FJArgN);
-  FJArgN := FJArgN + 1;
-  if not FFrame.ContainsKey(Tmp) then
-    AddLocal(Tmp, AExpr.ResolvedType.RawSize());
+    calls in one expression keep separate results; a later statement reuses
+    the slot (TakeRecScratch). }
+  Tmp := TakeRecScratch(AExpr.ResolvedType.RawSize());
   Shape := RecReturnShape(TRecordTypeDesc(AExpr.ResolvedType));
   if Shape = 0 then
     EmitRecCallDispatch(AExpr, Tmp)
@@ -10289,7 +10352,7 @@ end;
 
 procedure TArm64Backend.EmitStmt(AStmt: TASTStmt);
 var
-  Mark, SetMark: Int;
+  Mark, SetMark, RMark: Int;
 begin
   { Statement-scoped deferred-release boundary (BUG-048/BUG-049).  A class
     field read on an owned transient base spills that base to a _pendrel slot
@@ -10304,11 +10367,15 @@ begin
     single post-body flush here would only release the last iteration's
     deferred base). }
   Mark := FPendingRelCount;
+  RMark := FRtmpBusy.Count;
   Self.DbgStmtLabel(AStmt);
   SetMark := FSetSlotsUsed;
   Self.EmitStmtBody(AStmt);
   FSetSlotsUsed := SetMark;
   Self.FlushNativePendingReleases(Mark);
+  { the statement's record scratches are dead once its pending releases
+    (which may name them) are flushed: a later statement reuses them }
+  FreeRecScratch(RMark);
 end;
 
 procedure TArm64Backend.EmitStmtBody(AStmt: TASTStmt);
@@ -10802,10 +10869,7 @@ begin
   { a record-typed property getter's value, materialised like a record
     call (EmitRecCallToRret): a per-site scratch, filled through x8 for the
     large shape or from x0/x1/d0.. for the register shapes }
-  Tmp := '__rtmp_' + IntToStr(FJArgN);
-  FJArgN := FJArgN + 1;
-  if not FFrame.ContainsKey(Tmp) then
-    AddLocal(Tmp, AFld.ResolvedType.RawSize());
+  Tmp := TakeRecScratch(AFld.ResolvedType.RawSize());
   Shape := RecReturnShape(TRecordTypeDesc(AFld.ResolvedType));
   if Shape = 0 then
     EmitPropReadCall(AFld, Tmp)
