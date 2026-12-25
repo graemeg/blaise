@@ -31,8 +31,14 @@ belongs to its type.  A module's own member hides a constant, variable,
 routine, type or member of that name of a used unit, and of two used units the
 last one wins; a type or constant of the module that is declared after its use
 hides a used unit's all the same.  Where the context expects an enumeration,
-its member is taken, however far away it is declared.  A bare member that two
-enumerations of one module declare stays ambiguous.
+its member is taken, however far away it is declared: `X := eB` with X of
+`type T = (eA, eB)` is the member, although a constant or routine `eB` of the
+program or of a later used unit is nearer.  Two nearer declarations are taken
+all the same: one of an inner scope (a local, a parameter, a member of the
+class whose method this is), and a module's variable or constant of that very
+enumeration.  An argument has such a context when no overload of the routine
+accepts anything else in its place; an operand of a comparison has none.  A
+bare member that two enumerations of one module declare stays ambiguous.
 
 A program's or unit's own name is a valid qualifier too: `u1.F(X)` inside
 unit `u1`, `A.B.C.Twice(X)` inside unit `A.B.C`, `P.Total` inside program

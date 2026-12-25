@@ -1980,6 +1980,10 @@ type
       and return True; the caller then reads AExpr.ResolvedType and must NOT
       call AnalyseExpr on it again.  Returns False for anything else, leaving
       AExpr untouched for the normal expression path. }
+    { True when a member of the enumeration AExpectedType is taken although
+      ASym, of the same name, is declared nearer (ADR-0117): ASym is a
+      module's, and no value of that enumeration itself. }
+    function ExpectedEnumWins(ASym: TSymbol; AExpectedType: TTypeDesc): Boolean;
     function TryResolveBareEnumIdent(AExpr: TASTExpr;
                                      AExpectedType: TTypeDesc): Boolean;
 
@@ -3020,17 +3024,37 @@ begin
   Result := Best;
 end;
 
+function TSemanticAnalyser.ExpectedEnumWins(ASym: TSymbol;
+  AExpectedType: TTypeDesc): Boolean;
+begin
+  Result := False;
+  if not (AExpectedType is TEnumTypeDesc) then Exit;
+  { a routine's own declaration, or a member of the class whose method this
+    is, is an inner scope's }
+  if (ASym.IsClassVar and
+      ((FCurrentClass <> nil) or (FCurrentMethodOwner <> nil))) or
+     (FTable.ScopeIndexOf(ASym) >= FModuleScopeDepth) then
+    Exit;
+  Result := not ((ASym.Kind in [skVariable, skConstant]) and
+    (ASym.TypeDesc is TEnumTypeDesc) and
+    (TEnumTypeDesc(ASym.TypeDesc).Host() =
+     TEnumTypeDesc(AExpectedType).Host()));
+end;
+
 function TSemanticAnalyser.TryResolveBareEnumIdent(AExpr: TASTExpr;
                                                    AExpectedType: TTypeDesc): Boolean;
 var
   Ref: TEnumMemberRef;
+  Sym: TSymbol;
 begin
   Result := False;
   if not (AExpr is TIdentExpr) then Exit;
   { Already resolved (e.g. a set range expanded into constant members). }
   if TIdentExpr(AExpr).IsConstant then Exit;
-  { a symbol of that name declared as near as the member, or nearer, wins }
-  if Self.LookupValueSym(TIdentExpr(AExpr).Name) <> nil then Exit;
+  { a symbol of that name declared as near as the member, or nearer, wins,
+    unless the context wants the enumeration (ADR-0117) }
+  Sym := Self.LookupValueSym(TIdentExpr(AExpr).Name);
+  if (Sym <> nil) and not Self.ExpectedEnumWins(Sym, AExpectedType) then Exit;
   { A FIELD of the class whose method we are inside also wins, and fields are
     NOT in the symbol table — so the Lookup above cannot see them.  Without
     this arm, `FM := eA` inside a method of a class owning a field `eA`
@@ -3042,6 +3066,9 @@ begin
      (FCurrentClass.FindField(TIdentExpr(AExpr).Name) <> nil) then Exit;
   Ref := ResolveEnumMember(TIdentExpr(AExpr).Name, AExpectedType);
   if Ref = nil then Exit;
+  { a nearer symbol gives way to a member of that enumeration only }
+  if (Sym <> nil) and
+     (Ref.EnumDesc <> TEnumTypeDesc(AExpectedType).Host()) then Exit;
   TIdentExpr(AExpr).IsConstant   := True;
   TIdentExpr(AExpr).ConstValue   := Ref.Ordinal;
   TIdentExpr(AExpr).ResolvedType := Ref.EnumDesc;
@@ -3249,15 +3276,23 @@ var
   I:     Int;
   Enum:  TTypeDesc;
   Found: TTypeDesc;
+  HasSym: Boolean;
 begin
   Result := nil;
   Found  := nil;
+  HasSym := Self.LookupValueSym(AMember) <> nil;
   for I := 0 to FProcIndex.Count - 1 do
   begin
     if not SameText(FProcIndex.Strings[I], AName) then Continue;
     Enum := EnumOfParamAccepting(TMethodDecl(FProcIndex.Objects[I]),
       AArity, APos, AMember);
-    if Enum = nil then Continue;
+    if Enum = nil then
+    begin
+      { an overload that may want the nearer symbol of the name }
+      if HasSym and (TMethodDecl(FProcIndex.Objects[I]).Params.Count >= AArity) then
+        Exit(nil);
+      Continue;
+    end;
     if Found = nil then
       Found := Enum
     else if Found <> Enum then
@@ -3275,9 +3310,11 @@ var
   K:        Int;
   Enum:     TTypeDesc;
   SawHiding: Boolean;
+  HasSym: Boolean;
 begin
   Result := nil;
   Walk := AType;
+  HasSym := Self.LookupValueSym(AMember) <> nil;
   { Walk the inheritance chain exactly as ResolveMethodOverload does: a
     non-`overload` method at a level hides inherited same-named methods. }
   while Walk <> nil do
@@ -3295,7 +3332,11 @@ begin
           Result := Enum
         else if Result <> Enum then
           Exit(nil);
-      end;
+      end
+      else if HasSym and
+              (TMethodDecl(Methods.Items[K]).Params.Count >= AArity) then
+        { an overload that may want the nearer symbol of the name }
+        Exit(nil);
     end;
     if SawHiding then Break;
     Walk := Walk.Parent;
@@ -3303,12 +3344,15 @@ begin
 end;
 
 function TSemanticAnalyser.BareEnumArgCandidate(AArg: TASTExpr): Boolean;
+var
+  Sym: TSymbol;
 begin
   Result := False;
   if not (AArg is TIdentExpr) then Exit;
   if TIdentExpr(AArg).IsConstant then Exit;
-  { a symbol of that name declared as near as the member, or nearer, wins }
-  if Self.LookupValueSym(TIdentExpr(AArg).Name) <> nil then Exit;
+  { a routine's own declaration of that name wins }
+  Sym := Self.LookupValueSym(TIdentExpr(AArg).Name);
+  if (Sym <> nil) and (FTable.ScopeIndexOf(Sym) >= FModuleScopeDepth) then Exit;
   { Only worth steering when the name is a member of some loaded enum --
     any, not only the visible ones: the parameter type, not this unit's
     uses, then says which enum is meant. }

@@ -98,6 +98,8 @@ type
     { the private members of a used unit's generic }
     procedure TestCompile_PrivateFieldOfAUnitsGeneric;
     procedure TestRun_PrivateFieldInAGenericsUnit;
+    { the member of the expected enumeration and a nearer declaration }
+    procedure TestRun_ExpectedEnumMemberPastNearerNames;
   end;
 
 implementation
@@ -3051,6 +3053,162 @@ begin
     end.
     ''',
     '3 4 5 6 7 7' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_ExpectedEnumMemberPastNearerNames;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('u2', '''
+    unit u2;
+    interface
+    type
+      T = (eA, eB);
+    implementation
+    end.
+    ''');
+  AddUnit('ue', '''
+    unit ue;
+    interface
+    const
+      eB = 200;
+    implementation
+    end.
+    ''');
+  AssertPrints('a constant', '''
+    program p;
+    uses u2, ue;
+    var
+      X: T;
+    begin
+      X := eB;
+      WriteLn(Ord(X), ' ', eB);
+    end.
+    ''',
+    '1 200' + #10);
+  AddUnit('u2', '''
+    unit u2;
+    interface
+    type
+      T = (eA, eB);
+    procedure Q(X: T); overload;
+    procedure Q(X: Int); overload;
+    procedure Q1(X: T);
+    type
+      TC = class
+        procedure M(X: T);
+      end;
+    implementation
+    procedure Q(X: T);
+    begin
+      Write(Ord(X), ' ');
+    end;
+    procedure Q(X: Int);
+    begin
+      Write(X, ' ');
+    end;
+    procedure Q1(X: T);
+    begin
+      Write(Ord(X), ' ');
+    end;
+    procedure TC.M(X: T);
+    begin
+      Write(Ord(X), ' ');
+    end;
+    end.
+    ''');
+  AddUnit('ue', '''
+    unit ue;
+    interface
+    const
+      eB = 200;
+    implementation
+    end.
+    ''');
+  AssertPrints('each context', '''
+    program p;
+    uses u2, ue;
+    type
+      R = record
+        F: T;
+      end;
+    var
+      X: T;
+      Z: R;
+      A: array[0..1] of T;
+      S: set of T;
+    function G: T;
+    begin
+      Result := eB;
+    end;
+    function H: T;
+    begin
+      Exit(eB);
+    end;
+    procedure L;
+    var
+      eB: T;
+    begin
+      eB := eA;
+      X := eB;
+      Write(Ord(X), ' ');
+    end;
+    procedure N(eB: T);
+    begin
+      X := eB;
+      Write(Ord(X), ' ');
+    end;
+    begin
+      X := eB;
+      Write(Ord(X), ' ');
+      Z.F := eB;
+      Write(Ord(Z.F), ' ');
+      A[1] := eB;
+      Write(Ord(A[1]), ' ');
+      Q1(eB);
+      Q(eB);
+      TC.Create().M(eB);
+      Write(Ord(G()), ' ');
+      S := [eB];
+      Write(eB in S, ' ');
+      L();
+      N(eA);
+      X := eA;
+      Write(Ord(X), ' ');
+      case T.eB of
+        eB: Write(1, ' ');
+      end;
+      Write(eB, ' ');
+      Write(Ord(H()), ' ');
+    end.
+    ''',
+    '1 1 1 1 200 1 1 True 0 0 0 1 200 1 ');
+  AddUnit('u2', '''
+    unit u2;
+    interface
+    type
+      T = (eA, eB);
+    implementation
+    end.
+    ''');
+  AssertPrints('a variable and a constant of the enumeration', '''
+    program p;
+    uses u2;
+    var
+      X, eB: T;
+    const
+      eA: T = T.eB;
+    begin
+      eB := T.eA;
+      X := eB;
+      Write(Ord(X), ' ');
+      if X = eB then Write(0);
+    end.
+    ''',
+    '0 0');
 end;
 
 initialization
