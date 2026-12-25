@@ -599,6 +599,7 @@ type
       the constants of a routine in a generic, or of a record's method, have
       their data, and with its nested routines they survive the unit cache }
     procedure TestGenericBodyConstants_ColdAndWarm;
+    procedure TestSubrangeNamedBounds_ColdAndWarm;
     procedure TestNestedTypesOfSiblings_ColdAndWarm;
     { the program and a unit it uses both emit the instance, which names the
       closure in the unit (BUG-20261225-x86-closure-in-shared-instance) }
@@ -10198,6 +10199,88 @@ begin
     AssertEquals(Format('run %d', [Pass]),
       '32 32 4 7' + #10 +
       '5 9' + #10, Captured);
+  end
+end;
+
+procedure TSepCompileTests.TestSubrangeNamedBounds_ColdAndWarm;
+const
+  UnitSrc =
+    '''
+    unit SbUnit;
+    interface
+    const
+      First = -2;
+      Last = 6;
+    type
+      TKind = (kA, kB, kC, kD);
+      TNum = 3..Last + 1;
+      TBoth = First..Last * 100;
+      TOwner = class
+      type
+        TIdx = 2..Last;
+        TKinds = kB..kC;
+        TBytes = array[TIdx] of Byte;
+      public
+        static function Sum(A: TIdx; B: TKinds): Int;
+      end;
+    const
+      Start = kB;
+    type
+      TTail = Start..kD;
+      TNums = set of TNum;
+    implementation
+    function TOwner.Sum(A: TIdx; B: TKinds): Int;
+    begin
+      Result := A + Ord(B)
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program sbprog;
+    uses
+      SbUnit;
+    type
+      TOwn = First..SbUnit.Last;
+    var
+      A: array[TNum] of Byte;
+      B: TOwner.TBytes;
+      S: TNums;
+      T: array[TTail] of Byte;
+      K: TOwner.TKinds;
+    begin
+      S := [3, 7];
+      K := kC;
+      WriteLn(Low(TNum), ' ', High(TNum), ' ', Low(TBoth), ' ', High(TBoth), ' ', SizeOf(TBoth));
+      WriteLn(SizeOf(A), ' ', SizeOf(B), ' ', SizeOf(T), ' ', Ord(Low(TTail)), ' ', 7 in S);
+      WriteLn(TOwner.Sum(6, K), ' ', Low(TOwn), ' ', High(TOwn))
+    end.
+    ''';
+var
+  ProgPas, Bin, CacheDir, Captured: string;
+  Pass, Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  WriteFile(FScratch + '/SbUnit.pas', UnitSrc);
+  ProgPas := FScratch + '/sbprog.pas';
+  WriteFile(ProgPas, ProgSrc);
+  Bin := FScratch + '/sbprog';
+  CacheDir := FScratch + '/units-sbprog';
+  ForceDirectories(CacheDir);
+  for Pass := 1 to 2 do
+  begin
+    Rc := RunBlaise(['--source', ProgPas, '--output', Bin,
+                     '--unit-cache', CacheDir, '--unit-path', FScratch], Captured);
+    AssertEquals(Format('build %d (out: %s)', [Pass, Captured]), 0, Rc);
+    Rc := RunBinary(Bin, Captured);
+    AssertEquals(Format('run %d', [Pass]),
+      '3 7 -2 600 2' + #10 +
+      '5 5 3 1 True' + #10 +
+      '8 -2 6' + #10, Captured);
   end
 end;
 

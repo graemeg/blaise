@@ -2384,6 +2384,8 @@ end;
 function TSymbolTable.NewSubrangeType(const AName: string; ABase: TTypeDesc;
                                       ALow, AHigh: Int64): TTypeDesc;
 begin
+  if ABase is TEnumTypeDesc then
+    Exit(Self.NewEnumSubrangeType(AName, TEnumTypeDesc(ABase), ALow, AHigh));
   Result := NewType(ABase.Kind, AName);
   Result.IsSubrange   := True;
   Result.SubrangeLow  := ALow;

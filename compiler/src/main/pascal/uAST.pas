@@ -1827,7 +1827,26 @@ function ConstElemKind(ACD: TConstDecl; AIndex: Int): Int;
 function ConstElemLine(ACD: TConstDecl; AIndex: Int): Int;
 function ConstElemCol(ACD: TConstDecl; AIndex: Int): Int;
 
+{ The narrowest standard integer type that holds the subrange ALow..AHigh. }
+function SubrangeBaseName(ALow, AHigh: Int64): string;
+
 implementation
+
+function SubrangeBaseName(ALow, AHigh: Int64): string;
+begin
+  if ALow >= 0 then
+  begin
+    if AHigh <= 255 then Exit('Byte');
+    if AHigh <= 65535 then Exit('UInt16');
+    if AHigh <= 4294967295 then Exit('UInt32');
+    Exit('UInt64');
+  end;
+  { The narrowest signed target is 16-bit: a signed subrange predates Int8,
+    and moving it to 8 bits would change existing layouts. }
+  if (ALow >= -32768) and (AHigh <= 32767) then Exit('Int16');
+  if (ALow >= -2147483648) and (AHigh <= 2147483647) then Exit('Int32');
+  Result := 'Int64';
+end;
 
 { The mark of an element of an array constant (TConstDecl.ArrayElements):
   AKind, a cek value, and where the element stands. }

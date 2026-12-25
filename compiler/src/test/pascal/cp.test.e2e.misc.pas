@@ -28,6 +28,7 @@ type
     { An overload for the enumeration of the argument beats one for another
       enumeration, or for a subrange of it; routines and methods. }
     procedure TestRun_OverloadOnEnumerations;
+    procedure TestRun_Subrange_NamedBounds;
     { ADR-0152: an enumeration still converts to and from an integer and its
       subranges, a cast converts between two enumerations, and an argument of
       another enumeration reaches the integer overload }
@@ -6867,6 +6868,86 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src, 'subscript 50 1' + LE + 'Pointer 50 1' + LE +
     'PChar 47 1' + LE + 'object 3' + LE + 'destroy' + LE + 'end' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_Subrange_NamedBounds;
+const
+  Src = '''
+    program SubrangeBounds;
+    type
+      TKind = (kA, kB, kC, kD);
+    const
+      First = -3;
+      Last = 9;
+      FromKind = kB;
+    type
+      TPos = 0..Last;
+      TBoth = First..Last;
+      TUp = First..100;
+      TExpr = Last - 1..Last * 100;
+      TParen = (Last + 1)..20;
+      TNeg = -Last..-1;
+      TBytes = Low(Byte)..High(Byte);
+      TWide = 0..SizeOf(Int64) shl 30;
+      TKinds = FromKind..kD;
+      TSet = set of TPos;
+      TBits = set of 0..Last * 4;
+      TRec = record
+        A: TPos;
+        B: TBits;
+        C: TBoth;
+      end;
+    var
+      A: array[TBoth] of Byte;
+      K: array[TKinds] of Int;
+      S: TSet;
+      B: TBits;
+      C: set of 1..Last + 1;
+      P: TPos;
+      D: TKinds;
+    procedure Local();
+    type
+      TIdx = 1..Last div 2;
+    var
+      X: array[TIdx] of Int16;
+    begin
+      WriteLn(SizeOf(X), ' ', High(TIdx))
+    end;
+    begin
+      WriteLn(Low(TPos), ' ', High(TPos), ' ', SizeOf(TPos));
+      WriteLn(Low(TBoth), ' ', High(TBoth), ' ', SizeOf(TBoth));
+      WriteLn(Low(TUp), ' ', High(TUp), ' ', SizeOf(TUp));
+      WriteLn(Low(TExpr), ' ', High(TExpr), ' ', SizeOf(TExpr));
+      WriteLn(Low(TParen), ' ', High(TParen));
+      WriteLn(Low(TNeg), ' ', High(TNeg));
+      WriteLn(High(TBytes), ' ', High(TWide), ' ', SizeOf(TWide));
+      WriteLn(Ord(Low(TKinds)), ' ', Ord(High(TKinds)), ' ', SizeOf(K));
+      WriteLn(SizeOf(A), ' ', SizeOf(S), ' ', SizeOf(B), ' ', SizeOf(C), ' ', SizeOf(TRec));
+      P := Last;
+      S := [P];
+      B := [P, Last * 4];
+      C := [Last + 1];
+      A[First] := 5;
+      D := kC;
+      K[D] := 6;
+      WriteLn(9 in S, ' ', 36 in B, ' ', 10 in C, ' ', A[-3], ' ', K[kC]);
+      Local()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '0 9 1' + LE +
+    '-3 9 2' + LE +
+    '-3 100 2' + LE +
+    '8 900 2' + LE +
+    '10 20' + LE +
+    '-9 -1' + LE +
+    '255 8589934592 8' + LE +
+    '1 3 24' + LE +
+    '13 32 8 4 24' + LE +
+    'True True True 5 6' + LE +
+    '8 4' + LE, 0);
 end;
 
 initialization

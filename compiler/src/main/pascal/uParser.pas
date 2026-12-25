@@ -133,12 +133,13 @@ type
     function  CheckUnitNamePart: Boolean;
     function  ParseTypeName: string;  { reads Ident optionally followed by '<' ArgList '>' }
     function  ParseQualifiedIdent: string;  { Ident ('.' Ident)* -- an is/as type operand }
-    function  SubrangeAhead: Boolean; { current token starts an integer-literal subrange: IntLit.. or -IntLit.. }
+    function  SubrangeAhead: Boolean; { the right side of a type declaration is a subrange: lo..hi }
+    function  LiteralSubrangeAhead: Boolean; { a subrange with two integer literals }
+    function  ParseSubrangeDef: TTypeAliasDef;
+    function  ParseSetSubrange: string;
     function  ParseIntegerSubrangeBaseType(out ALo, AHi: Int64): string; { parse lo..hi, return narrowest fitting standard integer type and the bounds }
     { a name, qualified by a type and a unit: K, TEnum.Member, Unit.TEnum.Member }
     function  ReadQualifiedName: string;
-    { the current token starts a subrange bounded by a name, qualified or not }
-    function  NamedSubrangeAhead: Boolean;
     function  ReadConstBoundText: string;  { read an array bound: literal, ident, or expr }
     function  ParseAnonEnumName: string;  { parse '(a,b,c)' → encoded member-list string }
 
@@ -739,25 +740,6 @@ begin
     Result := tkEOF;
 end;
 
-function TParser.NamedSubrangeAhead: Boolean;
-var
-  N: Int;
-begin
-  if not Check(tkIdent) then Exit(False);
-  if PeekKind() <> tkDot then
-    Exit(PeekKind() = tkDotDot);
-  if PeekKind2() <> tkIdent then Exit(False);
-  { FAhead[N - 3] is the N-th token after the current one }
-  N := 3;
-  Self.EnsureAhead(N + 1);
-  while (FAhead[N - 3].Kind = tkDot) and (FAhead[N - 2].Kind = tkIdent) do
-  begin
-    N := N + 2;
-    Self.EnsureAhead(N + 1);
-  end;
-  Result := FAhead[N - 3].Kind = tkDotDot;
-end;
-
 function TParser.ReadConstBoundText: string;
 var
   Depth: Int;
@@ -767,7 +749,8 @@ begin
   while True do
   begin
     if (Depth = 0) and ((Check(tkDotDot)) or (Check(tkRBracket))
-       or (Check(tkComma))) then
+       or (Check(tkComma)) or Check(tkSemicolon) or Check(tkRParen)
+       or Check(tkEquals)) then
       Break;
     if Check(tkLParen) then
     begin
@@ -967,36 +950,19 @@ begin
   begin
     Advance();  { consume 'set' }
     Expect(tkOf);
-    if Check(tkLParen) then
+    if Check(tkLParen) and not Self.SubrangeAhead() then
       { Anonymous enum element: encode the member list directly in the type
         name as 'set of (a,b,c)'.  The semantic pass synthesises the enum and
         the set from this string on demand — no parser-side symbol table is
         needed, and the encoding is self-contained. }
       Exit('set of ' + Self.ParseAnonEnumName())
-    else if Check(tkIdent) and (PeekKind() <> tkDotDot) then
-    begin
+    else if Self.SubrangeAhead() then
+      { 'set of 0..255', 'set of Lo..Hi', 'set of 1..N * 2' }
+      Exit('set of ' + Self.ParseSetSubrange())
+    else if Check(tkIdent) then
       { Named base type: 'set of Byte', 'set of Boolean', 'set of TEnum',
         'set of Unit.TEnum'. }
-      Exit('set of ' + Self.ParseTypeName());
-    end
-    else if Check(tkIntLit) or Check(tkIdent) then
-    begin
-      { Integer subrange base type: 'set of 0..255', 'set of 1..10', or a named
-        constant bound ('set of Lo..Hi').  Each bound is a single integer literal
-        or identifier; encode as 'set of lo..hi' for the semantic pass to
-        validate (0..255) and size.  (A bracket-context bound reader is wrong
-        here — the subrange is not delimited by ']'/','.) }
-      LStr := FCurrent.Value;
-      Advance();
-      Expect(tkDotDot);
-      if not (Check(tkIntLit) or Check(tkIdent)) then
-        raise EParseError.Create(Format(
-          'Expected set subrange upper bound at line %d col %d in %s',
-          [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-      HStr := FCurrent.Value;
-      Advance();
-      Exit('set of ' + LStr + '..' + HStr);
-    end
+      Exit('set of ' + Self.ParseTypeName())
     else
       raise EParseError.Create(Format(
         'Expected enum type, integer subrange, or ''('' after ''set of'' ' +
@@ -1047,16 +1013,88 @@ begin
 end;
 
 function TParser.SubrangeAhead: Boolean;
+var
+  N, Depth: Int;
 begin
-  { An integer-literal subrange in a type RHS: `0..255` or `-10..10`.
-    Recognised by a leading integer literal (optionally a minus sign) followed
-    by the '..' token.  Pure lookahead — consumes nothing. }
-  if Check(tkIntLit) then
-    Result := (PeekKind() = tkDotDot)
-  else if Check(tkMinus) then
-    Result := (PeekKind() = tkIntLit) and (PeekKind2() = tkDotDot)
-  else
-    Result := False;
+  { `0..255`, `-10..10`, `First..Last`, `1..N * 2`, `(N + 1)..High(Byte)`: a
+    '..' outside brackets before the declaration ends.  An enumeration
+    `(A, B = 2)` and a type name have none.  Pure lookahead. }
+  if not (Check(tkIntLit) or Check(tkMinus) or Check(tkPlus) or
+          Check(tkIdent) or Check(tkLParen)) then
+    Exit(False);
+  Depth := 0;
+  if Check(tkLParen) then
+    Depth := 1;
+  N := 1;
+  repeat
+    case PeekKindAt(N) of
+      tkLParen: Inc(Depth);
+      tkRParen:
+        begin
+          Dec(Depth);
+          if Depth < 0 then
+            Exit(False);
+        end;
+      tkDotDot:
+        if Depth = 0 then
+          Exit(True);
+      tkSemicolon, tkEOF:
+        Exit(False);
+      tkEquals, tkComma:
+        if Depth = 0 then
+          Exit(False);
+    end;
+    Inc(N);
+  until False;
+end;
+
+function TParser.LiteralSubrangeAhead: Boolean;
+var
+  N: Int;
+begin
+  N := 0;
+  if Check(tkMinus) then
+    N := 1;
+  if (N = 0) and not Check(tkIntLit) then
+    Exit(False);
+  if (N = 1) and (PeekKindAt(1) <> tkIntLit) then
+    Exit(False);
+  if PeekKindAt(N + 1) <> tkDotDot then
+    Exit(False);
+  N := N + 2;
+  if PeekKindAt(N) = tkMinus then
+    N := N + 1;
+  Result := (PeekKindAt(N) = tkIntLit) and (PeekKindAt(N + 1) = tkSemicolon);
+end;
+
+function TParser.ParseSetSubrange: string;
+begin
+  Result := Self.ReadConstBoundText();
+  Expect(tkDotDot);
+  Result := Result + '..' + Self.ReadConstBoundText();
+end;
+
+function TParser.ParseSubrangeDef: TTypeAliasDef;
+begin
+  { The name is an alias to the narrowest standard integer type that holds
+    both bounds, which keeps record and array layout correct, while the value
+    behaves as an ordinary integer at run time.  The bounds ride along so that
+    the semantic pass can reject an out-of-range CONSTANT; there is no range
+    check at run time. }
+  Result := TTypeAliasDef.Create();
+  Result.IsSubrange := True;
+  if Self.LiteralSubrangeAhead() then
+  begin
+    Result.TypeName := Self.ParseIntegerSubrangeBaseType(Result.SubrangeLow,
+      Result.SubrangeHigh);
+    Exit;
+  end;
+  { Enumeration members or constant expressions: what they are only the
+    semantic pass knows, so their text is kept and the base type left empty
+    (ResolveSubrange). }
+  Result.SubrangeLowName := Self.ReadConstBoundText();
+  Expect(tkDotDot);
+  Result.SubrangeHighName := Self.ReadConstBoundText();
 end;
 
 function TParser.ParseIntegerSubrangeBaseType(out ALo, AHi: Int64): string;
@@ -1092,22 +1130,7 @@ begin
       [Lo, Hi, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
   ALo := Lo;
   AHi := Hi;
-  { Pick the narrowest standard type covering [Lo, Hi]. }
-  if Lo >= 0 then
-  begin
-    if Hi <= 255 then               Result := 'Byte'
-    else if Hi <= 65535 then        Result := 'UInt16'
-    else if Hi <= 4294967295 then   Result := 'UInt32'
-    else                            Result := 'UInt64';
-  end
-  else
-  begin
-    { The narrowest signed target is 16-bit: a signed subrange predates Int8,
-      and moving it to 8 bits would change existing layouts. }
-    if (Lo >= -32768) and (Hi <= 32767) then        Result := 'Int16'
-    else if (Lo >= -2147483648) and (Hi <= 2147483647) then Result := 'Int32'
-    else                                            Result := 'Int64';
-  end;
+  Result := SubrangeBaseName(Lo, Hi);
 end;
 
 function TParser.ParseAnonEnumName: string;
@@ -1581,8 +1604,6 @@ var
   ClassAttrUses:    TObjectList;  { non-owning transfer list; the class def's
                                     owning AttrUses list adopts the items }
   AUIdx:            Int;
-  SubLo:            Int64;
-  SubHi:            Int64;
 begin
   ClassAttrs    := TStringList.Create();
   ClassAttrUses := TObjectList.Create(False);
@@ -1802,7 +1823,7 @@ begin
       end
       else if Check(tkIntf) then
         TD.Def := ParseInterfaceDef()
-      else if Check(tkLParen) then
+      else if Check(tkLParen) and not Self.SubrangeAhead() then
         TD.Def := ParseEnumDef()
       { 'enum' is contextual: it opens the enum ... end form only when a
         member name follows; a type named Enum still aliases as before }
@@ -1836,36 +1857,8 @@ begin
         TProceduralTypeDef(TD.Def).IsReference := True;
         Self.RejectCdeclReference(TProceduralTypeDef(TD.Def));
       end
-      else if (Check(tkIntLit) or Check(tkMinus)) and SubrangeAhead() then
-      begin
-        { Named integer subrange:  type TByte = 0..255;  type TIdx = -10..10;
-          A subrange is an alias to the narrowest standard integer type that
-          holds both bounds, which keeps record/array layout correct (TByte is
-          byte-sized) while the value behaves as an ordinary integer at
-          runtime.  The bounds ride along in IsSubrange/SubrangeLow/High so
-          the semantic pass can reject an out-of-range CONSTANT; there is no
-          runtime range check. }
-        AD := TTypeAliasDef.Create();
-        AD.TypeName := Self.ParseIntegerSubrangeBaseType(SubLo, SubHi);
-        AD.IsSubrange := True;
-        AD.SubrangeLow := SubLo;
-        AD.SubrangeHigh := SubHi;
-        TD.Def := AD;
-      end
-      else if Self.NamedSubrangeAhead() then
-      begin
-        { Enum-member (or named-const) subrange:  type TSub = zwei..drei;
-          The bounds are identifiers whose ordinals are semantic-time knowledge,
-          so store the NAMES; the semantic pass resolves them to the enum base +
-          ordinal bounds (GH #182).  The TypeName is left empty — the semantic
-          pass supplies the base from the resolved enum. }
-        AD := TTypeAliasDef.Create();
-        AD.IsSubrange := True;
-        AD.SubrangeLowName := Self.ReadQualifiedName();
-        Expect(tkDotDot);
-        AD.SubrangeHighName := Self.ReadQualifiedName();
-        TD.Def := AD;
-      end
+      else if Self.SubrangeAhead() then
+        TD.Def := Self.ParseSubrangeDef()
       else if Check(tkArray) or Check(tkCaret) or Check(tkIdent) then
       begin
         { Array alias:   type TArr = array[L..H] of T;
@@ -2803,8 +2796,6 @@ begin
 end;
 
 function TParser.ParseSetDef: TSetTypeDef;
-var
-  Lo, Hi: string;
 begin
   Result := TSetTypeDef.Create();
   try
@@ -2812,26 +2803,13 @@ begin
     Result.Col  := FCurrent.Col;
     Expect(tkSet);
     Expect(tkOf);
-    if Check(tkIdent) and (PeekKind() <> tkDotDot) then
-    begin
+    if Self.SubrangeAhead() then
+      { set of 0..255 / 1..10 / Lo..Hi: stored as 'lo..hi' in BaseTypeName;
+        the semantic pass resolves and validates it. }
+      Result.BaseTypeName := Self.ParseSetSubrange()
+    else if Check(tkIdent) then
       { Named base type: set of Byte / Boolean / TEnum / Unit.TEnum. }
-      Result.BaseTypeName := Self.ParseTypeName();
-    end
-    else if Check(tkIntLit) or Check(tkIdent) then
-    begin
-      { Integer subrange base type: set of 0..255 / 1..10 / Lo..Hi.  Stored as
-        'lo..hi' in BaseTypeName; the semantic pass resolves and validates it. }
-      Lo := FCurrent.Value;
-      Advance();
-      Expect(tkDotDot);
-      if not (Check(tkIntLit) or Check(tkIdent)) then
-        raise EParseError.Create(Format(
-          'Expected set subrange upper bound at line %d col %d in %s',
-          [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
-      Hi := FCurrent.Value;
-      Advance();
-      Result.BaseTypeName := Lo + '..' + Hi;
-    end
+      Result.BaseTypeName := Self.ParseTypeName()
     else
       raise EParseError.Create(Format(
         'Expected base type or integer subrange after ''set of'' ' +

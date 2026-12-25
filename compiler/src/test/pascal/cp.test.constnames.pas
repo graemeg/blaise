@@ -31,6 +31,7 @@ type
     procedure TestQualified_ArrayElement;
     procedure TestQualified_SetMember;
     procedure TestQualified_Bounds;
+    procedure TestSubrange_BoundsRejected;
     procedure TestQualified_DefaultValue;
     procedure TestQualified_Rejected;
     procedure TestSharedName_FollowsDeclaredType;
@@ -111,6 +112,23 @@ begin
     'const A: array[TEn.eA..TEn.eB] of Int32 = (1, 2);');
   Self.AssertAccepted('subrange', 'type TS = TEn.eB..TEn.dup; var S: TS = dup;');
   Self.AssertAccepted('shared low bound', 'type TS = dup..xC; var S: TS = xC;');
+end;
+
+procedure TConstNameTests.TestSubrange_BoundsRejected;
+begin
+  Self.AssertAccepted('constants', 'const N = 5; type TS = 0..N; var S: TS = 5;');
+  Self.AssertRejected('value outside',
+    'const N = 5; type TS = 0..N; var S: TS = 6;', 'valid range is 0..5');
+  Self.AssertRejected('descending', 'const N = 5; type TS = N..2; var S: TS;',
+    'Subrange ''N..2'' is descending');
+  Self.AssertRejected('no constant', 'type TS = 0..Missing; var S: TS;',
+    '''Missing'', which is not a constant');
+  Self.AssertRejected('Boolean', 'type TS = False..True; var S: TS;',
+    'must be integers, or members of one enumeration');
+  Self.AssertRejected('member and integer', 'type TS = TEn.eB..9; var S: TS;',
+    'must be integers, or members of one enumeration');
+  Self.AssertRejected('two enumerations',
+    'type TS = TEn.eA..TOther.xA; var S: TS;', 'from different enum types');
 end;
 
 procedure TConstNameTests.TestQualified_DefaultValue;

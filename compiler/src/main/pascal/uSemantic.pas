@@ -730,6 +730,14 @@ type
       out AEnum: TTypeDesc): Int;
     { The bounds ALowText..AHighText of an array dimension, and the enumeration
       they belong to: nil for a range of integers or Booleans. }
+    { The value of a constant bound written as text, and its type when the
+      expression has one of its own }
+    function  ResolveBoundText(const AText: string;
+      out AType: TTypeDesc): Int64;
+    { The type AName of a subrange whose bounds are names or expressions;
+      AAlias then holds their values and the base type. }
+    function  ResolveSubrange(AAlias: TTypeAliasDef; const AName: string;
+      ALine, ACol: Int): TTypeDesc;
     procedure ResolveArrayRange(const ALowText, AHighText: string;
       out ALow, AHigh: Int; out AEnum: TTypeDesc);
     { Analyse AIndex, the index of an array of type AArrType; a member name
@@ -11322,29 +11330,12 @@ function TSemanticAnalyser.ResolveArrayBound(const ABoundText: string;
   out AEnum: TTypeDesc): Int;
 var
   ELo, EHi: Int;
-  Src: string;
-  Lx: TLexer;
-  Px: TParser;
-  Prog: TProgram;
-  CD: TConstDecl;
-  Expr: TASTExpr;
-  Sym: TSymbol;
-  EnumRef: TEnumMemberRef;
   IdxName: string;
   IdxType: TTypeDesc;
-  Line, Col: Int;
 begin
   AEnum := nil;
   if IsPlainInt(ABoundText) then
     Exit(Int(StrToInt(ABoundText)));
-  { outside a type or constant declaration: the variable being declared }
-  Line := FBoundLine;
-  Col := FBoundCol;
-  if Line = 0 then
-  begin
-    Line := FUseLine;
-    Col := FUseCol;
-  end;
   { Enum-type dimension markers (see ReadConstArrayDim): '@L:TEnum' / '@H:TEnum'
     are the low / high bounds of an enum-typed array dimension.  BOTH a full
     enum and an ENUM-SUBRANGE span their MIN..MAX declared ordinal, so the low
@@ -11370,12 +11361,40 @@ begin
       Exit(ELo);
     Exit(EHi);
   end;
-  Sym := FTable.Lookup(ABoundText);
+  Result := Int(Self.ResolveBoundText(ABoundText, IdxType));
+  AEnum := IndexEnumOf(IdxType);
+end;
+
+function TSemanticAnalyser.ResolveBoundText(const AText: string;
+  out AType: TTypeDesc): Int64;
+var
+  Src: string;
+  Lx: TLexer;
+  Px: TParser;
+  Prog: TProgram;
+  CD: TConstDecl;
+  Expr: TASTExpr;
+  Sym: TSymbol;
+  EnumRef: TEnumMemberRef;
+  Line, Col: Int;
+begin
+  AType := nil;
+  if IsPlainInt(AText) then
+    Exit(StrToInt(AText));
+  { outside a type or constant declaration: the variable being declared }
+  Line := FBoundLine;
+  Col := FBoundCol;
+  if Line = 0 then
+  begin
+    Line := FUseLine;
+    Col := FUseCol;
+  end;
+  Sym := FTable.Lookup(AText);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
   begin
-    CheckHasIntValue(Sym.TypeDesc, ABoundText, Line, Col);
-    AEnum := IndexEnumOf(Sym.TypeDesc);
-    Exit(Int(Sym.ConstValue));
+    CheckHasIntValue(Sym.TypeDesc, AText, Line, Col);
+    AType := Sym.TypeDesc;
+    Exit(Sym.ConstValue);
   end;
   { Enum-member bound: an INLINE enum-subrange array index —
     array[ptWhitePawn..ptKing] — supplies its bounds as bare enum-member
@@ -11384,42 +11403,42 @@ begin
     ordinal.  A NAMED enum-subrange type (TSub = a..b) already works because
     it is built via the subrange-type path; this closes the inline form
     (GH #182 follow-up). }
-  EnumRef := ResolveEnumMember(ABoundText, nil);
+  EnumRef := ResolveEnumMember(AText, nil);
   if EnumRef <> nil then
   begin
     { An AMBIGUOUS member name (declared by more than one enum) has no type
       context here to disambiguate, and last-declared-wins would silently
       pick a wrong ordinal → a wrong array extent.  Reject it, mirroring the
       EvalConstIntExpr precedent. }
-    if EnumMemberCandidateCount(ABoundText) > 1 then
+    if EnumMemberCandidateCount(AText) > 1 then
       SemanticError(Format(
-        'cannot determine which enum ''%s'' refers to as an array bound: it ' +
+        'cannot determine which enum ''%s'' refers to as a bound: it ' +
         'is declared by %s, and there is no type context here to choose. ' +
         'Qualify it as <EnumType>.%s',
-        [ABoundText, EnumMemberOwners(ABoundText), ABoundText]), 0, 0);
-    AEnum := IndexEnumOf(EnumRef.EnumDesc);
-    Exit(Int(EnumRef.Ordinal));
+        [AText, EnumMemberOwners(AText), AText]), 0, 0);
+    AType := EnumRef.EnumDesc;
+    Exit(EnumRef.Ordinal);
   end;
-  Src := 'program _ab; const _ab_val = ' + ABoundText + '; begin end.';
+  Src := 'program _ab; const _ab_val = ' + AText + '; begin end.';
   Lx := TLexer.Create(Src);
   Px := TParser.Create(Lx);
   try
-    Self.AddUnitsNamedIn(ABoundText, Px);
+    Self.AddUnitsNamedIn(AText, Px);
     Prog := Px.Parse();
     try
       if Prog.Block.ConstDecls.Count = 0 then
         raise ESemanticError.Create(
-          Format('Cannot resolve array bound ''%s''', [ABoundText]));
+          Format('Cannot resolve bound ''%s''', [AText]));
       CD := TConstDecl(Prog.Block.ConstDecls.Items[0]);
       if CD.IntValueExpr <> nil then
       begin
         Expr := CD.IntValueExpr;
-        Result := Int(EvalConstIntExpr(Expr, Line, Col));
-        AEnum := IndexEnumOf(Self.ConstExprOrdinalType(Expr));
+        Result := EvalConstIntExpr(Expr, Line, Col);
+        AType := Self.ConstExprOrdinalType(Expr);
       end
       else
         raise ESemanticError.Create(
-          Format('Cannot resolve array bound ''%s''', [ABoundText]));
+          Format('Cannot resolve bound ''%s''', [AText]));
     finally
       Prog.Free();
     end;
@@ -11427,6 +11446,89 @@ begin
     Px.Free();
     Lx.Free();
   end;
+end;
+
+{ True when AText is a name or a dotted name rather than an expression. }
+function IsQualifiedName(const AText: string): Boolean;
+var
+  I: Int;
+begin
+  Result := not IsPlainInt(AText);
+  for I := 0 to Length(AText) - 1 do
+    if not (IsNameChar(AText[I]) or (AText[I] = '.')) then
+      Exit(False);
+end;
+
+function TSemanticAnalyser.ResolveSubrange(AAlias: TTypeAliasDef;
+  const AName: string; ALine, ACol: Int): TTypeDesc;
+var
+  LowRef, HighRef: TEnumMemberRef;
+  LowType, HighType: TTypeDesc;
+  Lo, Hi: Int64;
+  Bounds: string;
+begin
+  Bounds := AAlias.SubrangeLowName + '..' + AAlias.SubrangeHighName;
+  LowType := nil;
+  HighType := nil;
+  { TSub = zwei..drei: a member name several enumerations share is the one of
+    the other bound's }
+  LowRef := nil;
+  HighRef := nil;
+  if IsQualifiedName(AAlias.SubrangeLowName) and
+     IsQualifiedName(AAlias.SubrangeHighName) then
+  begin
+    LowRef := Self.EnumMemberNamed(AAlias.SubrangeLowName, nil);
+    if LowRef <> nil then
+      HighRef := Self.EnumMemberNamed(AAlias.SubrangeHighName,
+        LowRef.EnumDesc);
+    if (HighRef <> nil) and (HighRef.EnumDesc <> LowRef.EnumDesc) then
+      LowRef := Self.EnumMemberNamed(AAlias.SubrangeLowName,
+        HighRef.EnumDesc);
+  end;
+  if (LowRef <> nil) and (HighRef <> nil) then
+  begin
+    Lo := LowRef.Ordinal;
+    Hi := HighRef.Ordinal;
+    LowType := LowRef.EnumDesc;
+    HighType := HighRef.EnumDesc;
+  end
+  else
+  begin
+    Lo := Self.ResolveBoundText(AAlias.SubrangeLowName, LowType);
+    Hi := Self.ResolveBoundText(AAlias.SubrangeHighName, HighType);
+    if IndexEnumOf(LowType) <> nil then
+      LowType := IndexEnumOf(LowType);
+    if IndexEnumOf(HighType) <> nil then
+      HighType := IndexEnumOf(HighType);
+  end;
+  if (LowType is TEnumTypeDesc) and (HighType is TEnumTypeDesc) then
+  begin
+    if not SameEnumeration(LowType, HighType) then
+      SemanticError(Format(
+        'Subrange bounds ''%s'' and ''%s'' are from different enum types',
+        [AAlias.SubrangeLowName, AAlias.SubrangeHighName]), ALine, ACol);
+  end
+  else if ((LowType <> nil) and not IsIntKindType(LowType)) or
+          ((HighType <> nil) and not IsIntKindType(HighType)) then
+    SemanticError(Format(
+      'The bounds of subrange ''%s'' must be integers, or members of one ' +
+      'enumeration', [Bounds]), ALine, ACol);
+  if Hi < Lo then
+    SemanticError(Format('Subrange ''%s'' is descending', [Bounds]),
+      ALine, ACol);
+  { from here on, and in the .bif, a subrange like one with literal bounds }
+  AAlias.SubrangeLowName := '';
+  AAlias.SubrangeHighName := '';
+  AAlias.SubrangeLow := Lo;
+  AAlias.SubrangeHigh := Hi;
+  if LowType is TEnumTypeDesc then
+  begin
+    AAlias.TypeName := LowType.Name;
+    Exit(FTable.NewSubrangeType(AName, LowType, Lo, Hi));
+  end;
+  AAlias.TypeName := SubrangeBaseName(Lo, Hi);
+  Result := FTable.NewSubrangeType(AName,
+    FTable.FindType(AAlias.TypeName), Lo, Hi);
 end;
 
 function TSemanticAnalyser.ResolveSubrangeSetType(const ASubrange: string): TSetTypeDesc;
@@ -13064,7 +13166,9 @@ begin
     else if ND.Def is TTypeAliasDef then
     begin
       AliasDef := TTypeAliasDef(ND.Def);
-      if AliasDef.IsSubrange and (AliasDef.SubrangeLowName = '') then
+      if AliasDef.IsSubrange and (AliasDef.SubrangeLowName <> '') then
+        AliasDesc := Self.ResolveSubrange(AliasDef, QName, ND.Line, ND.Col)
+      else if AliasDef.IsSubrange then
       begin
         { Named integer subrange (TParm = 1..5) — a DISTINCT descriptor
           copying the base int's Kind but carrying the bounds, exactly as
@@ -13121,7 +13225,7 @@ begin
       if not (ND.Def is TTypeAliasDef) or (ND.ResolvedDesc <> nil) then
         Continue;
       AliasDef := TTypeAliasDef(ND.Def);
-      if AliasDef.IsSubrange and (AliasDef.SubrangeLowName = '') then
+      if AliasDef.IsSubrange then
         Continue;
       BaseSym := FTable.Lookup(AliasDef.TypeName);
       if (BaseSym <> nil) and (BaseSym.Kind = skType) then
@@ -13148,8 +13252,7 @@ begin
     begin
       ND := TTypeDecl(NestedList.Items[I]);
       if (ND.Def is TTypeAliasDef) and (ND.ResolvedDesc = nil) and
-         not (TTypeAliasDef(ND.Def).IsSubrange and
-              (TTypeAliasDef(ND.Def).SubrangeLowName = '')) then
+         not TTypeAliasDef(ND.Def).IsSubrange then
         SemanticError(
           Format('Unknown type ''%s'' in nested type alias',
             [TTypeAliasDef(ND.Def).TypeName]), ND.Line, ND.Col);
@@ -13245,8 +13348,6 @@ var
   PropType:   TTypeDesc;
   EnumDesc:   TEnumTypeDesc;
   EnumDef:    TEnumTypeDef;
-  LowRef:     TEnumMemberRef;
-  HighRef:    TEnumMemberRef;
   SetDesc:    TSetTypeDesc;
   SetSubDesc: TSetTypeDesc;
   SetBase:    TTypeDesc;
@@ -13528,44 +13629,7 @@ begin
         end;
       end
       else if AliasDef.IsSubrange and (AliasDef.SubrangeLowName <> '') then
-      begin
-        { Enum-member subrange: type TSub = zwei..drei;  Resolve both member
-          names to a common enum and its member ordinals, then build a DISTINCT
-          enum descriptor (with the base enum's members copied, so every
-          tyEnum-cast path stays valid) carrying IsSubrange + the ordinal bounds
-          — the array-index resolver and the High/Low fold read them (GH #182). }
-        LowRef := Self.EnumMemberNamed(AliasDef.SubrangeLowName, nil);
-        HighRef := nil;
-        if LowRef <> nil then
-          HighRef := Self.EnumMemberNamed(AliasDef.SubrangeHighName,
-            LowRef.EnumDesc);
-        { a low name that several enumerations share follows the high one }
-        if (HighRef <> nil) and (HighRef.EnumDesc <> LowRef.EnumDesc) then
-          LowRef := Self.EnumMemberNamed(AliasDef.SubrangeLowName,
-            HighRef.EnumDesc);
-        if (LowRef = nil) or (HighRef = nil) then
-        begin
-          SemanticError(Format(
-            'Unknown enum member in subrange ''%s..%s''',
-            [AliasDef.SubrangeLowName, AliasDef.SubrangeHighName]), TD.Line, TD.Col);
-          Continue;
-        end;
-        if LowRef.EnumDesc <> HighRef.EnumDesc then
-        begin
-          SemanticError(Format(
-            'Subrange bounds ''%s'' and ''%s'' are from different enum types',
-            [AliasDef.SubrangeLowName, AliasDef.SubrangeHighName]), TD.Line, TD.Col);
-          Continue;
-        end;
-        if HighRef.Ordinal < LowRef.Ordinal then
-        begin
-          SemanticError(Format('Subrange ''%s..%s'' is descending',
-            [AliasDef.SubrangeLowName, AliasDef.SubrangeHighName]), TD.Line, TD.Col);
-          Continue;
-        end;
-        AliasDesc := FTable.NewEnumSubrangeType(TD.Name, LowRef.EnumDesc,
-          LowRef.Ordinal, HighRef.Ordinal);
-      end
+        AliasDesc := Self.ResolveSubrange(AliasDef, TD.Name, TD.Line, TD.Col)
       else if AliasDef.IsSubrange then
       begin
         { Named integer subrange: type TIdx = lo..hi;  AliasName is the
