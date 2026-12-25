@@ -973,6 +973,9 @@ begin
     the result again and leaked one reference per call. }
   if AExpr is TIndirectFuncCallExpr then
     Exit(True);
+  { inherited F(...) is a call like any other }
+  if AExpr is TInheritedCallExpr then
+    Exit(True);
   { Indexed property subscript: L[I] desugars to Subscript(FieldAccess(Items))
     where Items has a ReadMethod.  The subscript emitter delegates to the
     getter — the result inherits the +1. }

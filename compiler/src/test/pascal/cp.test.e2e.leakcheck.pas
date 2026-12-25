@@ -418,6 +418,9 @@ type
       calls the right virtual method, and leaves no reference behind }
     procedure TestDebug_WeakMethodPointerReceivers_NoLeak;
     procedure TestDebug_LeakAfterManyLiveObjects_Reported;
+    { the managed result of inherited F(...) is owned like any call's: stored,
+      returned, passed, concatenated, compared, a receiver, or dropped }
+    procedure TestDebug_InheritedCallResult_NoLeak;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6358,6 +6361,95 @@ begin
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertTrue('one leak, got: ' + Output, Pos('  1 leak(s)', Output) >= 0);
   AssertTrue('TLost named, got: ' + Output, Pos('TLost', Output) >= 0);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_InheritedCallResult_NoLeak;
+const
+  Src = '''
+    program InhLeak;
+    uses SysUtils;
+    type
+      TNode = class
+        N: Int;
+        function Twice(): Int;
+      end;
+      INamed = interface
+        function Name(): string;
+      end;
+      TNamed = class(TObject, INamed)
+        function Name(): string;
+      end;
+      TBase = class
+        function Make(A: Int): TNode; virtual;
+        function Text(A: Int): string; virtual;
+        function Nums(A: Int): array of Int; virtual;
+        function Intf(): INamed; virtual;
+      end;
+      TSub = class(TBase)
+        FNode: TNode;
+        function Make(A: Int): TNode; override;
+        function Text(A: Int): string; override;
+        function Nums(A: Int): array of Int; override;
+        function Intf(): INamed; override;
+        procedure Uses_();
+      end;
+    function TNode.Twice(): Int; begin Result := N * 2 end;
+    function TNamed.Name(): string; begin Result := 'named' + IntToStr(1) end;
+    function TBase.Make(A: Int): TNode;
+    begin Result := TNode.Create(); Result.N := A end;
+    function TBase.Text(A: Int): string; begin Result := IntToStr(A) + 'x' end;
+    function TBase.Nums(A: Int): array of Int;
+    begin SetLength(Result, 2); Result[1] := A end;
+    function TBase.Intf(): INamed; begin Result := TNamed.Create() end;
+    function TSub.Make(A: Int): TNode; begin Result := inherited Make(A) end;
+    function TSub.Text(A: Int): string; begin Result := inherited Text(A) end;
+    function TSub.Nums(A: Int): array of Int; begin Result := inherited Nums(A) end;
+    function TSub.Intf(): INamed; begin Result := inherited Intf() end;
+    procedure Show(const S: string); begin WriteLn(S) end;
+    procedure ShowNode(A: TNode); begin WriteLn(A.N) end;
+    procedure TSub.Uses_();
+    var
+      L: TNode;
+      S: string;
+    begin
+      L := inherited Make(1);
+      FNode := inherited Make(2);
+      FNode := inherited Make(3);
+      ShowNode(inherited Make(4));
+      WriteLn((inherited Make(5)).N, ' ', (inherited Make(6)).Twice());
+      WriteLn(inherited Make(7) = nil);
+      inherited Make(8);
+      inherited Text(9);
+      Show(inherited Text(10));
+      S := 'a' + inherited Text(11) + inherited Text(12);
+      WriteLn(S, Length(inherited Text(13)), inherited Text(14) = '14x');
+      WriteLn(L.N, FNode.N, (inherited Nums(15))[1]);
+      case inherited Text(16) of
+        '16x': WriteLn('case');
+      end;
+    end;
+    var
+      T: TSub;
+      K: Int;
+    begin
+      T := TSub.Create();
+      for K := 1 to 2 do
+        WriteLn(T.Make(K).N, T.Text(K), T.Nums(K)[1], T.Intf().Name());
+      T.Uses_();
+      T := nil;
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '11x1named1' + LE + '22x2named1' + LE + '4' + LE +
+    '5 12' + LE + 'False' + LE + '10x' + LE + 'a11x12x3True' + LE +
+    '1315' + LE + 'case' + LE, Output);
 end;
 
 initialization
