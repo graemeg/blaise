@@ -81,6 +81,8 @@ type
     procedure TestRun_GenericBindsItsUnitsInstance;
     procedure TestRun_PrivateTypeInAListOfAGeneric;
     procedure TestCompile_GenericNamesNoPrivateOfAUsedUnit;
+    { names that compose to the symbol of another declaration }
+    procedure TestRun_ClassNamedLikeTheUnwindLabel;
   end;
 
 implementation
@@ -1906,6 +1908,26 @@ begin
     end.
     ''',
     'Unknown type ''^ua.TNode'' for field in ''TList<ua.TNode>''');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_ClassNamedLikeTheUnwindLabel;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AssertPrints('an array constant', '''
+    program p;
+    type
+      Lunw = class
+        const lo: array[0..1] of Int = (4,5);
+      end;
+    begin
+      WriteLn(Lunw.lo[1]);
+    end.
+    ''',
+    '5' + #10);
 end;
 
 initialization

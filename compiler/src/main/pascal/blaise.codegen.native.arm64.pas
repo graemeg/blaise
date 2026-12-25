@@ -23871,7 +23871,7 @@ end;
 
 const
   { the start of an object's text, for its unwind table }
-  TEXT_START = 'Lunw_lo';
+  TEXT_START = 'Lunw.lo';
 
 { The object's unwind block (docs/exception-unwind-cleanup-design.adoc):
   a label closing the object's text, then the block in __DATA,__blaise_unw.
