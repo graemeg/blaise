@@ -53,6 +53,12 @@ Consequences visible to a program:
   missing or extra argument is a compile-time error.
 * Every other call keeps the same order: a receiver that contains a call,
   then every argument, left to right, whatever the type of the argument.
+* A class, interface, string or dynamic-array argument that is read before
+  an argument that may call, and that this call does not own, is held by a
+  reference of the caller's own until the call returns, or until the
+  statement ends: the later argument may free its source (`P(H.FO,
+  ClearO())`).  A local of the routine that nothing else reaches needs no
+  such reference.
 
 == Rationale
 

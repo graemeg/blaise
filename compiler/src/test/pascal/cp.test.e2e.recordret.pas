@@ -320,6 +320,7 @@ type
       integer pair, so the result's first field came back as whatever the
       destructor left in d0. }
     procedure TestRun_FloatRecordResult_OwnedReceiverReleased;
+    procedure TestRun_ArgumentFreedByLaterArgument_Kept;
   end;
 
 implementation
@@ -3561,6 +3562,101 @@ begin
     '6 1 2 1 s3 1' + LE +
     '2 2 2 2 s3 2' + LE +
     '7 2 2 2 s3 2' + LE, 0);
+end;
+
+procedure TE2ERecordReturnTests.TestRun_ArgumentFreedByLaterArgument_Kept;
+const
+  Src = '''
+    program Kept;
+    type
+      IFoo = interface function Get(): Int64; end;
+      TFoo = class(TObject, IFoo)
+        V: Int64;
+        constructor Create(AV: Int64);
+        destructor Destroy(); override;
+        function Get(): Int64;
+      end;
+      THolder = class
+        FI: IFoo;
+        FS: string;
+        FO: TFoo;
+        Arr: array of Int64;
+      end;
+    var
+      H: THolder;
+      GI: IFoo;
+    constructor TFoo.Create(AV: Int64); begin V := AV; end;
+    destructor TFoo.Destroy(); begin WriteLn('destroy ', V); V := -1; inherited Destroy(); end;
+    function TFoo.Get(): Int64; begin Result := V; end;
+    function Hd(): THolder; begin Result := H; end;
+    function ClearI(): string; begin H.FI := nil; Result := 'x'; end;
+    function ClearS(): string; begin H.FS := ''; Result := 'x'; end;
+    function ClearO(): string; begin H.FO := nil; Result := 'x'; end;
+    function ClearA(): string;
+    var
+      Junk: array of Int64;
+      K: Int64;
+    begin
+      H.Arr := nil;
+      SetLength(Junk, 3);
+      for K := 0 to 2 do
+        Junk[K] := 777;
+      Result := 'x';
+    end;
+    function ModI(): Int64; begin GI := TFoo.Create(99); Result := 1; end;
+    procedure PI(A: IFoo; B: string); begin WriteLn('intf ', A.Get(), ' ', B); end;
+    procedure PS(A: string; B: string); begin WriteLn('str ', A, ' ', B); end;
+    procedure PO(A: TFoo; B: string); begin WriteLn('obj ', A.V, ' ', B); end;
+    procedure PA(const A: array of Int64; S: string); begin WriteLn('open ', Length(A), ' ', A[0], ' ', A[2], ' ', S); end;
+    procedure PD(A: array of Int64; S: string); begin WriteLn('dyn ', Length(A), ' ', A[0], ' ', A[2], ' ', S); end;
+    procedure PC(const A: IFoo; B: Int64); begin WriteLn('const ', A.Get(), ' ', B); end;
+    begin
+      H := THolder.Create();
+      H.FI := TFoo.Create(1);
+      PI(Hd().FI, ClearI());
+      H.FI := TFoo.Create(2);
+      PI(H.FI, ClearI());
+      H.FS := 'abc' + IntToStr(Length('four'));
+      PS(Hd().FS, ClearS());
+      H.FS := 'def' + IntToStr(Length('four'));
+      PS(H.FS, ClearS());
+      H.FO := TFoo.Create(3);
+      PO(Hd().FO, ClearO());
+      H.FO := TFoo.Create(4);
+      PO(H.FO, ClearO());
+      SetLength(H.Arr, 3);
+      H.Arr[0] := 1;
+      H.Arr[2] := 3;
+      PA(Hd().Arr, ClearA());
+      SetLength(H.Arr, 3);
+      H.Arr[0] := 4;
+      H.Arr[2] := 6;
+      PD(Hd().Arr, ClearA());
+      GI := TFoo.Create(5);
+      PC(GI, ModI());
+      WriteLn('end')
+    end.
+    ''';
+begin
+  { a class, interface, string or dynamic array argument that a later argument frees is kept for the call }
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    'intf 1 x' + LE +
+    'destroy 1' + LE +
+    'intf 2 x' + LE +
+    'destroy 2' + LE +
+    'str abc4 x' + LE +
+    'str def4 x' + LE +
+    'obj 3 x' + LE +
+    'destroy 3' + LE +
+    'obj 4 x' + LE +
+    'destroy 4' + LE +
+    'open 3 1 3 x' + LE +
+    'dyn 3 4 6 x' + LE +
+    'const 5 1' + LE +
+    'destroy 5' + LE +
+    'end' + LE +
+    'destroy 99' + LE, 0)
 end;
 
 initialization

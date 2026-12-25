@@ -412,6 +412,11 @@ type
       A plain owned local also pins when the callee signature carries a var/out
       string param (the F(L, L) alias hazard), via APinPlain. }
     function  IsPinnedBorrowedStrArg(AArg: TASTExpr; APinPlain: Boolean): Boolean;
+    { True for an argument that a call to its right could free while the
+      argument waits on the stack: a class, interface or dynamic array it
+      does not own, read from anywhere but a local of this routine that
+      nothing else reaches }
+    function  PinsArg(AArg: TASTExpr): Boolean;
     { True when AParams has any var/out string param (the F(const A; var B)
       alias hazard that forces a plain-local source to pin). }
     function  ParamsHaveVarString(AParams: TObjectList): Boolean;
@@ -1912,6 +1917,29 @@ begin
   end;
 end;
 
+function TArm64Backend.PinsArg(AArg: TASTExpr): Boolean;
+var
+  IE: TIdentExpr;
+begin
+  Result := False;
+  if (AArg = nil) or (AArg.ResolvedType = nil) or
+     not (AArg.ResolvedType.Kind in [tyClass, tyInterface, tyDynArray]) or
+     (AArg is TNilLiteral) or ArcExprOwnsRef(AArg) or IsWeakSlotRead(AArg) then
+    Exit;
+  if AArg is TIdentExpr then
+  begin
+    IE := TIdentExpr(AArg);
+    if IE.IsConstant or IE.IsImplicitSelfMethod then
+      Exit;
+    { a local or a by-value parameter: only this frame holds it }
+    if (not IE.IsGlobal) and (IE.ParamMode = pmNone) and
+       (IE.ImplicitFieldInfo = nil) and not Self.IsCaptured(IE.Name) and
+       (FAppendReach.IndexOf(IE.Name) < 0) then
+      Exit;
+  end;
+  Result := True;
+end;
+
 function TArm64Backend.IsPinnedBorrowedStrArg(AArg: TASTExpr;
   APinPlain: Boolean): Boolean;
 var
@@ -1924,7 +1952,10 @@ begin
   Result := False;
   if AArg = nil then Exit;
   if AArg is TStringLiteral then Exit;
-  if not (AArg is TIdentExpr) then Exit;
+  { a field, an element or anything else read through a path: a later
+    argument can reach it (PS(Hd().FS, ClearS()) freed it twice) }
+  if not (AArg is TIdentExpr) then
+    Exit(not ArcExprOwnsRef(AArg) and not ArcExprIsUnownedStrTransient(AArg));
   IE := TIdentExpr(AArg);
   if IE.IsImplicitSelfMethod then Exit;   { owned return — not a borrow }
   if IE.IsConstant then Exit;             { immortal literal data }
@@ -18653,7 +18684,34 @@ var
   CtorClass: TRecordTypeDesc;
   CtorSym, CtorSlot: string;
   CtorLine, RecvOff: Int;
+  LastMayCall: Int;
+
+  { a reference (Arg, in x0; an interface's itab in x1) that an argument to
+    its right may free while it waits on the stack takes a reference of its
+    own, parked for one release after the call }
+  procedure PinBorrowed(AShape: string);
+  begin
+    if (I >= LastMayCall) or not Self.PinsArg(Arg) then
+      Exit;
+    EmitStoreSlot('x0', StrTransSlot(TransTop + TransN));
+    UnwParkOpen(TransTop + TransN);
+    Self.Emit(#9'str x1, [sp, #-16]!');
+    if AShape = 'D' then
+      EmitCallSym('_DynArrayAddRef')
+    else
+      EmitCallSym('_ClassAddRef');
+    Self.Emit(#9'ldr x1, [sp], #16');
+    EmitLoadSlot('x0', StrTransSlot(TransTop + TransN));
+    TransShapes := TransShapes + AShape;
+    Inc(TransN);
+    FStrTransTop := TransTop + TransN;
+  end;
+
 begin
+  LastMayCall := AArgs.Count - 1;
+  while (LastMayCall >= 0) and
+        not ExprMayCall(TASTExpr(AArgs.Items[LastMayCall])) do
+    LastMayCall := LastMayCall - 1;
   SetLength(RecH, AArgs.Count);
   for I := 0 to AArgs.Count - 1 do
     RecH[I] := -1;
@@ -18909,7 +18967,9 @@ begin
             TransShapes := TransShapes + 'D';
             Inc(TransN);
             FStrTransTop := TransTop + TransN;
-          end;
+          end
+          else
+            PinBorrowed('D');
           EmitPushX0();
           PopRegs.Add(Self.NextIntArgDest(NInt, StackOff));
           Self.Emit(#9'ldr x0, [sp]');
@@ -19257,7 +19317,9 @@ begin
           TransShapes := TransShapes + 'C';
           Inc(TransN);
           FStrTransTop := TransTop + TransN;
-        end;
+        end
+        else
+          PinBorrowed('C');
         { obj then itab, matching the PopRegs order (pops run in reverse) }
         EmitPushX0();
         Self.Emit(#9'str x1, [sp, #-16]!');
@@ -19503,7 +19565,13 @@ begin
           TransShapes := TransShapes + 'D';
           Inc(TransN);
           FStrTransTop := TransTop + TransN;
-        end;
+        end
+        else if (Arg.ResolvedType <> nil) and
+                (Arg.ResolvedType.Kind = tyDynArray) then
+          PinBorrowed('D')
+        else if (Arg.ResolvedType <> nil) and
+                (Arg.ResolvedType.Kind = tyClass) then
+          PinBorrowed('C');
         if IsVariadicArg or (NInt >= 8) then
         begin
           if I < ADecl.Params.Count then

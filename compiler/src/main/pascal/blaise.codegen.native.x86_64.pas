@@ -1687,9 +1687,16 @@ type
     { Evaluates argument AArg into a slot, if evaluating it later would show: it makes a call, or it is a
       number that a call to its right may change.  A reference in a variable
       is left where it is: read early, it could be freed by that call.
-      AFatByValue: a method pointer is read by EmitExprToEax. }
+      AFatByValue: a method pointer is read by EmitExprToEax.  APin: AArg is
+      a reference a later argument may free (PinsArg); the slot takes a
+      reference of its own, released at the end of the statement. }
     procedure PreEvalArg(AArg: TASTExpr; AByRef, AIsOpenArray,
-      AFatByValue: Boolean);
+      AFatByValue, APin: Boolean);
+    { True for an argument that a call to its right could free while the
+      slot holds it: a class, interface or dynamic array the argument does
+      not own, read from anywhere but a local of this routine that nothing
+      else reaches }
+    function PinsArg(AArg: TASTExpr): Boolean;
     { Loads AArg from its slot if PreEvalArg evaluated it in form AForm }
     function LoadPreArg(AArg: TASTExpr; AForm: Int): Boolean;
     { Phase C — post-call epilogue: releases pinned/consumed const-string
@@ -24775,8 +24782,32 @@ begin
     IsJumboSet(AArg.ResolvedType);
 end;
 
+function TX86_64Backend.PinsArg(AArg: TASTExpr): Boolean;
+var
+  IE: TIdentExpr;
+begin
+  Result := False;
+  if (AArg = nil) or (AArg.ResolvedType = nil) or
+     not (AArg.ResolvedType.Kind in [tyClass, tyInterface, tyDynArray]) or
+     (AArg is TNilLiteral) or NativeExprOwnsRef(AArg) or
+     ArcExprOwnsRef(AArg) or IsWeakSlotRead(AArg) then
+    Exit;
+  if AArg is TIdentExpr then
+  begin
+    IE := TIdentExpr(AArg);
+    if IE.IsConstant or IE.IsImplicitSelfMethod then
+      Exit;
+    { a local or a by-value parameter: only this frame holds it }
+    if (not IE.IsGlobal) and (IE.ParamMode = pmNone) and
+       (IE.ImplicitFieldInfo = nil) and not Self.IsCaptured(IE.Name) and
+       (FConstArgUnsafe.IndexOf(IE.Name) < 0) then
+      Exit;
+  end;
+  Result := True;
+end;
+
 procedure TX86_64Backend.PreEvalArg(AArg: TASTExpr; AByRef, AIsOpenArray,
-  AFatByValue: Boolean);
+  AFatByValue, APin: Boolean);
 var
   Slot: string;
   Form: Int;
@@ -24788,7 +24819,7 @@ begin
      ((AArg is TIdentExpr) and TIdentExpr(AArg).IsConstant) or
      ((AArg is TFieldAccessExpr) and TFieldAccessExpr(AArg).IsConstant) then
     Exit;
-  if not ExprMayCall(AArg) and
+  if not APin and not ExprMayCall(AArg) and
      (AByRef or AIsOpenArray or
       not (Own.IsNumeric() or (Own.Kind in [tyBoolean, tyEnum]) or
            ((Own.Kind = tySet) and not IsJumboSet(Own)))) then
@@ -24816,6 +24847,14 @@ begin
     Self.Emit(#9'movq %rcx, 8(%rax)');
     Self.Emit(#9'popq %rcx');
     Self.Emit(#9'movq %rcx, (%rax)');
+    if APin then
+    begin
+      { the obj, at the slot's first word }
+      Self.Emit(#9'movq %rcx, %rdi');
+      Self.Emit(#9'callq _ClassAddRef');
+      Self.Emit(Format(#9'movq %s, %%rax', [Slot]));
+      Self.DeferNativeRelease('_ClassRelease');
+    end;
   end
   else
   begin
@@ -24834,6 +24873,19 @@ begin
       Self.Emit(Format(#9'movsd %%xmm0, %s', [Slot]))
     else
       Self.Emit(Format(#9'movq %%rax, %s', [Slot]));
+    if APin and (Form = preValue) then
+    begin
+      Self.Emit(#9'movq %rax, %rdi');
+      if Own.Kind = tyDynArray then
+        Self.Emit(#9'callq _DynArrayAddRef')
+      else
+        Self.Emit(#9'callq _ClassAddRef');
+      Self.Emit(Format(#9'movq %s, %%rax', [Slot]));
+      if Own.Kind = tyDynArray then
+        Self.DeferNativeRelease('_DynArrayRelease')
+      else
+        Self.DeferNativeRelease('_ClassRelease');
+    end;
   end;
   FPreArgs.Add(AArg);
   FPreForms.Add(Form);
@@ -24884,7 +24936,17 @@ var
   ValStr: Boolean;
   PinPlain: Boolean;
   Mode: TConstArgMode;
-  LastCall: Int;
+  LastCall, LastMayCall, LastPin: Int;
+
+  function VarPosAt(AIdx: Int): Boolean;
+  begin
+    Result := ((AParams <> nil) and (AIdx < AParams.Count) and
+               TMethodParam(AParams.Items[AIdx]).IsVarParam) or
+              ((AProcParams <> nil) and (AIdx < AProcParams.Count) and
+               TProcParamInfo(AProcParams.Items[AIdx]).IsVarParam) or
+              Self.VarFlagAt(AVarFlags, AIdx);
+  end;
+
 begin
   Result := 0;
   if AArgs = nil then Exit;
@@ -24903,6 +24965,16 @@ begin
   while (LastCall > 0) and
         not HoistsWithCall(TASTExpr(AArgs.Items[LastCall])) do
     LastCall := LastCall - 1;
+  { a reference read before an argument that may call is held by its slot
+    (PinsArg), and so it is read in its turn: what comes before it too }
+  LastMayCall := AArgs.Count - 1;
+  while (LastMayCall >= 0) and
+        not ExprMayCall(TASTExpr(AArgs.Items[LastMayCall])) do
+    LastMayCall := LastMayCall - 1;
+  LastPin := -1;
+  for I := 0 to LastMayCall - 1 do
+    if not VarPosAt(I) and Self.PinsArg(TASTExpr(AArgs.Items[I])) then
+      LastPin := I;
   for I := 0 to AArgs.Count - 1 do
   begin
     Arg := TASTExpr(AArgs.Items[I]);
@@ -25178,8 +25250,9 @@ begin
       end;
     end;
 
-    if I < LastCall then
-      Self.PreEvalArg(Arg, IsVarPos, IsOAPos, Par = nil);
+    if (I < LastCall) or (I <= LastPin) then
+      Self.PreEvalArg(Arg, IsVarPos, IsOAPos, Par = nil,
+        (I < LastMayCall) and not IsVarPos and Self.PinsArg(Arg));
     ADepths.Add(-1);
     AKinds.Add(akNone);
   end;
