@@ -74,7 +74,102 @@ function ExtractBifFromObject(const AObjectFile: string;
 function LoadEmbeddedBifString(const AObjectFile: string;
                                AFormat: TObjectFormat): string;
 
+{ False when AData, the bytes of an object file, ends before a part that its
+  own headers name: a copy or a write was interrupted.  The interface section
+  may still be complete then, so its presence says nothing about the rest. }
+function ObjectIsWhole(const AData: string): Boolean;
+
 implementation
+
+{ The ACount-byte little-endian number at AOff; -1 when it lies outside. }
+function NumberAt(const AData: string; AOff: Int64; ACount: Int): Int64;
+var
+  I: Int;
+begin
+  if (AOff < 0) or (AOff + ACount > Length(AData)) then
+    Exit(-1);
+  Result := 0;
+  for I := ACount - 1 downto 0 do
+    Result := (Result shl 8) or OrdAt(AData, Int(AOff) + I);
+end;
+
+{ An ELF64 object: the section headers and what each describes. }
+function ElfIsWhole(const AData: string): Boolean;
+const
+  NoBits = 8;
+var
+  Table, Hdr, HdrSize, Count, I: Int64;
+begin
+  Table := NumberAt(AData, 40, 8);
+  HdrSize := NumberAt(AData, 58, 2);
+  Count := NumberAt(AData, 60, 2);
+  if (Table < 0) or (HdrSize < 0) or (Count < 0) or
+     (Table + HdrSize * Count > Length(AData)) then
+    Exit(False);
+  for I := 0 to Count - 1 do
+  begin
+    Hdr := Table + I * HdrSize;
+    if (NumberAt(AData, Hdr + 4, 4) <> NoBits) and
+       (NumberAt(AData, Hdr + 24, 8) + NumberAt(AData, Hdr + 32, 8) >
+        Length(AData)) then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
+{ A 64-bit Mach-O object: the load commands, and the segments, relocations and
+  symbols they describe. }
+function MachOIsWhole(const AData: string): Boolean;
+const
+  LcSymtab = 2;
+  LcSegment64 = $19;
+var
+  Cmd, Size, Sec, I, J: Int64;
+
+  function Fits(AOff, ASize: Int64): Boolean;
+  begin
+    Result := AOff + ASize <= Length(AData);
+  end;
+
+begin
+  Result := False;
+  Cmd := 32;
+  for I := 1 to NumberAt(AData, 16, 4) do
+  begin
+    Size := NumberAt(AData, Cmd + 4, 4);
+    if (Size < 8) or not Fits(Cmd, Size) then Exit;
+    case NumberAt(AData, Cmd, 4) of
+      LcSegment64:
+        begin
+          if not Fits(NumberAt(AData, Cmd + 40, 8),
+                      NumberAt(AData, Cmd + 48, 8)) then Exit;
+          for J := 0 to NumberAt(AData, Cmd + 64, 4) - 1 do
+          begin
+            Sec := Cmd + 72 + J * 80;
+            if not Fits(NumberAt(AData, Sec + 56, 4),
+                        8 * NumberAt(AData, Sec + 60, 4)) then Exit;
+          end;
+        end;
+      LcSymtab:
+        if not Fits(NumberAt(AData, Cmd + 8, 4),
+                    16 * NumberAt(AData, Cmd + 12, 4)) or
+           not Fits(NumberAt(AData, Cmd + 16, 4),
+                    NumberAt(AData, Cmd + 20, 4)) then Exit;
+    end;
+    Cmd := Cmd + Size;
+  end;
+  Result := NumberAt(AData, 16, 4) >= 0;
+end;
+
+function ObjectIsWhole(const AData: string): Boolean;
+begin
+  case NumberAt(AData, 0, 4) of
+    $464C457F: Result := ElfIsWhole(AData);
+    $FEEDFACF: Result := MachOIsWhole(AData);
+  else
+    Result := Length(AData) >= 4;
+  end;
+end;
 
 function SectionName(AFormat: TObjectFormat): string;
 begin

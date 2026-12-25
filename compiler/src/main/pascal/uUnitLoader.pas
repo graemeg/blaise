@@ -404,6 +404,13 @@ var
   Bytes: string;
 begin
   Result := nil;
+  { A shorter object can still hold its whole interface; the link would fail,
+    in every build until the file is deleted. }
+  if not ObjectIsWhole(ReadBifBytes(APath)) then
+  begin
+    WriteLn(StdErr, 'note: ', APath, ' is cut short; not used');
+    Exit;
+  end;
   { the object may be ELF or Mach-O depending on the target that produced it —
     sniff rather than assume, so a macOS .o is probed the same way }
   Bytes := LoadEmbeddedBifString(APath, DetectObjectFormat(APath));

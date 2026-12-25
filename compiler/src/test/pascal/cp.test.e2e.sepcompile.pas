@@ -366,6 +366,9 @@ type
     procedure TestUnitCache_MissingDirectory_IsCreated;
     procedure TestCachedObject_FromAnotherTarget_IsRebuilt;
     procedure TestCachedObject_SameContainerOtherOS_IsRebuilt;
+    { a unit's object that ends too early is compiled again, wherever it is
+      cut; the interface in it may be complete }
+    procedure TestRun_UnitObjectCutShort;
     { BUG-20261216-unit-cache-defines: a unit cached without a --define was
       reused after rebuilding with it, so its IFDEF branch never compiled }
     procedure TestCachedObject_OtherDefines_IsRebuilt;
@@ -10337,6 +10340,53 @@ begin
       '1 3 1' + #10 +
       '2 9000' + #10, Captured);
   end
+end;
+
+procedure TSepCompileTests.TestRun_UnitObjectCutShort;
+const
+  Prog = '''
+    program p;
+    uses CutUnit;
+    begin
+      WriteLn(Third());
+    end.
+    ''';
+var
+  Output, ObjPath, Whole: string;
+  Code, I: Int;
+begin
+  if not E2ERunsOnHost() or not ToolchainAvailable() then
+  begin
+    Ignore('<no toolchain for the target>');
+    Exit;
+  end;
+  WriteScratchUnit('''
+    unit CutUnit;
+    interface
+    function Third: string;
+    implementation
+    const
+      Names: array[0..2] of string = ('one', 'two', 'three');
+    function Third: string;
+    begin
+      Result := Names[2];
+    end;
+    end.
+    ''');
+  CompileAndRunInScratch(Prog, Output, Code);
+  AssertEquals('whole', 'three', Trim(Output));
+  ObjPath := FScratch + '/cutunit.o';
+  Whole := ReadFile(ObjPath);
+  AssertTrue('the object is written', Length(Whole) > 0);
+  for I := 0 to 8 do
+  begin
+    if I = 8 then
+      WriteFile(ObjPath, Copy(Whole, 0, Length(Whole) - 1))
+    else
+      WriteFile(ObjPath, Copy(Whole, 0, Length(Whole) * I div 8));
+    CompileAndRunInScratch(Prog, Output, Code);
+    AssertEquals('cut ' + IntToStr(I), 'three', Trim(Output));
+  end;
 end;
 
 initialization
