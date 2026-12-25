@@ -27,6 +27,7 @@ type
       with the field, so SetLength on it resizes the field's element; a
       field-backed property passes to a var parameter }
     procedure TestRun_ElementOfPropertyValueIsResizable;
+    procedure TestRun_IndexedProperty_ReceiverBeforeIndex;
     { the index of an indexed property is converted to the property's index
       type and checked, however the property is reached: P[X], O[X], on an
       element, an interface, a record, a field and a type, inside a method and
@@ -1664,6 +1665,90 @@ begin
     '99' + LE +
     '6 6 11 11' + LE +
     '7766' + LE, 0);
+end;
+
+procedure TE2EPropertyTests.TestRun_IndexedProperty_ReceiverBeforeIndex;
+const
+  Src = '''
+    program PropOrder;
+    uses
+      SysUtils;
+    type
+      TBig = record
+        V, W, X: Int;
+        function Plus(N: Int): TBig;
+      end;
+      TObj = class
+        FB: TBig;
+        function GetB(I: Int): TBig;
+        function GetN(I: Int): Int;
+        property Big[I: Int]: TBig read GetB;
+        property Num[I: Int]: Int read GetN;
+      end;
+    var
+      H: TObj;
+      L: string;
+    function I(K: Int): Int;
+    begin
+      L := L + IntToStr(K);
+      Result := K
+    end;
+    function G(K: Int): TObj;
+    begin
+      I(K);
+      Result := H
+    end;
+    function New(K: Int): TObj;
+    begin
+      I(K);
+      Result := TObj.Create();
+      Result.FB.V := 100
+    end;
+    function TBig.Plus(N: Int): TBig;
+    begin
+      Result.V := V + N;
+      Result.W := W;
+      Result.X := X
+    end;
+    function TObj.GetB(I: Int): TBig;
+    begin
+      Result.V := FB.V + I
+    end;
+    function TObj.GetN(I: Int): Int;
+    begin
+      Result := FB.V + I
+    end;
+    procedure Q(N: Int);
+    begin
+      WriteLn(N, ' ', L);
+      L := ''
+    end;
+    var
+      B: TBig;
+    begin
+      H := TObj.Create();
+      H.FB.V := 10;
+      B := G(1).Big[I(2)];
+      Q(B.V);
+      B := New(1).Big[I(2)];
+      Q(B.V);
+      Q(G(1).Big[I(2)].V);
+      Q(G(1).Num[I(2)]);
+      Q(New(1).Num[I(2)]);
+      Q(G(1).Big[I(2)].Plus(I(3)).V);
+      Q(H.Big[I(1)].V)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '12 12' + LE +
+    '102 12' + LE +
+    '12 12' + LE +
+    '12 12' + LE +
+    '102 12' + LE +
+    '15 123' + LE +
+    '11 1' + LE, 0);
 end;
 
 initialization

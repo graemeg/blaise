@@ -10515,6 +10515,7 @@ procedure TArm64Backend.EmitPropReadCall(AFld: TFieldAccessExpr;
   const ASret: string);
 var
   Held: Boolean;
+  RecvFirst: Boolean;
 begin
   { method-backed property read: a getter call on the receiver.  The value
     lands wherever the getter's return convention puts it (x0 for scalars,
@@ -10544,6 +10545,13 @@ begin
              (AFld.PropIndexExpr.ResolvedType.Kind = tyString))) then
       InternalError('indexed property read with a non-integer index was not ' +
         'lowered to its getter call', AFld);
+  end;
+  { a receiver that runs code comes before the index, as in a method call; one
+    that is only read is loaded after it }
+  RecvFirst := (AFld.PropIndexExpr <> nil) and (AFld.Base <> nil) and
+    ExprMayCall(AFld.Base);
+  if (AFld.PropIndexExpr <> nil) and not RecvFirst then
+  begin
     Self.EmitExprToX0(AFld.PropIndexExpr);
     EmitPushX0();
   end;
@@ -10621,7 +10629,14 @@ begin
     if not Held then
       EmitHoldRecv();
   end;
-  if AFld.PropIndexExpr <> nil then
+  if RecvFirst then
+  begin
+    EmitPushX0();
+    Self.EmitExprToX0(AFld.PropIndexExpr);
+    Self.Emit(#9'mov x1, x0');
+    EmitPopTo('x0');
+  end
+  else if AFld.PropIndexExpr <> nil then
     EmitPopTo('x1');
   { a large record getter writes its Result through x8 }
   if ASret <> '' then
