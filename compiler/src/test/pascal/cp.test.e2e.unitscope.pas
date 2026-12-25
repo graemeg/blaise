@@ -92,6 +92,9 @@ type
     procedure TestRun_PropertyOverStaticVar_ReceiverValues;
     procedure TestRun_PropertyOverStaticVar_ReceiverReleased;
     procedure TestRun_PropertyOverStaticVar_WrittenThrough;
+    { a call qualified by a unit's name }
+    procedure TestRun_QualifiedCall;
+    procedure TestRun_QualifiedProceduralVariable;
   end;
 
 implementation
@@ -2619,6 +2622,211 @@ begin
     end.
     ''',
     'mk q mk ix 7 7 mk z8 mk 5 9 3 ');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_QualifiedCall;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function Conv(A: Int): Int;
+    procedure Bar;
+    implementation
+    function Conv(A: Int): Int;
+    begin
+      Result := A + 1;
+    end;
+    procedure Bar;
+    begin
+      WriteLn(9);
+    end;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    type
+      Conv = Byte;
+    implementation
+    end.
+    ''');
+  AssertPrints('beside a type and a variable', '''
+    program p;
+    uses ua, ub;
+    var
+      Bar: Int;
+    begin
+      WriteLn(ua.Conv(300));
+      WriteLn(ua.Conv(300));
+      ua.Bar();
+    end.
+    ''',
+    '301' + #10 + '301' + #10 + '9' + #10);
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TF = function(A: Int): Int;
+    var
+      FV: TF;
+    type
+      Conv = Byte;
+    function Ov(A: Int): Int;
+    function G<T>(A: T): T;
+    implementation
+    function K(A: Int): Int;
+    begin
+      Result := A + 1;
+    end;
+    function Ov(A: Int): Int;
+    begin
+      Result := A + 2;
+    end;
+    function G<T>(A: T): T;
+    begin
+      Result := A;
+    end;
+    initialization
+    FV := @K;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    uses ua;
+    type
+      FV = Byte;
+      Ov = Byte;
+    function Conv(A: Int): Int;
+    implementation
+    function Conv(A: Int): Int;
+    begin
+      Result := A;
+    end;
+    end.
+    ''');
+  AssertPrints('casts, own routines', '''
+    program p;
+    uses ua, ub;
+    var
+      Foo: Int;
+    function Bar(A: Int): Int;
+    begin
+      Result := A + 3;
+    end;
+    begin
+      WriteLn(ua.FV(4));
+      WriteLn(ua.FV(8));
+      WriteLn(ua.Conv(300));
+      WriteLn(ua.Ov(10));
+      WriteLn(p.Bar(10));
+    end.
+    ''',
+    '5' + #10 + '9' + #10 + '44' + #10 + '12' + #10 + '13' + #10);
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    function G<T>(A: T): T;
+    implementation
+    function G<T>(A: T): T;
+    begin
+      Result := A;
+    end;
+    end.
+    ''');
+  AssertPrints('a generic function', '''
+    program p;
+    uses ua;
+    begin
+      WriteLn(ua.G<Int>(7));
+    end.
+    ''',
+    '7' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_QualifiedProceduralVariable;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ua', '''
+    unit ua;
+    interface
+    type
+      TF = function(A: Int): Int;
+      TP = procedure(A: Int);
+    var
+      FV: TF;
+      PV: TP;
+    implementation
+    function K(A: Int): Int;
+    begin
+      Result := A + 1;
+    end;
+    procedure P(A: Int);
+    begin
+      Write(A + 1, ' ');
+    end;
+    initialization
+    FV := @K;
+    PV := @P;
+    end.
+    ''');
+  AddUnit('ub', '''
+    unit ub;
+    interface
+    type
+      TF = function(A: Int): Int;
+      TP = procedure(A: Int);
+    var
+      FV: TF;
+      PV: TP;
+    implementation
+    function K(A: Int): Int;
+    begin
+      Result := A + 2;
+    end;
+    procedure P(A: Int);
+    begin
+      Write(A + 2, ' ');
+    end;
+    initialization
+    FV := @K;
+    PV := @P;
+    end.
+    ''');
+  AddUnit('uc', '''
+    unit uc;
+    interface
+    uses ub, ua;
+    procedure R;
+    implementation
+    procedure R;
+    begin
+      Write(FV(10), ' ');
+      Write(ub.FV(10), ' ');
+    end;
+    end.
+    ''');
+  AssertPrints('of two units', '''
+    program p;
+    uses uc, ua, ub;
+    begin
+      R();
+      Write(ua.FV(10), ' ', ub.FV(10), ' ');
+      Write(FV(10), ' ');
+      ua.PV(10);
+      PV(10);
+    end.
+    ''',
+    '11 12 11 12 12 11 12 ');
 end;
 
 initialization

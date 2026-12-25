@@ -1924,6 +1924,9 @@ type
     { AName looked up with every routine scope hidden: the module-level
       symbol a qualified reference can name, never a local, parameter or
       nested routine that shares its name. }
+    { What a call AUnit.AName(..) names: AUnit's own symbol; where that is not
+      to be had (a generic, an intrinsic), the module-level one. }
+    function QualifiedCallSym(const AUnit, AName: string): TSymbol;
     function LookupModuleLevel(const AName: string): TSymbol;
 
     { Define a module-scope global (interface var) with cross-unit
@@ -6192,6 +6195,14 @@ begin
   if (Result <> nil) and (Result.OwningUnit <> '')
      and not SameText(Result.OwningUnit, AUnit) then
     Result := nil;
+end;
+
+function TSemanticAnalyser.QualifiedCallSym(const AUnit,
+  AName: string): TSymbol;
+begin
+  Result := Self.ResolveQualified(AUnit, AName);
+  if Result = nil then
+    Result := Self.LookupModuleLevel(AName);
 end;
 
 function TSemanticAnalyser.LookupModuleLevel(const AName: string): TSymbol;
@@ -25821,6 +25832,7 @@ end;
 
 procedure TSemanticAnalyser.AnalyseProcCall(ACall: TProcCall);
 var
+  VarEmitName: string;
   BareOwner: TRecordTypeDesc;
   InstName: string;
   ArgsAnalysed: Boolean;
@@ -25846,7 +25858,7 @@ begin
   { A unit-qualified call names a module-level routine: a local or
     parameter of the same name is not a candidate. }
   if ACall.QualifierUnit <> '' then
-    Sym := Self.LookupModuleLevel(ACall.Name)
+    Sym := Self.QualifiedCallSym(ACall.QualifierUnit, ACall.Name)
   else
   begin
     Sym := FTable.Lookup(ACall.Name);
@@ -25983,6 +25995,11 @@ begin
          not Self.HidesGeneric(GenericTypeBaseName(InstName),
            FTable.GenericDeclUnit(GenericTypeBaseName(InstName))) then
         Sym := FTable.Lookup(InstName);
+      { Unit.F<Int>(X): the instance is of this unit; the qualifier has
+        done its work }
+      if SameText(ACall.QualifierUnit,
+           FTable.GenericRoutineDeclUnit(GenericTypeBaseName(InstName))) then
+        ACall.QualifierUnit := '';
     end;
   end;
   { Recognise, reject, explain: FPC/Delphi FillChar fills BYTES, and Blaise
@@ -26025,6 +26042,10 @@ begin
     ACall.ResolvedProcType     := Sym.TypeDesc;
     PT := TProceduralTypeDesc(Sym.TypeDesc);
     AnalyseProcTypeCallArgs(ACall.Args, PT, ACall.Name, ACall.Line, ACall.Col);
+    { the owner's symbol: the backends look the variable up by name }
+    VarEmitName := ContestedVarEmitName(Sym, ACall.QualifierUnit <> '');
+    if VarEmitName <> '' then
+      ACall.Name := VarEmitName;
     Exit;
   end;
 
@@ -26746,6 +26767,7 @@ end;
 
 function TSemanticAnalyser.AnalyseFuncCallExpr(AExpr: TFuncCallExpr): TTypeDesc;
 var
+  VarEmitName: string;
   BareOwner: TRecordTypeDesc;
   InstName: string;
   ArgsAnalysed: Boolean;
@@ -27057,7 +27079,7 @@ begin
   { A unit-qualified call names a module-level routine (as in
     AnalyseProcCall). }
   if AExpr.QualifierUnit <> '' then
-    Sym := Self.LookupModuleLevel(AExpr.Name)
+    Sym := Self.QualifiedCallSym(AExpr.QualifierUnit, AExpr.Name)
   else
   begin
     Sym := FTable.Lookup(AExpr.Name);
@@ -27191,6 +27213,11 @@ begin
          not Self.HidesGeneric(GenericTypeBaseName(InstName),
            FTable.GenericDeclUnit(GenericTypeBaseName(InstName))) then
         Sym := FTable.Lookup(InstName);
+      { Unit.F<Int>(X): the instance is of this unit; the qualifier has
+        done its work }
+      if SameText(AExpr.QualifierUnit,
+           FTable.GenericRoutineDeclUnit(GenericTypeBaseName(InstName))) then
+        AExpr.QualifierUnit := '';
     end;
   end;
   { Concat(...) is a builtin only when nothing named Concat is in scope (as
@@ -27281,6 +27308,10 @@ begin
     { Validate arg count + types against the signature. }
     PT := TProceduralTypeDesc(Sym.TypeDesc);
     AnalyseProcTypeCallArgs(AExpr.Args, PT, AExpr.Name, AExpr.Line, AExpr.Col);
+    { the owner's symbol: the backends look the variable up by name }
+    VarEmitName := ContestedVarEmitName(Sym, AExpr.QualifierUnit <> '');
+    if VarEmitName <> '' then
+      AExpr.Name := VarEmitName;
     Result := PT.ReturnType;
     if Result = nil then
       Result := FTable.TypeVoid;
