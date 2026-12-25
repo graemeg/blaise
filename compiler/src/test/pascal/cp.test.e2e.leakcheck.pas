@@ -466,6 +466,12 @@ type
       the statement, in the same routine, catches (it leaked), and kept
       when the inner handler lets the loop go on }
     procedure TestDebug_RangeSpanningInnerTryReleased;
+    { A finally body that raises on the exception path replaces the
+      exception in flight, which is released (it leaked): a raise in the
+      finally, one replaced again by a handler, one caught inside the
+      finally, Exit and Continue out of the finally, nested finally
+      bodies, and a loop }
+    procedure TestDebug_FinallyReplacesException;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -7417,6 +7423,57 @@ begin
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertEquals('stdout', 'caught outside the loop' + LE +
     'a1 b2 loop done' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_FinallyReplacesException;
+const
+  Src = '''
+    program FinallyReplaced;
+    uses SysUtils;
+    function Run(C: Int): string;
+    var I: Int;
+    begin
+      Result := 'r';
+      case C of
+      1: try raise Exception.Create('first') finally raise Exception.Create('second') end;
+      2: try try raise Exception.Create('first') finally raise Exception.Create('second') end
+         except on E: Exception do raise Exception.Create('third') end;
+      3: try raise Exception.Create('first') finally try raise Exception.Create('inner') except end end;
+      4: try raise Exception.Create('first') finally Exit('exit') end;
+      5: for I := 1 to 3 do
+           try raise Exception.Create('first' + IntToStr(I)) finally if I < 3 then Continue end;
+      6: try
+           try raise Exception.Create('first') finally
+             try raise Exception.Create('mid') finally raise Exception.Create('last') end
+           end
+         finally Result := 'outer' end;
+      7: for I := 1 to 3 do
+           try
+             try raise Exception.Create('a' + IntToStr(I)) finally raise Exception.Create('b' + IntToStr(I)) end
+           except on E: Exception do Result := Result + E.Message end;
+      end;
+    end;
+    var C: Int;
+    begin
+      for C := 1 to 7 do
+        try WriteLn(C, ' ', Run(C)) except on E: Exception do WriteLn(C, ' caught ', E.Message) end;
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1 1 caught second' + LE +
+    '2 2 caught third' + LE +
+    '3 3 caught first' + LE +
+    '4 exit' + LE +
+    '5 5 caught first3' + LE +
+    '6 6 caught last' + LE +
+    '7 rb1b2b3' + LE, Output);
 end;
 
 initialization

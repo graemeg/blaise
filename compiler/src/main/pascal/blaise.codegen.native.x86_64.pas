@@ -18615,6 +18615,7 @@ var
   LblTry:    string;
   LblFinExc: string;
   LblEnd:    string;
+  HeldH:     Int;
 begin
   { a temporary open across this try belongs to the statement around it,
     which a handler here lets carry on }
@@ -18641,10 +18642,14 @@ begin
   Self.Emit(LblFinExc + ':');
   Self.Emit(#9'callq _CurrentException');
   Self.Emit(#9'pushq %rax');   { save exception pointer across finally body }
+  { the finally body may raise a new exception, which replaces this one
+    (design D1): a CLASS range at its depth releases it then (it leaked) }
+  HeldH := Self.UnwCtorOpen();
   Self.EmitPopExcFrame();
   FHeldLoops.Add(FBreakLabels.Count);
   Self.EmitStmtList(AStmt.FinallyBody.Stmts);
   FHeldLoops.Delete(FHeldLoops.Count - 1);
+  Self.UnwStrTempClose(HeldH);
   Self.Emit(#9'popq %rdi');    { restore saved exception }
   Self.Emit(#9'callq _Reraise');
   Self.Emit(#9'jmp ' + LblEnd);  { unreachable; satisfies assembler block exit }

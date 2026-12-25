@@ -12762,7 +12762,7 @@ end;
 
 procedure TArm64Backend.EmitTryFinally(AStmt: TTryFinallyStmt);
 var
-  I, FinForN: Int;
+  I, FinForN, ShadowTop, ShadowH: Int;
   FrameSlot, ExcL, TryL, EndL: string;
 begin
   { the finally body's for loops follow the try body's in registration
@@ -12805,6 +12805,10 @@ begin
   Self.Emit(ExcL + ':');
   EmitCallSym('_CurrentException');
   Self.Emit(#9'str x0, [sp, #-16]!');
+  { the finally body may raise a new exception, which replaces this one
+    (design D1): a CLASS range over a copy releases it then (it leaked) }
+  ShadowTop := FOpndTop;
+  ShadowH := UnwShadowOpen(UNW_CLASS);
   EmitCallSym('_PopExcFrame');
   FExcDepth := FExcDepth - 1;
   FFinallyBodies.Delete(FFinallyBodies.Count - 1);
@@ -12814,6 +12818,8 @@ begin
   for I := 0 to AStmt.FinallyBody.Stmts.Count - 1 do
     EmitStmt(TASTStmt(AStmt.FinallyBody.Stmts.Items[I]));
   PopHeld();
+  UnwStrOpndClose(ShadowH);
+  FOpndTop := ShadowTop;
   Self.Emit(#9'ldr x0, [sp], #16');
   EmitCallSym('_Reraise');
   Self.Emit(EndL + ':');
