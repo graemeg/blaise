@@ -424,6 +424,9 @@ type
     { Exit from a for-in releases the base its collection was read off, once,
       through nested loops and finally blocks, after the finally ran }
     procedure TestDebug_ExitFromForIn_NoLeak;
+    { a case selector is still right after the release of the object it was
+      read off, whose destructor uses every scratch register }
+    procedure TestDebug_CaseSelectorOffTransient;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -6560,6 +6563,55 @@ begin
     'gone' + LE + '10 gone' + LE + '10' + LE +
     'gone' + LE + '20 gone' + LE + '20' + LE +
     'gone' + LE + '-1 gone' + LE + '-1' + LE + 'end' + LE + 'gone' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_CaseSelectorOffTransient;
+const
+  Src = '''
+    program CaseTemp;
+    uses SysUtils;
+    type
+      TE = class
+        S: Int64;
+        T: string;
+        constructor Create(A: Int64);
+        destructor Destroy; override;
+        function M(): Int64;
+        function Name(): string;
+      end;
+    var Gone: Int;
+    constructor TE.Create(A: Int64); begin S := A; T := 'n' + IntToStr(A) end;
+    destructor TE.Destroy;
+    begin
+      Gone := Gone + Length(Format('%d %s', [S, T])) * 0 + 1;
+      inherited Destroy();
+    end;
+    function TE.M(): Int64; begin Result := S end;
+    function TE.Name(): string; begin Result := T + '!' end;
+    function F(A: Int64): Int64; begin Result := A end;
+    procedure Go();
+    begin
+      case TE.Create(-1).M() of -1: WriteLn('1 ok') else WriteLn('1 wrong') end;
+      case F(TE.Create(-1).M()) of -5..-1: WriteLn('2 ok') else WriteLn('2 wrong') end;
+      case TE.Create(7).S of 1, 7: WriteLn('3 ok') else WriteLn('3 wrong') end;
+      case TE.Create(8).Name() of 'n8!': WriteLn('4 ok') else WriteLn('4 wrong') end;
+      case TE.Create(9).T of 'n9': WriteLn('5 ok') else WriteLn('5 wrong') end;
+      WriteLn(Gone);
+    end;
+    begin
+      Go();
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1 ok' + LE + '2 ok' + LE + '3 ok' + LE + '4 ok' + LE +
+    '5 ok' + LE + '5' + LE, Output);
 end;
 
 initialization

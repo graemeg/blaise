@@ -17962,11 +17962,16 @@ begin
   Self.EmitExprToEax(AStmt.Selector);
   if not AStmt.IsStringCase then
     Self.EmitNarrowToType(AStmt.Selector.ResolvedType);
+  { the selector may read a field off a transient, or be a method's result on
+    one: flush that deferred base now, evaluated once (BUG-049).  The release
+    calls a destructor, which keeps neither %rax nor %r10. }
+  if FPendingRelCount > CaseSelMark then
+  begin
+    Self.Emit(#9'pushq %rax');
+    Self.FlushNativePendingReleases(CaseSelMark);
+    Self.Emit(#9'popq %rax');
+  end;
   Self.Emit(#9'movq %rax, %r10');
-  { the selector may read a field off a transient; it is now safe in %r10, so
-    flush its deferred base (flush clobbers %rax/%rdi, not %r10).  Evaluated
-    once (BUG-049). }
-  Self.FlushNativePendingReleases(CaseSelMark);
 
   EndLbl  := Self.NewLabel('csend');
   ElseLbl := Self.NewLabel('cselse');
