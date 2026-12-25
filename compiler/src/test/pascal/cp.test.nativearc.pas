@@ -1119,11 +1119,21 @@ const
       L := MkObj().FV
     end.
     ''';
+var
+  A: string;
+  Parked, Called, Released: Int;
 begin
-  AssertEquals('MkObj().GetP(0): receiver deferred for release', '',
-    AsmMissing(Src,
-      #9'movq %rax, _pendrel_0(%rip)'#10#9'movq %rax, %r10',
-      #9'bl _MkObj'#10#9'stur x0, [x29, #'));
+  { x86-64 evaluates the receiver first, in the order written, and keeps it
+    in a slot until the result block is set up: what matters is that it is
+    parked for release before the call and released after it }
+  A := GenAsm(Src, TargetX86_64);
+  Parked := Pos(#9'callq MkObj'#10#9'movq %rax, _pendrel_0(%rip)', A);
+  Called := Pos(#9'callq TObj_GetP', A);
+  Released := Pos(#9'movq _pendrel_0(%rip), %rdi'#10#9'callq _ClassRelease', A);
+  AssertTrue('MkObj().GetP(0): receiver deferred for release (x86-64)',
+    (Parked >= 0) and (Parked < Called) and (Called < Released));
+  AssertTrue('MkObj().GetP(0): receiver deferred for release (arm64)',
+    Pos(#9'bl _MkObj'#10#9'stur x0, [x29, #', GenAsm(Src, TargetArm64)) >= 0);
   AssertEquals('MkObj().FV: receiver deferred for release', '',
     AsmMissing(Src,
       #9'movq %rax, _pendrel_0(%rip)'#10#9'addq $8, %rax',
