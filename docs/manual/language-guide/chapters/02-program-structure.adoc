@@ -25,6 +25,14 @@ begin
 end.
 ----
 
+The header is just the first line: `program Name;`.  The name identifies
+the program: it qualifies the program's own declarations, and is reserved
+at the top level (see Names and qualified names below).  It does not name
+the file or the executable.  The file is the one passed with `--source`,
+or named by `<mainSource>` in a PasBuild project; the executable takes its
+name from `--output`, or from `<executableName>`.  So `program Main;` in
+`Main.pas` can build `target/greeter`, as in the introduction.
+
 The declaration sections may come in any order and repeat, but a name
 must be declared before it is used.
 
@@ -53,8 +61,15 @@ include::../examples/02-structure/use-shapes.out[]
 ----
 
 The unit lives in a file named after it, in lower case: `Shapes` is
-`shapes.pas` (ADR-0021).  The compiler finds it on the unit path, and
-PasBuild sets that path from the project's layout.
+`shapes.pas` (ADR-0021).  The header, `unit Shapes;`, names the unit.
+The compiler finds the file from the name in the `uses` clause, not from
+the header: it tries the lower-case spelling first, then the name exactly
+as written, and a dotted name maps to a dotted file, so `IO.Files` is
+`io.files.pas`.  The header name is the unit's identity once found —
+declarations are reached under it — so keep the header, the `uses`
+spelling and the file name in step, apart from case.  The compiler finds
+it on the unit path, and PasBuild sets that path from the project's
+source directories.
 
 ==== Initialization and finalization
 
