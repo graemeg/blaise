@@ -1,9 +1,9 @@
+// tag::body[]
 program FirstLook;
 
 uses
   SysUtils, StrUtils, Generics.Collections;
 
-// tag::body[]
 // Count the words of a sentence, in the order they first appear.
 function WordCounts(const AText: string): TOrderedDictionary<string, Int>;
 var

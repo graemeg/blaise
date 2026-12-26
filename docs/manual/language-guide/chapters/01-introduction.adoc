@@ -67,8 +67,9 @@ A few things to notice, each covered in its own chapter:
   management explains how.
 * Every call has parentheses, even with no arguments: `Create()`,
   `WriteLn()`.
-* `for W in ...` visits each element of a collection; `for I := 0 to ...`
-  counts (xref:statements[]).
+* `for W in ...` visits each element of a collection directly; `for I := 0
+  to Counts.Count - 1` steps `I` through the indices 0, 1, 2, ... -- used
+  here to walk `Keys` and `Values` in parallel (xref:statements[]).
 * Comments start with `//`, or sit between `{` and `}`.
 
 === Building with PasBuild
