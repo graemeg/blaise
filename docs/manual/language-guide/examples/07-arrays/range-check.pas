@@ -3,13 +3,13 @@ program RangeCheck;
 uses
   SysUtils;
 
+// tag::body[]
 var
   Items: array of Int;
   Slots: array[1..3] of Int;
   I: Int;
 
 begin
-  // tag::body[]
   Items := [1, 2, 3];
   I := 3;
   try
@@ -25,5 +25,5 @@ begin
     on E: ERangeError do
       WriteLn('Slots[', I, ']: ', E.Message);
   end;
-  // end::body[]
 end.
+// end::body[]

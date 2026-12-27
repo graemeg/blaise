@@ -8,8 +8,8 @@ begin
   Result := A div B;
 end;
 
+// tag::body[]
 begin
-  // tag::body[]
   try
     WriteLn(Ratio(10, 0));
   except
@@ -17,5 +17,5 @@ begin
       WriteLn('caught: ', E.Message);
   end;
   WriteLn(IsInfinite(1.0 / 0.0));   // float division by zero gives an infinity
-  // end::body[]
 end.
+// end::body[]

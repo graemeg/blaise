@@ -26,8 +26,8 @@ begin
   WriteLn();
 end;
 
+// tag::body[]
 begin
-  // tag::body[]
   WriteLn(Length(Fib), ' ', High(Fib), ' ', Fib = nil);
   SetLength(Fib, 8);
   Fib[0] := 0;
@@ -44,5 +44,5 @@ begin
 
   Show('squares', Squares(5));
   Show('middle', Copy(Squares(5), 1, 3));
-  // end::body[]
 end.
+// end::body[]

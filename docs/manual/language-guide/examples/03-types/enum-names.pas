@@ -12,10 +12,10 @@ type
   end;
 // end::decl[]
 
+// tag::body[]
 var
   S: TStatus;
 begin
-  // tag::body[]
   for S := Low(TStatus) to High(TStatus) do
     WriteLn(Ord(S), ': ', TStatus.NameOf(S));
 
@@ -31,5 +31,5 @@ begin
     on E: EConvertError do
       WriteLn(E.Message);
   end;
-  // end::body[]
 end.
+// end::body[]

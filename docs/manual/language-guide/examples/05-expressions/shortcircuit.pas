@@ -6,13 +6,13 @@ begin
   Result := AValue;
 end;
 
+// tag::body[]
 begin
-  // tag::body[]
   WriteLn('and:');
   if Check('A', False) and Check('B', True) then
     WriteLn('  both');
   WriteLn('or:');
   if Check('A', True) or Check('B', True) then
     WriteLn('  either');
-  // end::body[]
 end.
+// end::body[]

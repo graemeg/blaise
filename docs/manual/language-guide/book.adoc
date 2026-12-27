@@ -27,10 +27,14 @@ link:{book-porting}[Coming to Blaise from Delphi and Free Pascal] first:
 it covers what is different in a few short chapters, and this book fills
 in the rest.
 
-Every example in it is a program that is compiled, and where it prints
-something, run, each time the book is built.  An example marked as
-rejected is one the compiler is shown to refuse, with the message quoted
-in the text.
+Most listings are excerpts from a complete program, showing the main
+block — its `var` declarations and `begin` … `end.`, or the routines and
+declarations the chapter is about — but not the `program` header or the
+`uses` clause.  The complete program, and the output it is run to
+produce, is in `language-guide/examples/`, grouped by chapter; that is
+what is compiled, and where it prints something, run, each time the book
+is built.  An example marked as rejected is one the compiler is shown to
+refuse, with the message quoted in the text.
 
 Where a chapter says _why_ Blaise works as it does, it names the decision
 record, `ADR-0002` for example, collected in

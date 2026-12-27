@@ -16,10 +16,10 @@ begin
   WriteLn();
 end;
 
+// tag::body[]
 var
   Weekend, Working, Meetings: TDays;
 begin
-  // tag::body[]
   Weekend := [Sat, Sun];
   Working := [Mon..Fri];
   Meetings := [Tue, Thu];
@@ -30,5 +30,5 @@ begin
   Include(Meetings, Sat);
   Show('meetings', Meetings);
   WriteLn(Sat in Weekend, ' ', Meetings <= Working);
-  // end::body[]
 end.
+// end::body[]

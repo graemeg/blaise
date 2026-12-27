@@ -34,13 +34,13 @@ begin
 end;
 // end::resize[]
 
+// tag::body[]
 begin
-  // tag::body[]
   Number(Fixed);
   SetLength(Grown, 5);
   Number(Grown);
   WriteLn(Sum(Fixed), ' ', Sum(Grown), ' ', Sum([100, 200]), ' ', Sum([]));
   Append(Grown, 10);
   WriteLn(Length(Grown), ' ', Sum(Grown));
-  // end::body[]
 end.
+// end::body[]

@@ -11,10 +11,10 @@ const
   SuitColours: array[TSuit] of string = ('black', 'red', 'red', 'black');
 // end::colours[]
 
+// tag::body[]
 var
   S: TSuit;
 begin
-  // tag::body[]
   S := Hearts;
   WriteLn(TSuit.NameOf(S), ' ', Ord(S), ' ', SuitColours[S]);
   WriteLn(TSuit.NameOf(Succ(S)), ' ', TSuit.NameOf(Pred(S)));
@@ -24,5 +24,5 @@ begin
   WriteLn();
   WriteLn(Ord(hsNotFound), ' ', Ord(High(THttpStatus)));
   WriteLn(TSuit.NameOf(TSuit(3)));
-  // end::body[]
 end.
+// end::body[]

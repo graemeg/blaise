@@ -1,11 +1,11 @@
 program Width;
 
+// tag::body[]
 var
   A, B: Byte;
   N: Int32;
   Big: Int;
 begin
-  // tag::body[]
   A := 255;
   B := 1;
   WriteLn(A + B);                 // promoted: 256, not 0
@@ -15,5 +15,5 @@ begin
   WriteLn(N);
   Big := High(Int);
   WriteLn(Big + 1);               // 64-bit arithmetic wraps
-  // end::body[]
 end.
+// end::body[]

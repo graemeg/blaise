@@ -3,10 +3,10 @@ program StringBasics;
 uses
   SysUtils;
 
+// tag::body[]
 var
   S, T: string;
 begin
-  // tag::body[]
   S := 'Hello';
   T := S + ', world';                 // concatenation
   WriteLn(T, ' (', Length(T), ' bytes)');
@@ -18,5 +18,5 @@ begin
   WriteLn(UpperCase(T), ' ', LowerCase(T));
   WriteLn('[', Trim('  padded  '), ']');
   WriteLn('apple' < 'banana', ' ', 'Zebra' < 'apple', ' ', SameText('ABC', 'abc'));
-  // end::body[]
 end.
+// end::body[]

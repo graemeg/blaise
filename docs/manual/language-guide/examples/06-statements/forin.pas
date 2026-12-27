@@ -7,6 +7,7 @@ type
   TColour = (Red, Green, Blue);
   TColours = set of TColour;
 
+// tag::body[]
 var
   Primes: array of Int;
   P: Int;
@@ -16,7 +17,6 @@ var
   Wanted: TColours;
   Count: Int;
 begin
-  // tag::body[]
   Primes := [2, 3, 5, 7];
   for P in Primes do
     Write(P, ' ');
@@ -32,5 +32,5 @@ begin
   for C in Wanted do
     Count := Count + 1;
   WriteLn(Count, ' colours');
-  // end::body[]
 end.
+// end::body[]

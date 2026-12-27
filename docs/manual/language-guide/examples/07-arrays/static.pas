@@ -21,8 +21,8 @@ begin
 end;
 // end::param[]
 
+// tag::body[]
 begin
-  // tag::body[]
   for I := Low(Scores) to High(Scores) do
     Scores[I] := I * 10;
   WriteLn(Length(Scores), ' scores, from ', Scores[1], ' to ', Scores[5]);
@@ -36,5 +36,5 @@ begin
   Dealt[Hearts] := 13;
   WriteLn(Dealt[Hearts], ' ', Dealt[Spades], ' ', Answer[Dealt[Spades] = 0]);
   WriteLn(SizeOf(Scores), ' bytes');
-  // end::body[]
 end.
+// end::body[]

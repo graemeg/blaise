@@ -1,10 +1,10 @@
 program Sharing;
 
+// tag::body[]
 var
   A, B, C: array of Int;
 
 begin
-  // tag::body[]
   A := [1, 2, 3];
   B := A;           // B and A share one array
   B[0] := 10;
@@ -17,5 +17,5 @@ begin
   SetLength(B, 4);  // resizing gives B its own array
   B[1] := 30;
   WriteLn(A[1], ' ', Length(A), ' ', Length(B));
-  // end::body[]
 end.
+// end::body[]

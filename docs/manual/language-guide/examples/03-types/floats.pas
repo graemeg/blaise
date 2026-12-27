@@ -3,12 +3,12 @@ program Floats;
 uses
   Math;
 
+// tag::body[]
 var
   D: Float64;
   S: Float32;
   I: Int;
 begin
-  // tag::body[]
   D := 1.0 / 3.0;
   S := 1.0 / 3.0;
   WriteLn(D);              // 15 significant digits
@@ -19,5 +19,5 @@ begin
   WriteLn(I div 2, ' ', I mod 2);
   WriteLn(Round(2.5), ' ', Round(3.5), ' ', Trunc(-2.7));
   WriteLn(Floor(-2.5), ' ', Ceil(-2.5), ' ', Frac(-2.75));
-  // end::body[]
 end.
+// end::body[]
