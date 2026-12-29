@@ -530,6 +530,8 @@ type
     procedure TestDebug_FatArgumentsOfIndirectCalls;
     { x86-64: Self of a record method that returns an interface }
     procedure TestDebug_RecordMethodReturningInterface;
+    { x86-64: 'X := P(N)' was read as a cast to a method pointer }
+    procedure TestDebug_MethodPointerFromProceduralCall;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -8891,6 +8893,58 @@ begin
     '66' + LE +
     'var 77' + LE +
     'var7 84' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_MethodPointerFromProceduralCall;
+const
+  Src = '''
+    program p6;
+    type T = class N: Int; function V: Int; end;
+      TMp = function: Int of object;
+      TH = class X: TMp; end;
+      TPF = function(A: Int): TMp;
+      TK = class F: TPF; function M(A: Int): TMp; static function S(A: Int): TMp; end;
+    function T.V: Int; begin Result := Self.N; end;
+    var O: T;
+    function F(A: Int): TMp; begin O.N := A; Result := @O.V; end;
+    function TK.M(A: Int): TMp; begin Result := F(A); end;
+    static function TK.S(A: Int): TMp; begin Result := F(A); end;
+    procedure Go;
+    var X: TMp; H: TH; D: array of TMp; K: TK; P: TPF; N: Int;
+    begin
+      O := T.Create(); K := TK.Create(); H := TH.Create(); SetLength(D, 2);
+      X := F(1); WriteLn(X());
+      K.F := @F;
+      X := K.M(2); WriteLn(X());
+      X := TK.S(3); WriteLn(X());
+      P := @F; N := 6;
+      X := P(N); WriteLn(X());
+    X := P(4); WriteLn(X());
+    X := K.F(5); WriteLn(X());
+      F(1); K.M(1); TK.S(1); 
+    P(1);
+    K.F(1);
+    H.X := F(7); WriteLn(H.X());
+    D[1] := K.M(8); X := D[1]; WriteLn(X());
+    end;
+    begin Go(); end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1' + LE +
+    '2' + LE +
+    '3' + LE +
+    '6' + LE +
+    '4' + LE +
+    '5' + LE +
+    '7' + LE +
+    '8' + LE, Output);
 end;
 
 initialization

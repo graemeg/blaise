@@ -19506,6 +19506,8 @@ begin
        (TProceduralTypeDesc(Asgn.ResolvedLhsType).IsMethodPtr) and
        (Asgn.Expr is TFuncCallExpr) and
        (TFuncCallExpr(Asgn.Expr).ResolvedDecl = nil) and
+       not TFuncCallExpr(Asgn.Expr).IsIndirectCall and
+       not TFuncCallExpr(Asgn.Expr).IsProcFieldCall and
        (TFuncCallExpr(Asgn.Expr).Args.Count = 1) then
     begin
       { Destination address → %rdi }
