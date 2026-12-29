@@ -109,7 +109,7 @@ type
 
     { The teardown twin of NoteDepInitUnit: when a dependency unit's body is
       compiled elsewhere, the program epilogue must still call that unit's
-      <Unit>.fini() (user finalization section + ARC release of the unit's
+      <Unit>.0fini() (user finalization section + ARC release of the unit's
       managed globals) at main_exit.  Registration order matches the init
       list; the emitter calls the fini list in REVERSE (last initialised,
       first finalised).  AHasFini mirrors the shared UnitNeedsFini predicate
@@ -357,7 +357,7 @@ function UnitBlockHasManagedGlobals(ABlock: TBlock): Boolean;
   module-level variables. }
 procedure CollectManagedStatics(ABlock: TBlock; ADest: TObjectList);
 
-{ True when AUnit must export a <Unit>.fini procedure: it has a user
+{ True when AUnit must export a <Unit>.0fini procedure: it has a user
   `finalization` section and/or managed module-level globals or static vars
   to release.
   This is THE shared predicate for per-unit ARC teardown — the unit's own
@@ -474,6 +474,9 @@ function CodegenMangle(const AName: string): string;
   '.init' was also the type label of a class init when a unit was called
   typeinfo. }
 function UnitInitSym(const AUnitName: string): string;
+
+{ The symbol of its teardown routine: 'Net.Tcp.0fini'. }
+function UnitFiniSym(const AUnitName: string): string;
 
 { The interface name a typeinfo REFERENCE must be emitted under: the resolved
   descriptor's own name when the semantic pass supplied one, else the source
@@ -1514,6 +1517,11 @@ end;
 function UnitInitSym(const AUnitName: string): string;
 begin
   Result := CodegenMangle(AUnitName) + '.0init';
+end;
+
+function UnitFiniSym(const AUnitName: string): string;
+begin
+  Result := CodegenMangle(AUnitName) + '.0fini';
 end;
 
 { What stands for the character C in an assembler's symbol; '' when C stays. }

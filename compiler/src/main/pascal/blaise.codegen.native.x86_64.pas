@@ -455,9 +455,9 @@ type
       AppendUnit order.  $main calls <Unit>_init for each, in order, after
       _SetArgs — mirrors the QBE backend's EmitMainHeader loop. }
     FUnitInitNames: TStringList;
-    { Names of dependency units that export a <Unit>.fini (user finalization
+    { Names of dependency units that export a <Unit>.0fini (user finalization
       section and/or managed globals to release), in AppendUnit /
-      NoteDepFiniUnit order.  $main calls <Unit>.fini for each in REVERSE
+      NoteDepFiniUnit order.  $main calls <Unit>.0fini for each in REVERSE
       order at main_exit, AFTER the program's own EmitGlobalReleases —
       mirrors FUnitInitNames. }
     FUnitFiniNames: TStringList;
@@ -587,16 +587,16 @@ type
     procedure EmitGlobalReleases;
     { The program's teardown routine (PROG_TEARDOWN_SYM), in REVERSE
       initialisation order: the main thread's threadvars, the program's
-      globals, each <Unit>.fini last initialised first, then the generic
+      globals, each <Unit>.0fini last initialised first, then the generic
       static slots.  Called from EmitProgram after main. }
     procedure EmitProgramTeardown;
     { Release ONE ARC-managed global slot (owner-prefixed name AName of type
       ATy) via the shared ArcScopeExitReleaseKind dispatch.  The single walk
       body behind BOTH program-exit teardown (EmitGlobalReleases) and the
-      per-unit <Unit>.fini walk (EmitUnit), so they cannot drift apart. }
+      per-unit <Unit>.0fini walk (EmitUnit), so they cannot drift apart. }
     procedure EmitGlobalReleaseOne(const AName: string; ATy: TTypeDesc);
     procedure EmitTakeGlobal(const ASlot: string);
-    { The <Unit>.fini release walk over one unit block's module-level var
+    { The <Unit>.0fini release walk over one unit block's module-level var
       decls: releases every managed, non-threadvar, non-[Unretained] global
       via EmitGlobalReleaseOne and records the owner-prefixed name in
       FFiniReleased so the whole-program EmitGlobalReleases does not release
@@ -817,7 +817,7 @@ type
     procedure EmitVarAddr(const AName: string; const ADstReg: string);
     { Operands for the two halves of an interface fat pointer.  Locals occupy
       a contiguous 16-byte slot (obj at the slot base, itab 8 bytes above);
-      globals are two separate .data labels, AName + '.obj'/'.itab'. }
+      globals are two separate .data labels, AName + '.0obj'/'.0itab'. }
     function IntfObjOperand(const AName: string; AIsGlobal: Boolean): string;
     function IntfItabOperand(const AName: string; AIsGlobal: Boolean): string;
     { Push the (itab, obj) pair of a named interface ident source — itab
@@ -2670,7 +2670,7 @@ procedure TX86_64Backend.EmitGenStaticRegistrations(AInstances,
       if not GenericStaticNeedsRelease(F) then Continue;
       Slot := F.ClassVarEmitName;
       if F.ResolvedType.Kind = tyInterface then
-        Slot := Slot + '.obj';
+        Slot := Slot + '.0obj';
       Self.Emit(Format(#9'leaq %s(%%rip), %%rdi', [Slot]));
       Self.Emit(Format(#9'leaq %s.release(%%rip), %%rsi',
         [F.ClassVarEmitName]));
@@ -2716,8 +2716,8 @@ begin
     Self.EmitGlobalReleaseOne(N, T);
     if T.Kind = tyInterface then
     begin
-      Self.Emit(Format(#9'movq $0, %s.obj(%%rip)', [N]));
-      Self.Emit(Format(#9'movq $0, %s.itab(%%rip)', [N]));
+      Self.Emit(Format(#9'movq $0, %s.0obj(%%rip)', [N]));
+      Self.Emit(Format(#9'movq $0, %s.0itab(%%rip)', [N]));
     end
     else
     begin
@@ -3287,12 +3287,12 @@ begin
       Self.Emit('.balign 8');
       if Copy(Name, 0, 2) <> '.L' then
       begin
-        Self.Emit(Self.GlobalBindDir(Name, '.obj') + Name + '.obj');
-        Self.Emit(Self.GlobalBindDir(Name, '.itab') + Name + '.itab');
+        Self.Emit(Self.GlobalBindDir(Name, '.0obj') + Name + '.0obj');
+        Self.Emit(Self.GlobalBindDir(Name, '.0itab') + Name + '.0itab');
       end;
-      Self.Emit(Name + '.obj:');
+      Self.Emit(Name + '.0obj:');
       Self.Emit(#9'.quad 0');
-      Self.Emit(Name + '.itab:');
+      Self.Emit(Name + '.0itab:');
       Self.Emit(#9'.quad 0');
       Continue;
     end;
@@ -3425,7 +3425,7 @@ begin
   Ty := Self.GlobalType(AName);
   Lbl := AName;
   if Ty.Kind = tyInterface then
-    Lbl := AName + '.obj';
+    Lbl := AName + '.0obj';
   Self.Emit('.text');
   Self.Emit('_tvf.' + AName + ':');
   Self.Emit(#9'pushq %rbp');
@@ -3511,11 +3511,11 @@ begin
   if (AType <> nil) and (AType.Kind = tyInterface) then
   begin
     Self.Emit('.balign 8');
-    Self.Emit(Self.GlobalBindDir(AName, '.obj') + AName + '.obj');
-    Self.Emit(Self.GlobalBindDir(AName, '.itab') + AName + '.itab');
-    Self.Emit(AName + '.obj:');
+    Self.Emit(Self.GlobalBindDir(AName, '.0obj') + AName + '.0obj');
+    Self.Emit(Self.GlobalBindDir(AName, '.0itab') + AName + '.0itab');
+    Self.Emit(AName + '.0obj:');
     Self.Emit(#9'.skip 8');
-    Self.Emit(AName + '.itab:');
+    Self.Emit(AName + '.0itab:');
     Self.Emit(#9'.skip 8');
     Exit;
   end;
@@ -3774,14 +3774,14 @@ begin
     program's own globals: the program body ran after every unit's
     initialisation, so it is torn down before them, and an object a
     program global holds (an application, a thread it owns) is destroyed
-    while the units it uses are still alive.  Last, each <Unit>.fini, last
+    while the units it uses are still alive.  Last, each <Unit>.0fini, last
     initialised first: that unit's finalization section, then the release
     of its managed globals -- including implementation-section privates
     this translation unit cannot name. }
   Self.Emit(#9'callq _ThreadVarsRelease');
   Self.EmitGlobalReleases();
   for I := FUnitFiniNames.Count - 1 downto 0 do
-    Self.Emit(#9'callq ' + FUnitFiniNames.Strings[I] + '.fini');
+    Self.Emit(#9'callq ' + UnitFiniSym(FUnitFiniNames.Strings[I]));
   { the static vars of generic instances, after EVERY unit's fini: a unit
     finalized late may still read one (runtime.arc _StaticSlotsRelease) }
   Self.Emit(#9'callq _StaticSlotsRelease');
@@ -3798,7 +3798,7 @@ procedure TX86_64Backend.EmitGlobalReleases;
   Both dispatch on the shared ArcScopeExitReleaseKind classifier (see
   EmitGlobalReleaseOne) so they cannot drift apart on which type kinds they
   cover.  UNIT-owned globals are NOT released here: each unit's own
-  <Unit>.fini (emitted in the unit's translation unit, where impl-section
+  <Unit>.0fini (emitted in the unit's translation unit, where impl-section
   privates are reachable) releases them, and $main calls the finis in
   reverse init order just before this walk.  Hence the two skips below —
   imported globals (incremental mode: the owning unit's object holds both
@@ -3823,7 +3823,7 @@ begin
     { Thread-var globals live in TLS and are not released here (matches the
       data-section split; their lifetime is per-thread, not program-global). }
     if Self.IsThreadVarGlobal(Name) then Continue;
-    { Unit-owned: released by the owning unit's <Unit>.fini, called above. }
+    { Unit-owned: released by the owning unit's <Unit>.0fini, called above. }
     if Self.IsImportedGlobal(Name) then Continue;
     if FFiniReleased.IndexOf(Name) >= 0 then Continue;
     { a generic instance's static var: released once, after every unit's
@@ -3905,12 +3905,12 @@ begin
         begin
           if Self.IsWeakGlobal(AName) then
           begin
-            Self.Emit(Format(#9'leaq %s.obj(%%rip), %%rdi', [AName]));
+            Self.Emit(Format(#9'leaq %s.0obj(%%rip), %%rdi', [AName]));
             Self.Emit(#9'callq _WeakClear');
           end
           else
           begin
-            Self.EmitTakeGlobal(AName + '.obj');
+            Self.EmitTakeGlobal(AName + '.0obj');
             Self.Emit(#9'callq _ClassRelease');
           end;
         end;
@@ -7346,7 +7346,7 @@ end;
 
 { The obj half of an interface fat pointer.  Locals: the 16-byte slot base
   (VarOperand returns the low address = obj).  Globals: a dedicated label
-  AName + '.obj', registered for emission in EmitDataSection. }
+  AName + '.0obj', registered for emission in EmitDataSection. }
 function TX86_64Backend.IntfObjOperand(const AName: string; AIsGlobal: Boolean): string;
 begin
   if (not AIsGlobal) and Self.IsLocal(AName) then
@@ -7354,11 +7354,11 @@ begin
   else if Self.IsThreadVarGlobal(AName) then
   begin
     Self.NoteThreadVarTouch(AName);
-    Result := Self.Tls().DirectOperand(Self.GlobalSymName(AName) + '.obj')
+    Result := Self.Tls().DirectOperand(Self.GlobalSymName(AName) + '.0obj')
   end
   else
     { Owner-prefixed label matching EmitDataSection's <Name>.obj definition. }
-    Result := Self.GlobalSymName(AName) + '.obj(%rip)';
+    Result := Self.GlobalSymName(AName) + '.0obj(%rip)';
 end;
 
 procedure TX86_64Backend.EmitLeaqIntfGlobal(const AName: string;
@@ -7369,17 +7369,17 @@ begin
   if Self.IsThreadVarGlobal(AName) then
   begin
     Self.NoteThreadVarTouch(AName);
-    Self.Tls().EmitAddress(Self.GlobalSymName(AName) + '.obj', ADstReg,
+    Self.Tls().EmitAddress(Self.GlobalSymName(AName) + '.0obj', ADstReg,
       @Self.Emit);
   end
   else
-    Self.Emit(Format(#9'leaq %s.obj(%%rip), %s',
+    Self.Emit(Format(#9'leaq %s.0obj(%%rip), %s',
       [Self.GlobalSymName(AName), ADstReg]));
 end;
 
 { The itab half of an interface fat pointer.  Locals: 8 bytes above the obj
   slot (the slot base address is the obj operand, so add 8 to its rbp offset).
-  Globals: a dedicated label AName + '.itab'. }
+  Globals: a dedicated label AName + '.0itab'. }
 function TX86_64Backend.IntfItabOperand(const AName: string; AIsGlobal: Boolean): string;
 var
   Off: Int;
@@ -7393,10 +7393,10 @@ begin
   else if Self.IsThreadVarGlobal(AName) then
   begin
     Self.NoteThreadVarTouch(AName);
-    Result := Self.Tls().DirectOperand(Self.GlobalSymName(AName) + '.itab')
+    Result := Self.Tls().DirectOperand(Self.GlobalSymName(AName) + '.0itab')
   end
   else
-    Result := Self.GlobalSymName(AName) + '.itab(%rip)';
+    Result := Self.GlobalSymName(AName) + '.0itab(%rip)';
 end;
 
 procedure TX86_64Backend.LoadIntfIdentPair(AIdent: TIdentExpr;
@@ -31212,7 +31212,7 @@ begin
           Self.MarkThreadVar(VD.Names.Strings[J]);
         if VD.IsUnretained then
           Self.MarkUnretainedGlobal(VD.Names.Strings[J]);
-        { Mirror EmitProgram's weak registration so the <Unit>.fini walk
+        { Mirror EmitProgram's weak registration so the <Unit>.0fini walk
           clears a [Weak] slot instead of strong-releasing it. }
         if VD.IsWeak then
           Self.MarkWeakGlobal(VD.Names.Strings[J]);
@@ -31239,7 +31239,7 @@ begin
           Self.MarkThreadVar(VD.Names.Strings[J]);
         if VD.IsUnretained then
           Self.MarkUnretainedGlobal(VD.Names.Strings[J]);
-        { Mirror EmitProgram's weak registration so the <Unit>.fini walk
+        { Mirror EmitProgram's weak registration so the <Unit>.0fini walk
           clears a [Weak] slot instead of strong-releasing it. }
         if VD.IsWeak then
           Self.MarkWeakGlobal(VD.Names.Strings[J]);
@@ -31343,7 +31343,7 @@ begin
     Self.Emit('.type ' + UnitInitSym(AUnit.Name) + ', @function');
   end;
 
-  { Per-unit teardown: emit <Unit>.fini when the shared UnitNeedsFini
+  { Per-unit teardown: emit <Unit>.0fini when the shared UnitNeedsFini
     predicate holds (user finalization section and/or managed module
     globals).  The program's $main calls every registered fini at main_exit
     in REVERSE init order, BEFORE its own EmitGlobalReleases.  The fini
@@ -31368,18 +31368,18 @@ begin
     FFinallyStack := TList<TCompoundStmt>.Create();
     FHeldLoops.Clear();
     Self.Emit('.text');
-    { An RTL unit's <Unit>.fini must be WEAK: the RTL Makefile
+    { An RTL unit's <Unit>.0fini must be WEAK: the RTL Makefile
       builds each RTL object whole-program-per-unit, so a dependency RTL
       unit (e.g. rtl.platform, imported by both rtl.platform.posix and
       rtl.platform.layout.linux) has its fini inlined into every importing
-      object.  A strong .globl then multiply-defines <Unit>.fini across
+      object.  A strong .globl then multiply-defines <Unit>.0fini across
       archive members and an end-user link fails (GH #191) — exactly the
       RTL-function weak treatment of GH #180, which this site missed. }
     if IsRtlUnit(AUnit.Name) then
-      Self.Emit('.weak ' + NativeMangle(AUnit.Name) + '.fini')
+      Self.Emit('.weak ' + UnitFiniSym(AUnit.Name))
     else
-      Self.Emit('.globl ' + NativeMangle(AUnit.Name) + '.fini');
-    Self.Emit(NativeMangle(AUnit.Name) + '.fini:');
+      Self.Emit('.globl ' + UnitFiniSym(AUnit.Name));
+    Self.Emit(UnitFiniSym(AUnit.Name) + ':');
     Self.Emit(#9'pushq %rbp');
     Self.Emit(#9'movq %rsp, %rbp');
     Self.TvArmBegin(SavedArmNodes, SavedArmPos);
@@ -31392,7 +31392,7 @@ begin
     Self.Emit(#9'leave');
     Self.Emit(#9'ret');
     Self.TvArmEnd(SavedArmNodes, SavedArmPos);
-    Self.Emit('.type ' + NativeMangle(AUnit.Name) + '.fini, @function');
+    Self.Emit('.type ' + UnitFiniSym(AUnit.Name) + ', @function');
   end;
 
   { Class data section: typeinfo, vtables, field-cleanup functions for the
@@ -31457,7 +31457,7 @@ end;
 procedure TX86_64Backend.NoteDepFiniUnit(const AUnitName: string;
   AHasFini: Boolean);
 begin
-  { Separate-compilation: the dep's <Unit>.fini is in its own object; record
+  { Separate-compilation: the dep's <Unit>.0fini is in its own object; record
     the mangled name so EmitProgram's $main calls it at main_exit (in reverse
     registration order).  Mangling matches EmitUnit's
     FUnitFiniNames.Add(NativeMangle(AUnit.Name)). }

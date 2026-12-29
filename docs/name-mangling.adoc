@@ -174,14 +174,18 @@ spell one:
 | `gsv.<instance>.<field>`
 | static variable of a generic instance
 
-| `<unit>.0init`, `<unit>.fini` (x86-64), `<unit>.final` (arm64)
+| `<unit>.0init`, `<unit>.0fini`
 | initialisation and teardown of a unit
 
 | `_g.<name>`, `_tv.<name>`, `_ts.<name>`, `_tvn.<name>`, `_tvf.<name>`
 | variables on arm64; thread variables
 
-| `<variable>.obj`, `<variable>.itab`
-| the halves of an interface variable
+| `<variable>.0obj`, `<variable>.0itab`
+| the halves of an interface variable on x86-64
+
+| `__enumname.<unit>.n<N>`, `__attr.<type>.c<N>`, `__attr.<type>.m<N>.n<N>`
+| routines the compiler writes: the names of an enumeration's members, the
+  attributes of a class and of its methods
 
 | `__s.n<N>`, `__d.n<N>`
 | string and floating-point literals
@@ -251,14 +255,15 @@ dots.
 === Composed names
 
 The rule holds for the finished symbol, not only for the declared name.  The
-routine `join` of a unit `pthread` composes to `pthread_join`, and becomes
-`program.pthread_join`.  `OwnSymbol` applies the rule wherever a finished symbol
+routine `TObject_ToString` of a program is a listed name as declared; a name
+with a unit's prefix has the `.0.` in it and is none.  `OwnSymbol` applies the rule wherever a finished symbol
 is stored.  The symbols of members and nested routines have dots in them and
 never coincide with a listed name.
 
 === Visibility in ELF objects
 
-A program's or unit's symbols are defined `.hidden` on ELF targets.  A program
+A program's own symbols are defined `.hidden` on ELF targets.  (A symbol with a
+dot, as every one of a unit has, is not: no C library defines one.)  A program
 that links the C library dynamically and declares its own `malloc` keeps it to
 itself: the library goes on calling its own.  Listed names are not hidden.
 
@@ -367,7 +372,7 @@ type
 ... etc.
 ----
 
-Emitted: `$MyUnit_TMyClass..DoIt`, `$typeinfo.MyUnit_TMyClass`, etc.
+Emitted: `$MyUnit.0.TMyClass..DoIt`, `$typeinfo.MyUnit.0.TMyClass`, etc.
 The class inherits `TObject_Destroy` (bare) via its vtable — the vtable
 entries are stored as `$TObject_Destroy` because `TObject` is in
 `System` (unmangled).

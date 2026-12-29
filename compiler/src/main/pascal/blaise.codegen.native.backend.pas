@@ -338,7 +338,7 @@ type
     procedure NoteDepInitUnit(const AUnitName: string;
       AHasInit: Boolean); virtual;
     { Teardown twin of NoteDepInitUnit: register a dep unit whose
-      <Unit>.fini (user finalization + managed-global release) is compiled
+      <Unit>.0fini (user finalization + managed-global release) is compiled
       elsewhere so $main calls it at main_exit, in reverse init order.
       Concrete backends that maintain a fini-call list override this; the
       default is a no-op (the arm64 backend does not emit per-unit fini

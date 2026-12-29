@@ -138,6 +138,9 @@ type
     { a plain class whose interface is an instance of a generic, or has a
       namesake in another used unit }
     procedure TestRun_CachedClassKeepsItsInterfaces;
+    { classes, variables and routines that spell the teardown of a unit, the
+      halves of an interface variable and the routines the compiler writes }
+    procedure TestRun_LabelsBesideUnitsAndVariables;
   end;
 
 implementation
@@ -5413,6 +5416,96 @@ begin
     end.
     ''',
     '11 13' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_LabelsBesideUnitsAndVariables;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('typeinfo', '''
+    unit typeinfo;
+    interface
+    procedure Hi();
+    implementation
+    procedure Hi(); begin WriteLn('hi'); end;
+    initialization
+      WriteLn('init');
+    finalization
+      WriteLn('fin');
+    end.
+    ''');
+  AssertPrints('the teardown of a unit', '''
+    program p;
+    uses typeinfo;
+    type
+      final = class V: Int; end;
+      fini = class V: Int; end;
+    var A: final; B: fini;
+    begin
+      A := final.Create(); B := fini.Create(); A.V := 1; B.V := 2;
+      Hi(); WriteLn(A.V, B.V, A.ClassName, B.ClassName);
+    end.
+    ''',
+    'init' + #10 +
+    'hi' + #10 +
+    '12finalfini' + #10 +
+    'fin' + #10);
+  AssertPrints('the halves of an interface variable', '''
+    program p;
+    type
+      IFoo = interface procedure Say(); end;
+      obj = class(TObject, IFoo) procedure Say(); end;
+      itab = class N: Int; end;
+    procedure obj.Say(); begin WriteLn('say'); end;
+    var typeinfo, vtable: IFoo; T: itab;
+    begin
+      typeinfo := obj.Create(); typeinfo.Say(); vtable := typeinfo; vtable.Say();
+      T := itab.Create(); T.N := 4; WriteLn(T.N, T.ClassName);
+    end.
+    ''',
+    'say' + #10 +
+    'say' + #10 +
+    '4itab' + #10);
+  AssertPrints('the thunk of an attribute', '''
+    program p;
+    type
+      TE = (eA, eB);
+      TA = class(TCustomAttribute)
+        F: Int;
+        constructor Create(A: Int);
+      end;
+    constructor TA.Create(A: Int); begin F := A; end;
+    type
+      [TA(5)]
+      TFoo = class V: Int; end;
+    procedure __attr_TFoo_c0(); begin WriteLn('mine'); end;
+    procedure __enumname__0(); begin WriteLn('mine2'); end;
+    procedure __enumname_p_0(); begin WriteLn('mine3'); end;
+    var E: TE; F: TFoo;
+    begin
+      E := eB; WriteLn(E); F := TFoo.Create(); __attr_TFoo_c0(); __enumname__0(); __enumname_p_0();
+    end.
+    ''',
+    '1' + #10 +
+    'mine' + #10 +
+    'mine2' + #10 +
+    'mine3' + #10);
+  AssertPrints('the names of an enumeration', '''
+    program q;
+    type TE = (eA, eB);
+    procedure __enumname__0(); begin WriteLn('mine2'); end;
+    procedure __enumname_q_0(); begin WriteLn('mine3'); end;
+    var E: TE; S: string;
+    begin
+      E := eB; S := TE.NameOf(E); WriteLn(S, Ord(E)); __enumname__0(); __enumname_q_0();
+    end.
+    ''',
+    'eB1' + #10 +
+    'mine2' + #10 +
+    'mine3' + #10);
 end;
 
 initialization

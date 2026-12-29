@@ -1249,7 +1249,7 @@ const
     ''';
 begin
   AssertEquals('the global''s storage is defined', '',
-    AsmMissing(Src, 'G.obj:', '_g.G:'));
+    AsmMissing(Src, 'G.0obj:', '_g.G:'));
 end;
 
 procedure TInterfaceTests.TestSemantic_InterfaceIndexedProperty_LowersToAccessorCalls;
@@ -1445,10 +1445,10 @@ var
   AsmText: string;
 begin
   { Z spills to the stack: its itab is the class's static one, not a slot
-    named after the variable (T.itab never existed; the link went dynamic
+    named after the variable (T.0itab never existed; the link went dynamic
     to find it and the program crashed) }
   AsmText := GenAsm(Src, TargetX86_64);
-  AssertTrue('no T.itab', Pos('T.itab', AsmText) < 0);
+  AssertTrue('no T.0itab', Pos('T.0itab', AsmText) < 0);
   AssertEquals('class itab on both ISAs', '',
     AsmMissing(Src, 'itab.TThing.', 'itab.TThing.'));
 end;

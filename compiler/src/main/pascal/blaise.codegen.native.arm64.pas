@@ -182,9 +182,9 @@ type
                                     declaration shadows a same-named var of a
                                     unit it uses, so GlobalSym checks it first }
     FUnitInits:   TStringList;   { emitted <unit>_init symbols, called by _main }
-    FUnitFinals:  TStringList;   { emitted <unit>.final symbols — called at
+    FUnitFinals:  TStringList;   { emitted <unit>.0fini symbols — called at
                                     program exit in REVERSE dependency order }
-    FFiniReleased: TStringList;  { global symbols a <unit>.final releases —
+    FFiniReleased: TStringList;  { global symbols a <unit>.0fini releases —
                                    _main's own exit walk skips them }
     FGlobalInits: TDictionary<string, string>;  { prefixed symbol -> .data
                                     directive for initialised globals }
@@ -1260,7 +1260,7 @@ type
     constructor Create(const ATarget: TTargetDesc); override;
     destructor Destroy; override;
     { Separate compilation: a dependency unit's body — and its <Unit>_init /
-      <Unit>.final — live in the dep's OWN object, so EmitUnit never runs for
+      <Unit>.0fini — live in the dep's OWN object, so EmitUnit never runs for
       it here and never fills FUnitInits/FUnitFinals.  These record the names
       anyway so _main still calls them.  Without the overrides arm64 inherited
       TNativeBackend's no-op and an incrementally built program called NO unit
@@ -23276,19 +23276,19 @@ begin
 
   { Initialization section: a parameterless <unit>_init routine that _main
     calls (in dependency order) right after _BlaiseInit.  Teardown is
-    <unit>.final, called at program exit in REVERSE order.  It is emitted on
+    <unit>.0fini, called at program exit in REVERSE order.  It is emitted on
     the shared UnitNeedsFini predicate -- a finalization section AND/OR
     managed module globals -- the same one the driver uses to register a
     dependency's final call (NoteDepFiniUnit), so the call list and the
     defined symbols cannot drift.  The release walk lives in the unit's OWN
     object, where implementation-section privates are reachable (x86-64
-    parity: <Unit>.fini). }
+    parity: <Unit>.0fini). }
   if UnitNeedsInit(AUnit) then
     EmitUnitInit(AUnit);
   EmitGenStaticReleaseRoutines();
   if UnitNeedsFini(AUnit) then
     EmitUnitSection(AUnit, AUnit.FinalStmts,
-      DarwinSym(CodegenMangle(AUnit.Name) + '.final'), FUnitFinals, AUnit);
+      DarwinSym(UnitFiniSym(AUnit.Name)), FUnitFinals, AUnit);
   EmitArrayConstData(AUnit.IntfBlock);
   EmitArrayConstData(AUnit.ImplBlock);
   FCurrentUnitName := '';
@@ -23313,12 +23313,12 @@ end;
 procedure TArm64Backend.NoteDepFiniUnit(const AUnitName: string;
   AHasFini: Boolean);
 begin
-  { Teardown twin: the dep's <Unit>.final lives in its own object.  AHasFini
+  { Teardown twin: the dep's <Unit>.0fini lives in its own object.  AHasFini
     is the shared UnitNeedsFini predicate EmitUnit emits the final on, and the
     mangling matches EmitUnit's exactly.  _main calls the finals in REVERSE
     registration order. }
   if AHasFini then
-    FUnitFinals.Add(DarwinSym(CodegenMangle(AUnitName) + '.final'));
+    FUnitFinals.Add(DarwinSym(UnitFiniSym(AUnitName)));
 end;
 
 procedure TArm64Backend.EmitUnitSection(AUnit: TUnit; AStmts: TObjectList;
@@ -23356,7 +23356,7 @@ begin
   Self.Emit('');
   { An RTL unit's final is WEAK, like its globals: every object
     that inlines the RTL unit carries a copy, and the copies must collapse
-    rather than multiply-define (x86-64 <Unit>.fini, GH #191). }
+    rather than multiply-define (x86-64 <Unit>.0fini, GH #191). }
   if (AReleaseUnit <> nil) and IsRtlUnit(AReleaseUnit.Name) then
     EmitWeakDef(ASym)
   else
@@ -23452,7 +23452,7 @@ begin
 end;
 
 { Release one unit's ARC-managed module globals -- the body of the unit's
-  teardown in <unit>.final.  Dispatches on the shared ArcScopeExitReleaseKind
+  teardown in <unit>.0fini.  Dispatches on the shared ArcScopeExitReleaseKind
   classifier and skips exactly what UnitBlockHasManagedGlobals skips (thread
   vars, [Unretained]), so the predicate that decides whether a final exists
   and the walk inside it agree.  Every symbol released here is recorded in

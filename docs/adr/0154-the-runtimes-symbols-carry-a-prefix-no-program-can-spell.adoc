@@ -34,7 +34,8 @@ spelt like identifiers too, and a declaration could coincide with them.
   `Classes.0.TStringList`, and with the unit's name in lower case for a runtime
   unit, `runtime.str.0.WriteDecimal`. No name contains `.0`, so the unit's name
   ends where it is first found. This applies to the interface section and the
-  implementation section alike. A unit's initialisation is `<unit>.0init`.
+  implementation section alike. A unit's initialisation is `<unit>.0init`,
+  its teardown `<unit>.0fini`.
 . The exceptions are listed one by one in `uRtlNames.pas`. They are the names
   that something reaches by their bare spelling: the code the backends emit, an
   `external name` clause, an `asm` block, or the linker. The names of the system
@@ -46,8 +47,7 @@ spelt like identifiers too, and a declaration could coincide with them.
   target. It also reports entries that nothing uses any more.
 . A program may declare any name. If the finished symbol of one of its
   declarations is on the list, the symbol becomes `program.<name>`, for example
-  `program.write`. The rule covers symbols composed of several names, such as
-  the routine `join` of a unit `pthread`, and the program's own `asm` blocks.
+  `program.write`. The rule covers the program's own `asm` blocks as well.
   The rule changes no other symbol of a program.
 . Every global label the compiler makes contains a dot (`typeinfo.TFoo`,
   `Classes.0init`), and so does every hidden variable or slot (`__sret.`,
@@ -61,7 +61,8 @@ spelt like identifiers too, and a declaration could coincide with them.
   a symbol is a dot and a digit there: `TBox<Int64>` is `TBox.1Int64.3`.  It
   is thus another symbol than that of a class `TBox_Int64`. A dot followed by
   a digit is only ever part of a declared name's encoding: such a character,
-  the `.0.` that ends a unit's name, or `.0init`. The overload `F()` is
+  the `.0.` that ends a unit's name, or a word after `.0`, as in `.0init`,
+  `.0fini`, `.0obj` and `.0itab`. The overload `F()` is
   `F.5`, which no numbered label can be.
 . A unit belongs to the runtime if its name is `System` or is in the list of
   shipped units in `uRtlNames.pas`. Any other unit named `runtime.*` or `rtl.*`
@@ -73,9 +74,9 @@ spelt like identifiers too, and a declaration could coincide with them.
    runtime defines behind its prefix, the message gives the full symbol.
 .. A name that a program binds with `external '<library>' name '<name>'` is
    exempt from that check, whatever it looks like.
-. On ELF targets the symbols of programs and units are hidden, except for the
-  listed names and those with a dot. A shared library cannot bind to them.
-  Methods, overloads and instances have dots and are thus not hidden; an
+. On ELF targets the symbols of a program are hidden, except for the listed
+  names and those with a dot, which every symbol of a unit has. A shared library cannot bind to them.
+  Those with a dot are not hidden; an
   executable exports them only to a shared library that refers to them.
 . In the name of an instance, a type argument declared by the program is
   qualified by the program's name, as one of a unit is by the unit's:

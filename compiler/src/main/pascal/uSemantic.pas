@@ -14497,7 +14497,7 @@ begin
         AttrUse.ResolvedClassName := Resolved;
         AttrUse.ResolvedClassType := FTable.FindType(Resolved);
         SynthesiseAttrThunk(AttrUse,
-          '__attr_' + TD.Name + '_c' + IntToStr(AttrIdx));
+          '__attr.' + TD.Name + '.c' + IntToStr(AttrIdx));
       end;
 
       { Copy inherited fields and vtable from parent class first.
@@ -14853,7 +14853,8 @@ begin
           AttrUse.ResolvedClassType := FTable.FindType(Resolved);
           if MDecl.IsPublished then
             SynthesiseAttrThunk(AttrUse,
-              '__attr_' + TD.Name + '_m' + IntToStr(J) + '_' + IntToStr(AttrIdx));
+              '__attr.' + TD.Name + '.m' + IntToStr(J) + '.n' +
+              IntToStr(AttrIdx));
         end;
 
         { Reject duplicate-without-overload at registration time.  Walk
@@ -21268,14 +21269,16 @@ begin
   Idx := FEnumNameRoutines.IndexOf(Key);
   if Idx >= 0 then
     Exit(TMethodDecl(FEnumNameRoutines.Objects[Idx]).Name);
-  Result := '__enumname_' + CodegenMangle(FCurrentUnitName) + '_' +
-    IntToStr(FEnumNameRoutines.Count);
+  Result := '__enumname.';
+  if FCurrentUnitName <> '' then
+    Result := Result + CodegenMangle(FCurrentUnitName) + '.';
+  Result := Result + 'n' + IntToStr(FEnumNameRoutines.Count);
   Seen := TStringList.Create();
   try
     case AKind of
       0:
         begin
-          Src := 'function ' + Result + '(V: __TEnum): string; begin case Ord(V) of ';
+          Src := 'function __name(V: __TEnum): string; begin case Ord(V) of ';
           for I := 0 to AEnum.Members.Count - 1 do
             if Seen.IndexOf(IntToStr(AEnum.OrdinalAt(I))) < 0 then
             begin
@@ -21287,7 +21290,7 @@ begin
         end;
       1:
         begin
-          Src := 'function ' + Result +
+          Src := 'function __name' +
             '(const S: string; out V: __TEnum): Boolean; begin ';
           for I := 0 to AEnum.Members.Count - 1 do
           begin
@@ -21299,8 +21302,8 @@ begin
             '); Result := False; end;';
         end;
     else
-      Src := 'function ' + Result + '(const S: string): __TEnum; begin ' +
-        'if not ' + TryName + '(S, Result) then raise EConvertError.Create(''"'' + S + ' +
+      Src := 'function __name(const S: string): __TEnum; begin ' +
+        'if not __try(S, Result) then raise EConvertError.Create(''"'' + S + ' +
         PascalStringLiteral('" is not a valid ' + AEnum.Name + ' name') +
         '); end;';
     end;
@@ -21320,6 +21323,11 @@ begin
     Px.Free();
     Lx.Free();
   end;
+  { the symbol's name has dots, which the parser takes for members }
+  MD.Name := Result;
+  if TryName <> '' then
+    TFuncCallExpr(TNotExpr(TIfStmt(MD.Body.Stmts.Items[0]).Condition).Expr).Name :=
+      TryName;
   for I := 0 to MD.Body.Stmts.Count - 1 do
     ClearStmtLines(TASTStmt(MD.Body.Stmts.Items[I]));
   for I := 0 to MD.Params.Count - 1 do

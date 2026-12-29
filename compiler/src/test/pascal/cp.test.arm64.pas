@@ -2329,8 +2329,8 @@ begin
       WriteLn(One())
     end.
     ''', TargetArm64);
-  AssertTrue('final routine emitted', Pos('withfinal.final:', AsmT) >= 0);
-  AssertTrue('main exit calls it', Pos(#9'bl _withfinal.final', AsmT) >= 0);
+  AssertTrue('final routine emitted', Pos('withfinal.0fini:', AsmT) >= 0);
+  AssertTrue('main exit calls it', Pos(#9'bl _withfinal.0fini', AsmT) >= 0);
 end;
 
 procedure TArm64BackendTests.TestUnit_ImplGlobalFromMethod_SingleEmit;
@@ -7213,7 +7213,7 @@ begin
     (name, typeinfo, thunk) triples behind slot 8 }
   AssertTrue('class attrs table', Pos('attrs.TJob:', AsmT) >= 0);
   AssertTrue('factory thunk referenced',
-    Pos(#9'.quad ___attr_TJob_c0', AsmT) >= 0);
+    Pos(#9'.quad ___attr.TJob.c0', AsmT) >= 0);
   AssertTrue('method attrs table', Pos('methattrs.TJob:', AsmT) >= 0);
   AssertTrue('typeinfo slot 7 wired', Pos(#9'.quad attrs.TJob', AsmT) >= 0);
   { TCustomAttribute base stubs exist for the parent chain }
