@@ -178,7 +178,8 @@ type
       x86-64), AAlign8 an 8-byte alignment directive, AHiLbl a label at the
       end of the object's text (unused, and need not be emitted, when no
       routine was recorded: see RoutineCount). }
-    function BlockText(const ASection, AAlign8, AWord, AHiLbl: string): string;
+    function BlockText(const ASection, AAlign8, AWord, AHiLbl: string;
+      const ALoLbl: string = ''): string;
   end;
 
 implementation
@@ -438,7 +439,7 @@ begin
 end;
 
 function TUnwindFacts.BlockText(const ASection, AAlign8, AWord,
-  AHiLbl: string): string;
+  AHiLbl: string; const ALoLbl: string = ''): string;
 var
   SB: TStringBuilder;
   I, J, K, NSlots, NRanges, Bytes: Int;
@@ -466,9 +467,11 @@ begin
   end;
   Bytes := UNW_HDR_SIZE + FPtrs.Count * 8 + FRoutines.Count * UNW_ROUTINE_SIZE +
     NSlots * UNW_SLOT_SIZE + NRanges * UNW_RANGE_SIZE;
-  { the anchor is the first routine emitted; an object with none (its text
+  { the anchor is ALoLbl or else the first routine emitted; an object with none (its text
     may be empty, so no label can go there) describes no text at all }
   Anchor := FFirstStart;
+  if (Anchor <> '') and (ALoLbl <> '') then
+    Anchor := ALoLbl;
   SB := TStringBuilder.Create();
   try
     W(ASection);

@@ -1218,6 +1218,13 @@ type
     procedure EmitGenStaticRegistrations(AInstances, ARecInstances: TObjectList);
     procedure EmitGenStaticReleaseRoutines;
     procedure FinalizeEmit; override;
+    { For macOS: a word ahead of each section that may start with a weak
+      definition, and TEXT_START.  Apple's ld takes a section of an object whose atoms are not
+      split at symbols (blaise.machowriter) for one atom of the name of its
+      first symbol, and two of one name for duplicates, weak or not; and what
+      refers to the place of a weak definition goes to the copy that ld keeps,
+      so the unwind table does not count from the first routine. }
+    function OutputText: string; override;
 
     { ---- ARC walk primitives (TNativeBackend contract) ----
       x21 anchors an array walk (x86 %r15), x20 is the derived-base /
@@ -23862,17 +23869,24 @@ begin
   end;
 end;
 
+const
+  { the start of an object's text, for its unwind table }
+  TEXT_START = 'Lunw_lo';
+
 { The object's unwind block (docs/exception-unwind-cleanup-design.adoc):
   a label closing the object's text, then the block in __DATA,__blaise_unw.
   Once per object; the section is .text again afterwards. }
 procedure TArm64Backend.EmitUnwindBlock;
 var
-  Hi: string;
+  Hi, Lo: string;
   I: Int;
 begin
   if (FUnw = nil) or FUnwDone then Exit;
   FUnwDone := True;
   Hi := FUnw.NewLabel('hi');
+  Lo := '';
+  if FTarget.OS = osMacOS then
+    Lo := TEXT_START;
   { the label closes the object's text: switch back to it, since the last
     thing emitted may have been data (an RTL unit's tail is) }
   if FUnw.HasText() then
@@ -23895,8 +23909,27 @@ begin
     Self.Emit(Hi + ':');
   end;
   FAsm.Append(FUnw.BlockText(#9'.section __DATA,__blaise_unw', #9'.p2align 3',
-    '.word', Hi));
+    '.word', Hi, Lo));
   Self.Emit('.text');
+end;
+
+function TArm64Backend.OutputText: string;
+var
+  Lead: string;
+begin
+  Result := inherited OutputText();
+  if FTarget.OS <> osMacOS then
+    Exit;
+  Lead := '';
+  if Pos(TEXT_START, Result) >= 0 then
+    Lead := TEXT_START + ':' + #10;
+  if Pos('.weak_definition ', Result) >= 0 then
+    Lead := Lead + #9'nop' + #10 +
+      SecData() + #10 + '.balign 8' + #10 + #9'.quad 0' + #10 +
+      SecBss() + #10 + '.balign 8' + #10 + #9'.zero 8' + #10 +
+      '.text' + #10;
+  if Lead <> '' then
+    Result := '.text' + #10 + Lead + Result;
 end;
 
 procedure TArm64Backend.FinalizeEmit;

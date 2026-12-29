@@ -314,6 +314,8 @@ type
       EmitUnit itself, because in unit-mode the driver appends dep units
       first and the data section must materialise only once at the end. }
     procedure FinalizeEmit; virtual;
+    { The whole text, with what the target's linker needs around it. }
+    function OutputText: string; virtual;
     { The directive that opens the .blaise.imports metadata section in this
       ISA's assembly dialect. }
     function ImportsSectionDirective: string; virtual; abstract;
@@ -422,6 +424,11 @@ end;
 procedure TNativeBackend.SetDebugFacts(AFacts: TDbgFacts);
 begin
   { Default: backend does not collect debug facts. }
+end;
+
+function TNativeBackend.OutputText: string;
+begin
+  Result := FAsm.ToString();
 end;
 
 procedure TNativeBackend.FinalizeEmit;
@@ -1116,7 +1123,7 @@ begin
   Self.EmitProgram(AProg);
   Self.NoteImports(AProg.Block.ProcDecls);
   Self.EmitImportsSection();
-  Result := FAsm.ToString();
+  Result := Self.OutputText();
 end;
 
 function TNativeBackend.GenerateUnit(AUnit: TUnit): string;
@@ -1129,7 +1136,7 @@ begin
   Self.NoteImports(AUnit.IntfBlock.ProcDecls);
   Self.NoteImports(AUnit.ImplBlock.ProcDecls);
   Self.EmitImportsSection();
-  Result := FAsm.ToString();
+  Result := Self.OutputText();
 end;
 
 procedure TNativeBackend.AppendUnit(AUnit: TUnit);
@@ -1165,7 +1172,7 @@ begin
     Self.FinalizeEmit();
   { last, so no later text depends on the section it leaves current }
   Self.EmitImportsSection();
-  Result := FAsm.ToString();
+  Result := Self.OutputText();
 end;
 
 end.

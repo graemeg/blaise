@@ -56,6 +56,9 @@ type
     { a generic's code, instantiated by another unit }
     procedure TestRun_GenericReachesItsUnitsPrivateMembers;
     procedure TestRun_PropertyOfAnImportedGenericRecord;
+    { an exception passes a generic's code that two objects have, and what
+      each frame holds is released, whichever assembler and linker is used }
+    procedure TestRun_RaiseThroughAnotherObjectsGeneric;
     { a forward routine named like one of a used unit or of a hidden one; an
       `overload` one forms a set with the used unit's, also a cached unit's }
     procedure TestRun_ForwardNamedLikeAUsedUnitsRoutine;
@@ -1219,6 +1222,101 @@ begin
     end.
     ''',
     'Undeclared function ''Helpa<Int>'' at');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_RaiseThroughAnotherObjectsGeneric;
+const
+  Kinds: array[0..1] of string = ('internal', 'external');
+  UnitSrc = '''
+    unit AsmBox;
+    interface
+    type
+      TBox<T> = class
+        Kept: T;
+        function Put(const A: T; AFail: Boolean): T;
+        destructor Destroy; override;
+      end;
+    var
+      Freed: Int;
+    function UnitBox(AFail: Boolean): string;
+    implementation
+    uses SysUtils;
+    destructor TBox<T>.Destroy;
+    begin
+      Inc(Freed);
+      inherited Destroy();
+    end;
+    function TBox<T>.Put(const A: T; AFail: Boolean): T;
+    var
+      Other: TBox<T>;
+    begin
+      Other := TBox<T>.Create();
+      Other.Kept := A;
+      if AFail then
+        raise Exception.Create('put');
+      Kept := Other.Kept;
+      Result := Kept;
+    end;
+    function UnitBox(AFail: Boolean): string;
+    var
+      B: TBox<string>;
+    begin
+      B := TBox<string>.Create();
+      Result := B.Put('unit' + IntToStr(Freed), AFail);
+    end;
+    end.
+    ''';
+  ProgSrc = '''
+    program p;
+    uses SysUtils, AsmBox;
+    function ProgBox(AFail: Boolean): string;
+    var
+      B: TBox<string>;
+    begin
+      B := TBox<string>.Create();
+      Result := B.Put('prog' + IntToStr(Freed), AFail);
+    end;
+    var
+      I: Int;
+    begin
+      WriteLn(UnitBox(False), ' ', ProgBox(False), ' ', Freed);
+      for I := 1 to 3 do
+        try
+          if I = 2 then
+            WriteLn(UnitBox(True))
+          else
+            WriteLn(ProgBox(True));
+        except
+          on E: Exception do
+            WriteLn(E.Message, ' ', Freed);
+        end;
+    end.
+    ''';
+var
+  A, L: Int;
+  Output: string;
+  Code: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  for A := 0 to 1 do
+    for L := 0 to 1 do
+    begin
+      AddUnit('asmbox', UnitSrc);
+      SetLength(FCompilerArgs, 4);
+      FCompilerArgs[0] := '--assembler';
+      FCompilerArgs[1] := Kinds[A];
+      FCompilerArgs[2] := '--linker';
+      FCompilerArgs[3] := Kinds[L];
+      CompileAndRunInScratch(ProgSrc, Output, Code);
+      FCompilerArgs := nil;
+      AssertEquals(Kinds[A] + ' assembler, ' + Kinds[L] + ' linker',
+        'unit0 prog2 4' + #10 + 'put 6' + #10 + 'put 8' + #10 + 'put 10' + #10,
+        Output);
+    end;
 end;
 
 initialization
