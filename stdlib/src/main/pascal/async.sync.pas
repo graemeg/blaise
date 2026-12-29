@@ -151,14 +151,14 @@ type
     trap). }
   TSpawnProc = reference to procedure;
 
-  TTaskGroup = class;   { forward — TGroupChild back-references the group }
+  TGroupState = class;   { forward: TGroupChild refers to it }
 
   { One child of a group: its body, and its place in the group's list.  The
     child's fiber owns it (the fiber's closure holds it), so it goes when the
     child is done. }
   TGroupChild = class
   public
-    [Unretained] Group: TTaskGroup;  { outlives its children, see Destroy }
+    State: TGroupState;
     Task: TFiberTask;
     Body: TSpawnProc;                { the closure child, or }
     Proc: TFiberProc;                { the plain-procedure child }
@@ -168,7 +168,11 @@ type
     procedure Run;
   end;
 
-  TTaskGroup = class
+  { What a group shares with its children and its watchdog, which run on
+    other threads.  Each owns a reference: a fiber that has just woken the
+    group's Destroy is still inside a method of this object, which must
+    therefore not go with the group. }
+  TGroupState = class
   private
     FMtx: array[0..7] of Int64;
     [Unretained] FFirstChild: TGroupChild;   { the children not yet finished }
@@ -185,8 +189,22 @@ type
     procedure ChildFinished(AChild: TGroupChild);
     procedure Fail(const AMsg: string);
     procedure CancelAll;
+    procedure SpawnWatchdog;
     procedure WatchDeadline;
     procedure StopWatchdog;
+    function Wait: Boolean;
+    { Cancel whatever still runs and wait for it. }
+    procedure Finish;
+  public
+    constructor Create(ADeadlineMs: Int64);
+    destructor Destroy; override;
+  end;
+
+  TTaskGroup = class
+  private
+    FState: TGroupState;
+    function GetFailed: Boolean;
+    function GetFailMessage: string;
   public
     constructor Create(ADeadlineMs: Int64 = 0);
     destructor Destroy; override;
@@ -203,8 +221,8 @@ type
       fired. }
     function Wait: Boolean;
     { True once a child failed (message in FailMessage) or the deadline fired. }
-    property Failed: Boolean read FFailed;
-    property FailMessage: string read FFailMessage;
+    property Failed: Boolean read GetFailed;
+    property FailMessage: string read GetFailMessage;
   end;
 
   { A fiber waiting in a channel.  A sender's entry carries the value it
@@ -501,15 +519,15 @@ begin
     on E: EFiberCancelled do
       ;   { cancellation is a normal, non-failing end for a child }
     on E: Exception do
-      Self.Group.Fail(E.Message);
+      Self.State.Fail(E.Message);
   end;
   { What the closure captured goes before the group is told: the fiber that
     waits may then free what the captures refer to. }
   Self.Body := nil;
-  Self.Group.ChildFinished(Self);
+  Self.State.ChildFinished(Self);
 end;
 
-constructor TTaskGroup.Create(ADeadlineMs: Int64);
+constructor TGroupState.Create(ADeadlineMs: Int64);
 begin
   pthread_mutex_init(@Self.FMtx[0], nil);
   Self.FWaiters := TWaitList.Create();
@@ -517,12 +535,14 @@ begin
   Self.FDeadlineMs := ADeadlineMs;
 end;
 
-destructor TTaskGroup.Destroy;
+destructor TGroupState.Destroy;
 begin
-  { Children and the watchdog refer to the group, and a child's body to what
-    its spawner owns: cancel whatever still runs and wait for it, also in a
-    fiber that was itself cancelled.  Off-scheduler nothing can be waited for
-    (and nothing runs). }
+  pthread_mutex_destroy(@Self.FMtx[0]);
+  inherited Destroy();
+end;
+
+procedure TGroupState.Finish;
+begin
   Self.CancelAll();
   if CurrentFiberTask() <> nil then
   begin
@@ -538,16 +558,18 @@ begin
     else
       pthread_mutex_unlock(@Self.FMtx[0]);
   end;
-  pthread_mutex_destroy(@Self.FMtx[0]);
-  inherited Destroy();
+  { A watchdog that never ran would keep this object through its closure. }
+  pthread_mutex_lock(@Self.FMtx[0]);
+  Self.FDeadlineTask := nil;
+  pthread_mutex_unlock(@Self.FMtx[0]);
 end;
 
-function TTaskGroup.SpawnChild(AChild: TGroupChild): TFiberTask;
+function TGroupState.SpawnChild(AChild: TGroupChild): TFiberTask;
 var
   Entry: TFiberClosure;
   Cancelled: Boolean;
 begin
-  AChild.Group := Self;
+  AChild.State := Self;
   Entry := procedure
     begin
       AChild.Run();
@@ -570,26 +592,7 @@ begin
     FiberCancel(Result);
 end;
 
-function TTaskGroup.Spawn(AProc: TFiberProc; AArg: Pointer): TFiberTask;
-var
-  Child: TGroupChild;
-begin
-  Child := TGroupChild.Create();
-  Child.Proc := AProc;
-  Child.Arg := AArg;
-  Result := Self.SpawnChild(Child);
-end;
-
-function TTaskGroup.Spawn(AProc: TSpawnProc): TFiberTask;
-var
-  Child: TGroupChild;
-begin
-  Child := TGroupChild.Create();
-  Child.Body := AProc;
-  Result := Self.SpawnChild(Child);
-end;
-
-procedure TTaskGroup.CancelAll;
+procedure TGroupState.CancelAll;
 var
   I: Int;
   Child: TGroupChild;
@@ -613,8 +616,8 @@ begin
 end;
 
 { Record the group's first failure and cancel its children.  Called by a
-  child still on the list or by the watchdog, so the group is alive. }
-procedure TTaskGroup.Fail(const AMsg: string);
+  child still on the list or by the watchdog. }
+procedure TGroupState.Fail(const AMsg: string);
 var
   First: Boolean;
 begin
@@ -631,9 +634,8 @@ begin
 end;
 
 { Take AChild off the list; after the last one, wake whoever waits and retire
-  the watchdog so it does not keep the run alive.  The group may be freed the
-  moment the lock is released: nothing of it is touched after that. }
-procedure TTaskGroup.ChildFinished(AChild: TGroupChild);
+  the watchdog so it does not keep the run alive. }
+procedure TGroupState.ChildFinished(AChild: TGroupChild);
 var
   Watchdog: TFiberTask;
   Woken: TList<TFiberTask>;
@@ -661,7 +663,7 @@ end;
 { The deadline watchdog, a fiber but not a counted child: sleep the deadline,
   then fail the group if children are left.  Cancelled (the children finished
   first) it just ends.  Destroy waits for it. }
-procedure TTaskGroup.WatchDeadline;
+procedure TGroupState.WatchDeadline;
 var
   Woken: TList<TFiberTask>;
 begin
@@ -682,7 +684,7 @@ begin
   ResumeAll(Woken);
 end;
 
-procedure TTaskGroup.StopWatchdog;
+procedure TGroupState.StopWatchdog;
 var
   Watchdog: TFiberTask;
 begin
@@ -692,20 +694,20 @@ begin
   FiberCancel(Watchdog);
 end;
 
-{ Spawn AGroup's watchdog.  The closure takes the group as a plain pointer: a
-  reference here would keep the group alive, and Free would not end it. }
-function SpawnWatchdog(AGroup: Pointer): TFiberTask;
+{ The closure's reference to this object and FDeadlineTask's to the fiber
+  form a cycle, which WatchDeadline or Finish ends. }
+procedure TGroupState.SpawnWatchdog;
 var
   Entry: TFiberClosure;
 begin
   Entry := procedure
     begin
-      TTaskGroup(AGroup).WatchDeadline();
+      Self.WatchDeadline();
     end;
-  Result := SpawnFiber(Entry);
+  Self.FDeadlineTask := SpawnFiber(Entry);
 end;
 
-function TTaskGroup.Wait: Boolean;
+function TGroupState.Wait: Boolean;
 begin
   pthread_mutex_lock(@Self.FMtx[0]);
   { Off-scheduler there is nothing to park. }
@@ -717,11 +719,59 @@ begin
   end;
   if (Self.FDeadlineMs > 0) and not Self.FWatching then
   begin
-    Self.FDeadlineTask := SpawnWatchdog(Pointer(Self));
+    Self.SpawnWatchdog();
     Self.FWatching := True;
   end;
   Self.FWaiters.Park(@Self.FMtx[0], TFiberWaiter.Create());
   Result := not Self.FFailed;
+end;
+
+constructor TTaskGroup.Create(ADeadlineMs: Int64);
+begin
+  Self.FState := TGroupState.Create(ADeadlineMs);
+end;
+
+destructor TTaskGroup.Destroy;
+begin
+  { A child's body refers to what its spawner owns: cancel whatever still
+    runs and wait for it, also in a fiber that was itself cancelled.
+    Off-scheduler nothing can be waited for (and nothing runs). }
+  Self.FState.Finish();
+  inherited Destroy();
+end;
+
+function TTaskGroup.Spawn(AProc: TFiberProc; AArg: Pointer): TFiberTask;
+var
+  Child: TGroupChild;
+begin
+  Child := TGroupChild.Create();
+  Child.Proc := AProc;
+  Child.Arg := AArg;
+  Result := Self.FState.SpawnChild(Child);
+end;
+
+function TTaskGroup.Spawn(AProc: TSpawnProc): TFiberTask;
+var
+  Child: TGroupChild;
+begin
+  Child := TGroupChild.Create();
+  Child.Body := AProc;
+  Result := Self.FState.SpawnChild(Child);
+end;
+
+function TTaskGroup.Wait: Boolean;
+begin
+  Result := Self.FState.Wait();
+end;
+
+function TTaskGroup.GetFailed: Boolean;
+begin
+  Result := Self.FState.FFailed;
+end;
+
+function TTaskGroup.GetFailMessage: string;
+begin
+  Result := Self.FState.FFailMessage;
 end;
 
 { --- TChannel<T> ---------------------------------------------------------- }
