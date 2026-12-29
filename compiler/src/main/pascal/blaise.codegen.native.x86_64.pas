@@ -1704,11 +1704,10 @@ type
     { Evaluates argument AArg into a slot, if evaluating it later would show: it makes a call, or it is a
       number that a call to its right may change.  A reference in a variable
       is left where it is: read early, it could be freed by that call.
-      AFatByValue: a method pointer is read by EmitExprToEax.  APin: AArg is
-      a reference a later argument may free (PinsArg); the slot takes a
+      APin: AArg is a reference a later argument may free (PinsArg); the slot takes a
       reference of its own, released at the end of the statement. }
     procedure PreEvalArg(AArg: TASTExpr; AByRef, AIsOpenArray,
-      AFatByValue, APin: Boolean);
+      APin: Boolean);
     { True for an argument that a call to its right could free while the
       slot holds it: a class, interface or dynamic array the argument does
       not own, read from anywhere but a local of this routine that nothing
@@ -14996,6 +14995,12 @@ begin
       Self.Emit(#9'subq $8, %rsp');
       Self.Emit(#9'movsd %xmm0, 0(%rsp)');
     end
+    else if IsMethodPtrType(Self.IntfParamTypeAt(AIntf, AMethName, I, Arg)) then
+    begin
+      { a closure or method pointer travels as the address of its pair }
+      Self.EmitFatArgAddrToRax(Arg);
+      Self.Emit(#9'pushq %rax');
+    end
     else
     begin
       Self.EmitExprToEax(Arg);
@@ -24936,7 +24941,7 @@ begin
 end;
 
 procedure TX86_64Backend.PreEvalArg(AArg: TASTExpr; AByRef, AIsOpenArray,
-  AFatByValue, APin: Boolean);
+  APin: Boolean);
 var
   Slot: string;
   Form: Int;
@@ -24969,7 +24974,7 @@ begin
     Form := preAddress
   else if Own.Kind = tyInterface then
     Form := preIntf
-  else if IsMethodPtrType(Own) and not AFatByValue then
+  else if IsMethodPtrType(Own) then
     Form := preAddress
   else if IsFloatFamily(Own) then
     Form := preFloat;
@@ -25468,7 +25473,7 @@ begin
     end;
 
     if (I < LastCall) or (I <= LastPin) then
-      Self.PreEvalArg(Arg, IsVarPos, IsOAPos, Par = nil,
+      Self.PreEvalArg(Arg, IsVarPos, IsOAPos,
         (I < LastMayCall) and not IsVarPos and Self.PinsArg(Arg));
     ADepths.Add(-1);
     AKinds.Add(akNone);
@@ -27251,6 +27256,12 @@ begin
       Self.EmitExprToXmm0As(Arg,
         (ParamTy <> nil) and (ParamTy.Kind = tySingle));
       Self.Emit(Format(#9'movsd %%xmm0, %d(%%rsp)', [Slot * 8]));
+    end
+    else if IsMethodPtrType(ParamTy) then
+    begin
+      { a closure or method pointer travels as the address of its pair }
+      Self.EmitFatArgAddrToRax(Arg);
+      Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [Slot * 8]));
     end
     else
     begin

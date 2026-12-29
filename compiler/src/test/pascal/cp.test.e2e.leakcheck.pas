@@ -525,6 +525,9 @@ type
     procedure TestDebug_FloatResultOfOwnedReceiver;
     { arm64: parameters that arrive on the stack and live deep in the frame }
     procedure TestDebug_StackParametersDeepInFrame;
+    { x86-64: closures and method pointers passed through an interface or a
+      procedural value }
+    procedure TestDebug_FatArgumentsOfIndirectCalls;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -8804,6 +8807,50 @@ begin
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertEquals('stdout', '2035088' + LE +
     '11022' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_FatArgumentsOfIndirectCalls;
+const
+  Src = '''
+    program FatNil;
+    type TFn = reference to function: Int;
+      TMeth = function: Int of object;
+      TO1 = class N: Int; function V: Int; end;
+      TPF = function(A: Int; P: TFn; const S: string): Int;
+      TPM = function(M: TMeth; B: Int): Int;
+      IM = interface function C(P: TFn): Int; function E(M: TMeth; B: Int): Int; end;
+      TM = class(TObject, IM) F: TFn; function C(P: TFn): Int; function E(M: TMeth; B: Int): Int; end;
+    function TO1.V: Int; begin Result := Self.N; end;
+    function TM.C(P: TFn): Int; begin if Assigned(P) then Result := P() else Result := -1; end;
+    function TM.E(M: TMeth; B: Int): Int; begin if Assigned(M) then Result := M() + B else Result := -2; end;
+    function PF1(A: Int; P: TFn; const S: string): Int; begin if Assigned(P) then Result := A + P() + Length(S) else Result := -1; end;
+    function PM1(M: TMeth; B: Int): Int; begin if Assigned(M) then Result := M() + B else Result := -2; end;
+    function Seven: Int; begin Result := 7; end;
+    function MkFn(N: Int): TFn; begin Result := function: Int begin Result := N; end; end;
+    function MkO(N: Int): TO1; begin Result := TO1.Create(); Result.N := N; end;
+    procedure Go;
+    var I: IM; T: TM; O: TO1; PF: TPF; PM: TPM; D: array[0..1] of TFn; H: string;
+    begin
+      T := TM.Create(); I := T; O := MkO(5); PF := @PF1; PM := @PM1; D[1] := MkFn(20); T.F := D[1]; H := 'x';
+      WriteLn(I.C(nil), ' ', I.C(D[1]), ' ', I.C(T.F), ' ', I.C(MkFn(3)), ' ', I.C(function: Int begin Result := O.N; end));
+      WriteLn(I.E(nil, 1), ' ', I.E(@O.V, 1));
+      WriteLn(PF(1, nil, H), ' ', PF(1, D[1], H + 'y'), ' ', PF(1, MkFn(3), H + 'y'));
+      WriteLn(PM(nil, 1), ' ', PM(@O.V, MkO(9).V()));
+    end;
+    begin Go(); end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '-1 20 20 3 5' + LE +
+    '-2 6' + LE +
+    '-1 23 6' + LE +
+    '-2 14' + LE, Output);
 end;
 
 initialization
