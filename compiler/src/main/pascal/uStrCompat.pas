@@ -29,6 +29,9 @@ function StrAt(const S: string; I: Int): Int32;
 { StrCopyFrom: copy from 0-based position From, Count chars }
 function StrCopyFrom(const S: string; From, Count: Int): string;
 
+{ IsNameChar: whether the byte C can stand in an identifier }
+function IsNameChar(C: Int32): Boolean;
+
 { StrCopyTail: copy from 0-based position From to end of string }
 function StrCopyTail(const S: string; From: Int): string;
 
@@ -86,6 +89,13 @@ end;
 function StrCopyFrom(const S: string; From, Count: Int): string;
 begin
   Result := Copy(S, From, Count);
+end;
+
+function IsNameChar(C: Int32): Boolean;
+begin
+  Result := ((C >= Ord('a')) and (C <= Ord('z'))) or
+    ((C >= Ord('A')) and (C <= Ord('Z'))) or
+    ((C >= Ord('0')) and (C <= Ord('9'))) or (C = Ord('_'));
 end;
 
 function StrCopyTail(const S: string; From: Int): string;

@@ -54,7 +54,10 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 57; { v57: the same format; a metaclass is named in instance
+  IFACE_VERSION = 58; { v58: an enumeration carries its place among the types
+                          of its unit, which come in the order in which they
+                          were registered.
+                        v57: the same format; a metaclass is named in instance
                           names with its class's unit (TBox<class of ua.TB>),
                           a unit's teardown ua.0fini.
                         v56: the same format; the program's types are
@@ -572,13 +575,14 @@ end;
   holds the explicit ordinal (TEnumTypeDef.AddMember stashes it
   there as a pointer-cast int), so a naive name-only encoding
   rounds back to ordinal 0 for everything.  Renders as
-  '<name>=<ord>,<name>=<ord>,…' inside the outer lpstr. }
+  '<name>=<ord>,<name>=<ord>,…' inside the outer lpstr, after the
+  enumeration's place in the unit (TEnumTypeDef.Place) and a ';'. }
 function EncodeEnumMembers(AEnum: TEnumTypeDef): string;
 var
   I:    Int;
   Acc:  string;
 begin
-  Acc := '';
+  Acc := IntToStr(AEnum.Place) + ';';
   for I := 0 to AEnum.Members.Count - 1 do
   begin
     if I > 0 then Acc := Acc + ',';
@@ -2194,7 +2198,7 @@ begin
   if Length(Cur) > 0 then ATarget.Add(Cur);
 end;
 
-{ Parse 'name=ord,name=ord,…' into an EnumTypeDef using AddMember so
+{ Parse 'place;name=ord,name=ord,…' into an EnumTypeDef using AddMember so
   the ordinal stash lands in Members.Objects[i] (where OrdinalAt
   reads it back from). }
 procedure LoadEnumMembers(const ASrc: string; AEnum: TEnumTypeDef);
@@ -2208,7 +2212,9 @@ var
 begin
   Pairs := TStringList.Create();
   try
-    SplitMembers(ASrc, Pairs);
+    Eq := Pos(';', ASrc);
+    AEnum.Place := StrToIntDef(Copy(ASrc, 0, Eq), 0);
+    SplitMembers(Copy(ASrc, Eq + 1, Length(ASrc) - Eq - 1), Pairs);
     for I := 0 to Pairs.Count - 1 do
     begin
       Pair := Pairs.Strings[I];

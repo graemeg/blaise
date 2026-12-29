@@ -709,6 +709,8 @@ type
       already scaled by SizeOf(T), so a second analysis does not scale it
       again (GH #262) }
     IsPointerStepScaled: Boolean;
+    InferredArgs: Boolean;  { set by uSemantic: Name's type arguments were
+                              inferred, not written }
     constructor Create;
     destructor Destroy; override;
   end;
@@ -755,6 +757,8 @@ type
     IsIntfConversion:      Boolean; { set by uSemantic — IFoo(X), a checked
                                       conversion to an interface; the slot
                                       unwrap replaces the node by X }
+    InferredArgs:          Boolean; { set by uSemantic: Name's type arguments
+                                      were inferred, not written }
     IsTypeCast:            Boolean; { set by uSemantic — Name(X) with Name
                                       a type: a value cast.  The backends
                                       read it rather than re-resolving
@@ -884,6 +888,9 @@ type
   TConstDecl = class(TASTNode)
   public
     Name:           string;
+    { set by uSemantic: a type's member constant already registered, early,
+      for the types that name it in their bounds }
+    MemberRegistered: Boolean;
     TypeName:       string;   { non-empty when a type annotation was written }
     IntVal:         Int64;    { used when kind = integer (bit pattern when IsUInt64) }
     IsUInt64:       Boolean;  { value exceeded High(Int64): IntVal is the UInt64 bit pattern }
@@ -1072,6 +1079,10 @@ type
       a member has none (its own name is then its name).  Given only in the
       enum ... end form: dOk = ('OK') (ADR-0143). }
     DisplayNames: TStringList;
+    { Its place among the types of its unit in the source, set for the unit
+      interface: of two enumerations with a member of one name the later is
+      meant. }
+    Place: Int;
     constructor Create;
     destructor Destroy; override;
     procedure AddMember(const AName: string; AValue: Int);
@@ -1089,6 +1100,9 @@ type
     Attributes:   TStringList;  { owned — see TVarDecl.Attributes. }
     IsWeak:       Boolean;      { set by uSemantic when [Weak] is resolved. }
     IsUnretained: Boolean;      { set by uSemantic when [Unretained] is resolved. }
+    Added: Boolean;             { set by uSemantic: the record's descriptor has
+                                  these fields.  They are added one by one, and
+                                  a size asked for in between adds the rest. }
     IsClassVar:   Boolean;      { set by uParser — declared `static var` (a.k.a.
                                   class variable): one shared storage slot for the
                                   whole type, not a per-instance field.  Lowered to
@@ -1590,16 +1604,16 @@ type
   TGenericInstanceBase = class
   public
     Deps: array of Pointer;
+    TypeName: string;        { e.g. 'TBox<Integer>'; unused by an interface }
+    [Unretained] TypeDesc: TTypeDesc;  { its descriptor, in the symbol table }
+    DefUnitName: string;     { unit that DECLARES the template; method-body
+                               Line fields refer to that unit's source }
     procedure AddDep(AInst: TGenericInstanceBase);
   end;
 
   TGenericInstance = class(TGenericInstanceBase)
   public
-    TypeName: string;        { raw e.g. 'TBox<Integer>' }
     ClassDef: TClassTypeDef; { owned — cloned class body with substituted type names }
-    [Unretained] TypeDesc: TTypeDesc;     { non-owned — points to TRecordTypeDesc in SymbolTable }
-    DefUnitName: string;     { set by uSemantic at instantiation — unit that DECLARES the
-                               template; method-body Line fields refer to that unit's source }
     constructor Create;
     destructor Destroy; override;
   end;
@@ -1654,11 +1668,7 @@ type
     Codegen iterates this list to emit method bodies and field cleanup. }
   TGenericRecordInstance = class(TGenericInstanceBase)
   public
-    TypeName:  string;          { raw e.g. 'TMyVal<Integer>' }
     RecordDef: TRecordTypeDef;  { owned — cloned record body with substituted type names }
-    [Unretained] TypeDesc: TTypeDesc;  { non-owned — points to TRecordTypeDesc in SymbolTable }
-    DefUnitName: string;        { unit that DECLARES the template; method-body Line
-                                  fields refer to that unit's source }
     constructor Create;
     destructor Destroy; override;
   end;
@@ -1669,7 +1679,6 @@ type
   public
     InstName: string;          { e.g. 'IEqualityComparer<Int64>' }
     IntfDef:  TInterfaceTypeDef; { owned — cloned with substituted type names }
-    [Unretained] TypeDesc: TTypeDesc;       { non-owned — points to TInterfaceTypeDesc in SymbolTable }
     constructor Create;
     destructor Destroy; override;
   end;
@@ -1689,6 +1698,13 @@ type
       mvPublic for an ordinary unit- or block-level type declaration, which
       has no owning type and is never visibility-checked. }
     Visibility: TMemberVisibility;
+    { Its place in the order in which the types of the block are registered:
+      that of the source, but for a type an earlier alias needs. }
+    Turn: Int;
+    { The types of other units that an alias or a set names, and their units;
+      nil for none.  The unit interface qualifies them. }
+    OtherNames: TStringList;
+    OtherUnits: TStringList;
     destructor Destroy; override;
   end;
 
@@ -3607,6 +3623,7 @@ begin
         TEnumTypeDef(ASrc).Members.Strings[I],
         TEnumTypeDef(ASrc).Members.Objects[I]);
     ET.DisplayNames.AddStrings(TEnumTypeDef(ASrc).DisplayNames);
+    ET.Place := TEnumTypeDef(ASrc).Place;
     Result := ET;
   end
   else if ASrc is TRecordTypeDef then

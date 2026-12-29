@@ -50,6 +50,45 @@ type
     constructor Create(AThunk: TMethodDecl);
   end;
 
+  { An instance of a generic with constants that wait for the types of the
+    block (NoteWaitingInstance). }
+  TWaitingInstance = class
+    InstName: string;
+    DeclUnit: string;
+    [Unretained] Consts: TObjectList;
+    ParamNames: TStringList;
+    Args: TStringList;
+    Names: TStringList;
+  end;
+
+  { An instance of a generic class or record that is not complete: being
+    built (Busy), or parked with its name, descriptor and constants only,
+    until what it is built on is complete. }
+  TOpenInstance = class
+    [Unretained] Desc: TRecordTypeDesc;
+    Def: TRecordTypeDef;         { a record's, with its fields; else nil }
+    InstName: string;
+    DeclUnit: string;
+    ArgNames: TStringList;       { its type arguments, and what they were }
+    ArgTypes: TObjectList;       { where the instance was written; not owned }
+    [Unretained] Block: TBlock;  { the types being analysed then, or nil }
+    Busy: Boolean;
+    Early: Boolean;              { parked while Block's types were declared }
+    Force: Boolean;              { build it whatever its parent lacks }
+    ParentName: string;          { as written in it; '' for a record }
+    ParentWaits: Boolean;        { its parent is not declared yet }
+  end;
+
+  { What StepOut left. }
+  TSetAside = class
+    Scopes: TObjectList;
+    Views: TObjectList;
+    Chain: TStringList;
+    ViewUnit: string;
+    ViewFloor: Int;
+    ViewPins: TStringList;
+  end;
+
   TSemanticAnalyser = class(TUsesChainProvider)
   private
     FTable:                TSymbolTable;
@@ -222,6 +261,34 @@ type
     FRawMemAddrOf:         Boolean;      { AnalyseAddrOfExpr runs for a Move /
                                            FillByte operand, which checks the
                                            operand itself with a better message }
+    { the member constant being folded and the list that declares it, for
+      DeclaredAfterFolding; nil otherwise }
+    [Unretained] FFoldingConst: TConstDecl;
+    [Unretained] FFoldingList: TObjectList;
+    { the member constants of FConstOwner that wait for the member pass,
+      while RegisterEarlyMemberConsts runs }
+    FWaitingDecl:          TTypeDecl;        { not owned: whose they are }
+    FWaitingDesc:          TRecordTypeDesc;  { not owned: its descriptor }
+    FWaitingInstances:     TObjectList;  { owned TWaitingInstance }
+    FOpenInstances:        TObjectList;  { owned TOpenInstance }
+    FImporting:            Boolean;      { FDeclaring for a cached unit }
+    FDeclaring:            Boolean;      { the types of a block are being
+                                           declared: none has members yet }
+    FSizeWaits:            Boolean;      { the last error was a size that waits
+                                           for a type declared later }
+    FTypeBlockDepth:       Int;          { the scopes open at FTypeBlock }
+    FTypeBlockViews:       Int;          { and the generic views }
+    FInferredCall:         Boolean;      { the generic method looked for has
+                                           inferred type arguments }
+    FWaitingMembers:       TStringList;
+    FConstContexts:        TObjectList;  { owned TConstContext, the outer ones }
+    { the generic instances being made, one inside the other: their names
+      spell type arguments that were judged where they were written }
+    FInstances:            TStringList;
+    FJudgedNames:          Int;          { > 0 inside FindJudgedType }
+    { not owned: the records whose size is being asked for, one inside the
+      other }
+    FSizing:               TObjectList;
     FConstOwner:           string;       { the type whose member consts are being
                                            folded: a bare sibling name resolves }
     FContestedGlobals:     TStringList;  { module var names exported by more than one
@@ -322,6 +389,11 @@ type
     FEnumMemberRefs:       TObjectList;  { owns the TEnumMemberRef holders pointed at by
                                            FEnumMemberIndex.Objects (TStringList does not
                                            own its Objects). }
+    FEnumLimit:            Int;      { while the types of a block are registered:
+                                           members with an Order beyond it and up to
+                                           FEnumBlockEnd are declared after the type
+                                           being registered }
+    FEnumBlockEnd:         Int;
     FEnumOrderCounter:     Int;      { monotonic rank stamped on each member as it is
                                            registered; higher = declared later = wins the
                                            context-free ambiguity fallback. }
@@ -393,6 +465,7 @@ type
     { Generic type instantiation: resolves 'TBox<Integer>' on demand. }
     function  FindDerivedType(const AName: string): TTypeDesc;
     function  FindTypeOrInstantiate(const AName: string): TTypeDesc;
+    function  FindJudgedType(const AName: string): TTypeDesc;
     { The 'class of' metaclass descriptor for the class ABase, created on
       first use.  Keyed on the descriptor, not the name: a program class
       with the same name as a used unit's gets its own metaclass. }
@@ -477,7 +550,10 @@ type
       one using the alias's underlying type share a single identity.  Has no
       effect on names without '<' or on arguments that are unresolved type
       parameters. }
-    function  CanonGenericArgs(const ATypeName: string; AQualify: Boolean = True): string;
+    { AInferred: the type arguments were inferred, so no source text named
+      them. }
+    function  CanonGenericArgs(const ATypeName: string; AQualify: Boolean = True;
+      AInferred: Boolean = False): string;
     function  LookupDeclaredType(const AName: string): TTypeDesc;
 
     { Generic function instantiation: resolves 'Identity<Integer>' on demand. }
@@ -655,12 +731,22 @@ type
     function  ShiftType(ALeft: TTypeDesc): TTypeDesc;
     function  ConstExprOrdinalType(AExpr: TASTExpr): TTypeDesc;
     function  ConstExprAwaitsTypes(AExpr: TASTExpr): Boolean;
+    function  InheritedConst(const AName: string): TSymbol;
+    { While the types of the block are declared: raises when an ancestor of
+      ART may have a constant AName that is not registered yet. }
+    procedure CheckAncestorsKnown(ART: TRecordTypeDesc; const AName: string);
+    { The declaration of ADesc in the block being analysed, or nil. }
+    function BlockDeclOf(ADesc: TTypeDesc): TTypeDecl;
     function  ConstAwaitsTypes(CD: TConstDecl): Boolean;
     { The block being analysed declares AName as a type, an enumeration member
       or a constant that waits for one: a used unit's is hidden by it, though
       it is not known yet.  ASym is what a lookup of AName finds now. }
     function  AwaitsOwnDecl(const AName: string; ASym: TSymbol): Boolean;
     procedure NotePendingNames(ABlock: TBlock);
+    { FPendingNames for the pass that registers the block's types: every type
+      and enumeration member it declares, each forgotten as it is reached }
+    procedure NotePendingTypes(ABlock: TBlock);
+    procedure ForgetPendingType(TD: TTypeDecl);
     procedure DefineScalarConst(ABlock: TBlock; AIndex: Int;
       CD: TConstDecl; TD: TTypeDesc);
     { Non-raising counterpart of EvalConstIntExpr: True (and AValue set) only
@@ -1788,8 +1874,50 @@ type
     procedure DefineGenericStaticVar(AInst: TRecordTypeDesc;
       AFDecl: TFieldDecl; const AFldName: string; AType: TTypeDesc;
       const ADeclUnit: string);
+    { The constants of a generic instance, only those AOnly names if given. }
     procedure RegisterGenericInstanceMembers(const AInstName, ADeclUnit: string;
-      AConsts, AFields: TObjectList; AParamNames, AArgs: TStringList);
+      AConsts: TObjectList; AParamNames, AArgs: TStringList;
+      AOnly: TStringList);
+    { AConst of the instance is folded when the types of the block are all
+      declared (FoldWaitingInstances); a use before is refused. }
+    procedure NoteWaitingInstance(const AInstName, ADeclUnit: string;
+      AConsts: TObjectList; AParamNames, AArgs: TStringList;
+      const AConst: string);
+    procedure FoldWaitingInstance(AWaiting: TWaitingInstance);
+    procedure FoldWaitingInstances;
+    procedure WithdrawInstance(const AInstName: string);
+    { Raises when the constant AName of the type AOwner waits so. }
+    procedure CheckInstanceConstKnown(const AOwner, AName: string);
+    { Adds the fields of a generic record's instance that it has not yet. }
+    procedure AddInstanceFields(AInst: TOpenInstance);
+    function OpenInstance(ADesc: TRecordTypeDesc; const AInstName,
+      ADeclUnit: string; AArgs: TStringList): TOpenInstance;
+    function FindOpenInstance(const AInstName: string): TOpenInstance;
+    function OpenInstanceOf(ADesc: TTypeDesc): TOpenInstance;
+    { Leaves the instance as it is, to be finished later. }
+    procedure ParkInstance(AInst: TOpenInstance; AObj: TGenericInstanceBase);
+    { Builds what the parked instance ADesc lacks, if its parent allows. }
+    procedure FinishInstance(ADesc: TRecordTypeDesc);
+    { Finishes the parked instances that can be: those of the block whose
+      types are done, or else those that were not parked early. }
+    procedure FinishParked(AOfBlock: TBlock);
+    { Whether AParent or an ancestor is a class whose members come later. }
+    function AwaitsClass(AParent: TRecordTypeDesc): Boolean;
+    { Whether the class AParentName, as written in an instance, is complete. }
+    function ParentIsComplete(const AParentName: string): Boolean;
+    { The types of ABlock in the order in which they get their members: that
+      of the source, but for a class whose ancestor is declared after it. }
+    function MemberOrder(ABlock: TBlock): TObjectList;
+    procedure SetInstanceParent(AInst: TOpenInstance;
+      const AParentName: string);
+    { Registers AObj, the object of a finished instance. }
+    procedure CloseInstance(AInst: TOpenInstance; AObj: TGenericInstanceBase);
+    function FindTypeByName(const AName: string): TTypeDesc;
+    { Leaves the scopes above ADepth and the generic views after the first
+      AViewCount, for a type that belongs outside them; StepBack returns. }
+    function StepOut(AViewCount, ADepth: Int): TSetAside;
+    procedure StepBack(ASide: TSetAside);
+    function FindWaitingInstance(const AInstName: string): TWaitingInstance;
     procedure RejectBareIntfMethod(AAccess: TFieldAccessExpr;
       AIntf: TInterfaceTypeDesc);
     { Validates a generic type parameter's constraint against a concrete type
@@ -1891,6 +2019,14 @@ type
       generic-instance field type from a .bif fails to resolve.  Mirrors
       what AnalyseUnitForExport does for the same field in source form. }
     function  ResolveImportedTypeName(const AName: string): TTypeDesc;
+    { Around the import of a unit's types.  An instance of a generic asked for
+      after BeginImportedTypes waits, as while a block's types are declared.
+      EndImportedNames: every type is there and the records have their
+      fields; FinishImportedInstances builds the instances whose parent is
+      complete. }
+    procedure BeginImportedTypes;
+    procedure EndImportedNames;
+    procedure FinishImportedInstances;
 
     { Register a TUnitInterface in FUnitIfaces, keyed by AIface.Name.
       AIface is NOT owned — caller (Blaise.pas) retains lifetime.
@@ -1972,9 +2108,11 @@ type
     { Record one enum member in the reverse index (FEnumMemberIndex).
       Called once per member as its enum type is analysed.  Enum members
       are NOT registered as bare global symbols any more — a bare member
-      name resolves through ResolveEnumMember instead. }
+      name resolves through ResolveEnumMember instead.  AOrder: its place
+      among all members, when it is not registered in its turn. }
     procedure RegisterEnumMember(const AName: string;
-                                 AEnum: TEnumTypeDesc; AOrdinal: Int64);
+                                 AEnum: TEnumTypeDesc; AOrdinal: Int64;
+                                 AOrder: Int = 0);
 
     { Resolve a bare enum member name to (enum type, ordinal).  Cascade:
       AExpectedType (an enum, or set-of-enum) names the enum -> that one;
@@ -2186,8 +2324,64 @@ type
       before the enclosing type's own fields and method signatures resolve,
       because those may name a nested type.  Two phases, so nested siblings
       may reference each other in either order.  GH #175 Stage 3. }
+    procedure RegisterScalarMemberConst(TD: TTypeDecl; RT: TRecordTypeDesc;
+      CD: TConstDecl);
+    procedure RegisterEarlyMemberConsts(TD: TTypeDecl; RT: TRecordTypeDesc);
+    { Sets the parent of ART as soon as it is declared. }
+    procedure SetEarlyParent(TD: TTypeDecl; ART: TRecordTypeDesc);
+    { The constants of a type just declared, for the types after it. }
+    procedure RegisterConstsOfDeclared(TD: TTypeDecl; ART: TRecordTypeDesc);
+    { From here on constant expressions belong to the members of AOwner ('':
+      to no type), until PopConstContext. }
+    procedure PushConstContext(const AOwner: string);
+    procedure PopConstContext;
+    { The making of the generic instance AInstName, a type whose own
+      constants its members may name when AIsType. }
+    procedure BeginInstance(const AInstName: string; AIsType: Boolean);
+    procedure EndInstance;
+    { True when the nested type ASym is a type argument, or part of one, of
+      the instance being made or of the one whose code is analysed. }
+    function IsTypeArgument(ASym: TSymbol): Boolean;
+    { Refuses to fold a constant that names AName, a member constant of the
+      type being registered that is not known yet: it waits. }
+    procedure CheckMemberKnown(const AName: string);
+    { True when the member constant AName of FConstOwner is declared after
+      the one being folded, or is that one. }
+    function DeclaredAfterFolding(const AName: string): Boolean;
+    { Makes the size of AType known: adds the fields of the records it holds
+      by value that this block declares but has not come to.  Refuses a
+      record that contains itself, and one whose fields' types are declared
+      after the place that asks.  With ACanComplete False it only looks for a
+      record that contains itself. }
+    procedure EnsureSized(AType: TTypeDesc; ACanComplete: Boolean = True);
+    { Adds the fields of ART, a record of FTypeBlock or nested in a type of
+      it, before the pass over the types' members comes to it. }
+    procedure CompleteRecord(ART: TRecordTypeDesc);
+    { Adds the declared fields and static variables of TD to its descriptor
+      RT. }
+    procedure AddOwnFields(TD: TTypeDecl; RT: TRecordTypeDesc;
+      AFields: TObjectList);
+    procedure AddNestedFields(ND: TTypeDecl);
+    { The first name in the type spelling AText that this block declares but
+      has not registered yet, '' for none. }
+    function PendingNameIn(const AText: string): string;
+    { Refuses the generic instance AName over a type declared later in the
+      block: nothing but its spelling would tell which type is meant. }
+    procedure CheckTypeArgsDeclared(const AName: string);
+    { The type of ABlock to register before that at AIndex, or -1: one that
+      is declared later and is a type argument in an alias (TUserId =
+      TKey<TUser>).  AEarly: the type at AIndex is itself registered before
+      its turn, and what it is made of has to be there: the enumeration of a
+      member too, but not what a pointer points at. }
+    function TypeNeededBy(ABlock: TBlock; AIndex: Int; AEarly: Boolean): Int;
+    { The nested types of TD, a class or record of this block whose
+      descriptor is ART, registered with it as their owner.  AEarly: while
+      the block's types are being registered, for one that names a nested
+      type or asks for a size; what cannot be resolved yet waits. }
+    procedure RegisterNestedOf(TD: TTypeDecl; ART: TRecordTypeDesc;
+      AEarly: Boolean);
     procedure RegisterNestedTypes(ATypeDecl: TTypeDecl;
-                                  const AOwnerName: string);
+                                  const AOwnerName: string; AEarly: Boolean);
 
     { Core visibility predicate.  Single source of truth applied by both
       the unqualified uses-chain probe and the qualified member-access
@@ -2225,6 +2419,9 @@ type
     { True when the nested type ASym (or any other symbol) may be named
       here. }
     function NestedTypeVisible(ASym: TSymbol): Boolean;
+    { True when the visibility section of ASym, a member of a type, lets
+      the code being analysed name it. }
+    function MemberSymVisible(ASym: TSymbol): Boolean;
     { The body of ResolveParamType, which places it at the parameter. }
     function ResolveParamTypeAt(APar: TMethodParam; ALoc: Int;
       ACol: Int): TTypeDesc;
@@ -2276,6 +2473,11 @@ var
     driver reports them itself (--diagnostics=json). }
   GQuietWarnings: Boolean;
 
+{ The first name in the type text AText that ANames holds, or ''.  A name after
+  a dot is a member of the one before it and does not count; one after the
+  two dots of a range does. }
+function FirstNameIn(const AText: string; ANames: TStringList): string;
+
 implementation
 
 uses
@@ -2310,6 +2512,17 @@ type
   end;
 
   { One open generic view: the analyser state EnterGenericView replaced. }
+  { What the names in constant expressions mean where a type's members, or
+    another generic instance, interrupt the folding of a constant. }
+  TConstContext = class
+    Owner: string;
+    [Unretained] Folding: TConstDecl;
+    [Unretained] FoldingList: TObjectList;
+    Waiting: TStringList;
+    [Unretained] WaitingDecl: TTypeDecl;
+    [Unretained] WaitingDesc: TRecordTypeDesc;
+  end;
+
   TGenericViewFrame = class
   public
     SavedChain: TStringList;   { the context's uses chain (owned while saved) }
@@ -2569,6 +2782,13 @@ begin
   FPendingNames.CaseSensitive := False;
   FPendingNames.Sorted := True;
   FPendingNames.Duplicates := dupIgnore;
+  FWaitingMembers := TStringList.Create();
+  FWaitingMembers.CaseSensitive := False;
+  FSizing := TObjectList.Create(False);
+  FConstContexts := TObjectList.Create(True);
+  FInstances := TStringList.Create();
+  FWaitingInstances := TObjectList.Create(True);
+  FOpenInstances := TObjectList.Create(True);
   FEnumMemberRefs       := TObjectList.Create(True);  { owns the holders }
   FEnumOrderCounter     := 0;
   FGenericFuncTemplates := TStringList.Create();
@@ -2669,6 +2889,12 @@ begin
   FOwnSymbols.Free();
   FAsmStmts.Free();
   FUnitIfaces.Free();
+  FWaitingMembers.Free();
+  FSizing.Free();
+  FConstContexts.Free();
+  FInstances.Free();
+  FWaitingInstances.Free();
+  FOpenInstances.Free();
   FGenericViews.Free();
   FBoundStatics.Free();
   FUnitChainLists.Free();
@@ -2982,15 +3208,20 @@ begin
 end;
 
 procedure TSemanticAnalyser.RegisterEnumMember(const AName: string;
-                                               AEnum: TEnumTypeDesc; AOrdinal: Int64);
+                                               AEnum: TEnumTypeDesc; AOrdinal: Int64;
+                                               AOrder: Int = 0);
 var
   Ref: TEnumMemberRef;
 begin
   Ref          := TEnumMemberRef.Create();
   Ref.EnumDesc := AEnum;
   Ref.Ordinal  := AOrdinal;
-  Inc(FEnumOrderCounter);
-  Ref.Order    := FEnumOrderCounter;
+  if AOrder = 0 then
+  begin
+    Inc(FEnumOrderCounter);
+    AOrder := FEnumOrderCounter;
+  end;
+  Ref.Order    := AOrder;
   Ref.ImplPrivate := (FTable <> nil) and FTable.DefineImplPrivate;
   FEnumMemberNames.Add(AName);
   FEnumMemberRefs.Add(Ref);                  { owns Ref }
@@ -3160,6 +3391,9 @@ function TSemanticAnalyser.EnumRefVisible(ARef: TEnumMemberRef): Boolean;
 var
   U: string;
 begin
+  { registered already, but declared after the type that asks }
+  if (ARef.Order > FEnumLimit) and (ARef.Order <= FEnumBlockEnd) then
+    Exit(False);
   { a routine's own enum is visible in that routine only }
   if ARef.EnumDesc.LocalKey <> '' then
     Exit(FTable.IsLocalTypeInScope(ARef.EnumDesc));
@@ -3810,19 +4044,23 @@ begin
 end;
 
 procedure TSemanticAnalyser.RegisterGenericInstanceMembers(
-  const AInstName, ADeclUnit: string; AConsts, AFields: TObjectList;
-  AParamNames, AArgs: TStringList);
+  const AInstName, ADeclUnit: string; AConsts: TObjectList;
+  AParamNames, AArgs: TStringList; AOnly: TStringList);
 var
   I: Int;
   CD, CDCopy: TConstDecl;
   CT: TTypeDesc;
   Sym: TSymbol;
   OldOwner: string;
+  OldLimit: Int;
 begin
   if (AConsts = nil) or (AConsts.Count = 0) then Exit;
   { T bound while the constants fold: const Sz = SizeOf(T) }
   FTable.PushScope();
+  OldLimit := FEnumLimit;
   try
+    { they mean the whole block's, as a class's do }
+    FEnumLimit := FEnumBlockEnd;
     BindTypeParams(AParamNames, AArgs);
     for I := 0 to AConsts.Count - 1 do
     begin
@@ -3832,16 +4070,37 @@ begin
           Format('array constant ''%s'' in generic ''%s'' is not supported yet',
             [CD.Name, AInstName]),
           CD.Line, CD.Col);
+      if (AOnly <> nil) and (AOnly.IndexOf(CD.Name) < 0) then
+        Continue;
       CDCopy := CloneConstDecl(CD);
       try
         CDCopy.TypeName := SubstTypeParam(CD.TypeName, AParamNames, AArgs);
         OldOwner := FConstOwner;
         FConstOwner := AInstName;
+        FSizeWaits := False;
+        CT := nil;
         try
-          CT := Self.FoldScalarConst(CDCopy);
+          try
+            if AOnly <> nil then
+              AOnly.Delete(AOnly.IndexOf(CD.Name));
+            CT := Self.FoldScalarConst(CDCopy);
+          except
+            on E: ESemanticError do
+            begin
+              { it asks for the size of a record that holds a type declared
+                later in the block: it is folded once all are }
+              if not FSizeWaits or
+                 ((FPendingNames.Count = 0) and not FImporting) then
+                raise;
+              Self.NoteWaitingInstance(AInstName, ADeclUnit, AConsts,
+                AParamNames, AArgs, CD.Name);
+            end;
+          end;
         finally
           FConstOwner := OldOwner;
         end;
+        if CT = nil then
+          Continue;
         if CDCopy.ConstSetBytes <> nil then
           SemanticError(Format('Set constant ''%s'' of more than 64 values ' +
             'in generic ''%s'' is not supported yet', [CD.Name, AInstName]),
@@ -3865,6 +4124,7 @@ begin
       end;
     end;
   finally
+    FEnumLimit := OldLimit;
     FTable.PopScope();
   end;
 end;
@@ -6467,6 +6727,7 @@ var
   ArgType:  TTypeDesc;
   PinSym:   TSymbol;
   SavedHiddenName, SavedHiddenUnit: string;
+  Inst: TOpenInstance;
 begin
   Result := False;
   AHidden := False;
@@ -6482,6 +6743,7 @@ begin
   { Resolve the type arguments HERE, where the instantiation was written, before
     the view changes what their names mean.  Split exactly as the
     Instantiate*Core routines split them, so the pins match their spellings. }
+  Inst := Self.FindOpenInstance(AInstName);
   BrOpen := StrPos('<', AInstName);
   if BrOpen >= 0 then
   begin
@@ -6498,7 +6760,10 @@ begin
           SavedHiddenName := FTable.LastHiddenName;
           SavedHiddenUnit := FTable.LastHiddenUnit;
           FTable.ClearLastHidden();
-          ArgType := FindTypeOrInstantiate(Args.Strings[I]);
+          if Inst <> nil then
+            ArgType := TTypeDesc(Inst.ArgTypes.Items[I])
+          else
+            ArgType := FindTypeOrInstantiate(Args.Strings[I]);
           if (ArgType <> nil) or (FTable.LastHiddenName = '') then
             FTable.NoteHidden(SavedHiddenName, SavedHiddenUnit);
           if ArgType <> nil then
@@ -6553,6 +6818,19 @@ begin
   FGenericViews.Delete(FGenericViews.Count - 1);
 end;
 
+{ FindTypeOrInstantiate for a name that was judged where the source wrote
+  it, and is read again here: a type argument, the result type an interface
+  method keeps by name.  Its nested types may be hidden from this place. }
+function TSemanticAnalyser.FindJudgedType(const AName: string): TTypeDesc;
+begin
+  FJudgedNames := FJudgedNames + 1;
+  try
+    Result := Self.FindTypeOrInstantiate(AName);
+  finally
+    FJudgedNames := FJudgedNames - 1;
+  end;
+end;
+
 procedure TSemanticAnalyser.BindTypeParams(AParamNames, AArgs: TStringList);
 var
   K: Int;
@@ -6561,7 +6839,7 @@ begin
   Types := TObjectList.Create(False);
   try
     for K := 0 to AParamNames.Count - 1 do
-      Types.Add(FindTypeOrInstantiate(AArgs.Strings[K]));
+      Types.Add(Self.FindJudgedType(AArgs.Strings[K]));
     for K := 0 to AParamNames.Count - 1 do
       if Types.Items[K] <> nil then
         FTable.Define(TSymbol.Create(AParamNames.Strings[K], skType,
@@ -6868,6 +7146,7 @@ begin
     if (Result <> nil) and (Result.Kind = skConstant) then
       Exit;
     Result := nil;
+    Self.CheckInstanceConstKnown(RT.Name, AName);
     RT := RT.Parent;
   end;
 end;
@@ -6947,10 +7226,20 @@ begin
 end;
 
 function TSemanticAnalyser.NestedTypeVisible(ASym: TSymbol): Boolean;
+begin
+  if (ASym = nil) or (ASym.Kind <> skType) or (ASym.OwnerTypeName = '') then
+    Exit(True);
+  { an imported interface was judged where it was compiled, and a type
+    argument where the instantiation was written }
+  Result := Self.MemberSymVisible(ASym) or (FTable.SuppressVisibility > 0) or
+    (FJudgedNames > 0) or Self.IsTypeArgument(ASym);
+end;
+
+function TSemanticAnalyser.MemberSymVisible(ASym: TSymbol): Boolean;
 var
   FromClass: TRecordTypeDesc;
 begin
-  if (ASym = nil) or (ASym.Kind <> skType) or (ASym.OwnerTypeName = '') then
+  if ASym.OwnerTypeName = '' then
     Exit(True);
   { from the type whose method or body is being analysed, as for a static
     variable; while a type's own body is analysed, from that type }
@@ -6961,6 +7250,54 @@ begin
     FromClass := FNestedTypeOwner;
   Result := MemberVisibleTo(ASym.Visibility, ASym.OwningUnit,
     ASym.OwnerTypeName, Self.CodeUnitName(), FromClass);
+end;
+
+{ True when the instance name AInstName names the nested type AName among
+  its type arguments, at any depth. }
+function NamesTypeArgument(const AInstName, AName: string): Boolean;
+var
+  Text, Name: string;
+  P, Last: Int;
+begin
+  Result := False;
+  P := StrPos('<', AInstName);
+  if P < 0 then
+    Exit;
+  Text := LowerCase(StrCopyTail(AInstName, P + 1));
+  Name := LowerCase(AName);
+  P := Pos(Name, Text);
+  while P >= 0 do
+  begin
+    Last := P + Length(Name);
+    if ((P = 0) or not IsNameChar(Text[P - 1])) and
+       ((Last >= Length(Text)) or
+        not (IsNameChar(Text[Last]) or (Text[Last] = '.'))) then
+      Exit(True);
+    Text := StrCopyTail(Text, Last);
+    P := Pos(Name, Text);
+  end;
+end;
+
+function TSemanticAnalyser.IsTypeArgument(ASym: TSymbol): Boolean;
+var
+  I: Int;
+begin
+  for I := 0 to FInstances.Count - 1 do
+    if NamesTypeArgument(FInstances.Strings[I], ASym.Name) then
+      Exit(True);
+  for I := 0 to FGenericViews.Count - 1 do
+    if NamesTypeArgument(TGenericViewFrame(FGenericViews.Items[I]).InstName,
+         ASym.Name) then
+      Exit(True);
+  Result :=
+    ((FCurrentClass <> nil) and
+     NamesTypeArgument(FCurrentClass.Name, ASym.Name)) or
+    ((FCurrentMethodOwner <> nil) and
+     NamesTypeArgument(FCurrentMethodOwner.Name, ASym.Name)) or
+    ((FCurrentMethodDecl <> nil) and
+     NamesTypeArgument(FCurrentMethodDecl.Name, ASym.Name)) or
+    ((FCurrentEnclosingDecl <> nil) and
+     NamesTypeArgument(FCurrentEnclosingDecl.Name, ASym.Name));
 end;
 
 procedure TSemanticAnalyser.AssertNestedTypeVisible(ASym: TSymbol);
@@ -7687,7 +8024,8 @@ begin
   Result := BasePart + '<' + OutArgs + '>';
 end;
 
-function TSemanticAnalyser.CanonGenericArgs(const ATypeName: string; AQualify: Boolean = True): string;
+function TSemanticAnalyser.CanonGenericArgs(const ATypeName: string;
+  AQualify: Boolean = True; AInferred: Boolean = False): string;
 var
   BrOpen, BrClose, I: Int;
   BasePart, ArgsPart, OutArgs, Arg: string;
@@ -7697,6 +8035,8 @@ begin
   Result  := ATypeName;
   BrOpen  := StrPos('<', ATypeName);
   if BrOpen < 0 then Exit;
+  if AInferred then
+    FInstances.Add(ATypeName);
   BrClose  := Length(ATypeName);  { closing '>' is always the last char }
   BasePart := StrHead(ATypeName, BrOpen);
   ArgsPart := StrCopyFrom(ATypeName, BrOpen + 1, BrClose - BrOpen - 2);
@@ -7729,6 +8069,8 @@ begin
     end;
   finally
     ArgList.Free();
+    if AInferred then
+      FInstances.Delete(FInstances.Count - 1);
   end;
   Result := BasePart + '<' + OutArgs + '>';
 end;
@@ -8220,10 +8562,19 @@ begin
 end;
 
 function TSemanticAnalyser.FindTypeOrInstantiate(const AName: string): TTypeDesc;
+begin
+  Result := Self.FindTypeByName(AName);
+  if (FOpenInstances.Count > 0) and not FDeclaring and
+     (Result is TRecordTypeDesc) and
+     TRecordTypeDesc(Result).MembersPending then
+    Self.FinishInstance(TRecordTypeDesc(Result));
+end;
+
+function TSemanticAnalyser.FindTypeByName(const AName: string): TTypeDesc;
 var
   Sym:      TSymbol;
   CanonName: string;
-  I, LtPos, DotPos: Int;
+  I, LtPos, DotPos, UnitEnd: Int;
 begin
   { Inline procedural type 'procedure(...)' / 'function(...):T' (GH #222).
     First, because the encoding may hold '.' and '<' (qualified or generic
@@ -8237,6 +8588,8 @@ begin
   { FindDerivedType is the judge of 'class of TFoo': the lookup by name below
     would find the metaclass that a unit not visible here made of its TFoo }
   if StartsStr('class of ', AName) then Exit;
+  { nor may an array of an unknown 'Unit.TName' pass for a bare TName }
+  if StartsStr('array[', AName) or StartsStr('array of ', AName) then Exit;
   { Unit-qualified type 'Unit.TypeName' — resolve against that specific unit's
     own exports FIRST, before the flat FindType below (which strips the
     qualifier and binds the tail through the uses chain, i.e. to the cross-unit
@@ -8246,8 +8599,30 @@ begin
   LtPos := StrPos('<', AName);
   if LtPos < 0 then LtPos := Length(AName);
   DotPos := -1;
+  UnitEnd := -1;
   for I := 0 to LtPos - 1 do
-    if StrAt(AName, I) = Ord('.') then DotPos := I;
+    if StrAt(AName, I) = Ord('.') then
+    begin
+      UnitEnd := DotPos;
+      DotPos := I;
+    end;
+  { 'Unit.TOuter.TInner': the nested type, registered as 'TOuter.TInner', of
+    that unit; nothing else when the unit has a TOuter }
+  if (UnitEnd >= 0) and (FUnitChains.IndexOf(Copy(AName, 0, DotPos)) < 0) and
+     not Self.IsHiddenUnitQualifier(Copy(AName, 0, UnitEnd)) then
+  begin
+    Sym := ResolveQualified(Copy(AName, 0, UnitEnd),
+                            StrCopyTail(AName, UnitEnd + 1));
+    if (Sym <> nil) and (Sym.Kind = skType) and (Sym.TypeDesc <> nil) then
+    begin
+      Self.AssertNestedTypeVisible(Sym);
+      Exit(Sym.TypeDesc);
+    end;
+    Sym := ResolveQualified(Copy(AName, 0, UnitEnd),
+                            Copy(AName, UnitEnd + 1, DotPos - UnitEnd - 1));
+    if (Sym <> nil) and (Sym.Kind = skType) then
+      Exit(nil);
+  end;
   if DotPos >= 0 then
   begin
     { A qualifier naming a unit this code does not use resolves nothing --
@@ -8348,6 +8723,8 @@ begin
     Result := FTable.FindType(CanonName);
     if Result = nil then
     begin
+      if FPendingNames.Count > 0 then
+        Self.CheckTypeArgsDeclared(CanonName);
       Result := InstantiateGeneric(CanonName);
       if Result = nil then
         Result := InstantiateGenericRecord(CanonName);
@@ -8538,16 +8915,28 @@ function TSemanticAnalyser.InstantiateGeneric(const ATypeName: string): TRecordT
 var
   Viewed, Hidden: Boolean;
 begin
-  Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
-  if Hidden then
-    Exit(nil);
-  BeginInstanceDeps();
+  Self.BeginInstance(ATypeName, True);
   try
-    Result := InstantiateGenericCore(ATypeName);
+    Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
+    if Hidden then
+      Exit(nil);
+    BeginInstanceDeps();
+    try
+      try
+        Result := InstantiateGenericCore(ATypeName);
+      except
+        { half built: an error caught by early resolution, which tries
+          again later, must not find it }
+        Self.WithdrawInstance(ATypeName);
+        raise;
+      end;
+    finally
+      EndInstanceDeps(Result);
+      if Viewed then
+        LeaveGenericView();
+    end;
   finally
-    EndInstanceDeps(Result);
-    if Viewed then
-      LeaveGenericView();
+    Self.EndInstance();
   end;
 end;
 
@@ -8555,16 +8944,28 @@ function TSemanticAnalyser.InstantiateGenericRecord(const ATypeName: string): TR
 var
   Viewed, Hidden: Boolean;
 begin
-  Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
-  if Hidden then
-    Exit(nil);
-  BeginInstanceDeps();
+  Self.BeginInstance(ATypeName, True);
   try
-    Result := InstantiateGenericRecordCore(ATypeName);
+    Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
+    if Hidden then
+      Exit(nil);
+    BeginInstanceDeps();
+    try
+      try
+        Result := InstantiateGenericRecordCore(ATypeName);
+      except
+        { half built: an error caught by early resolution, which tries
+          again later, must not find it }
+        Self.WithdrawInstance(ATypeName);
+        raise;
+      end;
+    finally
+      EndInstanceDeps(Result);
+      if Viewed then
+        LeaveGenericView();
+    end;
   finally
-    EndInstanceDeps(Result);
-    if Viewed then
-      LeaveGenericView();
+    Self.EndInstance();
   end;
 end;
 
@@ -8572,16 +8973,21 @@ function TSemanticAnalyser.InstantiateGenericInterface(const ATypeName: string):
 var
   Viewed, Hidden: Boolean;
 begin
-  Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
-  if Hidden then
-    Exit(nil);
-  BeginInstanceDeps();
+  Self.BeginInstance(ATypeName, True);
   try
-    Result := InstantiateGenericInterfaceCore(ATypeName);
+    Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
+    if Hidden then
+      Exit(nil);
+    BeginInstanceDeps();
+    try
+      Result := InstantiateGenericInterfaceCore(ATypeName);
+    finally
+      EndInstanceDeps(Result);
+      if Viewed then
+        LeaveGenericView();
+    end;
   finally
-    EndInstanceDeps(Result);
-    if Viewed then
-      LeaveGenericView();
+    Self.EndInstance();
   end;
 end;
 
@@ -8590,14 +8996,19 @@ function TSemanticAnalyser.InstantiateGenericProcType(
 var
   Viewed, Hidden: Boolean;
 begin
-  Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
-  if Hidden then
-    Exit(nil);
+  Self.BeginInstance(ATypeName, False);
   try
-    Result := InstantiateGenericProcTypeCore(ATypeName);
+    Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
+    if Hidden then
+      Exit(nil);
+    try
+      Result := InstantiateGenericProcTypeCore(ATypeName);
+    finally
+      if Viewed then
+        LeaveGenericView();
+    end;
   finally
-    if Viewed then
-      LeaveGenericView();
+    Self.EndInstance();
   end;
 end;
 
@@ -8605,16 +9016,21 @@ function TSemanticAnalyser.InstantiateGenericFunc(const AInstName: string): TMet
 var
   Viewed, Hidden: Boolean;
 begin
-  Viewed := EnterGenericView(
-    FTable.GenericRoutineDeclUnit(GenericTypeBaseName(AInstName)), AInstName,
-    True, Hidden);
-  if Hidden then
-    Exit(nil);
+  Self.BeginInstance(AInstName, False);
   try
-    Result := InstantiateGenericFuncCore(AInstName);
+    Viewed := EnterGenericView(
+      FTable.GenericRoutineDeclUnit(GenericTypeBaseName(AInstName)), AInstName,
+      True, Hidden);
+    if Hidden then
+      Exit(nil);
+    try
+      Result := InstantiateGenericFuncCore(AInstName);
+    finally
+      if Viewed then
+        LeaveGenericView();
+    end;
   finally
-    if Viewed then
-      LeaveGenericView();
+    Self.EndInstance();
   end;
 end;
 
@@ -8755,7 +9171,7 @@ begin
   for I := 0 to AArgs.Count - 1 do
     Self.AnalyseArgSlot(AArgs, I);
   Result := CanonGenericArgs(Self.InferGenericTypeArgs(Templ, AName,
-    Format('generic function ''%s''', [AName]), AArgs, ALine, ACol));
+    Format('generic function ''%s''', [AName]), AArgs, ALine, ACol), True, True);
 end;
 
 function TSemanticAnalyser.InstantiateGenericMethod(
@@ -8772,14 +9188,19 @@ begin
   { the copy that an instance of a generic class has names no unit }
   if (DeclUnit = '') and (StrPos('<', AOwner.Name) >= 0) then
     DeclUnit := FTable.GenericDeclUnit(GenericTypeBaseName(AOwner.Name));
-  Viewed := EnterGenericView(DeclUnit, AInstName, True, Hidden);
-  if Hidden then
-    Exit(nil);
+  Self.BeginInstance(AInstName, False);
   try
-    Result := InstantiateGenericMethodCore(AOwner, AInstName);
+    Viewed := EnterGenericView(DeclUnit, AInstName, True, Hidden);
+    if Hidden then
+      Exit(nil);
+    try
+      Result := InstantiateGenericMethodCore(AOwner, AInstName);
+    finally
+      if Viewed then
+        LeaveGenericView();
+    end;
   finally
-    if Viewed then
-      LeaveGenericView();
+    Self.EndInstance();
   end;
 end;
 
@@ -8818,6 +9239,9 @@ var
   ParentRT:  TRecordTypeDesc;
   FldInfo:   TFieldInfo;
   DeferBodies: Boolean;
+  Up:        TRecordTypeDesc;
+  Inst:      TOpenInstance;
+  Resumed:   Boolean;
 begin
   Result := nil;
   { No program/unit context yet (ImportUnitInterface resolving a cached
@@ -8855,13 +9279,40 @@ begin
 
     { Create the concrete class type descriptor — defined globally so the
       symbol survives scope pops and is visible after analysis completes. }
-    RT  := FTable.NewClassType(ATypeName);
-    Sym := TSymbol.Create(ATypeName, skType, RT);
-    FTable.DefineGlobal(Sym);
+    Inst := Self.FindOpenInstance(ATypeName);
+    Resumed := Inst <> nil;
+    if Resumed then
+    begin
+      RT := Inst.Desc;
+      Sym := FTable.GlobalScope().LookupLocal(ATypeName);
+    end
+    else
+    begin
+      RT := FTable.NewClassType(ATypeName);
+      Sym := TSymbol.Create(ATypeName, skType, RT);
+      FTable.DefineGlobal(Sym);
+      Inst := Self.OpenInstance(RT, ATypeName, Templ.DefUnitName, Args);
+    end;
 
     { Build substituted clone of the class definition }
     ClonedCD            := TClassTypeDef.Create();
     ClonedCD.ParentName := SubstTypeParam(Templ.ClassDef.ParentName, Templ.ParamNames, Args);
+    { It copies its parent's fields and vtable: they have to be there, and
+      no class of the block has any while the types are being declared. }
+    if not Inst.Force and
+       (FDeclaring or not Self.ParentIsComplete(ClonedCD.ParentName)) then
+    begin
+      if Resumed then
+      begin
+        Inst.Busy := False;
+        Exit(RT);
+      end;
+      Self.SetInstanceParent(Inst, ClonedCD.ParentName);
+      Self.RegisterGenericInstanceMembers(ATypeName, Templ.DefUnitName,
+        Templ.ClassDef.ConstDecls, Templ.ParamNames, Args, nil);
+      Self.ParkInstance(Inst, TGenericInstance.Create());
+      Exit(RT);
+    end;
     { The first heritage entry (class(X)) is parsed into ParentName regardless of
       whether X is a class or an interface.  If it resolves to an interface —
       generic (IFoo<T>) or plain (IVal) — move it to ImplementsNames so the
@@ -9023,6 +9474,12 @@ begin
       if (ParentSym <> nil) and (ParentSym.TypeDesc is TRecordTypeDesc) then
       begin
         ParentRT  := TRecordTypeDesc(ParentSym.TypeDesc);
+        Up := ParentRT;
+        while (Up <> nil) and (Up <> RT) do
+          Up := Up.Parent;
+        if Up <> nil then
+          Self.UseSiteError(Format('Class ''%s'' inherits from itself',
+            [ATypeName]));
         RT.Parent := ParentRT;
         RT.CopyVTableFrom(ParentRT);
         for K := 0 to ParentRT.Fields.Count - 1 do
@@ -9048,9 +9505,9 @@ begin
       end;
     end;
 
-    Self.RegisterGenericInstanceMembers(ATypeName, Templ.DefUnitName,
-      Templ.ClassDef.ConstDecls,
-      Templ.ClassDef.Fields, Templ.ParamNames, Args);
+    if not Resumed then
+      Self.RegisterGenericInstanceMembers(ATypeName, Templ.DefUnitName,
+        Templ.ClassDef.ConstDecls, Templ.ParamNames, Args, nil);
 
     { Pre-pass: vtable slots (before fields so vptr is counted in offsets).
       Generic-instance symbols are ALWAYS bare (no unit prefix): the same
@@ -9250,6 +9707,10 @@ begin
       local var declarations like 'var P: ^T' resolve to concrete types. }
     { another instance's bound static-var names must not leak into these
       bodies (BindTypeStaticVars) }
+    { complete but for its method bodies, which may use the instances that
+      waited for it }
+    RT.MembersPending := False;
+    Self.FinishParked(nil);
     HiddenStatics := Self.HideBoundStatics();
     FTable.PushScope();
     for K := 0 to Templ.ParamNames.Count - 1 do
@@ -9275,22 +9736,25 @@ begin
     for J := 0 to ClonedCD.ImplementsNames.Count - 1 do
     begin
       Key      := ClonedCD.ImplementsNames.Strings[J];
-      IntfDesc := TInterfaceTypeDesc(FindTypeOrInstantiate(Key));
-      if IntfDesc <> nil then
-        RT.AddImplements(IntfDesc);
+      FldType := FindTypeOrInstantiate(Key);
+      if not (FldType is TInterfaceTypeDesc) then
+        Self.UseSiteError(Format(
+          'Unknown interface ''%s'' in implements list of ''%s''',
+          [Key, ATypeName]));
+      RT.AddImplements(TInterfaceTypeDesc(FldType));
     end;
 
-    GI := TGenericInstance.Create();
+    if Resumed then
+      GI := TGenericInstance(RT.GenericInst)
+    else
+      GI := TGenericInstance.Create();
     GI.TypeName := ATypeName;
     GI.ClassDef := ClonedCD;
     GI.TypeDesc := RT;
     GI.DefUnitName := Templ.DefUnitName;
-    TakeInstanceDeps(GI);
-    RT.GenericInst := GI;
-    if FCurrentUnit <> nil then
-      FCurrentUnit.GenericInstances.Add(GI)
-    else if FProg <> nil then
-      FProg.GenericInstances.Add(GI)
+    Self.CloseInstance(Inst, GI);
+    if (FCurrentUnit <> nil) or (FProg <> nil) then
+      Self.NoteInstanceUse(GI)
     else
       { Instantiated during ImportUnitInterface, before Analyse/AnalyseUnit
         has set a program/unit owner.  Park it; FlushPendingGenericInstances
@@ -9301,6 +9765,330 @@ begin
   finally
     Args.Free();
   end;
+end;
+
+function TSemanticAnalyser.OpenInstance(ADesc: TRecordTypeDesc;
+  const AInstName, ADeclUnit: string; AArgs: TStringList): TOpenInstance;
+var
+  I: Int;
+begin
+  Result := TOpenInstance.Create();
+  Result.Desc := ADesc;
+  Result.InstName := AInstName;
+  Result.DeclUnit := ADeclUnit;
+  Result.Block := FTypeBlock;
+  Result.Busy := True;
+  Result.ArgNames := TStringList.Create();
+  Result.ArgNames.AddStrings(AArgs);
+  Result.ArgTypes := TObjectList.Create(False);
+  for I := 0 to AArgs.Count - 1 do
+    Result.ArgTypes.Add(Self.FindJudgedType(AArgs.Strings[I]));
+  FOpenInstances.Add(Result);
+  ADesc.OpenInstance := Result;
+  ADesc.MembersPending := True;
+end;
+
+function TSemanticAnalyser.FindOpenInstance(
+  const AInstName: string): TOpenInstance;
+var
+  Sym: TSymbol;
+begin
+  Result := nil;
+  if FOpenInstances.Count = 0 then
+    Exit;
+  Sym := FTable.GlobalScope().LookupLocal(AInstName);
+  if (Sym <> nil) and (Sym.Kind = skType) then
+    Result := Self.OpenInstanceOf(Sym.TypeDesc);
+end;
+
+function TSemanticAnalyser.OpenInstanceOf(ADesc: TTypeDesc): TOpenInstance;
+begin
+  Result := nil;
+  if ADesc is TRecordTypeDesc then
+    Result := TOpenInstance(TRecordTypeDesc(ADesc).OpenInstance);
+end;
+
+procedure TSemanticAnalyser.ParkInstance(AInst: TOpenInstance;
+  AObj: TGenericInstanceBase);
+begin
+  { a use of the type is a use of its instance already }
+  AObj.TypeName := AInst.InstName;
+  AObj.TypeDesc := AInst.Desc;
+  AObj.DefUnitName := AInst.DeclUnit;
+  TakeInstanceDeps(AObj);
+  AInst.Desc.GenericInst := AObj;
+  AInst.Early := FDeclaring and (FTypeBlock <> nil);
+  AInst.Busy := False;
+end;
+
+procedure TSemanticAnalyser.CloseInstance(AInst: TOpenInstance;
+  AObj: TGenericInstanceBase);
+var
+  I: Int;
+  Early: TGenericInstanceBase;
+begin
+  Early := TGenericInstanceBase.Create();
+  Early.Deps := AObj.Deps;
+  TakeInstanceDeps(AObj);
+  for I := 0 to Length(Early.Deps) - 1 do
+    AObj.AddDep(TGenericInstanceBase(Early.Deps[I]));
+  AInst.Desc.GenericInst := AObj;
+  AInst.Desc.OpenInstance := nil;
+  FOpenInstances.Remove(AInst);
+end;
+
+procedure TSemanticAnalyser.FinishInstance(ADesc: TRecordTypeDesc);
+var
+  Inst: TOpenInstance;
+  Aside: TSetAside;
+begin
+  Inst := Self.OpenInstanceOf(ADesc);
+  if (Inst = nil) or Inst.Busy then
+    Exit;
+  Inst.Busy := True;
+  Aside := nil;
+  if FTypeBlock <> nil then
+    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+  try
+    if Inst.Def = nil then
+      Self.InstantiateGeneric(Inst.InstName)
+    else
+      Self.InstantiateGenericRecord(Inst.InstName);
+  finally
+    if Aside <> nil then
+      Self.StepBack(Aside);
+  end;
+end;
+
+function TSemanticAnalyser.AwaitsClass(AParent: TRecordTypeDesc): Boolean;
+begin
+  while (AParent <> nil) and AParent.MembersPending do
+  begin
+    { nothing but its turn completes a class that is no instance }
+    if AParent.OpenInstance = nil then
+      Exit(True);
+    AParent := AParent.Parent;
+  end;
+  Result := False;
+end;
+
+procedure TSemanticAnalyser.BeginImportedTypes;
+begin
+  FImporting := True;
+  FDeclaring := True;
+end;
+
+procedure TSemanticAnalyser.EndImportedNames;
+begin
+  FImporting := False;
+  FDeclaring := False;
+  { judged where they were written, see ResolveImportedTypeName }
+  FTable.SuppressVisibility := FTable.SuppressVisibility + 1;
+  try
+    Self.FoldWaitingInstances();
+  finally
+    FTable.SuppressVisibility := FTable.SuppressVisibility - 1;
+  end;
+end;
+
+procedure TSemanticAnalyser.FinishImportedInstances;
+begin
+  FTable.SuppressVisibility := FTable.SuppressVisibility + 1;
+  try
+    Self.FinishParked(nil);
+  finally
+    FTable.SuppressVisibility := FTable.SuppressVisibility - 1;
+  end;
+end;
+
+procedure TSemanticAnalyser.FinishParked(AOfBlock: TBlock);
+var
+  I, Before: Int;
+  Inst: TOpenInstance;
+  Force: Boolean;
+begin
+  Force := False;
+  repeat
+    Before := FOpenInstances.Count;
+    I := 0;
+    while I < FOpenInstances.Count do
+    begin
+      Inst := TOpenInstance(FOpenInstances.Items[I]);
+      Inc(I);
+      if Inst.Busy or ((AOfBlock = nil) and Inst.Early) or
+         ((AOfBlock <> nil) and (Inst.Block <> AOfBlock)) then
+        Continue;
+      if not Force and Self.AwaitsClass(Inst.Desc.Parent) then
+        Continue;
+      Inst.Force := Force;
+      Self.FinishInstance(Inst.Desc);
+      if FOpenInstances.IndexOf(Inst) < 0 then
+        Break;  { the list has changed }
+      if Force then
+        Exit;
+    end;
+    if (FOpenInstances.Count = Before) and (I >= FOpenInstances.Count) then
+    begin
+      { what is left waits for each other: a class among its ancestors }
+      if Force or (AOfBlock = nil) then
+        Exit;
+      Force := True;
+    end;
+  until False;
+end;
+
+function TSemanticAnalyser.ParentIsComplete(
+  const AParentName: string): Boolean;
+var
+  Parent: TTypeDesc;
+begin
+  if AParentName = '' then
+    Exit(True);
+  Parent := Self.FindTypeOrInstantiate(AParentName);
+  Result := not (Parent is TRecordTypeDesc) or
+    not TRecordTypeDesc(Parent).MembersPending;
+end;
+
+function TSemanticAnalyser.MemberOrder(ABlock: TBlock): TObjectList;
+var
+  I, J, At: Int;
+  TD, Other: TTypeDecl;
+  Inst: TOpenInstance;
+  Up: TRecordTypeDesc;
+begin
+  { every name is known now, and with it every parent }
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    if (TD.Def is TClassTypeDef) and
+       (TObject(TD.ResolvedDesc) is TRecordTypeDesc) then
+      Self.SetEarlyParent(TD, TRecordTypeDesc(TD.ResolvedDesc));
+  end;
+  I := 0;
+  while I < FOpenInstances.Count do
+  begin
+    Inst := TOpenInstance(FOpenInstances.Items[I]);
+    if Inst.ParentWaits and (Inst.Block = ABlock) then
+      Self.SetInstanceParent(Inst, Inst.ParentName);
+    Inc(I);
+  end;
+  Result := TObjectList.Create(False);
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    At := Result.Count;
+    if not (TD.Def is TClassTypeDef) or TClassTypeDef(TD.Def).IsForward or
+       not (TObject(TD.ResolvedDesc) is TRecordTypeDesc) then
+    begin
+      Result.Add(TD);
+      Continue;
+    end;
+    Up := TRecordTypeDesc(TD.ResolvedDesc);
+    if Up.MembersOrdered then
+      Continue;
+    Up.MembersOrdered := True;
+    Result.Add(TD);
+    { its ancestors that come later go before it, the eldest first; those of
+      one that has its turn have theirs }
+    Up := Up.Parent;
+    while (Up <> nil) and Up.MembersPending and not Up.MembersOrdered do
+    begin
+      if Up.OpenInstance = nil then
+        for J := I + 1 to ABlock.TypeDecls.Count - 1 do
+        begin
+          Other := TTypeDecl(ABlock.TypeDecls.Items[J]);
+          if (Other.ResolvedDesc = Up) and (Other.Def is TClassTypeDef) and
+             not TClassTypeDef(Other.Def).IsForward then
+          begin
+            Up.MembersOrdered := True;
+            Result.Insert(At, Other);
+            Break;
+          end;
+        end;
+      Up := Up.Parent;
+    end;
+  end;
+end;
+
+procedure TSemanticAnalyser.SetInstanceParent(AInst: TOpenInstance;
+  const AParentName: string);
+var
+  Parent: TTypeDesc;
+  Up: TRecordTypeDesc;
+begin
+  AInst.ParentName := AParentName;
+  AInst.ParentWaits := False;
+  if AParentName = '' then
+    Exit;
+  if FDeclaring and SameText(AInst.DeclUnit, FCurrentUnitName) and
+     (Self.PendingNameIn(AParentName) <> '') then
+  begin
+    AInst.ParentWaits := True;
+    Exit;
+  end;
+  Parent := Self.FindTypeOrInstantiate(AParentName);
+  if not (Parent is TRecordTypeDesc) or (Parent.Kind <> tyClass) then
+    Exit;
+  Up := TRecordTypeDesc(Parent);
+  while (Up <> nil) and (Up <> AInst.Desc) do
+    Up := Up.Parent;
+  if Up <> nil then
+    Self.UseSiteError(Format('Class ''%s'' inherits from itself',
+      [AInst.InstName]));
+  AInst.Desc.Parent := TRecordTypeDesc(Parent);
+end;
+
+procedure TSemanticAnalyser.AddInstanceFields(AInst: TOpenInstance);
+var
+  J, K: Int;
+  FDecl: TFieldDecl;
+  FldType: TTypeDesc;
+  RT: TRecordTypeDesc;
+  FldName: string;
+begin
+  RT := AInst.Desc;
+  for J := 0 to AInst.Def.Fields.Count - 1 do
+  begin
+    FDecl := TFieldDecl(AInst.Def.Fields.Items[J]);
+    if FDecl.Added then
+      Continue;
+    if FDeclaring and SameText(AInst.DeclUnit, FCurrentUnitName) and
+       (Self.PendingNameIn(FDecl.TypeName) <> '') then
+    begin
+      FSizeWaits := True;
+      Self.UseSiteError(Format('The size of ''%s'' is not known here: ' +
+        'the type ''%s'' of its field ''%s'' is declared later',
+        [AInst.InstName, Self.PendingNameIn(FDecl.TypeName),
+         FDecl.Names.Strings[0]]));
+    end;
+    FldType := FindTypeOrInstantiate(FDecl.TypeName);
+    if FldType = nil then
+      SemanticError(Format('Unknown type ''%s'' for field in ''%s''',
+        [FDecl.TypeName, AInst.InstName]), 0, 0);
+    { resolving the type may have asked for this record's size }
+    if FDecl.Added then
+      Continue;
+    FDecl.Added := True;
+    FDecl.ResolvedType := FldType;
+    Self.CheckGenericFieldRefAttributes(FDecl, FldType, AInst.InstName);
+    for K := 0 to FDecl.Names.Count - 1 do
+    begin
+      FldName := FDecl.Names.Strings[K];
+      if FDecl.IsClassVar then
+      begin
+        Self.DefineGenericStaticVar(RT, FDecl, FldName, FldType,
+          AInst.DeclUnit);
+        Continue;
+      end;
+      RT.AddField(FldName, FldType);
+      RT.FindField(FldName).IsWeak := FDecl.IsWeak;
+      RT.FindField(FldName).IsUnretained := FDecl.IsUnretained;
+      RT.FindField(FldName).Visibility := FDecl.Visibility;
+      RT.FindField(FldName).DeclaringUnit := AInst.DeclUnit;
+      RT.FindField(FldName).DeclaringType := AInst.InstName;
+    end;
+  end;
+  RT.FieldsPending := False;
 end;
 
 function TSemanticAnalyser.InstantiateGenericRecordCore(const ATypeName: string): TRecordTypeDesc;
@@ -9331,6 +10119,8 @@ var
   GRI:      TGenericRecordInstance;
   ConcrType: TTypeDesc;
   DeferBodies: Boolean;
+  Inst:     TOpenInstance;
+  Resumed:  Boolean;
 begin
   Result := nil;
   { See InstantiateGeneric — defer body clone+analysis when there is no
@@ -9360,16 +10150,31 @@ begin
           Templ.ParamConstraints.Strings[I],
           Format('instantiation ''%s''', [ATypeName]));
 
-    RT  := FTable.NewRecordType(ATypeName);
-    Sym := TSymbol.Create(ATypeName, skType, RT);
-    FTable.DefineGlobal(Sym);
+    Inst := Self.FindOpenInstance(ATypeName);
+    Resumed := Inst <> nil;
+    if Resumed then
+    begin
+      RT := Inst.Desc;
+      Sym := FTable.GlobalScope().LookupLocal(ATypeName);
+      ClonedRD := Inst.Def;
+    end
+    else
+    begin
+      RT := FTable.NewRecordType(ATypeName);
+      RT.IsPacked := Templ.RecordDef.IsPacked;
+      RT.FieldsPending := True;
+      Sym := TSymbol.Create(ATypeName, skType, RT);
+      FTable.DefineGlobal(Sym);
+      ClonedRD := TRecordTypeDef.Create();
+      ClonedRD.IsPacked := Templ.RecordDef.IsPacked;
+      Inst := Self.OpenInstance(RT, ATypeName, Templ.DefUnitName, Args);
+      Inst.Def := ClonedRD;
+    end;
+    if not Resumed then
+      Self.RegisterGenericInstanceMembers(ATypeName, Templ.DefUnitName,
+      Templ.RecordDef.ConstDecls, Templ.ParamNames, Args, nil);
 
-    ClonedRD := TRecordTypeDef.Create();
-    ClonedRD.IsPacked := Templ.RecordDef.IsPacked;
-    Self.RegisterGenericInstanceMembers(ATypeName, Templ.DefUnitName,
-      Templ.RecordDef.ConstDecls,
-      Templ.RecordDef.Fields, Templ.ParamNames, Args);
-
+    if not Resumed then
     for I := 0 to Templ.RecordDef.Fields.Count - 1 do
     begin
       FDecl    := TFieldDecl(Templ.RecordDef.Fields.Items[I]);
@@ -9402,6 +10207,13 @@ begin
       NewFDecl.Line := FDecl.Line;
       NewFDecl.Col := FDecl.Col;
       ClonedRD.Fields.Add(NewFDecl);
+    end;
+
+    { the types of its members may be declared later }
+    if FDeclaring then
+    begin
+      Self.ParkInstance(Inst, TGenericRecordInstance.Create());
+      Exit(RT);
     end;
 
     for I := 0 to Templ.RecordDef.Methods.Count - 1 do
@@ -9448,33 +10260,9 @@ begin
       ClonedRD.Methods.Add(NewMDecl);
     end;
 
-    for J := 0 to ClonedRD.Fields.Count - 1 do
-    begin
-      NewFDecl := TFieldDecl(ClonedRD.Fields.Items[J]);
-      FldType  := FindTypeOrInstantiate(NewFDecl.TypeName);
-      if FldType = nil then
-        SemanticError(
-          Format('Unknown type ''%s'' for field in ''%s''', [NewFDecl.TypeName, ATypeName]),
-          0, 0);
-      NewFDecl.ResolvedType := FldType;
-      Self.CheckGenericFieldRefAttributes(NewFDecl, FldType, ATypeName);
-      for K := 0 to NewFDecl.Names.Count - 1 do
-      begin
-        FldName := NewFDecl.Names.Strings[K];
-        if NewFDecl.IsClassVar then
-        begin
-          Self.DefineGenericStaticVar(RT, NewFDecl, FldName, FldType,
-            Templ.DefUnitName);
-          Continue;
-        end;
-        RT.AddField(FldName, FldType);
-        RT.FindField(FldName).IsWeak := NewFDecl.IsWeak;
-        RT.FindField(FldName).IsUnretained := NewFDecl.IsUnretained;
-        RT.FindField(FldName).Visibility    := NewFDecl.Visibility;
-        RT.FindField(FldName).DeclaringUnit := Templ.DefUnitName;
-        RT.FindField(FldName).DeclaringType := ATypeName;
-      end;
-    end;
+    Self.AddInstanceFields(Inst);
+    { a record that contains itself has no size }
+    Self.EnsureSized(RT, False);
 
     for J := 0 to ClonedRD.Methods.Count - 1 do
     begin
@@ -9559,6 +10347,8 @@ begin
 
     { another instance's bound static-var names must not leak into these
       bodies (BindTypeStaticVars) }
+    RT.MembersPending := False;
+    Self.FinishParked(nil);
     HiddenStatics := Self.HideBoundStatics();
     FTable.PushScope();
     for K := 0 to Templ.ParamNames.Count - 1 do
@@ -9578,17 +10368,17 @@ begin
       Self.RestoreBoundStatics(HiddenStatics);
     end;
 
-    GRI           := TGenericRecordInstance.Create();
+    if Resumed then
+      GRI := TGenericRecordInstance(RT.GenericInst)
+    else
+      GRI := TGenericRecordInstance.Create();
     GRI.TypeName  := ATypeName;
     GRI.RecordDef := ClonedRD;
     GRI.TypeDesc  := RT;
     GRI.DefUnitName := Templ.DefUnitName;
-    TakeInstanceDeps(GRI);
-    RT.GenericInst := GRI;
-    if FCurrentUnit <> nil then
-      FCurrentUnit.GenericRecordInstances.Add(GRI)
-    else if FProg <> nil then
-      FProg.GenericRecordInstances.Add(GRI)
+    Self.CloseInstance(Inst, GRI);
+    if (FCurrentUnit <> nil) or (FProg <> nil) then
+      Self.NoteInstanceUse(GRI)
     else
       FPendingGenericRecordInstances.Add(GRI);
 
@@ -10083,15 +10873,19 @@ function TSemanticAnalyser.GenericMethodInstanceVia(AType: TRecordTypeDesc;
 var
   Walk: TRecordTypeDesc;
   Base: string;
+  Inferred: Boolean;
 begin
   Result := nil;
   if StrPos('<', AInstName) < 0 then Exit;
+  Inferred := FInferredCall;
+  FInferredCall := False;
   Base := GenericTypeBaseName(AInstName);
   Walk := AType;
   while Walk <> nil do
   begin
     if Walk.FindGenericMethod(Base) <> nil then
-      Exit(InstantiateGenericMethod(Walk, CanonGenericArgs(AInstName)));
+      Exit(InstantiateGenericMethod(Walk,
+        CanonGenericArgs(AInstName, True, Inferred)));
     Walk := Walk.Parent;
   end;
 end;
@@ -10452,7 +11246,11 @@ var
 begin
   Result := nil;
   if AArg is TIdentExpr then
+  begin
+    if FConstOwner <> '' then
+      Self.CheckMemberKnown(TIdentExpr(AArg).Name);
     Result := Self.PendingRecordConstType(TIdentExpr(AArg).Name);
+  end;
   if Result <> nil then
     Exit;
   Sym := Self.IntrinsicArgSym(AArg);
@@ -10742,7 +11540,10 @@ begin
     begin
       ArgType := Self.ConstArgType(TASTExpr(FC.Args.Items[0]));
       if ArgType <> nil then
+      begin
+        Self.EnsureSized(ArgType);
         Exit(ArgType.ByteSize());
+      end;
       Self.RejectConstArgName(FC, ALine, ACol);
     end;
     { High(T) / Low(T) of an ordinal type or static array, so a bound such
@@ -11054,12 +11855,345 @@ begin
     Self.SettleDeferredConst(AName);
   if FConstOwner <> '' then
   begin
+    Self.CheckMemberKnown(AName);
     Result := FTable.Lookup(FConstOwner + '.' + AName);
-    if (Result <> nil) and (Result.Kind <> skConstant) then
+    if (Result <> nil) and ((Result.Kind <> skConstant) or
+       Self.DeclaredAfterFolding(AName)) then
       Result := nil;
+    if Result = nil then
+      Result := Self.InheritedConst(AName);
   end;
   if Result = nil then
     Result := Self.LookupValueSym(AName);
+end;
+
+{ The member constant AName that FConstOwner inherits and may name. }
+procedure TSemanticAnalyser.CheckAncestorsKnown(ART: TRecordTypeDesc;
+  const AName: string);
+var
+  TD: TTypeDecl;
+  Consts: TObjectList;
+  Up: TRecordTypeDesc;
+  Parent: TTypeDesc;
+  I: Int;
+  Known: Boolean;
+  Inst: TOpenInstance;
+begin
+  Known := True;
+  Up := ART;
+  while (Up <> nil) and Known do
+  begin
+    TD := Self.BlockDeclOf(Up);
+    Inst := nil;
+    if TD = nil then
+      Inst := Self.OpenInstanceOf(Up);
+    if Inst <> nil then
+    begin
+      { its own constants are known, or known to wait }
+      Known := not Inst.ParentWaits;
+      Up := Up.Parent;
+      Continue;
+    end;
+    if (TD = nil) or not (TD.Def is TClassTypeDef) then
+      Exit;  { of another block or unit: complete, as its ancestors are }
+    if Up <> ART then
+    begin
+      Consts := TClassTypeDef(TD.Def).ConstDecls;
+      for I := 0 to Consts.Count - 1 do
+        if SameText(TConstDecl(Consts.Items[I]).Name, AName) and
+           not TConstDecl(Consts.Items[I]).MemberRegistered then
+          Known := False;
+    end;
+    if (Up.Parent = nil) and (TClassTypeDef(TD.Def).ParentName <> '') then
+    begin
+      Parent := nil;
+      if StrPos('<', TClassTypeDef(TD.Def).ParentName) < 0 then
+        Parent := Self.LookupDeclaredType(TClassTypeDef(TD.Def).ParentName);
+      { an interface has no constants }
+      Known := Known and (Parent <> nil) and (Parent.Kind = tyInterface);
+    end;
+    Up := Up.Parent;
+  end;
+  if not Known then
+    raise ESemanticError.Create(Format('''%s'' is not known yet', [AName]));
+end;
+
+function TSemanticAnalyser.BlockDeclOf(ADesc: TTypeDesc): TTypeDecl;
+var
+  I: Int;
+begin
+  if FTypeBlock <> nil then
+    for I := 0 to FTypeBlock.TypeDecls.Count - 1 do
+    begin
+      Result := TTypeDecl(FTypeBlock.TypeDecls.Items[I]);
+      if Result.ResolvedDesc = ADesc then
+        Exit;
+    end;
+  Result := nil;
+end;
+
+function TSemanticAnalyser.InheritedConst(const AName: string): TSymbol;
+var
+  Owner: TSymbol;
+  RT: TRecordTypeDesc;
+begin
+  Result := nil;
+  Owner := FTable.Lookup(FConstOwner);
+  if (Owner = nil) or (Owner.Kind <> skType) or
+     not (Owner.TypeDesc is TRecordTypeDesc) then
+    Exit;
+  RT := TRecordTypeDesc(Owner.TypeDesc);
+  if FDeclaring then
+    Self.CheckAncestorsKnown(RT, AName);
+  if RT.Parent = nil then
+    Exit;
+  Result := Self.LookupMemberConst(RT.Parent, AName);
+  if (Result <> nil) and
+     not Self.MemberVisibleTo(Result.Visibility, Result.OwningUnit,
+       Result.OwnerTypeName, Self.CodeUnitName(), RT) then
+    Result := nil;
+end;
+
+procedure TSemanticAnalyser.PushConstContext(const AOwner: string);
+var
+  Outer: TConstContext;
+begin
+  Outer := TConstContext.Create();
+  Outer.Owner := FConstOwner;
+  Outer.Folding := FFoldingConst;
+  Outer.FoldingList := FFoldingList;
+  Outer.Waiting := FWaitingMembers;
+  Outer.WaitingDecl := FWaitingDecl;
+  Outer.WaitingDesc := FWaitingDesc;
+  FConstContexts.Add(Outer);
+  FConstOwner := AOwner;
+  FFoldingConst := nil;
+  FFoldingList := nil;
+  FWaitingMembers := TStringList.Create();
+  FWaitingMembers.CaseSensitive := False;
+end;
+
+procedure TSemanticAnalyser.PopConstContext;
+var
+  Outer: TConstContext;
+begin
+  Outer := TConstContext(FConstContexts.Items[FConstContexts.Count - 1]);
+  FConstOwner := Outer.Owner;
+  FFoldingConst := Outer.Folding;
+  FFoldingList := Outer.FoldingList;
+  FWaitingMembers := Outer.Waiting;
+  FWaitingDecl := Outer.WaitingDecl;
+  FWaitingDesc := Outer.WaitingDesc;
+  FConstContexts.Delete(FConstContexts.Count - 1);
+end;
+
+procedure TSemanticAnalyser.BeginInstance(const AInstName: string;
+  AIsType: Boolean);
+begin
+  FInstances.Add(AInstName);
+  if AIsType then
+    Self.PushConstContext(AInstName)
+  else
+    Self.PushConstContext('');
+end;
+
+procedure TSemanticAnalyser.EndInstance;
+begin
+  Self.PopConstContext();
+  FInstances.Delete(FInstances.Count - 1);
+end;
+
+procedure TSemanticAnalyser.CheckMemberKnown(const AName: string);
+var
+  I: Int;
+  CD: TConstDecl;
+begin
+  Self.CheckInstanceConstKnown(FConstOwner, AName);
+  I := FWaitingMembers.IndexOf(AName);
+  if (I < 0) or not SameText(FConstOwner, FWaitingDecl.Name) then
+    Exit;
+  CD := TConstDecl(FWaitingMembers.Objects[I]);
+  if CD.IsArrayConst or ((FPendingNames.Count > 0) and
+     Self.ConstAwaitsTypes(CD)) then
+    raise ESemanticError.Create(Format('''%s'' is not known yet', [AName]));
+  { asked for: what it waited for may be there now, or it fails with the
+    error of its own.  Off the list meanwhile, as it may name itself. }
+  FWaitingMembers.Delete(I);
+  try
+    Self.RegisterScalarMemberConst(FWaitingDecl, FWaitingDesc, CD);
+  except
+    FWaitingMembers.AddObject(AName, CD);
+    raise;
+  end;
+end;
+
+function TSemanticAnalyser.FindWaitingInstance(
+  const AInstName: string): TWaitingInstance;
+var
+  I: Int;
+begin
+  for I := 0 to FWaitingInstances.Count - 1 do
+  begin
+    Result := TWaitingInstance(FWaitingInstances.Items[I]);
+    if SameText(Result.InstName, AInstName) then
+      Exit;
+  end;
+  Result := nil;
+end;
+
+procedure TSemanticAnalyser.CheckInstanceConstKnown(const AOwner,
+  AName: string);
+var
+  Waiting: TWaitingInstance;
+  Aside: TSetAside;
+begin
+  if FWaitingInstances.Count = 0 then
+    Exit;
+  Waiting := Self.FindWaitingInstance(AOwner);
+  if (Waiting = nil) or (Waiting.Names.IndexOf(AName) < 0) then
+    Exit;
+  { asked for: what it waited for may be there now }
+  Aside := nil;
+  if FTypeBlock <> nil then
+    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+  try
+    Self.FoldWaitingInstance(Waiting);
+  finally
+    if Aside <> nil then
+      Self.StepBack(Aside);
+  end;
+  Waiting := Self.FindWaitingInstance(AOwner);
+  if (Waiting = nil) or (Waiting.Names.IndexOf(AName) < 0) then
+    Exit;
+  FSizeWaits := True;
+  Self.UseSiteError(Format('The constant ''%s'' of ''%s'' is not known here: ' +
+    'it is the size of a type that holds one declared later', [AName, AOwner]));
+end;
+
+procedure TSemanticAnalyser.NoteWaitingInstance(const AInstName,
+  ADeclUnit: string; AConsts: TObjectList; AParamNames, AArgs: TStringList;
+  const AConst: string);
+var
+  Waiting: TWaitingInstance;
+begin
+  Waiting := Self.FindWaitingInstance(AInstName);
+  if Waiting = nil then
+  begin
+    Waiting := TWaitingInstance.Create();
+    Waiting.InstName := AInstName;
+    Waiting.DeclUnit := ADeclUnit;
+    Waiting.Consts := AConsts;
+    Waiting.ParamNames := TStringList.Create();
+    Waiting.ParamNames.AddStrings(AParamNames);
+    Waiting.Args := TStringList.Create();
+    Waiting.Args.AddStrings(AArgs);
+    Waiting.Names := TStringList.Create();
+    Waiting.Names.CaseSensitive := False;
+    FWaitingInstances.Add(Waiting);
+  end;
+  Waiting.Names.Add(AConst);
+end;
+
+procedure TSemanticAnalyser.FoldWaitingInstance(AWaiting: TWaitingInstance);
+var
+  Viewed, Hidden: Boolean;
+begin
+  Self.BeginInstance(AWaiting.InstName, True);
+  try
+    Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(
+      AWaiting.InstName)), AWaiting.InstName, True, Hidden);
+    try
+      Self.RegisterGenericInstanceMembers(AWaiting.InstName, AWaiting.DeclUnit,
+        AWaiting.Consts, AWaiting.ParamNames, AWaiting.Args, AWaiting.Names);
+    finally
+      if Viewed then
+        LeaveGenericView();
+    end;
+  finally
+    Self.EndInstance();
+  end;
+  if AWaiting.Names.Count = 0 then
+    FWaitingInstances.Remove(AWaiting);
+end;
+
+procedure TSemanticAnalyser.FoldWaitingInstances;
+var
+  I: Int;
+begin
+  I := FWaitingInstances.Count - 1;
+  while I >= 0 do
+  begin
+    { folding one folds those it names, which may leave the list }
+    if I < FWaitingInstances.Count then
+      Self.FoldWaitingInstance(TWaitingInstance(FWaitingInstances.Items[I]));
+    Dec(I);
+  end;
+end;
+
+procedure TSemanticAnalyser.WithdrawInstance(const AInstName: string);
+var
+  Waiting: TWaitingInstance;
+  Inst: TOpenInstance;
+  Sym: TSymbol;
+begin
+  Waiting := Self.FindWaitingInstance(AInstName);
+  if Waiting <> nil then
+    FWaitingInstances.Remove(Waiting);
+  Inst := Self.FindOpenInstance(AInstName);
+  if Inst = nil then
+    Exit;  { it raised before it was defined }
+  Inst.Desc.OpenInstance := nil;
+  FOpenInstances.Remove(Inst);
+  Sym := FTable.GlobalScope().ExtractLocal(AInstName);
+  if Sym <> nil then
+    Sym.Free();
+end;
+
+function TSemanticAnalyser.StepOut(AViewCount, ADepth: Int): TSetAside;
+var
+  First: TGenericViewFrame;
+begin
+  Result := TSetAside.Create();
+  Result.Chain := FCurrentUsesChain;
+  Result.ViewUnit := FTable.GenericViewUnit;
+  Result.ViewFloor := FTable.GenericViewFloor;
+  Result.ViewPins := FTable.GenericViewPins;
+  Result.Views := TObjectList.Create(True);
+  if FGenericViews.Count > AViewCount then
+  begin
+    First := TGenericViewFrame(FGenericViews.Items[AViewCount]);
+    FCurrentUsesChain := First.SavedChain;
+    FTable.SetGenericView(First.SavedUnit, First.SavedFloor, First.SavedPins);
+    while FGenericViews.Count > AViewCount do
+      Result.Views.Add(FGenericViews.Extract(
+        FGenericViews.Items[FGenericViews.Count - 1]));
+  end;
+  Result.Scopes := FTable.TakeScopes(ADepth);
+end;
+
+procedure TSemanticAnalyser.StepBack(ASide: TSetAside);
+begin
+  FTable.PutBackScopes(ASide.Scopes);
+  while ASide.Views.Count > 0 do
+    FGenericViews.Add(ASide.Views.Extract(
+      ASide.Views.Items[ASide.Views.Count - 1]));
+  FCurrentUsesChain := ASide.Chain;
+  FTable.SetGenericView(ASide.ViewUnit, ASide.ViewFloor, ASide.ViewPins);
+  ASide.Scopes.Free();
+  ASide.Views.Free();
+  ASide.Free();
+end;
+
+function TSemanticAnalyser.DeclaredAfterFolding(const AName: string): Boolean;
+var
+  I: Int;
+begin
+  Result := False;
+  if FFoldingConst = nil then
+    Exit;
+  for I := FFoldingList.IndexOf(FFoldingConst) to FFoldingList.Count - 1 do
+    if SameText(TConstDecl(FFoldingList.Items[I]).Name, AName) then
+      Exit(True);
 end;
 
 function TSemanticAnalyser.ConstIdentSym(AIdent: TIdentExpr): TSymbol;
@@ -11298,13 +12432,39 @@ begin
   Result := (Depth <> 0) or not SameText(ASym.OwningUnit, FCurrentUnitName);
 end;
 
+procedure TSemanticAnalyser.ForgetPendingType(TD: TTypeDecl);
+var
+  J: Int;
+
+  procedure Forget(const AName: string);
+  var
+    At: Int;
+  begin
+    At := FPendingNames.IndexOf(AName);
+    if At >= 0 then
+      FPendingNames.Delete(At);
+  end;
+
+begin
+  Forget(TD.Name);
+  if TD.Def is TEnumTypeDef then
+    for J := 0 to TEnumTypeDef(TD.Def).Members.Count - 1 do
+      Forget(TEnumTypeDef(TD.Def).Members.Strings[J]);
+end;
+
 procedure TSemanticAnalyser.NotePendingNames(ABlock: TBlock);
+begin
+  FPendingNames.Clear();
+  if ABlock.ConstDecls.Count > 0 then
+    Self.NotePendingTypes(ABlock);
+end;
+
+procedure TSemanticAnalyser.NotePendingTypes(ABlock: TBlock);
 var
   I, J: Int;
   TD: TTypeDecl;
 begin
   FPendingNames.Clear();
-  if ABlock.ConstDecls.Count = 0 then Exit;
   for I := 0 to ABlock.TypeDecls.Count - 1 do
   begin
     TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
@@ -12023,13 +13183,6 @@ begin
       FBoundLine, FBoundCol);
 end;
 
-function IsNameChar(C: Int32): Boolean;
-begin
-  Result := ((C >= Ord('a')) and (C <= Ord('z'))) or
-    ((C >= Ord('A')) and (C <= Ord('Z'))) or
-    ((C >= Ord('0')) and (C <= Ord('9'))) or (C = Ord('_'));
-end;
-
 { Tells the parser of a bound's text which names in it are units: every
   dotted prefix that names a visible unit, unless its first name is declared. }
 procedure TSemanticAnalyser.AddUnitsNamedIn(const AText: string;
@@ -12135,6 +13288,11 @@ begin
   Sym := Self.LookupConstSym(AText);
   if (Sym <> nil) and (Sym.Kind = skConstant) then
   begin
+    { TFoo.N by the qualified name: hidden like any member }
+    if (FTable.SuppressVisibility = 0) and (StrPos('.', AText) >= 0) and
+       not Self.MemberSymVisible(Sym) then
+      SemanticError(Format('''%s'' is not accessible from here',
+        [Sym.Name]), Line, Col);
     CheckHasIntValue(Sym.TypeDesc, AText, Line, Col);
     AType := Sym.TypeDesc;
     Exit(Sym.ConstValue);
@@ -13228,6 +14386,10 @@ begin
   if CD.TypeName <> '' then
   begin
     Result := LookupDeclaredType(CD.TypeName);
+    { a member constant may name a nested type of its own type bare }
+    if (Result = nil) and (FConstOwner <> '') and
+       (StrPos('.', CD.TypeName) < 0) then
+      Result := Self.FindTypeOrInstantiate(FConstOwner + '.' + CD.TypeName);
     if Result = nil then
       SemanticError(Format('Unknown type ''%s'' in typed constant ''%s''',
         [CD.TypeName, CD.Name]), CD.Line, CD.Col);
@@ -13873,20 +15035,18 @@ begin
 end;
 
 procedure TSemanticAnalyser.RegisterNestedTypes(ATypeDecl: TTypeDecl;
-                                                const AOwnerName: string);
+                                                const AOwnerName: string;
+                                                AEarly: Boolean);
 var
   NestedList: TObjectList;
   ND:         TTypeDecl;
-  NRec:       TRecordTypeDef;
   RT:         TRecordTypeDesc;
   AliasDef:   TTypeAliasDef;
   AliasDesc:  TTypeDesc;
   BaseSym:    TSymbol;
   Sym:        TSymbol;
-  FDecl:      TFieldDecl;
-  FldType:    TTypeDesc;
   QName:      string;
-  I, J, K:    Int;
+  I:          Int;
   Progress:   Boolean;
   Pending:    Int;
 begin
@@ -13904,6 +15064,8 @@ begin
   for I := 0 to NestedList.Count - 1 do
   begin
     ND    := TTypeDecl(NestedList.Items[I]);
+    if ND.ResolvedDesc <> nil then
+      Continue;  { registered early }
     QName := AOwnerName + '.' + ND.Name;
 
     { Deferred in v1: the dotted-name splitter takes the LAST dot, so a
@@ -13926,13 +15088,32 @@ begin
     begin
       RT := FTable.NewRecordType(QName);
       RT.IsPacked := TRecordTypeDef(ND.Def).IsPacked;
+      RT.FieldsPending := True;
       AliasDesc := RT;
     end
     else if ND.Def is TTypeAliasDef then
     begin
       AliasDef := TTypeAliasDef(ND.Def);
       if AliasDef.IsSubrange and (AliasDef.SubrangeLowName <> '') then
-        AliasDesc := Self.ResolveSubrange(AliasDef, QName, ND.Line, ND.Col)
+      begin
+        if AEarly then
+        begin
+          if Self.PendingNameIn(AliasDef.SubrangeLowName + ' ' +
+               AliasDef.SubrangeHighName) <> '' then
+            Continue;
+          try
+            AliasDesc := Self.ResolveSubrange(AliasDef, QName, ND.Line, ND.Col);
+          except
+            { the member pass resolves it, or reports why not }
+            on E: ESemanticError do
+              AliasDesc := nil;
+          end;
+          if AliasDesc = nil then
+            Continue;
+        end
+        else
+          AliasDesc := Self.ResolveSubrange(AliasDef, QName, ND.Line, ND.Col);
+      end
       else if AliasDef.IsSubrange then
       begin
         { Named integer subrange (TParm = 1..5) — a DISTINCT descriptor
@@ -13972,6 +15153,9 @@ begin
     Sym.Visibility := ND.Visibility;
     Sym.OwnerTypeName := AOwnerName;
     Sym.OwningUnit := FCurrentUnitName;
+    { of a type local to a routine: keyed as that type is }
+    if (FCurrentEnclosingDecl <> nil) or (FCurrentMethodDecl <> nil) then
+      FTable.KeyLocalType(Sym, FCurrentUnitName);
     if not FTable.DefineMember(FNestedTypeOwner, ND.Name, Sym) then
       Sym.Free();
     ND.ResolvedDesc := AliasDesc;
@@ -13992,9 +15176,25 @@ begin
       AliasDef := TTypeAliasDef(ND.Def);
       if AliasDef.IsSubrange then
         Continue;
+      if AEarly and (Self.PendingNameIn(AliasDef.TypeName) <> '') then
+        Continue;
       BaseSym := FTable.Lookup(AliasDef.TypeName);
       if (BaseSym <> nil) and (BaseSym.Kind = skType) then
-        AliasDesc := BaseSym.TypeDesc
+      begin
+        if not Self.NestedTypeVisible(BaseSym) then
+          SemanticError(Format('''%s'' is not accessible from here',
+            [BaseSym.Name]), ND.Line, ND.Col);
+        AliasDesc := BaseSym.TypeDesc;
+      end
+      else if AEarly then
+      begin
+        try
+          AliasDesc := Self.FindTypeOrInstantiate(AliasDef.TypeName);
+        except
+          on E: ESemanticError do
+            AliasDesc := nil;
+        end;
+      end
       else
         AliasDesc := Self.FindTypeOrInstantiate(AliasDef.TypeName);
       if AliasDesc = nil then
@@ -14012,6 +15212,8 @@ begin
       Progress := True;
     end;
   until not Progress;
+  if AEarly then
+    Exit;
   if Pending > 0 then
     for I := 0 to NestedList.Count - 1 do
     begin
@@ -14024,26 +15226,520 @@ begin
     end;
 
   { Phase B — resolve each nested record's own fields, now that every
-    sibling name is defined. }
+    sibling name is defined; one whose size was asked for has them. }
   for I := 0 to NestedList.Count - 1 do
   begin
     ND := TTypeDecl(NestedList.Items[I]);
-    if not (ND.Def is TRecordTypeDef) then Continue;
-    if ND.ResolvedDesc = nil then Continue;
-    NRec := TRecordTypeDef(ND.Def);
-    RT   := TRecordTypeDesc(ND.ResolvedDesc);
-    for J := 0 to NRec.Fields.Count - 1 do
+    if (ND.Def is TRecordTypeDef) and (ND.ResolvedDesc <> nil) and
+       TRecordTypeDesc(ND.ResolvedDesc).FieldsPending then
+      Self.AddNestedFields(ND);
+  end;
+end;
+
+procedure TSemanticAnalyser.AddNestedFields(ND: TTypeDecl);
+var
+  NRec: TRecordTypeDef;
+  RT: TRecordTypeDesc;
+  FDecl: TFieldDecl;
+  FldType: TTypeDesc;
+  J, K: Int;
+begin
+  NRec := TRecordTypeDef(ND.Def);
+  RT := TRecordTypeDesc(ND.ResolvedDesc);
+  for J := 0 to NRec.Fields.Count - 1 do
+  begin
+    FDecl := TFieldDecl(NRec.Fields.Items[J]);
+    if FDecl.Added then
+      Continue;
+    FldType := FindTypeOrInstantiate(FDecl.TypeName);
+    if FldType = nil then
+      SemanticError(
+        Format('Unknown type ''%s'' for field', [FDecl.TypeName]),
+        FDecl.Line, FDecl.Col);
+    { resolving the type may have asked for this record's size }
+    if FDecl.Added then
+      Continue;
+    FDecl.Added := True;
+    FDecl.ResolvedType := FldType;
+    for K := 0 to FDecl.Names.Count - 1 do
+      RT.AddField(FDecl.Names.Strings[K], FldType);
+  end;
+  RT.FieldsPending := False;
+end;
+
+procedure TSemanticAnalyser.AddOwnFields(TD: TTypeDecl; RT: TRecordTypeDesc;
+  AFields: TObjectList);
+var
+  J, K: Int;
+  FDecl: TFieldDecl;
+  FldType: TTypeDesc;
+  FldName, ClassVarEmit: string;
+  Sym: TSymbol;
+begin
+  for J := 0 to AFields.Count - 1 do
+  begin
+    FDecl := TFieldDecl(AFields.Items[J]);
+    if FDecl.Added then
+      Continue;
+    SetUsePos(FDecl.Line, FDecl.Col);
+    FldType := FindTypeOrInstantiate(FDecl.TypeName);
+    if FldType = nil then
+      SemanticError(
+        Format('Unknown type ''%s'' for field', [FDecl.TypeName]),
+        FDecl.Line, FDecl.Col);
+    { resolving the type may have asked for this record's size }
+    if FDecl.Added then
+      Continue;
+    FDecl.Added := True;
+    FDecl.ResolvedType := FldType;
+    { Resolve [Weak] on fields.  Same type constraint as local vars. }
+    if HasWeakAttribute(FDecl.Attributes) then
     begin
-      FDecl   := TFieldDecl(NRec.Fields.Items[J]);
-      FldType := FindTypeOrInstantiate(FDecl.TypeName);
-      if FldType = nil then
+      if not ((FldType.Kind = tyClass) or (FldType.Kind = tyInterface)) then
         SemanticError(
-          Format('Unknown type ''%s'' for field', [FDecl.TypeName]),
+          Format('[Weak] can only be applied to class or interface ' +
+                 'fields, not ''%s''', [FDecl.TypeName]),
           FDecl.Line, FDecl.Col);
-      FDecl.ResolvedType := FldType;
-      for K := 0 to FDecl.Names.Count - 1 do
-        RT.AddField(FDecl.Names.Strings[K], FldType);
+      FDecl.IsWeak := True;
     end;
+    { Resolve [Unretained] on fields — a non-owning reference with no ARC
+      and no weak registry.  Same class/interface constraint as [Weak]. }
+    if HasUnretainedAttribute(FDecl.Attributes) then
+    begin
+      if not ((FldType.Kind = tyClass) or (FldType.Kind = tyInterface)) then
+        SemanticError(
+          Format('[Unretained] can only be applied to class or interface ' +
+                 'fields, not ''%s''', [FDecl.TypeName]),
+          FDecl.Line, FDecl.Col);
+      if FDecl.IsWeak then
+        SemanticError(
+          '[Weak] and [Unretained] are mutually exclusive',
+          FDecl.Line, FDecl.Col);
+      FDecl.IsUnretained := True;
+    end;
+    for K := 0 to FDecl.Names.Count - 1 do
+    begin
+      FldName := FDecl.Names.Strings[K];
+      if FDecl.IsClassVar then
+      begin
+        { STATIC (class-level) variable: not an instance field — do NOT call
+          AddField (that would advance the instance layout).  Register a single
+          shared global instead, under a mangled emit label.
+          Class-, interface-, string-, and dynamic-array-typed static vars are
+          supported: a single shared pointer slot, zero-initialised to nil,
+          with assignment through the normal managed-global store ARC (retain
+          new / release old) and a program-exit release dispatched by type
+          (BUG-20260720-static-var-string-unsupported lifted the string/
+          dynarray restriction — the store and read paths were already type-
+          generic; native teardown already dispatched by type). }
+        ClassVarEmit := OwnSymbol(MemberSymName(CurrentUnitPrefix() +
+          TD.Name, FldName));
+        FTable.NoteClassVarEmit(ClassVarEmit, FCurrentUnitName);
+        { Single source of truth for codegen: stash the mangled label on the
+          field decl (used by both backends to emit the data slot, even for a
+          read-only static var that no assignment auto-registers). }
+        if FDecl.Names.Count = 1 then
+          FDecl.ClassVarEmitName := ClassVarEmit;
+        { The qualified name, TFoo.Name.  The bare one is in scope in the
+          type's own methods only, where BindTypeStaticVars defines it. }
+        Sym := TSymbol.Create(TD.Name + '.' + FldName, skVariable, FldType);
+        Sym.IsGlobal       := True;
+        Sym.IsClassVar     := True;
+        Sym.IsWeak := FDecl.IsWeak;
+        Sym.IsUnretained := FDecl.IsUnretained;
+        Sym.GlobalEmitName := ClassVarEmit;
+        Sym.Visibility     := FDecl.Visibility;
+        Sym.OwnerTypeName  := TD.Name;
+        if not FTable.DefineMember(RT, FldName, Sym) then Sym.Free();
+      end
+      else
+      begin
+        RT.AddField(FldName, FldType);
+        { Propagate the weak/unretained flags to the just-added field info so
+          codegen and the field cleanup emitter can consult them without
+          walking back to the AST. }
+        if FDecl.IsWeak then
+          RT.FindField(FldName).IsWeak := True;
+        if FDecl.IsUnretained then
+          RT.FindField(FldName).IsUnretained := True;
+        { Carry visibility + declaring origin so member-access checks can be
+          applied without re-walking the AST.  DeclaringType is this class
+          (the one that declares the field); inherited fields copy the
+          ancestor's metadata at the copy site above. }
+        RT.FindField(FldName).Visibility    := FDecl.Visibility;
+        RT.FindField(FldName).DeclaringUnit := FCurrentUnitName;
+        RT.FindField(FldName).DeclaringType := TD.Name;
+      end;
+    end;
+  end;
+end;
+
+procedure TSemanticAnalyser.SetEarlyParent(TD: TTypeDecl;
+  ART: TRecordTypeDesc);
+var
+  ParentName: string;
+  Parent: TTypeDesc;
+  Up: TRecordTypeDesc;
+begin
+  { One that is missing or an interface waits for the member pass,
+    and a class among its own ancestors is that pass's to refuse. }
+  if not (TD.Def is TClassTypeDef) or (ART.Parent <> nil) then
+    Exit;
+  ParentName := TClassTypeDef(TD.Def).ParentName;
+  if (ParentName = '') or (Self.PendingNameIn(ParentName) <> '') then
+    Exit;
+  try
+    Parent := Self.LookupDeclaredType(ParentName);
+  except
+    { a constraint may ask for members of its type arguments }
+    on E: ESemanticError do
+      Exit;
+  end;
+  if not (Parent is TRecordTypeDesc) or (Parent.Kind <> tyClass) then
+    Exit;
+  Up := TRecordTypeDesc(Parent);
+  while (Up <> nil) and (Up <> ART) do
+    Up := Up.Parent;
+  if Up = nil then
+    ART.Parent := TRecordTypeDesc(Parent);
+end;
+
+procedure TSemanticAnalyser.RegisterNestedOf(TD: TTypeDecl;
+  ART: TRecordTypeDesc; AEarly: Boolean);
+var
+  SavedNestedOwner: TRecordTypeDesc;
+begin
+  SavedNestedOwner := FNestedTypeOwner;
+  FNestedTypeOwner := ART;
+  { a bare constant in a nested type's bounds is the type's own; one that
+    waits is known to until its nested types are done }
+  Self.PushConstContext(TD.Name);
+  try
+    { the parent and its constants first: a nested type may name both }
+    Self.SetEarlyParent(TD, ART);
+    Self.RegisterEarlyMemberConsts(TD, ART);
+    Self.RegisterNestedTypes(TD, TD.Name, AEarly);
+    { those that waited for a nested type }
+    if not AEarly then
+      Self.RegisterEarlyMemberConsts(TD, ART);
+  finally
+    Self.PopConstContext();
+    FNestedTypeOwner := SavedNestedOwner;
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckTypeArgsDeclared(const AName: string);
+var
+  Args: TStringList;
+  I, Start: Int;
+begin
+  if Self.PendingNameIn(AName) = '' then
+    Exit;
+  Start := StrPos('<', AName) + 1;
+  Args := TStringList.Create();
+  SplitGenericArgs(StrCopyFrom(AName, Start, Length(AName) - Start - 1), Args);
+  for I := 0 to Args.Count - 1 do
+    if (Self.PendingNameIn(Args.Strings[I]) <> '') and
+       (Self.FindJudgedType(Args.Strings[I]) = nil) then
+      Self.UseSiteError(Format('Unknown type ''%s'' as a type argument of ' +
+        '''%s'': it is declared later', [Args.Strings[I], AName]));
+end;
+
+function FirstNameIn(const AText: string; ANames: TStringList): string;
+var
+  P, Start: Int;
+begin
+  if ANames.Count = 0 then
+    Exit('');
+  P := 0;
+  while P < Length(AText) do
+  begin
+    if not IsNameChar(AText[P]) then
+    begin
+      P := P + 1;
+      Continue;
+    end;
+    Start := P;
+    while (P < Length(AText)) and IsNameChar(AText[P]) do
+      P := P + 1;
+    { a name after a dot is a member of the one before it }
+    if (Start > 0) and (AText[Start - 1] = '.') and
+       ((Start = 1) or (AText[Start - 2] <> '.')) then
+      Continue;
+    Result := Copy(AText, Start, P - Start);
+    if ANames.IndexOf(Result) >= 0 then
+      Exit;
+  end;
+  Result := '';
+end;
+
+function TSemanticAnalyser.PendingNameIn(const AText: string): string;
+begin
+  Result := FirstNameIn(AText, FPendingNames);
+end;
+
+{ The place in ABlock of a class whose nested type AText names ('TOwn.TN')
+  while only its forward declaration has had its turn; -1 for none. }
+function CompletionNamedIn(ABlock: TBlock; const AText: string): Int;
+var
+  Forwards: TStringList;
+  Decl: TTypeDecl;
+  I, P, Start: Int;
+begin
+  Forwards := TStringList.Create();
+  Forwards.CaseSensitive := False;
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    Decl := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    if (Decl.Turn <> 0) and (Decl.Def is TClassTypeDef) and
+       TClassTypeDef(Decl.Def).IsForward then
+      Forwards.Add(Decl.Name);
+  end;
+  if Forwards.Count = 0 then
+    Exit(-1);
+  P := 0;
+  while P < Length(AText) do
+  begin
+    Start := P;
+    while (P < Length(AText)) and IsNameChar(AText[P]) do
+      P := P + 1;
+    if P = Start then
+    begin
+      P := P + 1;
+      Continue;
+    end;
+    if (P + 1 >= Length(AText)) or (AText[P] <> '.') or
+       (AText[P + 1] = '.') or
+       (Start > 0) and (AText[Start - 1] = '.') and
+       ((Start = 1) or (AText[Start - 2] <> '.')) or
+       (Forwards.IndexOf(Copy(AText, Start, P - Start)) < 0) then
+      Continue;
+    for I := 0 to ABlock.TypeDecls.Count - 1 do
+    begin
+      Decl := TTypeDecl(ABlock.TypeDecls.Items[I]);
+      if (Decl.Turn = 0) and (Decl.Def is TClassTypeDef) and
+         SameText(Decl.Name, Copy(AText, Start, P - Start)) then
+        Exit(I);
+    end;
+  end;
+  Result := -1;
+end;
+
+function TSemanticAnalyser.TypeNeededBy(ABlock: TBlock; AIndex: Int;
+  AEarly: Boolean): Int;
+var
+  TD, Other: TTypeDecl;
+  Alias: TTypeAliasDef;
+  Text, Name: string;
+  At, I, J: Int;
+  Sym: TSymbol;
+begin
+  Result := -1;
+  TD := TTypeDecl(ABlock.TypeDecls.Items[AIndex]);
+  Text := '';
+  if TD.Def is TTypeAliasDef then
+  begin
+    Alias := TTypeAliasDef(TD.Def);
+    if Alias.IsSubrange then
+      Result := CompletionNamedIn(ABlock, Alias.SubrangeLowName + ' ' +
+        Alias.SubrangeHighName)
+    else if StrPos('^', Alias.TypeName) <> 0 then
+      Result := CompletionNamedIn(ABlock, Alias.TypeName);
+    if Result >= 0 then
+      Exit;
+    if Alias.IsSubrange then
+    begin
+      if AEarly then
+        Text := Alias.SubrangeLowName + ' ' + Alias.SubrangeHighName;
+    end
+    else
+    begin
+      Text := Alias.TypeName;
+      At := StrPos('<', Text);
+      if not AEarly then
+        if At >= 0 then
+          Text := StrCopyTail(Text, At)
+        else
+          Text := '';
+    end;
+    if StrPos('^', Alias.TypeName) = 0 then
+      Text := '';
+  end
+  else if AEarly and (TD.Def is TSetTypeDef) then
+    Text := TSetTypeDef(TD.Def).BaseTypeName;
+  Name := Self.PendingNameIn(Text);
+  while Name <> '' do
+  begin
+    Sym := FTable.Lookup(Name);
+    for I := 0 to ABlock.TypeDecls.Count - 1 do
+    begin
+      Other := TTypeDecl(ABlock.TypeDecls.Items[I]);
+      if (I <> AIndex) and (Other.Turn = 0) and SameText(Other.Name, Name) and
+         { one that comes after it leaves the name to a used unit's type }
+         ((I < AIndex) or (Sym = nil) or (Sym.Kind <> skType)) then
+        Exit(I);
+      if (I < AIndex) and (Other.Turn = 0) and (Other.Def is TEnumTypeDef) then
+        for J := 0 to TEnumTypeDef(Other.Def).Members.Count - 1 do
+          if SameText(TEnumTypeDef(Other.Def).Members.Strings[J], Name) then
+            Exit(I);
+    end;
+    Text := StrCopyTail(Text, Pos(Name, Text) + Length(Name));
+    Name := Self.PendingNameIn(Text);
+  end;
+end;
+
+procedure TSemanticAnalyser.EnsureSized(AType: TTypeDesc;
+  ACanComplete: Boolean);
+var
+  RT: TRecordTypeDesc;
+  I: Int;
+  Known: Boolean;
+begin
+  while AType is TStaticArrayTypeDesc do
+    AType := TStaticArrayTypeDesc(AType).ElementType;
+  if not (AType is TRecordTypeDesc) or (AType.Kind <> tyRecord) then
+    Exit;
+  RT := TRecordTypeDesc(AType);
+  if RT.SizeKnown then
+    Exit;
+  if FSizing.IndexOf(RT) >= 0 then
+    Self.UseSiteError(Format('Record ''%s'' contains itself', [RT.Name]));
+  FSizing.Add(RT);
+  try
+    if RT.FieldsPending and ACanComplete then
+      Self.CompleteRecord(RT);
+    Known := not RT.FieldsPending;
+    for I := 0 to RT.Fields.Count - 1 do
+      Self.EnsureSized(TFieldInfo(RT.Fields.Items[I]).TypeDesc, ACanComplete);
+  finally
+    FSizing.Delete(FSizing.Count - 1);
+  end;
+  RT.SizeKnown := Known and ACanComplete;
+end;
+
+procedure TSemanticAnalyser.CompleteRecord(ART: TRecordTypeDesc);
+var
+  I, J: Int;
+  TD, Owner, Decl: TTypeDecl;
+  Nested: TObjectList;
+  Fields: TObjectList;
+  FDecl: TFieldDecl;
+  Later: string;
+  SavedNestedOwner: TRecordTypeDesc;
+  SavedBoundLine, SavedBoundCol, SavedUseLine, SavedUseCol, SavedUseDepth: Int;
+  Inst: TOpenInstance;
+  Aside: TSetAside;
+  Viewed, Hidden: Boolean;
+begin
+  { an instance of a generic record: the fields it lacks }
+  Inst := Self.OpenInstanceOf(ART);
+  if Inst <> nil then
+  begin
+    Aside := nil;
+    if FTypeBlock <> nil then
+      Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+    Self.BeginInstance(Inst.InstName, True);
+    try
+      Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(
+        Inst.InstName)), Inst.InstName, True, Hidden);
+      try
+        Self.AddInstanceFields(Inst);
+      finally
+        if Viewed then
+          LeaveGenericView();
+      end;
+    finally
+      Self.EndInstance();
+      if Aside <> nil then
+        Self.StepBack(Aside);
+    end;
+    Exit;
+  end;
+  Decl := nil;
+  Owner := nil;
+  if FTypeBlock <> nil then
+    for I := 0 to FTypeBlock.TypeDecls.Count - 1 do
+    begin
+      TD := TTypeDecl(FTypeBlock.TypeDecls.Items[I]);
+      if TD.ResolvedDesc = ART then
+      begin
+        Decl := TD;
+        Break;
+      end;
+      Nested := nil;
+      if TD.Def is TClassTypeDef then
+        Nested := TClassTypeDef(TD.Def).NestedTypeDecls
+      else if TD.Def is TRecordTypeDef then
+        Nested := TRecordTypeDef(TD.Def).NestedTypeDecls;
+      if Nested <> nil then
+        for J := 0 to Nested.Count - 1 do
+          if TTypeDecl(Nested.Items[J]).ResolvedDesc = ART then
+          begin
+            Decl := TTypeDecl(Nested.Items[J]);
+            Owner := TD;
+          end;
+      if Decl <> nil then
+        Break;
+    end;
+  if Decl = nil then
+  begin
+    if FImporting then
+      FSizeWaits := True;
+    Self.UseSiteError(Format('The size of ''%s'' is not known here',
+      [ART.Name]));
+  end;
+  Fields := TRecordTypeDef(Decl.Def).Fields;
+  for I := 0 to Fields.Count - 1 do
+  begin
+    FDecl := TFieldDecl(Fields.Items[I]);
+    Later := Self.PendingNameIn(FDecl.TypeName);
+    if Later <> '' then
+    begin
+      FSizeWaits := True;
+      Self.UseSiteError(Format('The size of ''%s'' is not known here: ' +
+        'the type ''%s'' of its field ''%s'' is declared later', [ART.Name,
+        Later, FDecl.Names.Strings[0]]));
+    end;
+  end;
+  SavedNestedOwner := FNestedTypeOwner;
+  SavedBoundLine := FBoundLine;
+  SavedBoundCol := FBoundCol;
+  SavedUseLine := FUseLine;
+  SavedUseCol := FUseCol;
+  SavedUseDepth := FUseViewDepth;
+  { the record is code of its block, outside the generic whose constant asked
+    for the size, and outside the scope that binds its type parameters }
+  Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+  if Owner = nil then
+    Self.PushConstContext(Decl.Name)
+  else
+    Self.PushConstContext(Owner.Name);
+  FBoundLine := Decl.Line;
+  FBoundCol := Decl.Col;
+  SetUsePos(Decl.Line, Decl.Col);
+  try
+    if Owner = nil then
+    begin
+      Self.RegisterNestedOf(Decl, ART, True);
+      FNestedTypeOwner := ART;
+      Self.AddOwnFields(Decl, ART, Fields);
+      ART.FieldsPending := False;
+    end
+    else
+    begin
+      FNestedTypeOwner :=
+        TRecordTypeDesc(FTable.Lookup(Owner.Name).TypeDesc);
+      Self.AddNestedFields(Decl);
+    end;
+  finally
+    Self.PopConstContext();
+    FNestedTypeOwner := SavedNestedOwner;
+    FBoundLine := SavedBoundLine;
+    FBoundCol := SavedBoundCol;
+    FUseLine := SavedUseLine;
+    FUseCol := SavedUseCol;
+    FUseViewDepth := SavedUseDepth;
+    Self.StepBack(Aside);
   end;
 end;
 
@@ -14058,26 +15754,204 @@ begin
   Result := False;
 end;
 
+{ ABlock declares a type of that name which is not registered yet. }
+function DeclaresTypeToCome(ABlock: TBlock; const AName: string): Boolean;
+var
+  I: Int;
+begin
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+    if (TTypeDecl(ABlock.TypeDecls.Items[I]).Turn = 0) and
+       SameText(TTypeDecl(ABlock.TypeDecls.Items[I]).Name, AName) then
+      Exit(True);
+  Result := False;
+end;
+
 procedure TSemanticAnalyser.AnalyseTypeDecls(ABlock: TBlock;
   AIsInterface: Boolean);
 var
   OuterBlock: TBlock;
-  OuterIsInterface: Boolean;
+  OuterIsInterface, OuterDeclaring: Boolean;
+  OuterPending: TStringList;
+  OuterWaiting: TObjectList;
+  OuterDepth, OuterViews, OuterLimit, OuterEnd: Int;
 begin
+  OuterLimit := FEnumLimit;
+  OuterEnd := FEnumBlockEnd;
+  FEnumLimit := 0;
+  FEnumBlockEnd := 0;
+  { a local block's types, analysed while an outer block's are }
+  OuterPending := FPendingNames;
+  FPendingNames := TStringList.Create();
+  FPendingNames.CaseSensitive := False;
+  FPendingNames.Sorted := True;
+  FPendingNames.Duplicates := dupIgnore;
+  Self.PushConstContext('');
   OuterBlock := FTypeBlock;
   OuterIsInterface := FTypeBlockIsInterface;
   FTypeBlock := ABlock;
   FTypeBlockIsInterface := AIsInterface;
+  OuterDepth := FTypeBlockDepth;
+  OuterViews := FTypeBlockViews;
+  FTypeBlockDepth := FTable.ScopeDepth;
+  FTypeBlockViews := FGenericViews.Count;
+  OuterDeclaring := FDeclaring;
+  FDeclaring := True;
+  OuterWaiting := FWaitingInstances;
+  FWaitingInstances := TObjectList.Create(True);
   try
     Self.AnalyseTypeDeclsOf(ABlock);
   finally
+    FDeclaring := OuterDeclaring;
+    FEnumLimit := OuterLimit;
+    FEnumBlockEnd := OuterEnd;
+    FTypeBlockDepth := OuterDepth;
+    FTypeBlockViews := OuterViews;
+    FWaitingInstances.Free();
+    FWaitingInstances := OuterWaiting;
+    FPendingNames.Free();
+    FPendingNames := OuterPending;
+    Self.PopConstContext();
     FTypeBlock := OuterBlock;
     FTypeBlockIsInterface := OuterIsInterface;
   end;
 end;
 
+{ A scalar member constant of the type TD, whose descriptor is RT: folded
+  as a unit-level constant is, and defined under its qualified name
+  TD.CD only. }
+procedure TSemanticAnalyser.RegisterScalarMemberConst(TD: TTypeDecl;
+  RT: TRecordTypeDesc; CD: TConstDecl);
+var
+  ParType: TTypeDesc;
+  Sym: TSymbol;
+  K: Int;
+  SavedOwner: string;
+  SavedFolding: TConstDecl;
+  SavedList: TObjectList;
+begin
+  { typed and folded exactly as a unit-level const: a float,
+    Boolean or folded member const was typed Integer with value 0 }
+  SavedOwner := FConstOwner;
+  SavedFolding := FFoldingConst;
+  SavedList := FFoldingList;
+  FConstOwner := TD.Name;
+  FFoldingConst := CD;
+  if TD.Def is TClassTypeDef then
+    FFoldingList := TClassTypeDef(TD.Def).ConstDecls
+  else
+    FFoldingList := TRecordTypeDef(TD.Def).ConstDecls;
+  try
+    ParType := Self.FoldScalarConst(CD);
+  finally
+    FConstOwner := SavedOwner;
+    FFoldingConst := SavedFolding;
+    FFoldingList := SavedList;
+  end;
+  { Record the folded type on an untyped constant, as DefineScalarConst
+    does for a unit-level one, so the cached .bif re-types it the
+    same (RegisterImportedTypeConsts typed every member const Int32,
+    and a Float64 one read back as 0). }
+  if (CD.TypeName = '') and (ParType <> FTable.TypeString) and
+     (ParType <> FTable.TypeDouble) and
+     (ParType <> FTable.TypeInteger) then
+    CD.TypeName := ParType.Name;
+  { Qualified name only — TFoo.MaxItems.  The unqualified form is
+    resolved through the owning type's scope (see AnalyseIdent), not
+    by defining the bare member name globally. }
+  Sym := TSymbol.Create(TD.Name + '.' + CD.Name, skConstant, ParType);
+  Sym.ConstValue  := CD.IntVal;
+  Sym.ConstString := CD.StrVal;
+  if CD.ConstSetBytes <> nil then
+  begin
+    { a large set lies in the data section, as a member array does }
+    CD.ResolvedSetEmitName := OwnSymbol(MemberSymName(
+      CurrentUnitPrefix() + TD.Name, CD.Name));
+    Sym.ConstSetLabel := CD.ResolvedSetEmitName;
+    Sym.ConstSetBytes := TStringList.Create();
+    for K := 0 to CD.ConstSetBytes.Count - 1 do
+      Sym.ConstSetBytes.Add(CD.ConstSetBytes[K]);
+  end;
+  Sym.Visibility := CD.Visibility;
+  Sym.OwnerTypeName := TD.Name;
+  Sym.OwningUnit := FCurrentUnitName;
+  if not FTable.DefineMember(RT, CD.Name, Sym) then
+    Sym.Free();
+  CD.MemberRegistered := True;
+end;
+
+{ The scalar constants of the type TD (descriptor RT) that fold already,
+  registered before anything names them: the bounds of the types nested in
+  TD, and of the types declared after TD in its block, resolve before TD's
+  members otherwise would.  One that names a type or a constant not known
+  yet waits for the member pass, which reports its error, and so does each
+  that names one that waits. }
+procedure TSemanticAnalyser.RegisterEarlyMemberConsts(TD: TTypeDecl;
+  RT: TRecordTypeDesc);
+var
+  ConstList: TObjectList;
+  CD: TConstDecl;
+  J: Int;
+  SavedOwner: string;
+  Waits: Boolean;
+begin
+  ConstList := nil;
+  if TD.Def is TClassTypeDef then
+    ConstList := TClassTypeDef(TD.Def).ConstDecls
+  else if TD.Def is TRecordTypeDef then
+    ConstList := TRecordTypeDef(TD.Def).ConstDecls;
+  if (ConstList = nil) or (RT = nil) then
+    Exit;
+  SavedOwner := FConstOwner;
+  FConstOwner := TD.Name;
+  FWaitingMembers.Clear();
+  FWaitingDecl := TD;
+  FWaitingDesc := RT;
+  try
+    for J := 0 to ConstList.Count - 1 do
+    begin
+      CD := TConstDecl(ConstList.Items[J]);
+      if CD.MemberRegistered then
+        Continue;
+      Waits := CD.IsArrayConst;
+      if not Waits then
+        try
+          Waits := Self.ConstAwaitsTypes(CD);
+          if not Waits then
+            Self.RegisterScalarMemberConst(TD, RT, CD);
+        except
+          on E: ESemanticError do
+            Waits := True;
+        end;
+      if Waits then
+        FWaitingMembers.AddObject(CD.Name, CD);
+    end;
+  finally
+    FConstOwner := SavedOwner;
+  end;
+end;
+
+procedure TSemanticAnalyser.RegisterConstsOfDeclared(TD: TTypeDecl;
+  ART: TRecordTypeDesc);
+begin
+  Self.PushConstContext(TD.Name);
+  try
+    Self.SetEarlyParent(TD, ART);
+    Self.RegisterEarlyMemberConsts(TD, ART);
+  finally
+    Self.PopConstContext();
+  end;
+end;
+
 procedure TSemanticAnalyser.AnalyseTypeDeclsOf(ABlock: TBlock);
 var
+  Order: TObjectList;  { the types of the block, ancestors first }
+  Needing: array of Int;  { a type, the one it needs, and so on }
+  NeedCount, Next, Turns: Int;
+  EnumEnds: array of Int;  { the Order of the last member up to a type }
+  EarlyNames: TStringList;  { types registered before their turn whose name
+                              had a meaning, with that and their places }
+  EarlyPlaces: array of Int;
+  Up: TRecordTypeDesc;
   ELo, EHi: Int;
   I, J, K:    Int;
   L:          Int;
@@ -14140,6 +16014,134 @@ var
                                awaiting their completing full declaration }
   FwdIdx:     Int;
   FwdType:    TTypeDesc;
+
+  { Before an alias of this block resolves: the nested types of each class
+    or record of the block, registered already, that its spelling
+    qualifies (TOwn.TS, array of TOwn.TS) }
+  procedure RegisterNestedNamedIn(const AName: string);
+  var
+    P, Start: Int;
+    Owner: string;
+    J2: Int;
+    Decl: TTypeDecl;
+    OwnerSym: TSymbol;
+  begin
+    P := 0;
+    while P < Length(AName) do
+    begin
+      if not IsNameChar(AName[P]) then
+      begin
+        P := P + 1;
+        Continue;
+      end;
+      Start := P;
+      while (P < Length(AName)) and IsNameChar(AName[P]) do
+        P := P + 1;
+      if (P >= Length(AName)) or (AName[P] <> '.') then
+        Continue;
+      Owner := Copy(AName, Start, P - Start);
+      for J2 := 0 to ABlock.TypeDecls.Count - 1 do
+      begin
+        Decl := TTypeDecl(ABlock.TypeDecls.Items[J2]);
+        if not SameText(Decl.Name, Owner) or
+           not ((Decl.Def is TClassTypeDef) or (Decl.Def is TRecordTypeDef)) then
+          Continue;
+        { one still to come leaves the name to a used unit's type }
+        if (Decl.Turn = 0) and (ForwardDecls.IndexOf(Decl.Name) < 0) then
+          Continue;
+        OwnerSym := FTable.Lookup(Decl.Name);
+        if (OwnerSym <> nil) and (OwnerSym.Kind = skType) and
+           (OwnerSym.TypeDesc is TRecordTypeDesc) then
+          Self.RegisterNestedOf(Decl, TRecordTypeDesc(OwnerSym.TypeDesc), True);
+      end;
+    end;
+  end;
+
+  { The alias, subrange or set at AIndex may not name a type that stands
+    after it, was registered before it, and hides another of that name: it
+    means the other one.  In a class or record the name is the block's own
+    type in any case, as it is after '^'. }
+  procedure CheckEarlyNames(AIndex: Int);
+  var
+    Decl: TTypeDecl;
+    Alias: TTypeAliasDef;
+    Names: TStringList;
+    Text, Used: string;
+    E: Int;
+  begin
+    Decl := TTypeDecl(ABlock.TypeDecls.Items[AIndex]);
+    Text := '';
+    if Decl.Def is TSetTypeDef then
+      Text := TSetTypeDef(Decl.Def).BaseTypeName
+    else if Decl.Def is TTypeAliasDef then
+    begin
+      Alias := TTypeAliasDef(Decl.Def);
+      if Alias.IsSubrange then
+        Text := Alias.SubrangeLowName + ' ' + Alias.SubrangeHighName
+      else if StrPos('^', Alias.TypeName) <> 0 then
+        Text := Alias.TypeName;
+    end;
+    Names := TStringList.Create();
+    Names.CaseSensitive := False;
+    for E := 0 to EarlyNames.Count - 1 do
+      if (EarlyPlaces[E] > AIndex) and
+         (FTable.FindType(EarlyNames.Strings[E]) <> EarlyNames.Objects[E]) then
+        Names.Add(EarlyNames.Strings[E]);
+    Used := FirstNameIn(Text, Names);
+    if Used <> '' then
+      SemanticError(Format('''%s'' in the declaration of ''%s'' is ambiguous: ' +
+        'the ''%s'' declared later in the block is needed before this place; ' +
+        'declare it earlier, or qualify the name with its unit',
+        [Used, Decl.Name, Used]), Decl.Line, Decl.Col);
+  end;
+
+  { Notes, for the unit interface, the types of other units that the alias or
+    set ADecl names: an importer may know another type by the name, this
+    unit's own among them. }
+  procedure NoteOtherUnits(ADecl: TTypeDecl);
+  var
+    Text, Name: string;
+    P, Start: Int;
+    Other: TSymbol;
+  begin
+    Text := '';
+    if ADecl.Def is TSetTypeDef then
+      Text := TSetTypeDef(ADecl.Def).BaseTypeName
+    else if ADecl.Def is TTypeAliasDef then
+      Text := TTypeAliasDef(ADecl.Def).TypeName;
+    P := 0;
+    while P < Length(Text) do
+    begin
+      Start := P;
+      while (P < Length(Text)) and IsNameChar(Text[P]) do
+        P := P + 1;
+      if P = Start then
+      begin
+        P := P + 1;
+        Continue;
+      end;
+      if (Start > 0) and (Text[Start - 1] = '.') and
+         ((Start = 1) or (Text[Start - 2] <> '.')) then
+        Continue;
+      Name := Copy(Text, Start, P - Start);
+      Other := FTable.Lookup(Name);
+      if (Other <> nil) and (Other.Kind = skType) and
+         (Other.OwningUnit <> '') and
+         not SameText(Other.OwningUnit, 'System') and
+         not SameText(Other.OwningUnit, FCurrentUnitName) then
+      begin
+        if ADecl.OtherNames = nil then
+        begin
+          ADecl.OtherNames := TStringList.Create();
+          ADecl.OtherNames.CaseSensitive := False;
+          ADecl.OtherUnits := TStringList.Create();
+        end;
+        ADecl.OtherNames.Add(Name);
+        ADecl.OtherUnits.Add(Other.OwningUnit);
+      end;
+    end;
+  end;
+
 begin
   { Forward declarations (`TFoo = class;` / `IFoo = interface;`) register a
     placeholder type in pass 1 and are completed by a later full declaration of
@@ -14149,9 +16151,71 @@ begin
   ForwardDecls.CaseSensitive := False;
   { Pass 1 — register all type symbols with empty descriptors.
     This allows self-referential field types to resolve in pass 2. }
+  Self.NotePendingTypes(ABlock);
+  { the members of all its enumerations rank in the order of the source }
+  SetLength(EnumEnds, ABlock.TypeDecls.Count);
   for I := 0 to ABlock.TypeDecls.Count - 1 do
   begin
     TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    TD.Turn := 0;
+    if TD.Def is TEnumTypeDef then
+      FEnumOrderCounter := FEnumOrderCounter +
+        TEnumTypeDef(TD.Def).Members.Count;
+    EnumEnds[I] := FEnumOrderCounter;
+  end;
+  FEnumBlockEnd := FEnumOrderCounter;
+  EarlyNames := TStringList.Create();
+  SetLength(EarlyPlaces, ABlock.TypeDecls.Count);
+  Turns := 0;
+  Next := 0;
+  SetLength(Needing, ABlock.TypeDecls.Count);
+  NeedCount := 0;
+  while Turns < ABlock.TypeDecls.Count do
+  begin
+    if NeedCount = 0 then
+    begin
+      while TTypeDecl(ABlock.TypeDecls.Items[Next]).Turn <> 0 do
+        Next := Next + 1;
+      Needing[0] := Next;
+      NeedCount := 1;
+    end;
+    { a type that one before it needs goes first }
+    I := Needing[NeedCount - 1];
+    TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    K := Self.TypeNeededBy(ABlock, I, NeedCount > 1);
+    if K >= 0 then
+    begin
+      for J := 0 to NeedCount - 1 do
+        if Needing[J] = K then
+          SemanticError(Format('Type ''%s'' is declared in terms of itself',
+            [TTypeDecl(ABlock.TypeDecls.Items[K]).Name]), TD.Line, TD.Col);
+      Needing[NeedCount] := K;
+      NeedCount := NeedCount + 1;
+      Continue;
+    end;
+    NeedCount := NeedCount - 1;
+    Turns := Turns + 1;
+    TD.Turn := Turns;
+    { constants that waited for the type before this one }
+    Self.FoldWaitingInstances();
+    Self.ForgetPendingType(TD);
+    { a class or record means the members of the whole block }
+    if (TD.Def is TClassTypeDef) or (TD.Def is TRecordTypeDef) then
+      FEnumLimit := FEnumBlockEnd
+    else
+      FEnumLimit := EnumEnds[I];
+    if (NeedCount > 0) and (ForwardDecls.IndexOf(TD.Name) < 0) and
+       (FTable.Lookup(TD.Name) <> nil) then
+    begin
+      EarlyPlaces[EarlyNames.Count] := I;
+      EarlyNames.AddObject(TD.Name, FTable.FindType(TD.Name));
+    end;
+    if EarlyNames.Count > 0 then
+      CheckEarlyNames(I);
+    { what a pointer points at may be a type to come: noted below }
+    if not (TD.Def is TTypeAliasDef) or
+       (StrPos('^', TTypeAliasDef(TD.Def).TypeName) <> 0) then
+      NoteOtherUnits(TD);
     FBoundLine := TD.Line;
     FBoundCol := TD.Col;
     SetUsePos(TD.Line, TD.Col);
@@ -14159,6 +16223,7 @@ begin
     begin
       RT := FTable.NewRecordType(TD.Name);
       RT.IsPacked := TRecordTypeDef(TD.Def).IsPacked;
+      RT.FieldsPending := True;
     end
     else if TD.Def is TClassTypeDef then
     begin
@@ -14171,7 +16236,9 @@ begin
         if ForwardDecls.IndexOf(TD.Name) >= 0 then
           SemanticError(Format('Duplicate forward type declaration ''%s''',
             [TD.Name]), TD.Line, TD.Col);
-        Sym := TSymbol.Create(TD.Name, skType, FTable.NewClassType(TD.Name));
+        RT := FTable.NewClassType(TD.Name);
+        RT.MembersPending := True;
+        Sym := TSymbol.Create(TD.Name, skType, RT);
         DefineTypeLastWins(Sym, TD, TD.Line, TD.Col);
         ForwardDecls.AddObject(TD.Name, TD);
         Continue;
@@ -14200,9 +16267,12 @@ begin
           section otherwise has no descriptor there. }
         TD.ResolvedDesc := FwdType;
         ForwardDecls.Delete(FwdIdx);
+        if FwdType is TRecordTypeDesc then
+          Self.RegisterConstsOfDeclared(TD, TRecordTypeDesc(FwdType));
         Continue;
       end;
       RT := FTable.NewClassType(TD.Name);
+      RT.MembersPending := True;
     end
     else if TD.Def is TGenericTypeDef then
     begin
@@ -14297,7 +16367,8 @@ begin
         { Carry the explicit ordinal onto the descriptor so High/Low fold
           from the real max/min (BUG-20260720-enum-explicit-ordinal-highlow). }
         EnumDesc.AddMember(MName, EnumDef.OrdinalAt(K));
-        RegisterEnumMember(MName, EnumDesc, EnumDef.OrdinalAt(K));
+        RegisterEnumMember(MName, EnumDesc, EnumDef.OrdinalAt(K),
+          EnumEnds[I] - EnumDef.Members.Count + K + 1);
       end;
       EnumDesc.DisplayNames.AddStrings(EnumDef.DisplayNames);
       Self.CheckEnumDisplayNames(EnumDesc, TD.Line, TD.Col);
@@ -14363,15 +16434,17 @@ begin
         a fresh TPointerTypeDesc (pointer alias '^T'). }
       AliasDef  := TTypeAliasDef(TD.Def);
       AliasName := AliasDef.TypeName;
+      RegisterNestedNamedIn(AliasName);
       if (Length(AliasName) > 0) and (StrAt(AliasName, 0) = Ord('^')) then
       begin
         { Pointer alias: ^BaseName — base may be declared later in this
-          block; leave BaseType nil for pass 3 to fill in.  A type of that
+          block, or not be registered yet; leave BaseType nil for pass 3 to fill in.  A type of that
           name already visible from an outer scope or a used unit is not
           the one meant: the block's own declaration hides it. }
         BaseName := StrCopyTail(AliasName, 1);
         BaseType := nil;
-        if not DeclaresTypeAfter(ABlock, I, BaseName) then
+        if not DeclaresTypeAfter(ABlock, I, BaseName) and
+           not DeclaresTypeToCome(ABlock, BaseName) then
         begin
           BaseSym := FTable.Lookup(BaseName);
           if (BaseSym <> nil) and (BaseSym.Kind = skType) then
@@ -14380,6 +16453,7 @@ begin
               SemanticError(Format('''%s'' is not accessible from here',
                 [BaseSym.Name]), TD.Line, TD.Col);
             BaseType := BaseSym.TypeDesc;
+            NoteOtherUnits(TD);
           end;
         end;
         AliasDesc := FTable.NewPointerType(TD.Name, BaseType);
@@ -14444,12 +16518,20 @@ begin
     end;
     Sym := TSymbol.Create(TD.Name, skType, RT);
     DefineTypeLastWins(Sym, TD, TD.Line, TD.Col);
+    { its constants, for the bounds of the types after it in the block }
+    Self.RegisterConstsOfDeclared(TD, RT);
   end;
 
+  FEnumLimit := FEnumBlockEnd;
+  FPendingNames.Clear();
+  Order := Self.MemberOrder(ABlock);
+  Self.FoldWaitingInstances();
+  FDeclaring := False;
+
   { Pass 2 — resolve parent, fields, and method signatures for each type. }
-  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  for I := 0 to Order.Count - 1 do
   begin
-    TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    TD := TTypeDecl(Order.Items[I]);
     FBoundLine := TD.Line;
     FBoundCol := TD.Col;
     SetUsePos(TD.Line, TD.Col);
@@ -14566,8 +16648,10 @@ begin
       FNestedTypeOwner here is what lets those name it BARE — no method body
       is being analysed yet, so FCurrentClass/FCurrentMethodOwner are nil.
       Restored at the end of this type's pass-2 work (GH #175 Stage 3). }
+    Self.RegisterNestedOf(TD, RT, False);
     FNestedTypeOwner := RT;
-    RegisterNestedTypes(TD, TD.Name);
+    { and a bare constant in its members' bounds is the type's own }
+    FConstOwner := TD.Name;
 
     if TD.Def is TRecordTypeDef then
     begin
@@ -14716,6 +16800,12 @@ begin
                   [TClassTypeDef(TD.Def).ParentName, TD.Name]),
                 TD.Line, TD.Col);
             ParentRT     := TRecordTypeDesc(GenParentDesc);
+            Up := ParentRT;
+            while (Up <> nil) and (Up <> RT) do
+              Up := Up.Parent;
+            if Up <> nil then
+              SemanticError(Format('Class ''%s'' inherits from itself',
+                [TD.Name]), TD.Line, TD.Col);
             RT.Parent    := ParentRT;
             RT.CopyVTableFrom(ParentRT);
             for K := 0 to ParentRT.Fields.Count - 1 do
@@ -14858,96 +16948,13 @@ begin
         end;
     end;
 
-    { Resolve own field declarations (offsets now include vptr if HasVTable) }
-    for J := 0 to FieldList.Count - 1 do
+    { Its own fields, unless a size asked for them already }
+    if TD.Def is TClassTypeDef then
+      Self.AddOwnFields(TD, RT, FieldList)
+    else if RT.FieldsPending then
     begin
-      FDecl   := TFieldDecl(FieldList.Items[J]);
-      SetUsePos(FDecl.Line, FDecl.Col);
-      FldType := FindTypeOrInstantiate(FDecl.TypeName);
-      if FldType = nil then
-        SemanticError(
-          Format('Unknown type ''%s'' for field', [FDecl.TypeName]),
-          FDecl.Line, FDecl.Col);
-      FDecl.ResolvedType := FldType;
-      { Resolve [Weak] on fields.  Same type constraint as local vars. }
-      if HasWeakAttribute(FDecl.Attributes) then
-      begin
-        if not ((FldType.Kind = tyClass) or (FldType.Kind = tyInterface)) then
-          SemanticError(
-            Format('[Weak] can only be applied to class or interface ' +
-                   'fields, not ''%s''', [FDecl.TypeName]),
-            FDecl.Line, FDecl.Col);
-        FDecl.IsWeak := True;
-      end;
-      { Resolve [Unretained] on fields — a non-owning reference with no ARC
-        and no weak registry.  Same class/interface constraint as [Weak]. }
-      if HasUnretainedAttribute(FDecl.Attributes) then
-      begin
-        if not ((FldType.Kind = tyClass) or (FldType.Kind = tyInterface)) then
-          SemanticError(
-            Format('[Unretained] can only be applied to class or interface ' +
-                   'fields, not ''%s''', [FDecl.TypeName]),
-            FDecl.Line, FDecl.Col);
-        if FDecl.IsWeak then
-          SemanticError(
-            '[Weak] and [Unretained] are mutually exclusive',
-            FDecl.Line, FDecl.Col);
-        FDecl.IsUnretained := True;
-      end;
-      for K := 0 to FDecl.Names.Count - 1 do
-      begin
-        FldName := FDecl.Names.Strings[K];
-        if FDecl.IsClassVar then
-        begin
-          { STATIC (class-level) variable: not an instance field — do NOT call
-            AddField (that would advance the instance layout).  Register a single
-            shared global instead, under a mangled emit label.
-            Class-, interface-, string-, and dynamic-array-typed static vars are
-            supported: a single shared pointer slot, zero-initialised to nil,
-            with assignment through the normal managed-global store ARC (retain
-            new / release old) and a program-exit release dispatched by type
-            (BUG-20260720-static-var-string-unsupported lifted the string/
-            dynarray restriction — the store and read paths were already type-
-            generic; native teardown already dispatched by type). }
-          ClassVarEmit := OwnSymbol(MemberSymName(CurrentUnitPrefix() +
-            TD.Name, FldName));
-          FTable.NoteClassVarEmit(ClassVarEmit, FCurrentUnitName);
-          { Single source of truth for codegen: stash the mangled label on the
-            field decl (used by both backends to emit the data slot, even for a
-            read-only static var that no assignment auto-registers). }
-          if FDecl.Names.Count = 1 then
-            FDecl.ClassVarEmitName := ClassVarEmit;
-          { The qualified name, TFoo.Name.  The bare one is in scope in the
-            type's own methods only, where BindTypeStaticVars defines it. }
-          Sym := TSymbol.Create(TD.Name + '.' + FldName, skVariable, FldType);
-          Sym.IsGlobal       := True;
-          Sym.IsClassVar     := True;
-          Sym.IsWeak := FDecl.IsWeak;
-          Sym.IsUnretained := FDecl.IsUnretained;
-          Sym.GlobalEmitName := ClassVarEmit;
-          Sym.Visibility     := FDecl.Visibility;
-          Sym.OwnerTypeName  := TD.Name;
-          if not FTable.DefineMember(RT, FldName, Sym) then Sym.Free();
-        end
-        else
-        begin
-          RT.AddField(FldName, FldType);
-          { Propagate the weak/unretained flags to the just-added field info so
-            codegen and the field cleanup emitter can consult them without
-            walking back to the AST. }
-          if FDecl.IsWeak then
-            RT.FindField(FldName).IsWeak := True;
-          if FDecl.IsUnretained then
-            RT.FindField(FldName).IsUnretained := True;
-          { Carry visibility + declaring origin so member-access checks can be
-            applied without re-walking the AST.  DeclaringType is this class
-            (the one that declares the field); inherited fields copy the
-            ancestor's metadata at the copy site above. }
-          RT.FindField(FldName).Visibility    := FDecl.Visibility;
-          RT.FindField(FldName).DeclaringUnit := FCurrentUnitName;
-          RT.FindField(FldName).DeclaringType := TD.Name;
-        end;
-      end;
+      Self.AddOwnFields(TD, RT, FieldList);
+      RT.FieldsPending := False;
     end;
 
     { Index class methods, record VTableSlot on MDecl, resolve param/return types }
@@ -15184,12 +17191,7 @@ begin
           ElemTD := ArrTD;
           while ElemTD is TStaticArrayTypeDesc do
             ElemTD := TStaticArrayTypeDesc(ElemTD).ElementType;
-          FConstOwner := TD.Name;
-          try
-            Self.FoldConstArrayElements(CD, ElemTD);
-          finally
-            FConstOwner := '';
-          end;
+          Self.FoldConstArrayElements(CD, ElemTD);
           Sym := TSymbol.Create(TD.Name + '.' + CD.Name, skConstant, ArrTD);
           Sym.IsGlobal := True;
           Sym.Visibility := CD.Visibility;
@@ -15210,46 +17212,8 @@ begin
           if not FTable.DefineMember(RT, CD.Name, Sym) then
             Sym.Free();
         end
-        else
-        begin
-          { typed and folded exactly as a unit-level const: a float,
-            Boolean or folded member const was typed Integer with value 0 }
-          FConstOwner := TD.Name;
-          try
-            ParType := Self.FoldScalarConst(CD);
-          finally
-            FConstOwner := '';
-          end;
-          { Record the folded type on an untyped constant, as DefineScalarConst
-            does for a unit-level one, so the cached .bif re-types it the
-            same (RegisterImportedTypeConsts typed every member const Int32,
-            and a Float64 one read back as 0). }
-          if (CD.TypeName = '') and (ParType <> FTable.TypeString) and
-             (ParType <> FTable.TypeDouble) and
-             (ParType <> FTable.TypeInteger) then
-            CD.TypeName := ParType.Name;
-          { Qualified name only — TFoo.MaxItems.  The unqualified form is
-            resolved through the owning type's scope (see AnalyseIdent), not
-            by defining the bare member name globally. }
-          Sym := TSymbol.Create(TD.Name + '.' + CD.Name, skConstant, ParType);
-          Sym.ConstValue  := CD.IntVal;
-          Sym.ConstString := CD.StrVal;
-          if CD.ConstSetBytes <> nil then
-          begin
-            { a large set lies in the data section, as a member array does }
-            CD.ResolvedSetEmitName := OwnSymbol(MemberSymName(
-              CurrentUnitPrefix() + TD.Name, CD.Name));
-            Sym.ConstSetLabel := CD.ResolvedSetEmitName;
-            Sym.ConstSetBytes := TStringList.Create();
-            for K := 0 to CD.ConstSetBytes.Count - 1 do
-              Sym.ConstSetBytes.Add(CD.ConstSetBytes[K]);
-          end;
-          Sym.Visibility := CD.Visibility;
-          Sym.OwnerTypeName := TD.Name;
-          Sym.OwningUnit := FCurrentUnitName;
-          if not FTable.DefineMember(RT, CD.Name, Sym) then
-            Sym.Free();
-        end;
+        else if not CD.MemberRegistered then
+          Self.RegisterScalarMemberConst(TD, RT, CD);
       end;
 
     { Verify class implements all methods of each declared interface }
@@ -15299,6 +17263,34 @@ begin
     { This type's body is done — a nested name must not stay reachable bare
       while the NEXT type in the block is analysed (GH #175 Stage 3). }
     FNestedTypeOwner := nil;
+    FConstOwner := '';
+    RT.MembersPending := False;
+    Self.FinishParked(nil);
+  end;
+  Self.FinishParked(ABlock);
+
+  { Every record has its fields now: one that holds itself has no size. }
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    if (TD.Def is TRecordTypeDef) and (TD.ResolvedDesc is TRecordTypeDesc) then
+    begin
+      SetUsePos(TD.Line, TD.Col);
+      Self.EnsureSized(TRecordTypeDesc(TD.ResolvedDesc));
+    end;
+    FieldList := nil;
+    if TD.Def is TClassTypeDef then
+      FieldList := TClassTypeDef(TD.Def).NestedTypeDecls
+    else if TD.Def is TRecordTypeDef then
+      FieldList := TRecordTypeDef(TD.Def).NestedTypeDecls;
+    if FieldList <> nil then
+      for J := 0 to FieldList.Count - 1 do
+        if TTypeDecl(FieldList.Items[J]).ResolvedDesc is TRecordTypeDesc then
+        begin
+          SetUsePos(TTypeDecl(FieldList.Items[J]).Line,
+            TTypeDecl(FieldList.Items[J]).Col);
+          Self.EnsureSized(TTypeDesc(TTypeDecl(FieldList.Items[J]).ResolvedDesc));
+        end;
   end;
 
   { Pass 3 — resolve forward-referenced pointer aliases.
@@ -15736,6 +17728,7 @@ function TSemanticAnalyser.ResolveMethodOverload(AType: TRecordTypeDesc;
   const AMethodName: string; AArgs: TObjectList;
   ALine, ACol: Int): TMethodDecl;
 var
+  InstName: string;
   Cand:        TMethodDecl;
   Methods:     TObjectList;
   ArityMatch:  TObjectList;
@@ -15851,11 +17844,15 @@ begin
             'explicitly, as %s<T>(...)', [AType.Name, AMethodName, AMethodName]),
           ALine, ACol);
       Cand := TMethodDecl(ArityMatch.Items[0]);
-      Exit(Self.ResolveMethodOverload(AType,
-        Self.InferGenericTypeArgs(Cand, AMethodName,
-          Format('generic method ''%s.%s''', [AType.Name, AMethodName]),
-          AArgs, ALine, ACol),
-        AArgs, ALine, ACol));
+      InstName := Self.InferGenericTypeArgs(Cand, AMethodName,
+        Format('generic method ''%s.%s''', [AType.Name, AMethodName]),
+        AArgs, ALine, ACol);
+      FInferredCall := True;
+      try
+        Exit(Self.ResolveMethodOverload(AType, InstName, AArgs, ALine, ACol));
+      finally
+        FInferredCall := False;
+      end;
     end;
 
     if ArityMatch.Count = 0 then
@@ -19531,7 +21528,7 @@ begin
     begin
       Idx := Intf.MethodIndex('GetEnumerator');
       if (Idx >= 0) and (Intf.MethodReturnTypeName(Idx) <> '') then
-        EnumType := FindTypeOrInstantiate(Intf.MethodReturnTypeName(Idx));
+        EnumType := Self.FindJudgedType(Intf.MethodReturnTypeName(Idx));
       Intf := Intf.Parent;
     end;
   end
@@ -20644,7 +22641,7 @@ begin
   Result := nil;
   RetName := AIntf.MethodReturnTypeName(AIntf.MethodIndex(AMethName));
   if RetName <> '' then
-    Result := FindTypeOrInstantiate(RetName);
+    Result := Self.FindJudgedType(RetName);
 end;
 
 procedure TSemanticAnalyser.AnalyseMethodCall(ACall: TMethodCallStmt);
@@ -23996,6 +25993,8 @@ procedure TSemanticAnalyser.CheckImplMatchesDecl(AImpl, ADecl: TMethodDecl;
 
 var
   DeclSig, QualName: string;
+  SavedOwner: TRecordTypeDesc;
+  OwnerSym: TSymbol;
   ImplRet, DeclRet: TTypeDesc;
   RetDiffers, ModeDiffers: Boolean;
   I: Int;
@@ -24018,12 +26017,25 @@ begin
   RetDiffers := (AImpl.ReturnTypeName = '') <> (ADecl.ReturnTypeName = '');
   if not RetDiffers and (AImpl.ReturnTypeName <> '') then
   begin
-    ImplRet := AImpl.ResolvedReturnType;
-    if ImplRet = nil then
-      ImplRet := FindTypeOrInstantiate(AImpl.ReturnTypeName);
-    DeclRet := ADecl.ResolvedReturnType;
-    if DeclRet = nil then
-      DeclRet := FindTypeOrInstantiate(ADecl.ReturnTypeName);
+    { a method's result type may name a type nested in its owner }
+    SavedOwner := FNestedTypeOwner;
+    if AImpl.OwnerTypeName <> '' then
+    begin
+      OwnerSym := FTable.Lookup(AImpl.OwnerTypeName);
+      if (OwnerSym <> nil) and (OwnerSym.Kind = skType) and
+         (OwnerSym.TypeDesc is TRecordTypeDesc) then
+        FNestedTypeOwner := TRecordTypeDesc(OwnerSym.TypeDesc);
+    end;
+    try
+      ImplRet := AImpl.ResolvedReturnType;
+      if ImplRet = nil then
+        ImplRet := Self.FindTypeAt(AImpl.ReturnTypeName, AImpl.Line, AImpl.Col);
+      DeclRet := ADecl.ResolvedReturnType;
+      if DeclRet = nil then
+        DeclRet := Self.FindTypeAt(ADecl.ReturnTypeName, ADecl.Line, ADecl.Col);
+    finally
+      FNestedTypeOwner := SavedOwner;
+    end;
     RetDiffers := (ImplRet <> nil) and (DeclRet <> nil) and
       (ImplRet <> DeclRet) and
       (MangleTypeCode(ImplRet, False) <> MangleTypeCode(DeclRet, False));
@@ -26307,6 +28319,7 @@ begin
     if InstName <> '' then
     begin
       ACall.Name := InstName;
+      ACall.InferredArgs := True;
       ArgsAnalysed := True;
     end;
   end;
@@ -26314,7 +28327,7 @@ begin
     name: Twice<Int32> is the Twice<Integer> instance, not a second one }
   if StrPos('<', ACall.Name) >= 0 then
   begin
-    InstName := CanonGenericArgs(ACall.Name);
+    InstName := CanonGenericArgs(ACall.Name, True, ACall.InferredArgs);
     if Self.HidesGeneric(GenericTypeBaseName(InstName),
          FTable.GenericRoutineDeclUnit(GenericTypeBaseName(InstName))) then
       Sym := nil
@@ -27537,6 +29550,7 @@ begin
     if InstName <> '' then
     begin
       AExpr.Name := InstName;
+      AExpr.InferredArgs := True;
       ArgsAnalysed := True;
     end;
   end;
@@ -27544,7 +29558,7 @@ begin
     name: Twice<Int32> is the Twice<Integer> instance, not a second one }
   if StrPos('<', AExpr.Name) >= 0 then
   begin
-    InstName := CanonGenericArgs(AExpr.Name);
+    InstName := CanonGenericArgs(AExpr.Name, True, AExpr.InferredArgs);
     if Self.HidesGeneric(GenericTypeBaseName(InstName),
          FTable.GenericRoutineDeclUnit(GenericTypeBaseName(InstName))) then
       Sym := nil
@@ -28507,7 +30521,7 @@ begin
         AExpr.Name, AExpr.Line, AExpr.Col);
       AExpr.ResolvedClassType := ObjType;
       AExpr.ResolvedMethod    := nil;
-      Result := FindTypeOrInstantiate(
+      Result := Self.FindJudgedType(
         IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AExpr.Name)));
       if Result = nil then Result := FTable.TypeInteger;
       AExpr.ResolvedType := Result;
@@ -28695,7 +30709,7 @@ begin
           AExpr.Name, AExpr.Line, AExpr.Col);
         AExpr.ResolvedClassType := ObjType;
         AExpr.ResolvedMethod    := nil;
-        Result := FindTypeOrInstantiate(
+        Result := Self.FindJudgedType(
           IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AExpr.Name)));
         if Result = nil then Result := FTable.TypeInteger;
         AExpr.ResolvedType := Result;
@@ -28796,7 +30810,7 @@ begin
      not Self.CallsConstructor(ObjSym.TypeDesc, AExpr.Name) then
   begin
     { TFoo.T(X), T a type nested in TFoo rather than a method: a cast to
-      it, as T(X) is from inside TFoo }
+      it }
     VarSym := FTable.Lookup(ObjSym.Name + '.' + AExpr.Name);
     if (VarSym <> nil) and (VarSym.Kind = skType) and
        (FindMethodDecl(TRecordTypeDesc(ObjSym.TypeDesc), AExpr.Name) = nil) then
@@ -28811,7 +30825,7 @@ begin
       while AExpr.Args.Count > 0 do
         NestedCast.Args.Add(AExpr.Args.Extract(AExpr.Args.Items[0]));
       AExpr.LoweredCall := NestedCast;
-      Result := Self.AnalyseExpr(AExpr.LoweredCall);
+      Result := Self.AnalyseExprSlot(AExpr.LoweredCall);
       AExpr.ResolvedType := Result;
       Exit;
     end;
@@ -28992,7 +31006,7 @@ begin
     AExpr.IsGlobal          := ObjSym.IsGlobal;
     AExpr.IsVarParam        := RecvSlotHoldsAddress(ObjSym);
     { Look up return type from interface method descriptor }
-    Result := FindTypeOrInstantiate(
+    Result := Self.FindJudgedType(
       IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AExpr.Name)));
     if Result = nil then
       Result := FTable.TypeInteger;  { fallback for void/unknown }
@@ -30081,7 +32095,7 @@ begin
       end;
       AAccess.IsInterfaceCall   := True;
       AAccess.ResolvedClassType := IntfDesc;
-      Result := FindTypeOrInstantiate(
+      Result := Self.FindJudgedType(
         IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AAccess.FieldName)));
       if Result = nil then
         Result := FTable.TypeInteger;
@@ -30614,7 +32628,7 @@ begin
     AAccess.ResolvedClassType := IntfDesc;
     AAccess.IsGlobal         := RecSym.IsGlobal;
     AAccess.IsVarParam       := (RecSym.Kind = skVarParameter);
-    Result := FindTypeOrInstantiate(
+    Result := Self.FindJudgedType(
       IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AAccess.FieldName)));
     if Result = nil then
       Result := FTable.TypeInteger;

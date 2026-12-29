@@ -143,8 +143,11 @@ preserved.
   (see `EncodeFlags`, `EncodeParamFlags`).
 
 | Enum members
-| lpstr containing `Name=Ord,Name=Ord,...`
-| Inner format is comma-separated `name=ordinal` pairs.
+| lpstr containing `Place;Name=Ord,Name=Ord,...`
+| Inner format is the enumeration's place among the types of its unit in the
+  source, then comma-separated `name=ordinal` pairs. Types come in the order
+  in which they were registered; of two enumerations with a member of one
+  name, the one with the higher place is meant.
 |===
 
 A subtle but load-bearing detail: lpstrs are **concatenated without
@@ -221,7 +224,7 @@ shape depends on the kind:
 | Kind | Payload
 
 | `enum`
-| lpstr containing `Name=Ord,Name=Ord,...`
+| lpstr containing `Place;Name=Ord,Name=Ord,...`
 
 | `set`
 | `<base-type-name lpstr>`

@@ -34,6 +34,17 @@ type
       (BUG-20261225-deep-expression-stack) }
     procedure TestRun_LongChains_Compile;
     procedure TestRun_SizeOf_NestedType;
+    { a type's constants bound the types nested in it, bare, and the types
+      declared after it in the same block, qualified: they were registered
+      only after both had been resolved ("Constant expression references
+      'N', which is not a constant", "Unknown class method 'N'"); and a
+      constant may be typed by a nested type of its own type, bare }
+    procedure TestRun_MemberConstants_AsBounds;
+    { a type declared after a class in the same block may be an alias of
+      its nested type, or built of one: it was "Unknown type 'TOwn.TS' in
+      type alias", the nested types being registered after the block's
+      aliases (BUG-20261225-alias-of-nested-type) }
+    procedure TestRun_AliasesOfNestedTypes_SameBlock;
     { a nested type casts a value, as any type does: TOwn.TP(3) was read
       as a call of a static method TP ("Type 'TOwn' has no method 'TP'")
       (BUG-20261225-cast-through-nested-type) }
@@ -7027,6 +7038,99 @@ begin
     B.Append(AOperand)
   end;
   Result := B.ToString()
+end;
+
+procedure TE2EMiscTests.TestRun_MemberConstants_AsBounds;
+const
+  Src =
+    '''
+    program P;
+    type
+      TOwn = class
+      public
+        const
+          N = 4;
+          M = N * 2;
+        type
+          TIdx = 0..N - 1;
+          TArr = array[0..M] of Int;
+          TBox = record
+            Items: array[0..N - 1] of Int;
+          end;
+        const
+          T: TIdx = 2;
+      end;
+      TRec = record
+        const K = 3;
+        type
+          TSmall = 1..K;
+      end;
+      TOut = array[0..TOwn.N] of Int;
+      TOutIdx = TRec.K..TOwn.M;
+    var
+      I: TOwn.TIdx;
+      A: TOwn.TArr;
+      B: TOwn.TBox;
+      S: TRec.TSmall;
+      O: TOut;
+      J: TOutIdx;
+    begin
+      I := 3;
+      A[TOwn.M] := 7;
+      B.Items[I] := 2;
+      S := 3;
+      J := 8;
+      WriteLn(High(TOwn.TIdx), ' ', Length(A), ' ', A[8], ' ', Length(B.Items),
+        ' ', B.Items[3], ' ', High(TRec.TSmall), ' ', S, ' ', Length(O), ' ',
+        Low(TOutIdx), ' ', J, ' ', TOwn.T)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '3 9 7 4 2 3 3 5 3 8 2' + LE, 0);
+end;
+
+procedure TE2EMiscTests.TestRun_AliasesOfNestedTypes_SameBlock;
+const
+  Src =
+    '''
+    program P;
+    type
+      TOwn = class
+      public
+        type
+          TS = record
+            A: Int;
+          end;
+          TP = 1..9;
+      end;
+      TAl = TOwn.TS;
+      TList = array of TOwn.TS;
+      TFix = array[0..1] of TOwn.TP;
+      PS = ^TAl;
+      TUser = class
+        F: TAl;
+        G: TFix;
+      end;
+    var
+      V: TAl;
+      L: TList;
+      Q: PS;
+      U: TUser;
+    begin
+      V.A := 5;
+      SetLength(L, 2);
+      L[1] := V;
+      Q := @V;
+      U := TUser.Create();
+      U.F := L[1];
+      U.G[1] := 9;
+      WriteLn(Q^.A, ' ', L[1].A, ' ', U.F.A, ' ', U.G[1], ' ', High(TOwn.TP))
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src, '5 5 5 9 9' + LE, 0);
 end;
 
 procedure TE2EMiscTests.TestRun_CastThroughNestedType;

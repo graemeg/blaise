@@ -56,7 +56,7 @@ function ExportUnitInterface(AUnit:        TUnit;
 implementation
 
 uses
-  SysUtils;
+  SysUtils, uStrCompat;
 
 { An inline static-array type spelled in the source -- array[0..N - 1] of
   Byte -- as the analysed type's own name, which NewStaticArrayType spells
@@ -106,9 +106,22 @@ begin
       TFieldDecl(ASrc.Items[I]).TypeName, TFieldDecl(ASrc.Items[I]).ResolvedType);
 end;
 
+{ The enumeration of the subrange ADesc, qualified when it is another unit's
+  than AUnit, which may declare one of that name as well. }
+function HostSpelling(ADesc: TEnumTypeDesc; const AUnit: string): string;
+var
+  Host: TEnumTypeDesc;
+begin
+  Host := ADesc.Host();
+  Result := Host.Name;
+  if (Host.OwningUnit <> '') and not SameText(Host.OwningUnit, AUnit) then
+    Result := Host.OwningUnit + '.' + Result;
+end;
+
 { The same for a class's or record's nested types: the target of an alias and
   the fields of a record. }
-procedure CanonicaliseNestedTypes(ASrc, AClone: TObjectList);
+procedure CanonicaliseNestedTypes(ASrc, AClone: TObjectList;
+  const AUnit: string);
 var
   I: Int;
   Src, Copy: TTypeDecl;
@@ -118,7 +131,11 @@ begin
   begin
     Src := TTypeDecl(ASrc.Items[I]);
     Copy := TTypeDecl(AClone.Items[I]);
-    if Src.Def is TTypeAliasDef then
+    if (Src.Def is TTypeAliasDef) and TTypeAliasDef(Src.Def).IsSubrange and
+       (TTypeDesc(Src.ResolvedDesc) is TEnumTypeDesc) then
+      TTypeAliasDef(Copy.Def).TypeName := HostSpelling(
+        TEnumTypeDesc(Src.ResolvedDesc), AUnit)
+    else if Src.Def is TTypeAliasDef then
       TTypeAliasDef(Copy.Def).TypeName := ExportTypeSpelling(
         TTypeAliasDef(Src.Def).TypeName, TTypeDesc(Src.ResolvedDesc))
     else if Src.Def is TRecordTypeDef then
@@ -326,18 +343,17 @@ begin
   if not (AEntry.Def is TTypeAliasDef) then Exit;
   AliasDef := TTypeAliasDef(AEntry.Def);
   if not AliasDef.IsSubrange then Exit;
-  { Only the enum-member form — the integer form already carries a base name
-    and has round-tripped since .bif v8. }
-  if AliasDef.SubrangeLowName = '' then Exit;
-  if AliasDef.TypeName <> '' then Exit;
-
   if (ADesc is TEnumTypeDesc) and ADesc.IsSubrange then
   begin
-    AliasDef.TypeName     := TEnumTypeDesc(ADesc).Host().Name;
+    AliasDef.TypeName     := HostSpelling(TEnumTypeDesc(ADesc), AIface.Name);
     AliasDef.SubrangeLow  := ADesc.SubrangeLow;
     AliasDef.SubrangeHigh := ADesc.SubrangeHigh;
     Exit;
   end;
+  { Only the enum-member form: the integer form already carries a base name
+    and has round-tripped since .bif v8. }
+  if AliasDef.SubrangeLowName = '' then Exit;
+  if AliasDef.TypeName <> '' then Exit;
 
   if not FindEnumMemberOwner(AIface, AliasDef.SubrangeLowName, LoName, LoOrd) then
     Exit;
@@ -379,6 +395,39 @@ begin
       TConstDecl(Src.Items[I]).ResolvedEmitName;
     TConstDecl(Dst.Items[I]).ResolvedArrayType :=
       TConstDecl(Src.Items[I]).ResolvedArrayType;
+  end;
+end;
+
+{ The type text AText of ADecl with each name of ADecl.OtherNames qualified by
+  its unit. }
+function QualifyOtherUnits(const AText: string; ADecl: TTypeDecl): string;
+var
+  P, Start, At: Int;
+  Name: string;
+begin
+  if ADecl.OtherNames = nil then
+    Exit(AText);
+  Result := '';
+  P := 0;
+  while P < Length(AText) do
+  begin
+    Start := P;
+    while (P < Length(AText)) and IsNameChar(AText[P]) do
+      P := P + 1;
+    if P = Start then
+    begin
+      Result := Result + Copy(AText, P, 1);
+      P := P + 1;
+      Continue;
+    end;
+    Name := Copy(AText, Start, P - Start);
+    At := ADecl.OtherNames.IndexOf(Name);
+    { not a member, nor a name with its unit already }
+    if (At >= 0) and
+       ((Start = 0) or (AText[Start - 1] <> '.') or
+        (Start > 1) and (AText[Start - 2] = '.')) then
+      Result := Result + ADecl.OtherUnits.Strings[At] + '.';
+    Result := Result + Name;
   end;
 end;
 
@@ -428,21 +477,25 @@ begin
     only integer bounds, so the source spelling failed every warm rebuild
     ("Type alias TArr = array[@boolean] of integer: base not found", GH #240). }
   if Result.Def is TTypeAliasDef then
-    TTypeAliasDef(Result.Def).TypeName := ExportTypeSpelling(
-      TTypeAliasDef(Result.Def).TypeName, AliasDesc);
+    TTypeAliasDef(Result.Def).TypeName := QualifyOtherUnits(
+      ExportTypeSpelling(TTypeAliasDef(Result.Def).TypeName, AliasDesc),
+      ASrc)
+  else if Result.Def is TSetTypeDef then
+    TSetTypeDef(Result.Def).BaseTypeName := QualifyOtherUnits(
+      TSetTypeDef(Result.Def).BaseTypeName, ASrc);
   if ASrc.Def is TRecordTypeDef then
   begin
     CanonicaliseFieldTypes(TRecordTypeDef(ASrc.Def).Fields,
       TRecordTypeDef(Result.Def).Fields);
     CanonicaliseNestedTypes(TRecordTypeDef(ASrc.Def).NestedTypeDecls,
-      TRecordTypeDef(Result.Def).NestedTypeDecls);
+      TRecordTypeDef(Result.Def).NestedTypeDecls, AIface.Name);
   end
   else if ASrc.Def is TClassTypeDef then
   begin
     CanonicaliseFieldTypes(TClassTypeDef(ASrc.Def).Fields,
       TClassTypeDef(Result.Def).Fields);
     CanonicaliseNestedTypes(TClassTypeDef(ASrc.Def).NestedTypeDecls,
-      TClassTypeDef(Result.Def).NestedTypeDecls);
+      TClassTypeDef(Result.Def).NestedTypeDecls, AIface.Name);
   end;
   if ASymbolTable <> nil then
   begin
@@ -619,21 +672,45 @@ begin
   Result := (ADef.Fields.Count = 0) and (ADef.Methods.Count = 0);
 end;
 
+{ The types of ABlock in the order in which they were registered: the importer
+  finds in it what an alias names, and no other unit's type of the name.  Its
+  enumerations take their places in the source, after the ABefore types of the
+  unit's interface. }
+function TypesInTurn(ABlock: TBlock; ABefore: Int = 0): TObjectList;
+var
+  I, At: Int;
+  Decl: TTypeDecl;
+begin
+  Result := TObjectList.Create(False);
+  for I := 0 to ABlock.TypeDecls.Count - 1 do
+  begin
+    Decl := TTypeDecl(ABlock.TypeDecls.Items[I]);
+    if Decl.Def is TEnumTypeDef then
+      TEnumTypeDef(Decl.Def).Place := ABefore + I + 1;
+    At := Result.Count;
+    while (At > 0) and (TTypeDecl(Result.Items[At - 1]).Turn > Decl.Turn) do
+      At := At - 1;
+    Result.Insert(At, Decl);
+  end;
+end;
+
 procedure ExportTypes(AUnit:        TUnit;
                       AIface:       TUnitInterface;
                       ADeps:        TObjectList;
                       ASymbolTable: TSymbolTable);
 var
   I:        Int;
+  Decls:    TObjectList;
   Decl:     TTypeDecl;
   ClassDef: TClassTypeDef;
   ImplDef:  TClassTypeDef;
   Entry:    TTypeEntry;
 begin
   if AUnit.IntfBlock = nil then Exit;
-  for I := 0 to AUnit.IntfBlock.TypeDecls.Count - 1 do
+  Decls := TypesInTurn(AUnit.IntfBlock);
+  for I := 0 to Decls.Count - 1 do
   begin
-    Decl := TTypeDecl(AUnit.IntfBlock.TypeDecls.Items[I]);
+    Decl := TTypeDecl(Decls.Items[I]);
 
     if Decl.Def is TClassTypeDef then
     begin
@@ -866,6 +943,7 @@ end;
 procedure ExportImplNames(AUnit: TUnit; AIface: TUnitInterface;
                           ADeps: TObjectList; ASymbolTable: TSymbolTable);
 var
+  Decls: TObjectList;
   I: Int;
   TDecl: TTypeDecl;
   Decl: TMethodDecl;
@@ -904,10 +982,14 @@ begin
       Found := True;
     end;
   until not Found;
-  { in the order of their declarations, which the importer relies on }
-  for I := 0 to AUnit.ImplBlock.TypeDecls.Count - 1 do
+  { in the order of their registration, which the importer relies on }
+  if AUnit.IntfBlock <> nil then
+    Decls := TypesInTurn(AUnit.ImplBlock, AUnit.IntfBlock.TypeDecls.Count)
+  else
+    Decls := TypesInTurn(AUnit.ImplBlock);
+  for I := 0 to Decls.Count - 1 do
   begin
-    TDecl := TTypeDecl(AUnit.ImplBlock.TypeDecls.Items[I]);
+    TDecl := TTypeDecl(Decls.Items[I]);
     if AIface.ImplNames.IndexOf(TDecl.Name) < 0 then
       Continue;
     Entry := AIface.FindType(TDecl.Name);

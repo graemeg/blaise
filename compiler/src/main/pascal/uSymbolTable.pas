@@ -299,10 +299,18 @@ type
 
   { Field entry inside a record type descriptor. }
   TFieldInfo = class
+  private
+    FOffset: Int;
+    function GetOffset: Int;
   public
     Name:     string;
     [Unretained] TypeDesc: TTypeDesc;  { not owned }
-    Offset:   Int;    { byte offset from record base }
+    [Unretained] Owner: TTypeDesc;     { the TRecordTypeDesc holding the field }
+    { Byte offset from the record's base, worked out when it is first read:
+      a field may be added while the record its type names, declared later
+      in the block, has no fields and so no size yet. }
+    property Offset: Int read GetOffset;
+  public
     IsWeak:   Boolean;    { set when the class field was declared [Weak];
                             field cleanup emits _WeakClear for weak fields
                             and field assignment bypasses addref/release. }
@@ -456,7 +464,23 @@ type
     FClassAttributes:       TStringList; { resolved attribute type names e.g. 'ThreadedAttribute' }
     FIsPacked:              Boolean; { True for `packed record` — skip per-field
                                        alignment and tail padding (records only) }
+    FLaidOut:               Boolean; { the fields' offsets are worked out }
   public
+    { True from the declaration of a record type until its fields are added:
+      its size is not known. }
+    FieldsPending: Boolean;
+    { True while a class of the block being analysed, or a generic instance,
+      lacks members: nothing may be built on it yet. }
+    MembersPending: Boolean;
+    { Its record of an unfinished generic instance (uSemantic), or nil. }
+    [Unretained] OpenInstance: TObject;
+    { Set once the class has its turn among those of its block. }
+    MembersOrdered: Boolean;
+    { True once the record's fields, and those of the records they hold, are
+      all known (TSemanticAnalyser.EnsureSized). }
+    SizeKnown: Boolean;
+    { Works out the offset of every field, unless that is done. }
+    procedure LayOutFields;
     property IsPacked: Boolean read FIsPacked write FIsPacked;
     constructor Create(const AName: string; AKind: TTypeKind);
     destructor Destroy; override;
@@ -1013,6 +1037,13 @@ type
       innermost program/unit scope up to ScopeDepth, then restore the
       previous range (HideFrom/HideTo) afterwards. }
     procedure HideScopes(AFrom, ATo: Int);
+    { Takes the scopes above the first ADepth off the stack, for code that
+      belongs outside them; PutBackScopes returns them. }
+    function TakeScopes(ADepth: Int): TObjectList;
+    procedure PutBackScopes(AScopes: TObjectList);
+    { Works out the layout of every record and class, which is otherwise
+      done when an offset is first read: before threads share the table. }
+    procedure LayOutTypes;
     property HideFrom: Int read FHideFrom;
     property HideTo: Int read FHideTo;
 
@@ -1270,6 +1301,10 @@ const
     (1).  The vtable's word 0 is the typeinfo, so slot N lives at offset
     (N + 1) * 8. }
   AFTER_CONSTRUCTION_SLOT = 2;
+
+{ The part of the qualified name AName after its last dot; '' when AName is
+  not a qualified name. }
+function UnitQualifierTail(const AName: string): string;
 
 implementation
 
@@ -1534,20 +1569,44 @@ end;
 
 procedure TRecordTypeDesc.AddField(const AName: string; AType: TTypeDesc);
 var
-  Info:   TFieldInfo;
-  Offset: Int;
-  A:      Int;
+  Info: TFieldInfo;
 begin
-  Offset := PackedSize();
-  A      := FieldAlign(AType);
-  if (A > 1) and (Offset mod A <> 0) then
-    Offset := Offset + (A - Offset mod A);
-  Info          := TFieldInfo.Create();
-  Info.Name     := AName;
+  Info := TFieldInfo.Create();
+  Info.Name := AName;
   Info.TypeDesc := AType;
-  Info.Offset   := Offset;
+  Info.Owner := Self;
   FFields.Add(Info);
   FKeys.AddObject(AName, Info);
+  FLaidOut := False;
+end;
+
+procedure TRecordTypeDesc.LayOutFields;
+var
+  I, A, Pos: Int;
+  Info: TFieldInfo;
+begin
+  if FLaidOut then
+    Exit;
+  if HasVTable() then
+    Pos := 8
+  else
+    Pos := 0;
+  for I := 0 to FFields.Count - 1 do
+  begin
+    Info := TFieldInfo(FFields.Items[I]);
+    A := FieldAlign(Info.TypeDesc);
+    if (A > 1) and (Pos mod A <> 0) then
+      Pos := Pos + (A - Pos mod A);
+    Info.FOffset := Pos;
+    Pos := Pos + Info.TypeDesc.ByteSize();
+  end;
+  FLaidOut := True;
+end;
+
+function TFieldInfo.GetOffset: Int;
+begin
+  TRecordTypeDesc(Owner).LayOutFields();
+  Result := FOffset;
 end;
 
 function TRecordTypeDesc.FindField(const AName: string): TFieldInfo;
@@ -3822,6 +3881,28 @@ begin
   FHideTo := ATo;
 end;
 
+function TSymbolTable.TakeScopes(ADepth: Int): TObjectList;
+begin
+  Result := TObjectList.Create(True);
+  while FScopeStack.Count > ADepth do
+    Result.Add(FScopeStack.Extract(FScopeStack.Items[FScopeStack.Count - 1]));
+end;
+
+procedure TSymbolTable.PutBackScopes(AScopes: TObjectList);
+begin
+  while AScopes.Count > 0 do
+    FScopeStack.Add(AScopes.Extract(AScopes.Items[AScopes.Count - 1]));
+end;
+
+procedure TSymbolTable.LayOutTypes;
+var
+  I: Int;
+begin
+  for I := 0 to FAllTypes.Count - 1 do
+    if TTypeDesc(FAllTypes.Items[I]) is TRecordTypeDesc then
+      TRecordTypeDesc(FAllTypes.Items[I]).LayOutFields();
+end;
+
 procedure TSymbolTable.SetGenericView(const AUnit: string; AFloor: Int;
                                       APins: TStringList);
 begin
@@ -4035,9 +4116,12 @@ begin
   Result := AType.Name;
   if (AType.OwningUnit = '') or SameText(AType.OwningUnit, 'System') then
     Exit;
-  if not (AType.Kind in [tyRecord, tyClass, tyInterface, tyEnum]) then
+  if not (AType.Kind in [tyRecord, tyClass, tyInterface, tyEnum]) and
+     not AType.IsSubrange then
     Exit;
-  if not IsPlainTypeIdent(AType.Name) then
+  { 'TOuter.TInner', a nested type, as well }
+  if not IsPlainTypeIdent(AType.Name) and
+     (UnitQualifierTail(AType.Name) = '') then
     Exit;
   { The program's types are qualified too: an instance's name is read
     again in the generic's unit, where a type of that unit could take an

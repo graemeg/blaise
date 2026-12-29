@@ -71,6 +71,11 @@ type
     procedure TestSem_StrictPrivateNestedType_OwnBodyAndMethod_OK;
     procedure TestSem_StrictProtectedNestedType_Descendant_OK;
     procedure TestSem_PrivateNestedType_SameUnit_OK;
+    { a nested alias does not open what it names, a descendant's nested
+      types reach what it inherits, and a hidden constant is no bound }
+    procedure TestSem_NestedAliasOfHiddenType_Rejected;
+    procedure TestSem_ProtectedNestedType_DescendantsNestedTypes_OK;
+    procedure TestSem_StrictPrivateConst_AsBound_Rejected;
     procedure TestSem_StrictPrivateField_CrossType_Rejected;
     procedure TestSem_StrictPrivateField_OwnMethod_OK;
     procedure TestSem_StrictPrivateMethod_CrossType_Rejected;
@@ -606,6 +611,31 @@ begin
     begin
     end.
     ''');
+end;
+
+procedure TVisibilitySemTests.TestSem_NestedAliasOfHiddenType_Rejected;
+begin
+  AnalyseExpectReject('program P; type TS = class strict private ' +
+    'type TN = 1..2; end; TD = class public type X = TS.TN; end; begin end.',
+    '''TS.TN'' is not accessible from here');
+end;
+
+procedure TVisibilitySemTests.TestSem_ProtectedNestedType_DescendantsNestedTypes_OK;
+begin
+  AnalyseExpectOK('program P; type TS = class strict protected ' +
+    'type TQ = record A: Int; end; end; ' +
+    'TD = class(TS) public type TA = array[0..1] of TS.TQ; ' +
+    'type TR = record F: TQ; end; end; begin end.');
+end;
+
+procedure TVisibilitySemTests.TestSem_StrictPrivateConst_AsBound_Rejected;
+begin
+  AnalyseExpectReject('program P; type TA = class strict private ' +
+    'const N = 4; end; TB = array[0..TA.N] of Int; begin end.',
+    '''TA.N'' is not accessible from here');
+  AnalyseExpectReject('program P; type TA = class strict private ' +
+    'const N = 4; end; var V: array[0..TA.N] of Int; begin end.',
+    '''TA.N'' is not accessible from here');
 end;
 
 procedure TVisibilitySemTests.TestSem_PrivateNestedType_SameUnit_OK;

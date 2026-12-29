@@ -119,6 +119,22 @@ begin
     Result := Sym.TypeDesc;
 end;
 
+{ The symbol AName names in an imported interface: a unit's type before a
+  nested one of a class named like the unit. }
+function LookupImportName(const AName: string; ATable: TSymbolTable;
+                          ASemantic: TSemanticAnalyser): TSymbol;
+var
+  Tail: string;
+begin
+  Result := nil;
+  Tail := UnitQualifierTail(AName);
+  if (Tail <> '') and (ASemantic <> nil) then
+    Result := ASemantic.FindUnitSymbol(
+      Copy(AName, 0, Length(AName) - Length(Tail) - 1), Tail);
+  if (Result = nil) or (Result.Kind <> skType) then
+    Result := ATable.Lookup(AName);
+end;
+
 { Resolve an inline type name that is not a registered symbol.
   Handles:
     - '^BaseName'         → pointer to BaseName
@@ -127,7 +143,8 @@ end;
     - 'class of X'        → metaclass
   Returns nil if the pattern is not recognised. }
 function ResolveInlineTypeName(const ATypeName: string;
-                               ATable: TSymbolTable): TTypeDesc;
+                               ATable: TSymbolTable;
+                               ASemantic: TSemanticAnalyser): TTypeDesc;
 var
   DotDot, OfPos: Int;
   LowStr, HighStr, ElemName: string;
@@ -143,7 +160,8 @@ begin
 
   if StrAt(ATypeName, 0) = Ord('^') then
   begin
-    BaseSym := ATable.Lookup(StrCopyTail(ATypeName, 1));
+    BaseSym := LookupImportName(StrCopyTail(ATypeName, 1), ATable,
+      ASemantic);
     if (BaseSym <> nil) and (BaseSym.Kind = skType) then
       Result := ATable.NewPointerType('', BaseSym.TypeDesc)
     else
@@ -171,14 +189,15 @@ begin
     end;
     Lo := StrToInt(LowStr);
     Hi := StrToInt(HighStr);
-    ElemSym := ATable.Lookup(ElemName);
+    ElemSym := LookupImportName(ElemName, ATable,
+      ASemantic);
     if (ElemSym <> nil) and (ElemSym.Kind = skType) then
       Result := ATable.StaticArrayTypeFor(ElemSym.TypeDesc, Lo, Hi, IndexEnum)
     else
     begin
       { an array of arrays (array[1..8] of array[0..2] of Integer): the
         element is itself an inline type with no symbol of its own }
-      ElemType := ResolveInlineTypeName(ElemName, ATable);
+      ElemType := ResolveInlineTypeName(ElemName, ATable, ASemantic);
       if ElemType <> nil then
         Result := ATable.StaticArrayTypeFor(ElemType, Lo, Hi, IndexEnum);
     end;
@@ -188,7 +207,8 @@ begin
   if (Length(ATypeName) > 9) and (StrHead(ATypeName, 9) = 'array of ') then
   begin
     ElemName := StrCopyTail(ATypeName, 9);
-    ElemSym := ATable.Lookup(ElemName);
+    ElemSym := LookupImportName(ElemName, ATable,
+      ASemantic);
     if (ElemSym <> nil) and (ElemSym.Kind = skType) then
       Result := ATable.DynArrayTypeFor(ElemSym.TypeDesc);
     Exit;
@@ -196,12 +216,11 @@ begin
 
   if (Length(ATypeName) > 9) and (StrHead(ATypeName, 9) = 'class of ') then
   begin
-    BaseSym := ATable.Lookup(StrCopyTail(ATypeName, 9));
+    BaseSym := LookupImportName(StrCopyTail(ATypeName, 9), ATable,
+      ASemantic);
     if (BaseSym <> nil) and (BaseSym.Kind = skType) then
-      Result := ATable.NewMetaClassType('', BaseSym.TypeDesc)
-    else
-      Result := ATable.NewMetaClassType('', nil);
-    Exit;
+      Result := ATable.NewMetaClassType('', BaseSym.TypeDesc);
+    Exit;                    { one qualified with its unit is the analyser's }
   end;
 end;
 
@@ -221,7 +240,7 @@ var
 begin
   Result := nil;
   if ATypeName = '' then Exit;
-  Sym := ATable.Lookup(ATypeName);
+  Sym := LookupImportName(ATypeName, ATable, ASemantic);
   if (Sym <> nil) and (Sym.Kind = skType) then
   begin
     Result := Sym.TypeDesc;
@@ -245,7 +264,7 @@ begin
       Exit;
     end;
   end;
-  Result := ResolveInlineTypeName(ATypeName, ATable);
+  Result := ResolveInlineTypeName(ATypeName, ATable, ASemantic);
   if Result <> nil then Exit;
   if ASemantic <> nil then
     Result := ASemantic.ResolveImportedTypeName(ATypeName);
@@ -592,58 +611,19 @@ begin
     Result := Sym.TypeDesc;
 end;
 
-procedure RegisterImportedNestedTypes(AOwner: TRecordTypeDesc;
-                                      ANested: TObjectList;
-                                      ATable: TSymbolTable;
-                                      const AUnitName: string;
-                                      ASemantic: TSemanticAnalyser);
+procedure ResolveImportedNestedAliases(AOwner: TRecordTypeDesc;
+                                       ANested: TObjectList;
+                                       ATable: TSymbolTable;
+                                       const AUnitName: string;
+                                       ASemantic: TSemanticAnalyser);
 var
-  J, K, L:  Int;
+  J:        Int;
   ND:       TTypeDecl;
-  RD:       TRecordTypeDef;
   AD:       TTypeAliasDef;
-  NRT:      TRecordTypeDesc;
   Desc:     TTypeDesc;
-  BaseSym:  TSymbol;
-  FldSym:   TSymbol;
-  FDecl:    TFieldDecl;
-  FldType:  TTypeDesc;
   Sym:      TSymbol;
-  QName:    string;
   Progress: Boolean;
 begin
-  if ANested = nil then Exit;
-  { Phase A — define every nested name, so siblings resolve in either order. }
-  for J := 0 to ANested.Count - 1 do
-  begin
-    ND    := TTypeDecl(ANested.Items[J]);
-    QName := AOwner.Name + '.' + ND.Name;
-    Desc  := nil;
-    if ND.Def is TRecordTypeDef then
-    begin
-      NRT := ATable.NewRecordType(QName);
-      NRT.IsPacked := TRecordTypeDef(ND.Def).IsPacked;
-      Desc := NRT;
-    end
-    else if ND.Def is TTypeAliasDef then
-    begin
-      AD := TTypeAliasDef(ND.Def);
-      { A plain alias may name a later sibling: phase A2 below. }
-      if not AD.IsSubrange then Continue;
-      BaseSym := ATable.Lookup(AD.TypeName);
-      if (BaseSym = nil) or (BaseSym.Kind <> skType) or
-         (BaseSym.TypeDesc = nil) then Continue;
-      Desc := ATable.NewSubrangeType(QName, BaseSym.TypeDesc,
-                                     AD.SubrangeLow, AD.SubrangeHigh);
-    end;
-    if Desc = nil then Continue;
-    Sym := TSymbol.Create(QName, skType, Desc);
-    Sym.Visibility := ND.Visibility;
-    Sym.OwnerTypeName := AOwner.Name;
-    Sym.OwningUnit := AUnitName;
-    if not ATable.DefineMember(AOwner, ND.Name, Sym) then Sym.Free();
-    ND.ResolvedDesc := Desc;
-  end;
   { Phase A2 — plain aliases, mirroring uSemantic.RegisterNestedTypes: the
     target may be a later sibling record or another alias, so sweep until a
     pass resolves nothing new (BUG-20260921-nested-forward-pointer-alias). }
@@ -670,45 +650,131 @@ begin
       Progress := True;
     end;
   until not Progress;
-  { Phase B — fill in each nested record's fields. }
+end;
+
+procedure RegisterImportedNestedTypes(AOwner: TRecordTypeDesc;
+                                      ANested: TObjectList;
+                                      ATable: TSymbolTable;
+                                      const AUnitName: string;
+                                      ASemantic: TSemanticAnalyser);
+var
+  J:        Int;
+  ND:       TTypeDecl;
+  AD:       TTypeAliasDef;
+  NRT:      TRecordTypeDesc;
+  Desc:     TTypeDesc;
+  Sym:      TSymbol;
+  QName:    string;
+begin
+  if ANested = nil then Exit;
+  { Phase A — define every nested name, so siblings resolve in either order. }
   for J := 0 to ANested.Count - 1 do
   begin
-    ND := TTypeDecl(ANested.Items[J]);
-    if not (ND.Def is TRecordTypeDef) then Continue;
-    if ND.ResolvedDesc = nil then Continue;
-    RD  := TRecordTypeDef(ND.Def);
-    NRT := TRecordTypeDesc(ND.ResolvedDesc);
-    for K := 0 to RD.Fields.Count - 1 do
+    ND    := TTypeDecl(ANested.Items[J]);
+    QName := AOwner.Name + '.' + ND.Name;
+    Desc  := nil;
+    if ND.Def is TRecordTypeDef then
     begin
-      FDecl   := TFieldDecl(RD.Fields.Items[K]);
-      FldType := nil;
-      FldSym  := ATable.Lookup(FDecl.TypeName);
-      if (FldSym <> nil) and (FldSym.Kind = skType) then
-        FldType := FldSym.TypeDesc
-      else
-      begin
-        { A sibling nested type is registered qualified only. }
-        FldSym := ATable.Lookup(AOwner.Name + '.' + FDecl.TypeName);
-        if (FldSym <> nil) and (FldSym.Kind = skType) then
-          FldType := FldSym.TypeDesc;
-      end;
-      if FldType = nil then
-        FldType := ResolveImportTypeName(FDecl.TypeName, ATable, ASemantic);
-      if FldType = nil then Continue;
-      FDecl.ResolvedType := FldType;
-      for L := 0 to FDecl.Names.Count - 1 do
-        NRT.AddField(FDecl.Names.Strings[L], FldType);
+      NRT := ATable.NewRecordType(QName);
+      NRT.IsPacked := TRecordTypeDef(ND.Def).IsPacked;
+      NRT.FieldsPending := True;
+      Desc := NRT;
+    end
+    else if ND.Def is TTypeAliasDef then
+    begin
+      AD := TTypeAliasDef(ND.Def);
+      { A plain alias may name a later sibling: phase A2 below. }
+      if not AD.IsSubrange then Continue;
+      Desc := ResolveImportTypeName(AD.TypeName, ATable, ASemantic);
+      if Desc = nil then Continue;
+      Desc := ATable.NewSubrangeType(QName, Desc, AD.SubrangeLow,
+                                     AD.SubrangeHigh);
     end;
+    if Desc = nil then Continue;
+    Sym := TSymbol.Create(QName, skType, Desc);
+    Sym.Visibility := ND.Visibility;
+    Sym.OwnerTypeName := AOwner.Name;
+    Sym.OwningUnit := AUnitName;
+    if not ATable.DefineMember(AOwner, ND.Name, Sym) then Sym.Free();
+    ND.ResolvedDesc := Desc;
+  end;
+  ResolveImportedNestedAliases(AOwner, ANested, ATable, AUnitName, ASemantic);
+end;
+
+{ The fields of the nested records, once every type of the unit is there. }
+procedure FillImportedNestedTypes(AOwner: TRecordTypeDesc;
+                                  ANested: TObjectList;
+                                  ATable: TSymbolTable;
+                                  const AUnitName: string;
+                                  ASemantic: TSemanticAnalyser);
+var
+  J, K, L:  Int;
+  ND:       TTypeDecl;
+  RD:       TRecordTypeDef;
+  NRT:      TRecordTypeDesc;
+  FldSym:   TSymbol;
+  FDecl:    TFieldDecl;
+  FldType:  TTypeDesc;
+  SavedOwner: string;
+begin
+  if ANested = nil then Exit;
+  SavedOwner := GNestedTypeOwner;
+  GNestedTypeOwner := AOwner.Name;
+  try
+    { aliases that name one of the unit that waited }
+    ResolveImportedNestedAliases(AOwner, ANested, ATable, AUnitName,
+      ASemantic);
+    for J := 0 to ANested.Count - 1 do
+    begin
+      ND := TTypeDecl(ANested.Items[J]);
+      if not (ND.Def is TRecordTypeDef) then Continue;
+      if ND.ResolvedDesc = nil then Continue;
+      RD  := TRecordTypeDef(ND.Def);
+      NRT := TRecordTypeDesc(ND.ResolvedDesc);
+      for K := 0 to RD.Fields.Count - 1 do
+      begin
+        FDecl   := TFieldDecl(RD.Fields.Items[K]);
+        FldType := nil;
+        FldSym  := ATable.Lookup(FDecl.TypeName);
+        if (FldSym <> nil) and (FldSym.Kind = skType) then
+          FldType := FldSym.TypeDesc
+        else
+        begin
+          { A sibling nested type is registered qualified only. }
+          FldSym := ATable.Lookup(AOwner.Name + '.' + FDecl.TypeName);
+          if (FldSym <> nil) and (FldSym.Kind = skType) then
+            FldType := FldSym.TypeDesc;
+        end;
+        if FldType = nil then
+          FldType := ResolveImportTypeName(FDecl.TypeName, ATable, ASemantic);
+        if FldType = nil then Continue;
+        FDecl.ResolvedType := FldType;
+        for L := 0 to FDecl.Names.Count - 1 do
+          NRT.AddField(FDecl.Names.Strings[L], FldType);
+      end;
+      NRT.FieldsPending := False;
+    end;
+  finally
+    GNestedTypeOwner := SavedOwner;
   end;
 end;
 
 function ResolveParentClassByName(const AParentName: string;
-                                  ATable: TSymbolTable): TRecordTypeDesc;
+                                  ATable: TSymbolTable;
+                                  ASemantic: TSemanticAnalyser): TRecordTypeDesc;
 var
   TD: TTypeDesc;
 begin
   Result := nil;
   if AParentName = '' then Exit;
+  { The unit named says which class is meant: the heir may have the name of
+    its parent (TItem = class(ma1.TItem)), and the tail would find the heir. }
+  if (Pos('.', AParentName) >= 0) and (ASemantic <> nil) then
+  begin
+    TD := ASemantic.ResolveImportedTypeName(AParentName);
+    if TD is TRecordTypeDesc then
+      Exit(TRecordTypeDesc(TD));
+  end;
   { Use FindType, not a bare Lookup: a cross-unit parent is serialised in the
     .bif with its unit qualifier (e.g. `testing.TTestCase`), and FindType
     strips the qualifier and resolves the tail through the uses chain.  A bare
@@ -780,7 +846,8 @@ begin
 end;
 
 procedure RegisterInterface(AEntry: TTypeEntry; ATable: TSymbolTable;
-                            const AUnitName: string);
+                            const AUnitName: string;
+                            ASemantic: TSemanticAnalyser);
 var
   IntfDef:  TInterfaceTypeDef;
   IntfDesc: TInterfaceTypeDesc;
@@ -790,8 +857,6 @@ var
   I:        Int;
   PropDecl: TPropertyDecl;
   PropInfo: TPropertyInfo;
-  PropSym:  TSymbol;
-  PropType: TTypeDesc;
 begin
   IntfDef  := TInterfaceTypeDef(AEntry.Def);
 
@@ -842,15 +907,8 @@ begin
     if IntfDesc.FindProperty(PropDecl.Name) <> nil then Continue;
     PropInfo := TPropertyInfo.Create();
     PropInfo.Name := PropDecl.Name;
-    PropSym := ATable.Lookup(PropDecl.TypeName);
-    if (PropSym <> nil) and (PropSym.Kind = skType) then
-      PropInfo.TypeDesc := PropSym.TypeDesc
-    else
-    begin
-      PropType := ResolveInlineTypeName(PropDecl.TypeName, ATable);
-      if PropType <> nil then
-        PropInfo.TypeDesc := PropType;
-    end;
+    PropInfo.TypeDesc :=
+      ResolveImportTypeName(PropDecl.TypeName, ATable, ASemantic);
     if PropDecl.ReadName <> '' then
     begin
       if IntfDesc.MethodIndex(PropDecl.ReadName) >= 0 then
@@ -895,28 +953,20 @@ end;
   uSemantic.AnalyseTypeDecls.  An accessor may be a static var of the type (a
   field accessor, as there). }
 procedure ImportProperties(RT: TRecordTypeDesc; AProps, AMethods: TObjectList;
-  ATable: TSymbolTable; const AUnitName, ATypeName: string);
+  ATable: TSymbolTable; const AUnitName, ATypeName: string;
+  ASemantic: TSemanticAnalyser);
 var
   I:        Int;
   PropDecl: TPropertyDecl;
   PropInfo: TPropertyInfo;
-  FldSym:   TSymbol;
-  FldType:  TTypeDesc;
 begin
   for I := 0 to AProps.Count - 1 do
   begin
     PropDecl := TPropertyDecl(AProps.Items[I]);
     PropInfo := TPropertyInfo.Create();
     PropInfo.Name := PropDecl.Name;
-    FldSym := ATable.Lookup(PropDecl.TypeName);
-    if (FldSym <> nil) and (FldSym.Kind = skType) then
-      PropInfo.TypeDesc := FldSym.TypeDesc
-    else
-    begin
-      FldType := ResolveInlineTypeName(PropDecl.TypeName, ATable);
-      if FldType <> nil then
-        PropInfo.TypeDesc := FldType;
-    end;
+    PropInfo.TypeDesc :=
+      ResolveImportTypeName(PropDecl.TypeName, ATable, ASemantic);
     if PropDecl.ReadName <> '' then
     begin
       PropInfo.ReadIsStaticVar := (RT.FindField(PropDecl.ReadName) = nil) and
@@ -940,12 +990,8 @@ begin
           DeclaredMethodCaseOf(AMethods, PropDecl.WriteName);
     end;
     PropInfo.IndexParamName := PropDecl.IndexParamName;
-    if PropDecl.IndexTypeName <> '' then
-    begin
-      FldSym := ATable.Lookup(PropDecl.IndexTypeName);
-      if (FldSym <> nil) and (FldSym.Kind = skType) then
-        PropInfo.IndexTypeDesc := FldSym.TypeDesc;
-    end;
+    PropInfo.IndexTypeDesc :=
+      ResolveImportTypeName(PropDecl.IndexTypeName, ATable, ASemantic);
     { Static-property facts — TypeName.Prop reads/writes dispatch with no
       implicit Self.  Mirrors the within-unit pass (PropInfo.IsStatic). }
     PropInfo.IsDefault := PropDecl.IsDefault;
@@ -957,24 +1003,21 @@ begin
   end;
 end;
 
-procedure RegisterClass(AEntry: TTypeEntry; ATable: TSymbolTable;
-                        const AUnitName: string;
-                        ASemantic: TSemanticAnalyser = nil);
+{ The descriptor of a class with its parent, nested types and constants: all
+  that other types of the unit may ask for before FillClass. }
+function OpenClass(AEntry: TTypeEntry; ATable: TSymbolTable;
+                    const AUnitName: string;
+                    ASemantic: TSemanticAnalyser = nil): TRecordTypeDesc;
 var
-  Intf:     TTypeDesc;
   ClassDef: TClassTypeDef;
   RT:       TRecordTypeDesc;
   ParentRT: TRecordTypeDesc;
   ParentName: string;
   ParentTD:   TTypeDesc;
   Sym:      TSymbol;
-  FldDecl:  TFieldDecl;
-  FldType:  TTypeDesc;
-  FldInfo:  TFieldInfo;
-  MDecl:    TMethodDecl;
-  I, J:     Int;
   SavedOwner: string;
 begin
+  Result := nil;
   ClassDef := TClassTypeDef(AEntry.Def);
 
   { Scope this entry's own members so a nested type may be named bare by a
@@ -1006,7 +1049,7 @@ begin
   ParentName := ClassDef.ParentName;
   if ParentName <> '' then
   begin
-    ParentRT := ResolveParentClassByName(ParentName, ATable);
+    ParentRT := ResolveParentClassByName(ParentName, ATable, ASemantic);
     { a generic instance parent (class(TList<TContour>)) is made on demand,
       as the source path does; without it the warm build lost every
       inherited member }
@@ -1029,8 +1072,50 @@ begin
     ParentRT := nil;
 
   if ParentRT <> nil then
-  begin
     RT.Parent := ParentRT;
+
+  { Nested `type` section, BEFORE own fields — a field may be declared with
+    a nested type, and until GH #175 Stage 3 that raised "field type X
+    unresolved" on the warm path for source a cold build accepted. }
+  RegisterImportedNestedTypes(RT, ClassDef.NestedTypeDecls,
+    ATable, AUnitName, ASemantic);
+
+  { Class-level `static const` declarations — reachable bare and qualified. }
+  RegisterImportedTypeConsts(RT, ClassDef.ConstDecls, ATable, AUnitName,
+    ASemantic);
+
+  Result := RT;
+  finally
+    GNestedTypeOwner := SavedOwner;
+  end;
+end;
+
+{ The members of a class that OpenClass opened; its parent has its own. }
+procedure FillClass(AEntry: TTypeEntry; ART: TRecordTypeDesc;
+                    ATable: TSymbolTable; const AUnitName: string;
+                    ASemantic: TSemanticAnalyser = nil);
+var
+  Intf:     TTypeDesc;
+  ClassDef: TClassTypeDef;
+  RT:       TRecordTypeDesc;
+  ParentRT: TRecordTypeDesc;
+  ParentName: string;
+  FldDecl:  TFieldDecl;
+  FldType:  TTypeDesc;
+  FldInfo:  TFieldInfo;
+  MDecl:    TMethodDecl;
+  I, J:     Int;
+  SavedOwner: string;
+begin
+  ClassDef := TClassTypeDef(AEntry.Def);
+  RT := ART;
+  SavedOwner := GNestedTypeOwner;
+  GNestedTypeOwner := AEntry.Name;
+  try
+
+  ParentRT := RT.Parent;
+  if ParentRT <> nil then
+  begin
     RT.CopyVTableFrom(ParentRT);
     { Inherit parent fields so offsets continue past the parent. }
     for I := 0 to ParentRT.Fields.Count - 1 do
@@ -1048,12 +1133,6 @@ begin
       RT.FindField(FldInfo.Name).DeclaringType := FldInfo.DeclaringType;
     end;
   end;
-
-  { Nested `type` section, BEFORE own fields — a field may be declared with
-    a nested type, and until GH #175 Stage 3 that raised "field type X
-    unresolved" on the warm path for source a cold build accepted. }
-  RegisterImportedNestedTypes(RT, ClassDef.NestedTypeDecls,
-    ATable, AUnitName, ASemantic);
 
   { Own fields. }
   for I := 0 to ClassDef.Fields.Count - 1 do
@@ -1141,11 +1220,7 @@ begin
 
   { Properties. }
   ImportProperties(RT, ClassDef.Properties, ClassDef.Methods, ATable,
-    AUnitName, AEntry.Name);
-
-  { Class-level `static const` declarations — reachable bare and qualified. }
-  RegisterImportedTypeConsts(RT, ClassDef.ConstDecls, ATable, AUnitName,
-    ASemantic);
+    AUnitName, AEntry.Name, ASemantic);
 
   { Class attributes.  uSemanticExport currently copies the raw
     attribute names ('Threaded', not 'ThreadedAttribute') — but
@@ -1164,28 +1239,26 @@ begin
       ParentName := ParentName + 'Attribute';
     RT.AddClassAttribute(ParentName);
   end;
+  RT.MembersPending := False;
 
   finally
     GNestedTypeOwner := SavedOwner;
   end;
 end;
 
-procedure RegisterRecord(AEntry: TTypeEntry; ATable: TSymbolTable;
-                         const AUnitName: string;
-                         ASemantic: TSemanticAnalyser = nil);
+function OpenRecord(AEntry: TTypeEntry; ATable: TSymbolTable;
+                     const AUnitName: string;
+                     ASemantic: TSemanticAnalyser = nil): TRecordTypeDesc;
 var
   RecDef:   TRecordTypeDef;
   RecDesc:  TRecordTypeDesc;
   Sym:      TSymbol;
-  I, J:     Int;
-  FldDecl:  TFieldDecl;
-  FldType:  TTypeDesc;
-  MDecl:    TMethodDecl;
   SavedOwner: string;
 begin
+  Result := nil;
   RecDef  := TRecordTypeDef(AEntry.Def);
 
-  { Scope this entry's own members — see RegisterClass. }
+  { Scope this entry's own members — see OpenClass. }
   SavedOwner := GNestedTypeOwner;
   GNestedTypeOwner := AEntry.Name;
   try
@@ -1209,6 +1282,35 @@ begin
   { Nested `type` section, BEFORE own fields — see the class path. }
   RegisterImportedNestedTypes(RecDesc, RecDef.NestedTypeDecls,
     ATable, AUnitName, ASemantic);
+
+  { record-level `static const` declarations — reachable bare and qualified. }
+  RegisterImportedTypeConsts(RecDesc, RecDef.ConstDecls, ATable, AUnitName,
+    ASemantic);
+
+  Result := RecDesc;
+  finally
+    GNestedTypeOwner := SavedOwner;
+  end;
+end;
+
+{ The members of a record that OpenRecord opened. }
+procedure FillRecord(AEntry: TTypeEntry; ARecDesc: TRecordTypeDesc;
+                     ATable: TSymbolTable; const AUnitName: string;
+                     ASemantic: TSemanticAnalyser = nil);
+var
+  RecDef:   TRecordTypeDef;
+  RecDesc:  TRecordTypeDesc;
+  I, J:     Int;
+  FldDecl:  TFieldDecl;
+  FldType:  TTypeDesc;
+  MDecl:    TMethodDecl;
+  SavedOwner: string;
+begin
+  RecDef := TRecordTypeDef(AEntry.Def);
+  RecDesc := ARecDesc;
+  SavedOwner := GNestedTypeOwner;
+  GNestedTypeOwner := AEntry.Name;
+  try
 
   for I := 0 to RecDef.Fields.Count - 1 do
   begin
@@ -1237,9 +1339,11 @@ begin
       end;
   end;
 
+  RecDesc.FieldsPending := False;
+
   { Record properties (v26) }
   ImportProperties(RecDesc, RecDef.Properties, RecDef.Methods, ATable,
-    AUnitName, AEntry.Name);
+    AUnitName, AEntry.Name, ASemantic);
 
   { Record METHODS (instance and static — e.g. TUuid.RandomUuid): register
     the synthesised decls so call sites against the cached interface resolve,
@@ -1260,25 +1364,19 @@ begin
       ASemantic.RegisterImportedMethod(AEntry.Name, MDecl);
     end;
 
-  { record-level `static const` declarations — reachable bare and qualified. }
-  RegisterImportedTypeConsts(RecDesc, RecDef.ConstDecls, ATable, AUnitName,
-    ASemantic);
-
   finally
     GNestedTypeOwner := SavedOwner;
   end;
 end;
 
+{ A procedural type, without its parameters and result, which may be of a type
+  that comes later in the unit: FillProcType adds them. }
 procedure RegisterProcType(AEntry: TTypeEntry; ATable: TSymbolTable;
-                           const AUnitName: string; ASemantic: TSemanticAnalyser);
+                           const AUnitName: string);
 var
   Def:       TProceduralTypeDef;
   ProcDesc:  TProceduralTypeDesc;
   Sym:       TSymbol;
-  K:         Int;
-  MParam:    TMethodParam;
-  ParamInfo: TProcParamInfo;
-  ParType:   TTypeDesc;
 begin
   Def      := TProceduralTypeDef(AEntry.Def);
   ProcDesc := ATable.NewProceduralType(AEntry.Name);
@@ -1288,6 +1386,21 @@ begin
     and the 16-byte fat-value ABI is lost (BUG-043 follow-on). }
   ProcDesc.IsReference := Def.IsReference;
   ProcDesc.CallingConv := Def.CallingConv;
+  Sym := TSymbol.Create(AEntry.Name, skType, ProcDesc);
+  Sym.OwningUnit := AUnitName;
+  DefineImportedType(Sym, ATable, AUnitName);
+end;
+
+procedure FillProcType(AEntry: TTypeEntry; ProcDesc: TProceduralTypeDesc;
+                       ATable: TSymbolTable; ASemantic: TSemanticAnalyser);
+var
+  Def:       TProceduralTypeDef;
+  K:         Int;
+  MParam:    TMethodParam;
+  ParamInfo: TProcParamInfo;
+  ParType:   TTypeDesc;
+begin
+  Def := TProceduralTypeDef(AEntry.Def);
   { Parameter and result types resolve as the source path resolves them,
     instantiating a generic one on demand.  A plain lookup found no
     TAction<TLoaderChoice> (an instance nothing in the importing unit had
@@ -1312,9 +1425,6 @@ begin
   if Def.IsFunction then
     ProcDesc.ReturnType := ResolveImportTypeName(Def.ReturnTypeName, ATable,
       ASemantic);
-  Sym := TSymbol.Create(AEntry.Name, skType, ProcDesc);
-  Sym.OwningUnit := AUnitName;
-  DefineImportedType(Sym, ATable, AUnitName);
 end;
 
 procedure RegisterAlias(AEntry: TTypeEntry; ATable: TSymbolTable;
@@ -1322,25 +1432,18 @@ procedure RegisterAlias(AEntry: TTypeEntry; ATable: TSymbolTable;
 var
   AliasDef:   TTypeAliasDef;
   AliasName:  string;
-  BaseSym:    TSymbol;
   AliasDesc:  TTypeDesc;
   Sym:        TSymbol;
   K:          Int;
 begin
   AliasDef  := TTypeAliasDef(AEntry.Def);
   AliasName := AliasDef.TypeName;
-  BaseSym := ATable.Lookup(AliasName);
-  if (BaseSym <> nil) and (BaseSym.Kind = skType) then
-    AliasDesc := BaseSym.TypeDesc
-  else
-  begin
-    { ResolveImportTypeName also instantiates a generic base
-      (TContours = TList<TContour>), as the source path's alias does. }
-    AliasDesc := ResolveImportTypeName(AliasName, ATable, ASemantic);
-    if AliasDesc = nil then
-      raise EImportError.CreateFmt(
-        'Type alias %s = %s: base not found', [AEntry.Name, AliasName]);
-  end;
+  { which also instantiates a generic base (TContours = TList<TContour>), as
+    the source path's alias does }
+  AliasDesc := ResolveImportTypeName(AliasName, ATable, ASemantic);
+  if AliasDesc = nil then
+    raise EImportError.CreateFmt(
+      'Type alias %s = %s: base not found', [AEntry.Name, AliasName]);
   { A `type TStd = 1..5;` alias targets the narrowest fitting base int, but the
     declared bounds are compile-time metadata the base type cannot carry.
     Binding the alias straight to the base descriptor dropped them, so a WARM
@@ -1387,45 +1490,27 @@ var
   Entry: TTypeEntry;
   Sym: TSymbol;
   PrevUnit: string;
+  RT: TRecordTypeDesc;
+  Opened: array of TRecordTypeDesc;  { classes and records, by entry }
+  Progress, Left: Boolean;
+  Pointers: TObjectList;  { pointer aliases, and what each points at }
+  Bases: TStringList;
+  Enums: TObjectList;  { the enumerations in the order of the source }
+  At: Int;
 begin
-  { Pass 1: pre-register class, record, and interface names so
-    forward references (field types pointing at later types in the
-    same unit) resolve during pass 2. }
+  SetLength(Opened, AIface.Types.Count);
+  Pointers := TObjectList.Create(False);
+  Bases := TStringList.Create();
+  Enums := TObjectList.Create(False);
+  if ASemantic <> nil then
+    ASemantic.BeginImportedTypes();
+  { Pass 1: pre-register class, record, and interface names, the generics and
+    the enumerations, so forward references (field types pointing at later
+    types in the same unit) resolve during pass 2. }
   for I := 0 to AIface.Types.Count - 1 do
   begin
     Entry := TTypeEntry(AIface.Types.Items[I]);
     ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
-    if Entry.IsGeneric or (Entry.Def is TGenericInterfaceDef) or
-       (Entry.Def is TGenericProcDef) then
-      Continue;
-    if Entry.Def is TClassTypeDef then
-    begin
-      Sym := TSymbol.Create(Entry.Name, skType, ATable.NewClassType(Entry.Name));
-      Sym.OwningUnit := AIface.Name;
-      DefineImportedType(Sym, ATable, AIface.Name);
-    end
-    else if Entry.Def is TRecordTypeDef then
-    begin
-      Sym := TSymbol.Create(Entry.Name, skType, ATable.NewRecordType(Entry.Name));
-      Sym.OwningUnit := AIface.Name;
-      DefineImportedType(Sym, ATable, AIface.Name);
-    end
-    else if Entry.Def is TInterfaceTypeDef then
-    begin
-      Sym := TSymbol.Create(Entry.Name, skType, ATable.NewInterfaceType(Entry.Name));
-      Sym.OwningUnit := AIface.Name;
-      DefineImportedType(Sym, ATable, AIface.Name);
-    end;
-  end;
-
-  { Pass 2: fill in details — enums, sets, aliases, proc types go
-    here in full; class/record/interface fill fields/methods/parents
-    using the pre-registered descriptor. }
-  for I := 0 to AIface.Types.Count - 1 do
-  begin
-    Entry := TTypeEntry(AIface.Types.Items[I]);
-    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
-
     if Entry.IsGeneric or (Entry.Def is TGenericInterfaceDef) or
        (Entry.Def is TGenericProcDef) then
     begin
@@ -1443,24 +1528,148 @@ begin
     end;
 
     if Entry.Def is TEnumTypeDef then
-      RegisterEnum(Entry, ATable, AIface.Name, ASemantic)
+    begin
+      At := Enums.Count;
+      while (At > 0) and
+            (TEnumTypeDef(TTypeEntry(Enums.Items[At - 1]).Def).Place >
+             TEnumTypeDef(Entry.Def).Place) do
+        At := At - 1;
+      Enums.Insert(At, Entry);
+    end
+    else if Entry.Def is TClassTypeDef then
+    begin
+      RT := ATable.NewClassType(Entry.Name);
+      RT.MembersPending := True;
+      Sym := TSymbol.Create(Entry.Name, skType, RT);
+      Sym.OwningUnit := AIface.Name;
+      DefineImportedType(Sym, ATable, AIface.Name);
+    end
+    else if Entry.Def is TRecordTypeDef then
+    begin
+      RT := ATable.NewRecordType(Entry.Name);
+      RT.FieldsPending := True;
+      Sym := TSymbol.Create(Entry.Name, skType, RT);
+      Sym.OwningUnit := AIface.Name;
+      DefineImportedType(Sym, ATable, AIface.Name);
+    end
+    else if Entry.Def is TInterfaceTypeDef then
+    begin
+      Sym := TSymbol.Create(Entry.Name, skType, ATable.NewInterfaceType(Entry.Name));
+      Sym.OwningUnit := AIface.Name;
+      DefineImportedType(Sym, ATable, AIface.Name);
+    end;
+  end;
+
+  for I := 0 to Enums.Count - 1 do
+  begin
+    Entry := TTypeEntry(Enums.Items[I]);
+    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    RegisterEnum(Entry, ATable, AIface.Name, ASemantic);
+  end;
+
+  { Pass 2: sets, aliases, interfaces and procedural types in full; of a
+    class or record what others may ask for.  Its members come after, as in
+    the analysis of the source (uSemantic.AnalyseTypeDecls). }
+  for I := 0 to AIface.Types.Count - 1 do
+  begin
+    Entry := TTypeEntry(AIface.Types.Items[I]);
+    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    if Entry.IsGeneric or (Entry.Def is TGenericInterfaceDef) or
+       (Entry.Def is TGenericProcDef) or (Entry.Def is TEnumTypeDef) then
+      Continue;
+
+    if (Entry.Def is TTypeAliasDef) and
+       (StrPos('^', TTypeAliasDef(Entry.Def).TypeName) = 0) then
+    begin
+      { what it points at may come later }
+      Sym := TSymbol.Create(Entry.Name, skType,
+        ATable.NewPointerType(Entry.Name, nil));
+      Sym.OwningUnit := AIface.Name;
+      DefineImportedType(Sym, ATable, AIface.Name);
+      Pointers.Add(Sym.TypeDesc);
+      Bases.Add(StrCopyTail(TTypeAliasDef(Entry.Def).TypeName, 1));
+    end
     else if Entry.Def is TSetTypeDef then
       RegisterSet(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TTypeAliasDef then
       RegisterAlias(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TInterfaceTypeDef then
-      RegisterInterface(Entry, ATable, AIface.Name)
+      RegisterInterface(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TClassTypeDef then
-      RegisterClass(Entry, ATable, AIface.Name, ASemantic)
+      Opened[I] := OpenClass(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TRecordTypeDef then
-      RegisterRecord(Entry, ATable, AIface.Name, ASemantic)
+      Opened[I] := OpenRecord(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TProceduralTypeDef then
-      RegisterProcType(Entry, ATable, AIface.Name, ASemantic)
+      RegisterProcType(Entry, ATable, AIface.Name)
     else
       raise EImportError.CreateFmt(
         'Type %s.%s: import of %s not yet implemented',
         [AIface.Name, Entry.Name, Entry.Def.ClassName]);
   end;
+
+  for I := 0 to Pointers.Count - 1 do
+    TPointerTypeDesc(Pointers.Items[I]).BaseType :=
+      ResolveImportTypeName(Bases.Strings[I], ATable, ASemantic);
+
+  for I := 0 to AIface.Types.Count - 1 do
+  begin
+    Entry := TTypeEntry(AIface.Types.Items[I]);
+    if not (Entry.Def is TProceduralTypeDef) then
+      Continue;
+    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    Sym := ATable.CurrentScope.LookupLocal(Entry.Name);
+    if (Sym <> nil) and (Sym.TypeDesc is TProceduralTypeDesc) then
+      FillProcType(Entry, TProceduralTypeDesc(Sym.TypeDesc), ATable, ASemantic);
+  end;
+
+  { Pass 3: the members of the records, whose sizes are known then, and of
+    each class once its parent has its own. }
+  for I := 0 to AIface.Types.Count - 1 do
+  begin
+    Entry := TTypeEntry(AIface.Types.Items[I]);
+    if Opened[I] = nil then
+      Continue;
+    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    if Entry.Def is TClassTypeDef then
+      FillImportedNestedTypes(Opened[I],
+        TClassTypeDef(Entry.Def).NestedTypeDecls, ATable,
+        AIface.Name, ASemantic)
+    else
+    begin
+      FillImportedNestedTypes(Opened[I],
+        TRecordTypeDef(Entry.Def).NestedTypeDecls, ATable,
+        AIface.Name, ASemantic);
+      FillRecord(Entry, Opened[I], ATable, AIface.Name, ASemantic);
+      Opened[I] := nil;
+    end;
+  end;
+  if ASemantic <> nil then
+    ASemantic.EndImportedNames();
+  repeat
+    Progress := False;
+    Left := False;
+    { the instances that classes derive from }
+    if ASemantic <> nil then
+      ASemantic.FinishImportedInstances();
+    for I := 0 to AIface.Types.Count - 1 do
+    begin
+      if Opened[I] = nil then
+        Continue;
+      if (Opened[I].Parent <> nil) and Opened[I].Parent.MembersPending then
+      begin
+        Left := True;
+        Continue;
+      end;
+      Entry := TTypeEntry(AIface.Types.Items[I]);
+      ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+      FillClass(Entry, Opened[I], ATable, AIface.Name, ASemantic);
+      Opened[I] := nil;
+      Progress := True;
+    end;
+    if Left and not Progress then
+      raise EImportError.CreateFmt(
+        'Unit %s: a class whose ancestors are incomplete', [AIface.Name]);
+  until not Progress;
   ATable.DefineImplPrivate := False;
 end;
 

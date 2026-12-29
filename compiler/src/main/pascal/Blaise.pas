@@ -1853,6 +1853,11 @@ begin
           UnitODir := IncludeTrailingPathDelimiter(ExtractFilePath(OutputFile))
         else
           UnitODir := '';
+        { the workers share the table and only read it }
+        if Prog <> nil then
+          Prog.SymbolTable.LayOutTypes()
+        else
+          Semantic.GetSymbolTable().LayOutTypes();
         for I := 0 to Units.Count - 1 do
         begin
           UnitOPath := UnitODir + LowerCase(TUnit(Units.Items[I]).Name) + '.o';

@@ -241,7 +241,7 @@ uses
   cp.test.e2e.varparams,
   cp.test.e2e.dynarray,
   cp.test.e2e.dynbounds,
-  cp.test.e2e.fieldorder,
+  cp.test.e2e.typelayout, cp.test.e2e.fieldorder,
   cp.test.e2e.staticbounds,
   cp.test.e2e.strbounds,
   cp.test.e2e.runtimeerrors,

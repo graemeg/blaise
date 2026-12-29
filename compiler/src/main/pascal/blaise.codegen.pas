@@ -1049,12 +1049,7 @@ begin
   if (AExpr is TAsExpr) and (AExpr.ResolvedType.Kind = tyClass) then
     Exit(ArcExprOwnsRef(TAsExpr(AExpr).Obj));
   if (AExpr is TFuncCallExpr) and (AExpr.ResolvedType.Kind = tyClass) and
-     (TFuncCallExpr(AExpr).ResolvedDecl = nil) and
-     (not TFuncCallExpr(AExpr).IsIndirectCall) and
-     (not TFuncCallExpr(AExpr).IsProcFieldCall) and
-     (TFuncCallExpr(AExpr).Args <> nil) and
-     (TFuncCallExpr(AExpr).Args.Count = 1) and
-     SameText(TFuncCallExpr(AExpr).Name, AExpr.ResolvedType.Name) then
+     TFuncCallExpr(AExpr).IsTypeCast then
     Exit(ArcExprOwnsRef(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])));
   if AExpr is TFuncCallExpr then
   begin

@@ -38,6 +38,10 @@ type
   private
     procedure RunRecordMethodsAndClosuresWarmCache(const ABackend: string);
     procedure RunWarmSetLibProgram(const ATag, AProgSrc, AExpected: string);
+    { The unit and its program give AWant compiled together, and with the
+      unit read from its compiled interface, its source gone. }
+    procedure AssertFromSourceAndCache(const AUnit, AUnitSrc, AProg, AProgSrc,
+      AWant: string);
   protected
     procedure SetUp; override;
   private
@@ -104,6 +108,27 @@ type
       TChannel<T> does; a generic body does not reach the private field of a
       class of the unit that instantiates it }
     procedure TestGenericClass_OwnPrivateFields_AcrossUnits;
+    { a class's hidden nested type as a type argument in its own fields: the
+      unit was refused when read back from its cached interface; and a
+      record of the unit holding one declared later keeps its layout }
+    procedure TestHiddenNestedTypeArgument_FromCache;
+    { ... nor by its name, once an instance with inferred type arguments
+      exists }
+    procedure TestHiddenNestedType_NamedAfterInferred_Rejected;
+    { a unit and a program reading it from its cached interface agree on the
+      layout of records whose size was asked for while they were declared }
+    procedure TestRecordSizes_FromCache;
+    { a class whose parent, or a field whose type, is declared later: the
+      importer laid it out without the parent's fields and slots }
+    procedure TestLaterParents_FromCache;
+    { a property of a generic type nothing else in the unit has made: its type
+      was lost, and the compiler crashed }
+    procedure TestPropertyOfGenericType_FromCache;
+    { an alias names what its name meant where it stands: the type of a used
+      unit, also where the unit declares its own type of that name later }
+    procedure TestAliasBeforeOwnType_FromCache;
+    { a class named as its parent in another unit was its own parent }
+    procedure TestParentOfSameName_FromCache;
     { GH #175 Stage 3.  A nested type must survive a .bif round trip, or a
       warm (cached-iface) build REJECTS source a cold build accepts.  Both
       halves were real: the enclosing class's own field declared with a
@@ -1626,6 +1651,964 @@ begin
                      '--unit-path', FScratch], Captured);
     AssertTrue(IntToStr(Pass) + ': badchan refused (out: ' + Captured + ')',
       (Rc <> 0) and (Pos('''F'' is not accessible from here', Captured) >= 0));
+  end;
+end;
+
+procedure TSepCompileTests.TestHiddenNestedType_NamedAfterInferred_Rejected;
+const
+  DepSrc =
+    '''
+    unit hidinf;
+    interface
+    type
+      TOwn = class
+      private
+        type TP = record B: Int; end;
+      public
+        function Get(): TP;
+      end;
+    implementation
+    function TOwn.Get(): TP;
+    begin
+      Result.B := 5
+    end;
+    end.
+    ''';
+  Head = 'program useinf; uses hidinf; ' +
+    'function Same<T>(X: T): T; begin Result := X end; var O: TOwn; ' +
+    'begin O := TOwn.Create(); WriteLn(Same(O.Get()).B); ';
+var
+  AppPas, AppBin, Captured: string;
+  Rc: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  AppPas := FScratch + '/useinf.pas';
+  AppBin := FScratch + '/useinf';
+  WriteFile(FScratch + '/hidinf.pas', DepSrc);
+  WriteFile(AppPas, Head + 'end.');
+  Rc := RunBlaise(['--source', AppPas, '--output', AppBin,
+                   '--unit-path', FScratch], Captured);
+  AssertEquals('inferred (out: ' + Captured + ')', 0, Rc);
+  WriteFile(AppPas, Head + 'WriteLn(Same<TOwn.TP>(O.Get()).B) end.');
+  Rc := RunBlaise(['--source', AppPas, '--output', AppBin,
+                   '--unit-path', FScratch], Captured);
+  AssertTrue('named: refused', Rc <> 0);
+  AssertTrue('named: ' + Captured,
+    StrPos('''TOwn.TP'' is not accessible from here', Captured) >= 0);
+end;
+
+procedure TSepCompileTests.AssertFromSourceAndCache(const AUnit, AUnitSrc,
+  AProg, AProgSrc, AWant: string);
+var
+  UnitPas, UnitObj, ProgPas, ProgBin, Captured, Tag: string;
+  Rc, Pass: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  UnitPas := FScratch + '/' + AUnit + '.pas';
+  UnitObj := FScratch + '/' + AUnit + '.o';
+  ProgPas := FScratch + '/' + AProg + '.pas';
+  ProgBin := FScratch + '/' + AProg;
+  DeleteFile(UnitObj);
+  WriteFile(UnitPas, AUnitSrc);
+  WriteFile(ProgPas, AProgSrc);
+  for Pass := 0 to 1 do
+  begin
+    Tag := AUnit + ' pass ' + IntToStr(Pass);
+    if Pass = 1 then
+    begin
+      Rc := RunBlaise(['--source', UnitPas, '--output', UnitObj], Captured);
+      AssertEquals(Tag + ' unit (out: ' + Captured + ')', 0, Rc);
+      DeleteFile(UnitPas);
+    end;
+    Rc := RunBlaise(['--source', ProgPas, '--output', ProgBin,
+                     '--unit-path', FScratch], Captured);
+    AssertEquals(Tag + ' (out: ' + Captured + ')', 0, Rc);
+    Rc := RunBinary(ProgBin, Captured);
+    AssertEquals(Tag, AWant, Captured);
+  end;
+end;
+
+procedure TSepCompileTests.TestLaterParents_FromCache;
+const
+  PlainUnit =
+    '''
+    unit ur10;
+    interface
+    type
+      TKid = class(TTop) public K, L: Int64; end;
+      TTop = class public T: Int64; end;
+    function Mk(): TKid;
+    implementation
+    function Mk(): TKid; begin Result := TKid.Create(); Result.K := 3; Result.L := 4 end;
+    end.
+    ''';
+  PlainProg =
+    '''
+    program pr10;
+    uses ur10;
+    var A: TKid;
+    begin A := Mk(); WriteLn(A.K, ' ', A.L) end.
+    ''';
+  LevelsUnit =
+    '''
+    unit uv9;
+    interface
+    type
+      TKid = class(TMid) public K: Int64; procedure A(); override; end;
+      TMid = class(TTop) public M: Int64; procedure B(); virtual; end;
+      TTop = class public T: string; procedure A(); virtual; end;
+    function Mk(): TKid;
+    implementation
+    procedure TTop.A(); begin WriteLn('top', T) end;
+    procedure TMid.B(); begin WriteLn('mid', M) end;
+    procedure TKid.A(); begin inherited A(); WriteLn('kid', K) end;
+    function Mk(): TKid; begin Result := TKid.Create(); Result.T := 'a' + IntToStr(5); Result.M := 2; Result.K := 3 end;
+    end.
+    ''';
+  LevelsProg =
+    '''
+    program pv9b;
+    uses uv9;
+    var K: TKid; I: Int;
+    begin for I := 0 to 2 do begin K := Mk(); K.A(); WriteLn(K.K) end end.
+    ''';
+  HeirUnit =
+    '''
+    unit ug7;
+    interface
+    type
+      TOne = class(TTwo) public A: Int64; procedure M(); virtual; end;
+      TTwo = class(TBx3<Int64>) public B: Int64; end;
+      TBx3<T> = class public V: T; S: string; end;
+      TIfc = class(TTwo, IUnk) public C: Int64; function G(): Int; end;
+      IUnk = interface function G(): Int; end;
+    function Mk(): TOne;
+    implementation
+    procedure TOne.M(); begin WriteLn(A, B, V, S) end;
+    function TIfc.G(): Int; begin Result := 5 end;
+    function Mk(): TOne; begin Result := TOne.Create(); Result.A := 1; Result.B := 2; Result.V := 3; Result.S := 's' + IntToStr(4) end;
+    end.
+    ''';
+  HeirProg =
+    '''
+    program pg7c;
+    uses ug7;
+    type TS = class(TOne) public Z: Int64; procedure M(); override; end;
+    procedure TS.M(); begin inherited M(); WriteLn('z', Z) end;
+    var S: TS; O: TOne; begin S := TS.Create(); S.Z := 7; S.A := 6; S.M(); O := S; O.M(); O := nil; S := nil; WriteLn('ok') end.
+    ''';
+  GenericUnit =
+    '''
+    unit uv7;
+    interface
+    type
+      TBx<T> = class(TBase) public V: T; end;
+      TOwn = class public F: TBx<Int64>; end;
+      TD = class(TBase) public W: Int64; end;
+      TBase = class public Id: Int64; S: string; procedure Fill(); virtual; end;
+    function Mk(): TOwn;
+    implementation
+    procedure TBase.Fill(); begin Id := 9; S := 'abc' + 'def' end;
+    function Mk(): TOwn; begin Result := TOwn.Create(); Result.F := TBx<Int64>.Create(); Result.F.V := 5; Result.F.Fill() end;
+    end.
+    ''';
+  GenericProg =
+    '''
+    program pv7;
+    uses uv7;
+    var O: TOwn; B: TBx<Int64>;
+    begin O := Mk(); WriteLn(O.F.V); B := TBx<Int64>.Create(); B.V := 6; B.Fill(); WriteLn(B.V) end.
+    ''';
+  MutualUnit =
+    '''
+    unit ut2;
+    interface
+    type
+      TBx<T> = class(TBase) public V: T; Kid: TBx<T>; Lst: array of TBx<T>; procedure Hey(); override; function Mk(): TWr<T>; end;
+      TWr<T> = class public B: TBx<T>; X: T; function G(): T; end;
+      TR = record F: TBx<Int64>; X: Int64; W: TPt<Int64>; end;
+      TPt<T> = record A, B: T; C: TBx<T>; function Sum(): T; end;
+      TC = class public const Z = SizeOf(TR); type TL = TBx<string>; TP = TPt<Int8>; var F: TL; G: TP; end;
+      PS = ^TC.TP;
+      TBase = class public Id: Int64; procedure Hey(); virtual; end;
+    function MkS(const A: string): TC.TL;
+    implementation
+    procedure TBase.Hey(); begin WriteLn('base', Id) end;
+    procedure TBx<T>.Hey(); begin inherited Hey(); WriteLn('bx', V) end;
+    function TBx<T>.Mk(): TWr<T>; begin Result := TWr<T>.Create(); Result.B := Self; Result.X := V end;
+    function TWr<T>.G(): T; begin Result := B.V end;
+    function TPt<T>.Sum(): T; begin Result := A + B end;
+    function MkS(const A: string): TC.TL; begin Result := TBx<string>.Create(); Result.V := A; Result.Id := 3 end;
+    end.
+    ''';
+  MutualProg =
+    '''
+    program pt3;
+    uses ut2;
+    var B: TBx<Int64>; W: TWr<Int64>; S: TWr<string>;
+    begin B := TBx<Int64>.Create(); B.V := 4; B.Id := 2; W := B.Mk(); WriteLn(W.G()); B.Hey(); S := MkS('z').Mk(); WriteLn(S.G()) end.
+    ''';
+  FieldsUnit =
+    '''
+    unit ux1;
+    interface
+    type
+      TKid = class(TTop) public K: TColour; B: TBag<TColour>; R: TRec; S: TSetOf; end;
+      TColour = (red, green, blue);
+      TBag<T> = class(TTop) public const Sz = SizeOf(TRec); var It: T; end;
+      TTop = class public Id: Int64; C: TColour; type TIn = record X: TRec; end; var N: TIn; end;
+      TSetOf = set of TColour;
+      TRec = record P: Int64; Q: TColour; W: Int64; end;
+    function Mk(): TKid;
+    implementation
+    function Mk(): TKid;
+    begin
+      Result := TKid.Create(); Result.Id := 1; Result.C := green; Result.N.X.W := 5;
+      Result.K := blue; Result.B := TBag<TColour>.Create(); Result.B.It := green;
+      Result.B.Id := 6; Result.R.W := 7; Result.S := [red, blue];
+    end;
+    end.
+    ''';
+  FieldsProg =
+    '''
+    program px1;
+    uses ux1;
+    var A: TKid;
+    begin
+      A := Mk();
+      WriteLn(A.Id, Ord(A.C), A.N.X.W, Ord(A.K), Ord(A.B.It), A.B.Id, A.R.W, ' ',
+        blue in A.S, green in A.S, ' ', SizeOf(TRec), ' ', TBag<TColour>.Sz);
+    end.
+    ''';
+  AliasUnit =
+    '''
+    unit uw11;
+    interface
+    uses Generics.Collections;
+    type
+      TKey<T> = record Value: Int64; end;
+      TUserId = TKey<TUser>;
+      TIds = array of TUserId;
+      PId = ^TUserId;
+      TUsers = TList<TUser>;
+      TPair = array[0..1] of TUserId;
+      THold = class public const Z = SizeOf(TUserId); var A: TPair; I: TIds; type TN = TUserId; var N: TN; end;
+      TUser = class(TObject) public Id: TUserId; Kids: TUsers; end;
+      TDeep = TKey<TKey<TNum>>;
+      TNum = TKey<TColour>;
+      TColour = (red, green);
+    implementation
+    end.
+    ''';
+  AliasProg =
+    '''
+    program pw11;
+    uses uw11, Generics.Collections;
+    var U: TUser; L: TList<TUser>; P: PId; H: THold; D: TKey<TKey<TNum>>; E: TDeep; K: TKey<TUser>;
+    begin
+      U := TUser.Create(); U.Id.Value := 4; U.Kids := TList<TUser>.Create(); L := U.Kids; L.Add(TUser.Create());
+      P := @U.Id; H := THold.Create(); H.A[1] := P^; SetLength(H.I, 2); H.I[1] := H.A[1]; H.N := H.I[1]; K := H.N;
+      E.Value := 6; D := E;
+      WriteLn(L.Count, H.N.Value, K.Value, D.Value, ' ', THold.Z, ' ', SizeOf(TPair));
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('ur10', PlainUnit, 'pr10', PlainProg,
+    '3 4' + #10);
+  AssertFromSourceAndCache('uv9', LevelsUnit, 'pv9b', LevelsProg,
+    'topa5' + #10 + 'kid3' + #10 + '3' + #10 + 'topa5' + #10 + 'kid3' + #10 + '3' + #10 + 'topa5' + #10 + 'kid3' + #10 + '3' + #10);
+  AssertFromSourceAndCache('ug7', HeirUnit, 'pg7c', HeirProg,
+    '600' + #10 + 'z7' + #10 + '600' + #10 + 'z7' + #10 + 'ok' + #10);
+  AssertFromSourceAndCache('uv7', GenericUnit, 'pv7', GenericProg,
+    '5' + #10 + '6' + #10);
+  AssertFromSourceAndCache('ut2', MutualUnit, 'pt3', MutualProg,
+    '4' + #10 + 'base2' + #10 + 'bx4' + #10 + 'z' + #10);
+  AssertFromSourceAndCache('ux1', FieldsUnit, 'px1', FieldsProg,
+    '1152167 TrueFalse 24 24' + #10);
+  AssertFromSourceAndCache('uw11', AliasUnit, 'pw11', AliasProg,
+    '1446 8 16' + #10);
+end;
+
+procedure TSepCompileTests.TestPropertyOfGenericType_FromCache;
+const
+  ViewUnit =
+    '''
+    unit mb1;
+    interface
+    uses Generics.Collections;
+    type
+      TOwner = class public Names: TList<string>; end;
+      TView = record
+        FOwner: TOwner;
+        function GetNames(): TList<string>;
+        property Names: TList<string> read GetNames;
+      end;
+    implementation
+    function TView.GetNames(): TList<string>; begin Result := FOwner.Names end;
+    end.
+    ''';
+  CountProg =
+    '''
+    program mb1p;
+    uses mb1, Generics.Collections;
+    var V: TView;
+    begin V.FOwner := TOwner.Create(); V.FOwner.Names := TList<string>.Create(); V.FOwner.Names.Add('a'); WriteLn(V.Names.Count) end.
+    ''';
+  NodeUnit =
+    '''
+    unit na2;
+    interface
+    uses Generics.Collections;
+    type
+      TNode = class public Kids: TList<TNode>; end;
+      TView = record N: TNode; function GetK(): TList<TNode>; procedure SetK(A: TList<TNode>); function At(I: Int): TNode; property Kids: TList<TNode> read GetK write SetK; property Items[I: Int]: TNode read At; default; property Fld: TNode read N write N; end;
+      TUse = class public V: TView; function GetV(): TView; property P: TView read V write V; end;
+    implementation
+    function TView.GetK(): TList<TNode>; begin Result := N.Kids end;
+    procedure TView.SetK(A: TList<TNode>); begin N.Kids := A end;
+    function TView.At(I: Int): TNode; begin Result := N.Kids[I] end;
+    function TUse.GetV(): TView; begin Result := V end;
+    end.
+    ''';
+  LoopProg =
+    '''
+    program na2p;
+    uses na2, Generics.Collections;
+    var U: TUse; K: TNode; I: TNode; C: Int;
+    begin U := TUse.Create(); K := TNode.Create(); U.V.N := K; U.V.Kids := TList<TNode>.Create(); K.Kids.Add(TNode.Create()); C := 0; for I in U.V.Kids do Inc(C); WriteLn(C, U.P.Fld = K, U.V[0] = nil) end.
+    ''';
+  StoreProg =
+    '''
+    program na2q;
+    uses na2, Generics.Collections;
+    var V: TView; L: TList<TNode>;
+    begin V.N := TNode.Create(); L := V.Kids; WriteLn(L = nil); V.Kids := TList<TNode>.Create(); L := V.Kids; WriteLn(L.Count) end.
+    ''';
+  BareUnit =
+    '''
+    unit na5;
+    interface
+    uses Generics.Collections;
+    type
+      TB = record function GetL(): TList<Int64>; property L: TList<Int64> read GetL; end;
+      TC = class public function GetL(): TList<Int64>; property L: TList<Int64> read GetL; end;
+    implementation
+    function TB.GetL(): TList<Int64>; begin Result := TList<Int64>.Create(); Result.Add(5) end;
+    function TC.GetL(): TList<Int64>; begin Result := TList<Int64>.Create(); Result.Add(5) end;
+    end.
+    ''';
+  BareProg =
+    '''
+    program na5p;
+    uses na5, Generics.Collections;
+    var B: TB; begin WriteLn(B.L.Count) end.
+    ''';
+begin
+  AssertFromSourceAndCache('mb1', ViewUnit, 'mb1p', CountProg, '1' + #10);
+  AssertFromSourceAndCache('na2', NodeUnit, 'na2p', LoopProg, '1TrueFalse' + #10);
+  AssertFromSourceAndCache('na2', NodeUnit, 'na2q', StoreProg, 'True' + #10 + '0' + #10);
+  AssertFromSourceAndCache('na5', BareUnit, 'na5p', BareProg, '1' + #10);
+end;
+
+procedure TSepCompileTests.TestAliasBeforeOwnType_FromCache;
+const
+  UsedUnit =
+    '''
+    unit y9;
+    interface
+    type
+      TItem = class public Id: Int64; end;
+      TUserId = record Far: Int64; Q: Int64; end;
+      TCol = (ya, yb);
+      TEl = class public Id: Int64; end;
+    implementation
+    end.
+    ''';
+  OwnUnit =
+    '''
+    unit vi1;
+    interface
+    uses y9;
+    type
+      TKey<T> = record Value: Int64; end;
+      TArr = array of TItem;
+      PIt = ^TItem;
+      TFx = array[0..1] of TUserId;
+      TAu = TUserId;
+      THc = class public A: TArr; P: PIt; F: TFx; U: TAu; end;
+      TCbk = procedure(A: TItem; B: TUserId);
+      TItem = TKey<Int64>;
+      TUserId = set of TCol;
+      TCol2 = (qa, qb);
+      THo = class public A: TArr; P: PIt; F: TFx; U: TAu; I: TItem; S: TUserId; end;
+    function Mk(): THo;
+    implementation
+    function Mk(): THo; begin Result := THo.Create(); SetLength(Result.A, 1); Result.A[0] := y9.TItem.Create(); Result.A[0].Id := 5; Result.F[1].Q := 6; Result.U.Q := 7; Result.I.Value := 8; Result.S := [ya] end;
+    end.
+    ''';
+  OwnProg =
+    '''
+    program vi1p;
+    uses vi1;
+    var H: THo;
+    begin H := Mk(); WriteLn(H.I.Value, SizeOf(TFx), SizeOf(TAu), H.A[0].Id, H.F[1].Q, H.U.Q) end.
+    ''';
+  ArrayUnit =
+    '''
+    unit vi2;
+    interface
+    uses y9;
+    type
+      TKey<T> = record Value: Int64; end;
+      TAu = TUserId;
+      TFx = array[0..1] of TUserId;
+      TUserId = TKey<TLb>;
+      TBx = array[0..1] of TUserId;
+      TLb = class public A: TFx; B: TBx; C: TAu; D: TUserId; end;
+      TEa = (ea, eb); TS1 = set of TEa; TS2 = TS1; TS3 = array[0..1] of TS2;
+    function Mk(): TLb;
+    implementation
+    function Mk(): TLb; begin Result := TLb.Create(); Result.D.Value := 7 end;
+    end.
+    ''';
+  ArrayProg =
+    '''
+    program vi2q;
+    uses vi2;
+    var L: TLb;
+    begin L := Mk(); WriteLn(L.D.Value, ' ', SizeOf(TFx)) end.
+    ''';
+  LaterUnit =
+    '''
+    unit vi3;
+    interface
+    uses y9;
+    type
+      TKey<T> = record Value: Int64; end;
+      TUserId = TKey<TLb>;
+      TBx = array[0..1] of TUserId; PU = ^TUserId; TCb = procedure(A: TUserId); TS9 = array[0..SizeOf(TUserId)] of Byte;
+      TLb = class public B: TBx; D: TUserId; P: PU; E: TS9; F: Int64; end;
+    function Mk(): TLb;
+    implementation
+    function Mk(): TLb; begin Result := TLb.Create(); Result.D.Value := 7; Result.F := 9 end;
+    end.
+    ''';
+  LaterProg =
+    '''
+    program vi3p;
+    uses vi3;
+    var L: TLb;
+    begin L := Mk(); WriteLn(L.D.Value, L.F, ' ', SizeOf(TBx)) end.
+    ''';
+  PlainUnit =
+    '''
+    unit vi6;
+    interface
+    uses y9;
+    type
+      TKey<T> = record Value: Int64; end;
+      TOld = TUserId;
+      TUserId = TKey<Int64>;
+      THo = class public A: TOld; N: Int64; end;
+    function Mk(): THo;
+    implementation
+    function Mk(): THo; begin Result := THo.Create(); Result.N := 5 end;
+    end.
+    ''';
+  PlainProg =
+    '''
+    program vi6p;
+    uses vi6;
+    var H: THo;
+    begin H := Mk(); WriteLn(H.N, ' ', SizeOf(TOld)) end.
+    ''';
+  EnumUnit =
+    '''
+    unit m5;
+    interface
+    uses y9;
+    type
+      TKey<T> = record Value: Int64; end;
+      TA = TKey<TShade>;
+      TAr = array[ya..yb] of Byte;
+      TSr = 0..Ord(yb);
+      TIn = class public const C = Ord(yb); end;
+      TShade = (pale, dark, ya, green, x, yb);
+      TH = class public A: TAr; N: Int64; end;
+    function Mk(): TH;
+    implementation
+    function Mk(): TH; begin Result := TH.Create(); Result.N := High(TSr) end;
+    end.
+    ''';
+  EnumProg =
+    '''
+    program m5p;
+    uses m5;
+    var H: TH;
+    begin H := Mk(); WriteLn(H.N, SizeOf(H.A), TIn.C) end.
+    ''';
+  PtrUnit =
+    '''
+    unit k5u;
+    interface
+    uses y9;
+    type
+      TKey<T> = record Value: Int64; end;
+      TA = TKey<PN>;
+      PN = ^TN;
+      TN = array[0..1] of PN;
+      PU = ^TUserId;
+      TUserId = record Own: Int64; end;
+      PR = ^TKey<TItem>;
+    implementation
+    end.
+    ''';
+  PtrProg =
+    '''
+    program k5;
+    uses k5u;
+    var N: TN; U: PU; V: TUserId; P: PN;
+    begin N[0] := @N; P := N[0]; U := @V; U^.Own := 3; WriteLn(N[0] = P, P^[1] = nil, V.Own, SizeOf(U^)) end.
+    ''';
+  MixedUnit =
+    '''
+    unit k13u;
+    interface
+    uses y9;
+    type
+      TO1 = TUserId;
+      TO2 = array[0..1] of TItem;
+      TO3 = set of TCol;
+      TO4 = yb..yb;
+      TUserId = record Own: Int64; end;
+      TItem = record A, B, C: Int64; end;
+      TCol = (cc, yb, dd);
+      TN1 = TUserId;
+      TN2 = array[0..1] of TItem;
+      TN4 = TCol;
+      TH = class public A: TO1; B: TO2; C: TO3; D: TN1; E: TN2; F: TN4; N: Int64; end;
+    function Mk(): TH;
+    implementation
+    function Mk(): TH; begin Result := TH.Create(); Result.N := 5; Result.A.Q := 6; Result.C := [y9.TCol.ya] end;
+    end.
+    ''';
+  MixedProg =
+    '''
+    program k13;
+    uses k13u;
+    var H: TH;
+    begin H := Mk(); WriteLn(H.N, H.A.Q, ' ', SizeOf(TO1), ' ', SizeOf(TO2), ' ', SizeOf(TO3), ' ', SizeOf(TN1), ' ', SizeOf(TN2), ' ', Ord(High(TN4)), Ord(High(TO4))) end.
+    ''';
+  ProcUnit =
+    '''
+    unit kpt;
+    interface
+    uses y9;
+    type
+      TF = function(A: TUserId): Int64;
+      TF2 = function(A: TItem): Int64;
+      TUserId = record Own: Int64; end;
+      TItem = array[0..3] of Int64;
+    function G(A: TUserId): Int64;
+    function G2(A: TItem): Int64;
+    implementation
+    function G(A: TUserId): Int64; begin Result := A.Own end;
+    function G2(A: TItem): Int64; begin Result := A[1] end;
+    end.
+    ''';
+  ProcProg =
+    '''
+    program kptp;
+    uses kpt;
+    var F: TF; F2: TF2; U: TUserId; I: TItem;
+    begin F := @G; F2 := @G2; U.Own := 4; I[1] := 6; WriteLn(F(U), F2(I)) end.
+    ''';
+  ForwardUnit =
+    '''
+    unit fw1;
+    interface
+    uses y9;
+    type
+      TItem = class;
+      TLink = TItem;
+      TItemClass = class of TItem;
+      IGo = interface;
+      TGo = IGo;
+      TItem = class public Pad: Int64; Next: TLink; Id: Int64; end;
+      IGo = interface function Go(): Int64; end;
+      TDoes = class(TObject, IGo) public function Go(): Int64; end;
+    function Mk(): TLink;
+    implementation
+    function TDoes.Go(): Int64; begin Result := 7 end;
+    function Mk(): TLink; begin Result := TItem.Create(); Result.Id := 5 end;
+    end.
+    ''';
+  ForwardProg =
+    '''
+    program fw1p;
+    uses fw1;
+    var L: TLink; C: TItemClass; G: TGo;
+    begin
+      L := Mk(); L.Next := Mk(); C := TItem; G := TDoes.Create();
+      WriteLn(L.Next.Id, C.ClassName, G.Go())
+    end.
+    ''';
+  PrivateUnit =
+    '''
+    unit pv1;
+    interface
+    uses y9;
+    type
+      TB<T> = class public X: T; function K(): Int64; end;
+    implementation
+    type
+      TOld = TCol;
+      TOldRec = TUserId;
+      TOldClass = class of TItem;
+      TOlds = set of TCol;
+      TCol = (a1, a2, a3);
+      TUserId = record Own: Int64; end;
+      TItem = class public Own: Int64; end;
+    function TB<T>.K(): Int64;
+    var S: TOlds; C: TOldClass;
+    begin
+      S := [y9.TCol.yb]; C := y9.TItem;
+      Result := Ord(High(TOld)) * 1000 + SizeOf(TOldRec) * 10 + Ord(High(TCol));
+      if (y9.TCol.yb in S) and (C <> nil) then Result := -Result
+    end;
+    end.
+    ''';
+  PrivateProg =
+    '''
+    program pv1p;
+    uses pv1, y9;
+    var B: TB<Byte>; U: TUserId;
+    begin B := TB<Byte>.Create(); U.Q := 3; WriteLn(B.K(), ' ', U.Q, ' ', Ord(High(TCol))) end.
+    ''';
+  NestedLibUnit =
+    '''
+    unit nq9;
+    interface
+    type
+      TV<T> = record A: T; B: T; end;
+      THas = class public type TN = record A, B, C: Int64; end; end;
+      THr = record type TN = record A, B, C: Int64; end; public Z: Int64; end;
+      TCol = (n1, n2, n3);
+    implementation
+    end.
+    ''';
+  NestedUnit =
+    '''
+    unit nq1;
+    interface
+    uses nq9;
+    type
+      TX = THas.TN;
+      TXs = array[0..1] of THas.TN;
+      TXv = TV<THas.TN>;
+      TY = THr.TN;
+      THr = record type TN = record Q: Int64; end; public V: Int64; end;
+      TOwn = THr.TN;
+      TFull = nq9.THr.TN;
+    implementation
+    end.
+    ''';
+  NestedProg =
+    '''
+    program nq1p;
+    uses nq1;
+    begin
+      WriteLn(SizeOf(TX), ' ', SizeOf(TXs), ' ', SizeOf(TXv), ' ', SizeOf(TY),
+        ' ', SizeOf(TOwn), ' ', SizeOf(TFull))
+    end.
+    ''';
+  HostUnit =
+    '''
+    unit nq2;
+    interface
+    uses nq9;
+    type
+      TR = n1..n2;
+      TS = set of TCol;
+      TA = array[TR] of Int64;
+      TCol = (o1, o2);
+    implementation
+    end.
+    ''';
+  HostProg =
+    '''
+    program nq2p;
+    uses nq2, nq9;
+    var S: TS; A: TA; R: TR; C: nq9.TCol;
+    begin
+      S := [High(TR)]; C := n2; R := C; A[R] := 7;
+      WriteLn(R in S, A[n2], Ord(High(nq2.TCol)))
+    end.
+    ''';
+  SameNestedUnit =
+    '''
+    unit nq3;
+    interface
+    uses nq9;
+    type
+      TXv = TV<THr.TN>;
+      PX = ^THr.TN;
+      THr = record type TN = record Q: Int64; end; public V: Int64; end;
+      TOv = TV<THr.TN>;
+      TFv = TV<nq9.THr.TN>;
+      THas = class;
+      TF = THas.TN;
+      TFs = array[0..1] of THas.TN;
+      THas = class public type TN = record Q, R: Int64; end; public V: Int64; end;
+      TGo = class;
+      TG = TGo.TN;
+      TGo = class public type TN = record Q: Int64; end; public V: TG; end;
+      TCol = (o1, o2, o3, o4);
+      TIn = record type TNs = n2..n3; public F: TCol; end;
+    implementation
+    end.
+    ''';
+  SameNestedProg =
+    '''
+    program nq3p;
+    uses nq3, nq9;
+    var P: PX; X: TXv; N: TIn.TNs; K: nq9.TCol;
+    begin
+      P := nil; X.B.C := 4; N := n3; K := N;
+      WriteLn(SizeOf(TXv), ' ', SizeOf(P^), ' ', SizeOf(TOv), ' ', SizeOf(TFv),
+        ' ', SizeOf(TF), ' ', SizeOf(TFs), ' ', SizeOf(TG), ' ', X.B.C, Ord(K))
+    end.
+    ''';
+begin
+  WriteFile(FScratch + '/y9.pas', UsedUnit);
+  WriteFile(FScratch + '/nq9.pas', NestedLibUnit);
+  AssertFromSourceAndCache('vi1', OwnUnit, 'vi1p', OwnProg, '83216567' + #10);
+  AssertFromSourceAndCache('vi2', ArrayUnit, 'vi2q', ArrayProg, '7 32' + #10);
+  AssertFromSourceAndCache('vi3', LaterUnit, 'vi3p', LaterProg, '79 16' + #10);
+  AssertFromSourceAndCache('vi6', PlainUnit, 'vi6p', PlainProg, '5 16' + #10);
+  AssertFromSourceAndCache('m5', EnumUnit, 'm5p', EnumProg, '125' + #10);
+  AssertFromSourceAndCache('k5u', PtrUnit, 'k5', PtrProg, 'TrueTrue38' + #10);
+  AssertFromSourceAndCache('k13u', MixedUnit, 'k13', MixedProg,
+    '56 16 16 4 8 48 21' + #10);
+  AssertFromSourceAndCache('kpt', ProcUnit, 'kptp', ProcProg, '46' + #10);
+  AssertFromSourceAndCache('fw1', ForwardUnit, 'fw1p', ForwardProg, '5TItem7' + #10);
+  AssertFromSourceAndCache('pv1', PrivateUnit, 'pv1p', PrivateProg, '-1162 3 1' + #10);
+  AssertFromSourceAndCache('nq1', NestedUnit, 'nq1p', NestedProg, '24 48 48 24 8 24' + #10);
+  AssertFromSourceAndCache('nq2', HostUnit, 'nq2p', HostProg, 'True71' + #10);
+  AssertFromSourceAndCache('nq3', SameNestedUnit, 'nq3p', SameNestedProg, '48 24 16 48 16 32 8 42' + #10);
+end;
+
+procedure TSepCompileTests.TestParentOfSameName_FromCache;
+const
+  HeirUnit =
+    '''
+    unit un4;
+    interface
+    uses Contnrs;
+    type TObjectList = class(Contnrs.TObjectList) public X: Int64; end;
+    implementation
+    end.
+    ''';
+  HeirProg =
+    '''
+    program n4;
+    uses un4;
+    var L: TObjectList;
+    begin L := TObjectList.Create(True); L.X := 5; L.Add(TObject.Create()); WriteLn(L.X, L.Count) end.
+    ''';
+begin
+  AssertFromSourceAndCache('un4', HeirUnit, 'n4', HeirProg, '51' + #10);
+end;
+
+procedure TSepCompileTests.TestRecordSizes_FromCache;
+const
+  NodeUnit =
+    '''
+    unit ug2;
+    interface
+    type
+      TNode<T> = class
+       public
+        const Sz = SizeOf(T);
+        var V: T; Next: TNode<T>;
+      end;
+      TItem = record
+        Id: Int64;
+        Kids: TNode<TItem>;
+      end;
+    function Mk(AId: Int64): TItem;
+    implementation
+    function Mk(AId: Int64): TItem;
+    begin Result.Id := AId; Result.Kids := TNode<TItem>.Create(); Result.Kids.V.Id := AId + 1; end;
+    end.
+    ''';
+  NodeProg =
+    '''
+    program pg2;
+    uses ug2;
+    var A: array[0..1] of TItem; G: Int64;
+    begin
+      G := 7; A[0] := Mk(1); A[1] := Mk(5);
+      WriteLn(A[0].Id, A[0].Kids.V.Id, A[1].Id, A[1].Kids.V.Id, ' ', G, ' ', SizeOf(TItem));
+    end.
+    ''';
+  LaterUnit =
+    '''
+    unit ua1;
+    interface
+    type
+      TR = record
+        type TE = array[0..1] of TLater;
+        var A: Int64; B: TE; C: Int64;
+      end;
+      TC = class
+       public
+        const Z = SizeOf(TR);
+      end;
+      TLater = Int32;
+    procedure Fill(var R: TR);
+    function Mk(): TR;
+    implementation
+    procedure Fill(var R: TR);
+    begin R.A := 1; R.B[0] := 2; R.B[1] := 3; R.C := 4 end;
+    function Mk(): TR;
+    begin Fill(Result) end;
+    end.
+    ''';
+  LaterProg =
+    '''
+    program pa1;
+    uses ua1;
+    var V: array[0..1] of TR; G: Int64;
+    begin
+      G := 77;
+      Fill(V[0]); Fill(V[1]);
+      WriteLn(V[0].A, V[0].B[0], V[0].B[1], V[0].C, V[1].A, V[1].B[0], V[1].B[1], V[1].C, ' ', G, ' ', SizeOf(TR), ' ', TC.Z);
+    end.
+    ''';
+  { an instance made before its parent has its fields }
+  EarlyUnit =
+    '''
+    unit uq8;
+    interface
+    type
+      TBase = class
+       public
+        Id: Int64; S: string;
+        procedure Fill();
+      end;
+      TBx<T> = class(TBase) public V: T; end;
+      TR = record F: TBx<Int64>; X: Int64; end;
+      TC = class public const Z = SizeOf(TR); end;
+    implementation
+    procedure TBase.Fill(); begin Id := 9; S := 'long enough string ' + 'x' end;
+    end.
+    ''';
+  EarlyProg =
+    '''
+    program pq8;
+    uses uq8;
+    var B: TBx<Int64>;
+    begin B := TBx<Int64>.Create(); B.V := 4; B.Fill(); WriteLn(B.V, B.Id) end.
+    ''';
+begin
+  AssertFromSourceAndCache('ug2', NodeUnit, 'pg2', NodeProg, '1256 7 16' + #10);
+  AssertFromSourceAndCache('ua1', LaterUnit, 'pa1', LaterProg,
+    '12341234 77 24 24' + #10);
+  AssertFromSourceAndCache('uq8', EarlyUnit, 'pq8', EarlyProg, '49' + #10);
+end;
+
+procedure TSepCompileTests.TestHiddenNestedTypeArgument_FromCache;
+const
+  Sections: array[0..3] of string = ('private', 'protected',
+    'strict private', 'strict protected');
+  DepTail =
+    '''
+        type
+          TSP = record B: Int; end;
+        FS: TList<TSP>;
+        FN: TList<TList<TSP>>;
+      public
+        constructor Create();
+        function Sum(): Int;
+      end;
+      TA = record X: TB; Y: Int64; end;
+      TB = record P, Q: Int64; end;
+    implementation
+    constructor TOwn.Create();
+    var
+      S: TSP;
+    begin
+      FS := TList<TSP>.Create();
+      FN := TList<TList<TSP>>.Create();
+      S.B := 5;
+      FS.Add(S);
+      FN.Add(FS)
+    end;
+    function TOwn.Sum(): Int;
+    begin
+      Result := FN[0][0].B + FS.Count
+    end;
+    end.
+    ''';
+  AppSrc =
+    '''
+    program usehid;
+    uses hidarg;
+    type
+      TSub = class(TOwn) end;
+    var
+      V: TA;
+    begin
+      V.X.P := 1;
+      V.X.Q := 2;
+      V.Y := 3;
+      WriteLn(TSub.Create().Sum(), ' ', V.X.P, V.X.Q, V.Y)
+    end.
+    ''';
+var
+  DepPas, DepObj, AppPas, AppBin, Captured: string;
+  Rc, Pass, I: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit
+  end;
+  DepPas := FScratch + '/hidarg.pas';
+  DepObj := FScratch + '/hidarg.o';
+  AppPas := FScratch + '/usehid.pas';
+  AppBin := FScratch + '/usehid';
+  WriteFile(AppPas, AppSrc);
+  for I := 0 to High(Sections) do
+  begin
+    DeleteFile(DepObj);
+    WriteFile(DepPas, 'unit hidarg;' + #10 + 'interface' + #10 +
+      'uses Generics.Collections;' + #10 + 'type' + #10 + 'TOwn = class' +
+      #10 + Sections[I] + #10 + DepTail);
+    for Pass := 0 to 1 do
+    begin
+      if Pass = 1 then
+      begin
+        Rc := RunBlaise(['--source', DepPas, '--output', DepObj], Captured);
+        AssertEquals('blaise(hidarg) (out: ' + Captured + ')', 0, Rc);
+        DeleteFile(DepPas);
+      end;
+      Rc := RunBlaise(['--source', AppPas, '--output', AppBin,
+                       '--unit-path', FScratch], Captured);
+      AssertEquals(Sections[I] + IntToStr(Pass) + ': blaise(usehid) (out: ' +
+        Captured + ')', 0, Rc);
+      Rc := RunBinary(AppBin, Captured);
+      AssertEquals(Sections[I] + IntToStr(Pass), '6 123' + #10, Captured);
+    end;
   end;
 end;
 
