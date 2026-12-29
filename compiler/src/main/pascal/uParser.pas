@@ -5996,7 +5996,10 @@ begin
             FldNode.Free();
             CastRcv := nil;
             FldAssign.PropIndexExpr := ParseExpr();
-            if Check(tkComma) then
+            { F(...).Arr[I].G := V, F(...).Arr[I].M(): the chain goes on past
+              the element, as an ordinary chain }
+            if Check(tkComma) or (Check(tkRBracket) and
+               (PeekKind() in [tkDot, tkLBracket, tkCaret, tkLParen])) then
               Exit(Self.FieldIndexChainStmt(FldAssign, Name, Line, Col));
             Expect(tkRBracket);
             Expect(tkAssign);

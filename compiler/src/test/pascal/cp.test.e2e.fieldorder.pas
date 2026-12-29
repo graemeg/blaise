@@ -40,6 +40,9 @@ type
     { @Obj().F and P := @O.F of a method-pointer field: the address of the
       field, which x86-64 took for the forming of a method pointer }
     procedure TestRun_AddressOfMethodPointerField;
+    { a statement whose designator goes on past an element of a field of a
+      call's result: Get().Arr[I].F := V, Get().Arr[I].M() }
+    procedure TestDebug_ChainPastElementOfCallResult;
   end;
 
 implementation
@@ -565,6 +568,66 @@ begin
       O := nil;
     end.
     ''', 'm4' + LE + 'm4' + LE + 'm4' + LE, 0);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_ChainPastElementOfCallResult;
+begin
+  AssertLeakFreeOnAll('''
+    program CallChains;
+    type
+      TSub = record X: Int; A: array[0..1] of string; end;
+      TR = record X: Int; S: string; Sub: TSub; end;
+      PR = ^TR;
+      TPr = procedure(A: Int);
+      TC = class
+        D: array of TR;
+        M: array of array of TR;
+        O: array of TC;
+        P: array of PR;
+        H: array of TPr;
+        N: Int;
+        function GetIt(I: Int): TC;
+        function Me(): TC;
+        procedure Go();
+        property It[I: Int]: TC read GetIt;
+      end;
+    var
+      G: TC;
+      R: TR;
+    function TC.GetIt(I: Int): TC; begin Result := O[I]; end;
+    function TC.Me(): TC; begin Result := Self; end;
+    procedure TC.Go(); begin WriteLn('go ', N); end;
+    procedure Show(A: Int); begin WriteLn('show ', A); end;
+    function GetG(): TC; begin Write('g '); Result := G; end;
+    function I(N: Int): Int; begin Write('i '); Result := N; end;
+    function Grow(N: Int): Int;
+    begin Write('v '); SetLength(G.D, 3000); Result := N; end;
+    begin
+      G := TC.Create();
+      SetLength(G.D, 2); SetLength(G.M, 2); SetLength(G.M[1], 2);
+      SetLength(G.O, 2); G.O[1] := TC.Create(); SetLength(G.O[1].D, 2);
+      SetLength(G.P, 2); G.P[1] := @R;
+      SetLength(G.H, 2); G.H[1] := @Show;
+      GetG().D[I(1)].X := Grow(1); WriteLn(G.D[1].X);
+      GetG().D[1].S := 'a' + 'b'; WriteLn(G.D[1].S);
+      GetG().D[1].Sub.X := 2; WriteLn(G.D[1].Sub.X);
+      GetG().D[1].Sub.A[I(1)] := 'c'; WriteLn(G.D[1].Sub.A[1]);
+      GetG().M[1][1].X := 3; WriteLn(G.M[1][1].X);
+      GetG().O[1].N := 4; WriteLn(G.O[1].N);
+      GetG().O[1].Go();
+      GetG().O[1].D[1].X := 5; WriteLn(G.O[1].D[1].X);
+      GetG().O[1].Me().N := 6; WriteLn(G.O[1].N);
+      GetG().It[1].N := 7; WriteLn(G.O[1].N);
+      GetG().P[1]^.X := 8; WriteLn(R.X);
+      GetG().P[1]^ := G.D[1]; WriteLn(R.S);
+      GetG().H[1](9);
+      TC(G).D[1].X := 10; WriteLn(G.D[1].X);
+      G := nil;
+    end.
+    ''',
+    'g i v 1' + LE + 'g ab' + LE + 'g 2' + LE + 'g i c' + LE + 'g 3' + LE +
+    'g 4' + LE + 'g go 4' + LE + 'g 5' + LE + 'g 6' + LE + 'g 7' + LE +
+    'g 8' + LE + 'g ab' + LE + 'g show 9' + LE + '10' + LE);
 end;
 
 initialization
