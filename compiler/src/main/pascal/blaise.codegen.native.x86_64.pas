@@ -4889,8 +4889,10 @@ procedure TX86_64Backend.EmitFieldCleanupFn(const AMangledName: string;
                                             AWeak: Boolean);
 var
   Walk: TRecordTypeDesc;
-  DestroyName, SkipLbl: string;
+  DestroyName, SkipLbl, Lbl: string;
+  H: Int;
 begin
+  H := -1;
   Self.Emit('.text');
   { AWeak: generic-instance cleanup fns are bare-named and may be carried
     by several objects in one link (BUG-004). }
@@ -4899,12 +4901,34 @@ begin
   else
     Self.Emit('.globl _FieldCleanup_' + AMangledName);
   Self.Emit('_FieldCleanup_' + AMangledName + ':');
+  if (ART <> nil) and (FUnw <> nil) then
+  begin
+    Lbl := FUnw.NewLabel('s');
+    Self.Emit(Lbl + ':');
+    FUnw.BeginRoutine(Lbl);
+    FUnw.SetCoverage(Lbl, Lbl);    { no slots, only the range }
+  end;
   Self.Emit(#9'pushq %rbp');
   Self.Emit(#9'movq %rsp, %rbp');
   Self.Emit(#9'pushq %rbx');
   Self.Emit(#9'movq %rdi, %rbx');
   if ART <> nil then
   begin
+    { self also rests at -16(%rbp) under a DYING range: when a destructor
+      run here raises, the unwinder has _ClassAbandon finish the instance.
+      A fields-only run is _ClassAbandon's own, so its slot holds nil. }
+    SkipLbl := Self.NewLabel('fckeep');
+    Self.Emit(#9'movq %rdi, %rax');
+    Self.Emit(#9'testq %rsi, %rsi');
+    Self.Emit(#9'jz ' + SkipLbl);
+    Self.Emit(#9'xorq %rax, %rax');
+    Self.Emit(SkipLbl + ':');
+    Self.Emit(#9'pushq %rax');
+    if FUnw <> nil then
+    begin
+      H := FUnw.OpenRange(UNW_DYING, -16, 0, 0, False, Lbl);
+      if Lbl <> '' then Self.Emit(Lbl + ':');
+    end;
     Walk := ART;
     while Walk <> nil do
     begin
@@ -4914,7 +4938,7 @@ begin
           DestroyName := NativeMangle(Walk.DestroyResolvedEmitName)
         else
           DestroyName := NativeMangle(Walk.Name) + '_Destroy';
-        { %rsi <> 0: the destructor raised, and _ClassRelease asks for
+        { %rsi <> 0: the destructor raised, and _ClassAbandon asks for
           the fields alone }
         SkipLbl := Self.NewLabel('fcfields');
         Self.Emit(#9'testq %rsi, %rsi');
@@ -4929,11 +4953,22 @@ begin
     { %rbx holds the object base and is callee-saved, so it survives the release
       calls. }
     Self.EmitRecordFieldReleases(ART, '%rbx');
+    if FUnw <> nil then
+    begin
+      FUnw.CloseRange(H, Lbl);
+      if Lbl <> '' then Self.Emit(Lbl + ':');
+    end;
   end;
-  Self.Emit(#9'popq %rbx');
+  Self.Emit(#9'movq -8(%rbp), %rbx');
   Self.Emit(#9'movq %rbp, %rsp');
   Self.Emit(#9'popq %rbp');
   Self.Emit(#9'ret');
+  if (ART <> nil) and (FUnw <> nil) then
+  begin
+    Lbl := FUnw.NewLabel('e');
+    Self.Emit(Lbl + ':');
+    FUnw.EndRoutine(Lbl);
+  end;
   Self.Emit('.type _FieldCleanup_' + AMangledName + ', @function');
 end;
 

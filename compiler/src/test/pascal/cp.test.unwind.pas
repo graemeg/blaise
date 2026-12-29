@@ -32,6 +32,10 @@ type
     { one block per object: the magic, a routine record per routine, its
       labels in the right places }
     procedure TestBlock_ShapeAndLabels_Arm64;
+    { a class's field cleanup carries a DYING range, by which the unwinder
+      finishes an instance whose destructor raises: no exception frame per
+      release }
+    procedure TestCleanup_DyingRange_BothTargets;
     procedure TestBlock_ShapeAndLabels_X86_64;
     { the tables add data and labels, never an instruction }
     procedure TestTextIdentity_Arm64;
@@ -786,7 +790,7 @@ end;
 procedure TUnwindAsmTests.CheckShape(const AAsm, ALocalPrefix, AWord, AZero: string);
 var
   L: TStringList;
-  Sym, Start, Cov, Sect: Int;
+  Sym, Start, Cov, ExitAt, CovEnd, Sect: Int;
 begin
   L := Lines(AAsm);
   try
@@ -805,15 +809,58 @@ begin
     AssertTrue('the local is zeroed before coverage starts',
       (IndexOfSub(L, AZero, Start) > Start) and
       (IndexOfSub(L, AZero, Start) < Cov));
-    AssertTrue('coverage starts before the exit label',
-      IndexOfSub(L, 'exit', Cov) > Cov);
-    AssertTrue('the routine record covers to its exit label',
-      IndexOfSub(L, 'exit', Sect) > Sect);
+    ExitAt := IndexOfSub(L, 'exit', Cov);
+    AssertTrue('coverage starts before the exit label', ExitAt > Cov);
+    CovEnd := IndexOfPrefix(L, ALocalPrefix + 'unw_ce', ExitAt);
+    AssertTrue('coverage ends after the epilogue''s releases',
+      CovEnd > IndexOfSub(L, '_StringRelease', ExitAt));
+    AssertTrue('the routine record covers to that label',
+      IndexOfSub(L, ALocalPrefix + 'unw_ce', Sect) > Sect);
     AssertTrue('a routine end label after the symbol',
       IndexOfPrefix(L, ALocalPrefix + 'unw_e', Cov) > Cov);
   finally
     L.Free();
   end;
+end;
+
+procedure TUnwindAsmTests.TestCleanup_DyingRange_BothTargets;
+const
+  Src = '''
+    program Dying;
+    type
+      TBox = class
+        O: TObject;
+        destructor Destroy; override;
+      end;
+    destructor TBox.Destroy;
+    begin
+      WriteLn('gone');
+    end;
+    begin
+    end.
+    ''';
+
+  procedure Check(const AAsm, ALocalPrefix, AWord: string);
+  var
+    L: TStringList;
+    Sym, Lo, Hi: Int;
+  begin
+    L := Lines(AAsm);
+    Sym := IndexOfSub(L, '_FieldCleanup_TBox:', 0);
+    AssertTrue('the cleanup routine', Sym >= 0);
+    Lo := IndexOfPrefix(L, ALocalPrefix + 'unw_rl', Sym);
+    Hi := IndexOfPrefix(L, ALocalPrefix + 'unw_rh', Lo);
+    AssertTrue('the destructor runs inside the range',
+      (Lo > Sym) and (IndexOfSub(L, 'TBox_Destroy', Lo) < Hi));
+    AssertTrue('so do the field releases',
+      IndexOfSub(L, '_ClassRelease', Lo) < Hi);
+    AssertTrue('a range of the DYING kind',
+      L.IndexOf(#9 + AWord + ' ' + IntToStr(UNW_DYING)) > Hi);
+  end;
+
+begin
+  Check(GenAsm(Src, TargetArm64), 'L', '.word');
+  Check(GenAsm(Src, TargetX86_64), '.L', '.long');
 end;
 
 procedure TUnwindAsmTests.TestBlock_ShapeAndLabels_Arm64;

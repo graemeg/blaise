@@ -55,6 +55,9 @@ const
                        result): retained, then released, which frees it }
 
   { Slot flags }
+  UNW_DYING = 9;     { an instance whose field cleanup is running (its
+                       destructor, or a field's, raised): _ClassAbandon
+                       finishes it }
   UNW_F_INDIRECT = 1;          { the slot holds the value's address }
   { Range flags }
   UNW_F_SPANS_TRY = 2;         { open across a try: not released in the frame
@@ -129,8 +132,8 @@ type
       belong to it.  Routines do not nest: their code is contiguous. }
     procedure BeginRoutine(const AStartLbl: string);
     { Slot coverage: from ALoLbl (after the prologue has zeroed every
-      managed slot) up to AHiLbl (the exit label: the epilogue releases
-      the slots itself and does not nil them). }
+      managed slot) up to AHiLbl (after the epilogue's releases, which
+      clear each slot first). }
     procedure SetCoverage(const ALoLbl, AHiLbl: string);
     procedure AddSlot(ALoc, AKind, AFlags, AAux: Int);
     { The index of ASym in the block's pointer table (added once). }

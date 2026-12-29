@@ -33,6 +33,10 @@ type
     procedure TestGroup_SpawnAfterCancelIsCancelled;
     { GH #280: the last child and the deadline watchdog used the group after
       the fiber waiting for it had freed it }
+    { A group released by an exception's unwinding: its Destroy parks the
+      fiber in the middle of the walk, and other fibers of that thread raise
+      meanwhile (the thread kept a pointer to the parked fiber's walk). }
+    procedure TestGroup_ReleasedWhileUnwinding;
     procedure TestGroup_ManyShortGroupsWithDeadline;
   end;
 
@@ -286,6 +290,53 @@ var
 begin
   for I := 1 to 500 do
     TgOneShortGroup(1);
+end;
+
+procedure TgNap;
+begin
+  FiberSleep(20);
+end;
+
+procedure TgRaiseWithGroup;
+var
+  G: TTaskGroup;
+begin
+  G := TTaskGroup.Create(0);
+  G.Spawn(procedure begin
+    try
+      TgNap();
+    except
+      on E: EFiberCancelled do
+        FiberYield();
+    end;
+  end);
+  FiberYield();
+  raise Exception.Create('with a group');
+end;
+
+procedure TgUnwindRunner(Arg: Pointer);
+var
+  I: Int;
+begin
+  for I := 1 to 200 do
+    try
+      TgRaiseWithGroup();
+    except
+      on E: Exception do
+        if E.Message = 'with a group' then
+          _AtomicAddInt32(@GTgRan, 1);
+    end;
+end;
+
+procedure TTaskGroupTests.TestGroup_ReleasedWhileUnwinding;
+var
+  I: Int;
+begin
+  GTgRan := 0;
+  for I := 1 to 16 do
+    SpawnFiber(@TgUnwindRunner, nil);
+  RunSchedulerMC(4);
+  AssertEquals('every exception arrived', 16 * 200, GTgRan);
 end;
 
 procedure TTaskGroupTests.TestGroup_ManyShortGroupsWithDeadline;

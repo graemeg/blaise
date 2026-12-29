@@ -60,12 +60,15 @@ type
     those are per OS thread and shared by every fiber on it, so FiberSwitch
     saves the outgoing fiber's pair here and reinstates the incoming
     fiber's.  Without that, a try across a suspension chains frames across
-    fiber stacks and a raise longjmps into a suspended or stale frame. }
+    fiber stacks and a raise longjmps into a suspended or stale frame.
+    ExcWalk goes with them: a destructor that an exception's unwinding runs
+    may suspend, and that unwinding belongs to this fiber. }
   PFiberContext = ^TFiberContext;
   TFiberContext = record
     SP: Pointer;
     ExcTop: Pointer;
     ExcCurrent: Pointer;
+    ExcWalk: Pointer;
   end;
 
   { Fiber entry procedure. }
@@ -168,6 +171,8 @@ function _ExcGetTop: Pointer; external name '_ExcGetTop';
 procedure _ExcSetTop(AFrame: Pointer); external name '_ExcSetTop';
 function _ExcGetCurrent: Pointer; external name '_ExcGetCurrent';
 procedure _ExcSetCurrent(AExc: Pointer); external name '_ExcSetCurrent';
+function _ExcGetWalk: Pointer; external name '_ExcGetWalk';
+procedure _ExcSetWalk(AWalk: Pointer); external name '_ExcSetWalk';
 
 const
   PROT_NONE = 0;
@@ -382,6 +387,7 @@ begin
   { Fresh fiber: empty exception chain, no current exception (P1). }
   F^.Ctx.ExcTop := nil;
   F^.Ctx.ExcCurrent := nil;
+  F^.Ctx.ExcWalk := nil;
   F^.StackBase := Base;
   F^.StackTotal := Total;
   F^.EntryProc := AProc;
@@ -440,6 +446,7 @@ begin
     away; start empty. }
   F^.Ctx.ExcTop := nil;
   F^.Ctx.ExcCurrent := nil;
+  F^.Ctx.ExcWalk := nil;
   F^.StackBase := nil;
   F^.StackTotal := 0;
   F^.EntryProc := nil;
@@ -460,8 +467,10 @@ begin
     so try/finally and raise work correctly across the suspension point. }
   AFrom^.Ctx.ExcTop := _ExcGetTop();
   AFrom^.Ctx.ExcCurrent := _ExcGetCurrent();
+  AFrom^.Ctx.ExcWalk := _ExcGetWalk();
   _ExcSetTop(ATo^.Ctx.ExcTop);
   _ExcSetCurrent(ATo^.Ctx.ExcCurrent);
+  _ExcSetWalk(ATo^.Ctx.ExcWalk);
   GCurrentFiber := ATo;
   _FiberSetStackBounds(ATo^.OsStackBase, ATo^.OsStackLimit);
   FiberSwapAsm(@AFrom^.Ctx, @ATo^.Ctx);

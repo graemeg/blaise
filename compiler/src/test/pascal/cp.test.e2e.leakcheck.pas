@@ -478,6 +478,11 @@ type
       objects, of interfaces and of arrays, and a local array released at
       the routine's end }
     procedure TestDebug_RaisingElementDestructors;
+    { Many destructors raising in one release -- elements, records,
+      nested arrays, an owner's fields, a closure's captures: each exception
+      but the last is replaced and released (a walk started inside another
+      forgot the outer one's exception), and the stack stays flat }
+    procedure TestDebug_ManyRaisingDestructors;
     { An indexed property keyed by a class or an interface is read through
       its getter, and an owned interface key from a call is released:
       arm64 refused the read and x86-64 crashed }
@@ -7556,6 +7561,122 @@ begin
     '3 caught kid 1 live=0' + LE +
     '4 caught kid 0 live=0' + LE +
     '5 caught kid 2 live=0' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ManyRaisingDestructors;
+const
+  Src = '''
+    program ManyRaise;
+    uses SysUtils, Generics.Collections;
+    type
+      TKid = class
+        Id: Int;
+        Name: string;
+        destructor Destroy; override;
+      end;
+      TPair = record
+        A: TKid;
+        S: string;
+        B: TKid;
+      end;
+      TOwner = class
+        A, B, C: TKid;
+        L: array of TKid;
+        destructor Destroy; override;
+      end;
+      TProc0 = reference to procedure;
+    var
+      Gone: Int;
+    destructor TKid.Destroy;
+    begin
+      Gone := Gone + 1;
+      raise Exception.Create('kid ' + IntToStr(Id));
+    end;
+    destructor TOwner.Destroy;
+    begin
+      raise Exception.Create('owner');
+    end;
+    function Kid(I: Int): TKid;
+    begin
+      Result := TKid.Create();
+      Result.Id := I;
+      Result.Name := 'n' + IntToStr(I);
+    end;
+    procedure Elems(N: Int);
+    var L: array of TKid; I: Int;
+    begin
+      SetLength(L, N);
+      for I := 0 to N - 1 do L[I] := Kid(I);
+    end;
+    procedure Recs(N: Int);
+    var L: array of TPair; I: Int;
+    begin
+      SetLength(L, N);
+      for I := 0 to N - 1 do begin L[I].A := Kid(I); L[I].S := IntToStr(I); L[I].B := Kid(I); end;
+    end;
+    procedure Nested(N: Int);
+    var L: array of array of TKid; I: Int;
+    begin
+      SetLength(L, N);
+      for I := 0 to N - 1 do begin SetLength(L[I], 2); L[I][0] := Kid(I); L[I][1] := Kid(I); end;
+    end;
+    procedure Owner;
+    var O: TOwner;
+    begin
+      O := TOwner.Create();
+      O.A := Kid(1); O.B := Kid(2); O.C := Kid(3);
+      SetLength(O.L, 2); O.L[0] := Kid(4); O.L[1] := Kid(5);
+    end;
+    procedure Env;
+    var K, M: TKid; P: TProc0;
+    begin
+      K := Kid(1); M := Kid(2);
+      P := procedure begin K.Id := K.Id + M.Id; end;
+      P();
+    end;
+    procedure Chain;
+    var O, Q: TOwner;
+    begin
+      O := TOwner.Create(); O.A := Kid(9);
+      Q := TOwner.Create(); Q.B := Kid(8);
+      raise Exception.Create('body');
+    end;
+    procedure Run(K: Int);
+    begin
+      Gone := 0;
+      try
+        case K of
+          0: Elems(20000);
+          1: Recs(20000);
+          2: Nested(5000);
+          3: Owner();
+          4: Env();
+          5: Chain();
+        end;
+        WriteLn(K, ' no raise');
+      except
+        on E: Exception do WriteLn(K, ' ', E.Message, ' gone ', Gone);
+      end;
+    end;
+    var I: Int;
+    begin
+      for I := 0 to 5 do Run(I);
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '0 kid 19999 gone 20000' + LE +
+    '1 kid 19999 gone 40000' + LE +
+    '2 kid 4999 gone 10000' + LE +
+    '3 kid 5 gone 5' + LE +
+    '4 kid 2 gone 2' + LE +
+    '5 kid 8 gone 2' + LE, Output);
 end;
 
 procedure TE2ELeakCheckTests.TestDebug_IndexedPropertyKeyedByReference;

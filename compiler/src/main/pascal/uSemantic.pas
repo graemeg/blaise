@@ -15159,9 +15159,6 @@ begin
   end;
 end;
 
-{ Scoring + tie-breaking, shared by ordinary method-overload resolution and
-  operator-overload resolution (see the declaration comment).  ACandidates
-  must already be filtered to the right arity. }
 function TSemanticAnalyser.VarArgsBlock(ACand: TMethodDecl; AArgs: TObjectList;
   ACount: Int): Boolean;
 var
@@ -15175,6 +15172,9 @@ begin
   Result := False;
 end;
 
+{ Scoring + tie-breaking, shared by ordinary method-overload resolution and
+  operator-overload resolution (see the declaration comment).  ACandidates
+  must already be filtered to the right arity. }
 function TSemanticAnalyser.PickBestCandidate(ACandidates, AArgs: TObjectList;
   out AAmbiguous: Boolean): TMethodDecl;
 var

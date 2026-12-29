@@ -39,11 +39,11 @@ procedure _PushExcFrame(Frame: Pointer);
 procedure _PopExcFrame;
 { Runs Cleanup(Obj, AFieldsOnly), an instance's field cleanup, under an
   exception frame of its own.  Returns nil, or the exception that escaped
-  it (a destructor, or the destructor of a field it released, raised):
-  _ClassRelease then completes the destruction and raises it again. }
+  it (the destructor of a field it released raised).  _ClassAbandon's, on
+  the path of an exception: a release that does not raise pays nothing. }
 function _CleanupGuarded(Cleanup, Obj: Pointer; AFieldsOnly: Int64): Pointer;
 { The same for a dynamic array's element hook releasing Count elements
-  at Data (_DynArrayRelease). }
+  at Data (AbandonElements in runtime.arc). }
 function _ElemsReleaseGuarded(Hook, Data: Pointer; Count: Int64): Pointer;
 
 { Program teardown and Halt (ADR-0054).  A program's main registers its
@@ -69,6 +69,10 @@ function  _ExcGetTop: Pointer;
 procedure _ExcSetTop(AFrame: Pointer);
 function  _ExcGetCurrent: Pointer;
 procedure _ExcSetCurrent(AExc: Pointer);
+{ The unwinding in progress, a record in its _Raise's frame: a destructor
+  that it runs may switch fibers, and the walk stays with its own. }
+function  _ExcGetWalk: Pointer;
+procedure _ExcSetWalk(AWalk: Pointer);
 procedure _Raise(Obj: Pointer);
 procedure _Reraise(Exc: Pointer);
 function  _CurrentException: Pointer;
@@ -323,6 +327,7 @@ const
   UNW_WEAK = 6;
   UNW_AGG = 7;
   UNW_STR0 = 8;
+  UNW_DYING = 9;
   UNW_F_INDIRECT = 1;
   UNW_F_SPANS_TRY = 2;
   UNW_F_ABS = 4;              { location = pointer-table index of an address }
@@ -349,6 +354,7 @@ procedure _StringAddRef(Ptr: Pointer); external name '_StringAddRef';
 procedure _ClassRelease(Ptr: Pointer); external name '_ClassRelease';
 procedure _DynArrayRelease(Ptr: Pointer); external name '_DynArrayRelease';
 procedure _WeakClear(Slot: Pointer); external name '_WeakClear';
+procedure _ClassAbandon(UserPtr: Pointer); external name '_ClassAbandon';
 
 var
   { set once, by SysUtils' initialization; nil without SysUtils }
@@ -362,15 +368,33 @@ var
   g_unw_start: Pointer;
   g_unw_stop: Pointer;
 
+type
+  { an unwinding in progress; each lies in its _Raise's frame }
+  PUnwWalk = ^TUnwWalk;
+  TUnwWalk = record
+    Obj: Pointer;             { the exception in flight }
+    Target: Pointer;          { the handler frame it unwinds to }
+    Outer: PUnwWalk;          { the walk that ran the code that raised it }
+  end;
+
 threadvar
   g_unw_frames: Int;          { Blaise frames the last walk passed }
-  g_unw_obj: Pointer;         { the exception whose walk is running }
-  g_unw_target: Pointer;      { ...and the handler frame it unwinds to }
+  g_unw_walk: PUnwWalk;       { the innermost walk running, or nil }
 
 procedure _UnwindInit(AStart, AStop: Pointer);
 begin
   g_unw_start := AStart;
   g_unw_stop := AStop;
+end;
+
+function _ExcGetWalk: Pointer;
+begin
+  Result := g_unw_walk;
+end;
+
+procedure _ExcSetWalk(AWalk: Pointer);
+begin
+  g_unw_walk := AWalk;
 end;
 
 function _UnwindLastWalk: Int;
@@ -480,6 +504,13 @@ begin
     end;
     UNW_WEAK:
       _WeakClear(A);
+    UNW_DYING:
+    begin
+      { nil in a fields-only cleanup, which _ClassAbandon runs }
+      V := A^; A^ := nil;
+      if V <> nil then
+        _ClassAbandon(V);
+    end;
     UNW_AGG:
     begin
       { a by-value aggregate parameter's slot holds the address of the
@@ -701,7 +732,9 @@ end;
 procedure _Raise(Obj: Pointer);
 var
   ExcSlot: PPointer;
-  SavedObj, SavedTarget: Pointer;
+  Replaced: Pointer;
+  Walk: TUnwWalk;
+  Outer: PUnwWalk;
 begin
   if g_exc_top = nil then
     UnhandledException(Obj);
@@ -709,21 +742,26 @@ begin
     released): one that escapes to that walk's handler replaces the
     in-flight exception (D1), which nothing else will release; one caught
     nearer (inside the destructor) leaves it in flight }
-  SavedObj := g_unw_obj;
-  SavedTarget := g_unw_target;
-  if (SavedObj <> nil) and (SavedObj <> Obj) and (g_exc_top = SavedTarget) then
+  Outer := g_unw_walk;
+  if (Outer <> nil) and (Outer^.Target = g_exc_top) then
   begin
-    _ClassRelease(SavedObj);
-    SavedObj := nil;
+    Replaced := Outer^.Obj;
+    Outer^.Obj := nil;
+    if Replaced <> Obj then
+      _ClassRelease(Replaced);
+    { that walk is abandoned; the one around it goes on once this
+      exception is caught, and may have its exception replaced in turn }
+    Outer := Outer^.Outer;
   end;
-  g_unw_obj := Obj;
-  g_unw_target := g_exc_top;
+  Walk.Obj := Obj;
+  Walk.Target := g_exc_top;
+  Walk.Outer := Outer;
+  g_unw_walk := @Walk;
   { release what the frames between here and the handler own; a
     destructor that runs may raise and catch on its own, so the exception
     state is set afterwards }
   _UnwindCleanup(g_exc_top);
-  g_unw_obj := SavedObj;
-  g_unw_target := SavedTarget;
+  g_unw_walk := Outer;
   g_current_exception := Obj;
   ExcSlot := g_exc_top + OFS_EXCEPTION;
   ExcSlot^ := Obj;

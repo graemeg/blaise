@@ -78,6 +78,9 @@ function  _InheritsFrom(AChild, AParent: Pointer): Boolean;
 function  _ClassCreate(TInfo: Pointer): Pointer;
 procedure _ClassAddRef(UserPtr: Pointer);
 procedure _ClassRelease(UserPtr: Pointer);
+{ Completes the destruction of an instance whose destructor raised; the
+  unwinder's (runtime.exc, UNW_DYING). }
+procedure _ClassAbandon(UserPtr: Pointer);
 function  _ClassAlloc(Size: Int64; Cleanup: Pointer): Pointer;
 procedure _ClassFree(UserPtr: Pointer);
 function  _HasClassAttribute(AClassTI, AAttrTI: Pointer): Boolean;
@@ -168,6 +171,7 @@ const
   IMMORTAL  = -1;
   CLASS_HDR = 16;   { class header:  RefCount + pad + cleanup ptr }
   CLASS_DYING = $40000000;  { the RefCount of an instance being destroyed }
+  DA_DYING = $40000000;     { ...and of an array whose elements are }
   STDERR_FD = 2;
   { a length or capacity beyond any address space: a corrupted header }
   MAX_STR_LEN = Int64(1) shl 48;
@@ -670,8 +674,8 @@ var
   RC: PInteger;
   OldRC, NewRC, Seen: Int32;
   CleanupSlot: PPointer;
+  Cleanup: TFieldCleanupProc;
   ClassName: Pointer;
-  Raised, Again: Pointer;
 begin
   if UserPtr = nil then Exit;
   Base := PChar(UserPtr) - CLASS_HDR;
@@ -703,25 +707,11 @@ begin
       ClassName := LTTake(UserPtr);
     _WeakZeroSlots(UserPtr);
     CleanupSlot := PPointer(Base + 8);
-    Raised := nil;
     if CleanupSlot^ <> nil then
     begin
-      { A destructor that raises, or the destructor of a field released
-        here, does not leave the instance half destroyed: its remaining
-        fields are released (each field is nil-ed before its release, so
-        none is released twice), the block is freed below, and the
-        exception propagates from here.  A field whose destructor raises
-        in turn replaces the exception in flight, as during unwinding
-        (exception-unwind-cleanup-design D1). }
-      Raised := _CleanupGuarded(CleanupSlot^, UserPtr, 0);
-      while Raised <> nil do
-      begin
-        Again := _CleanupGuarded(CleanupSlot^, UserPtr, 1);
-        if Again = nil then
-          Break;
-        _ClassRelease(Raised);
-        Raised := Again;
-      end;
+      { a destructor that raises leaves the rest to _ClassAbandon }
+      Cleanup := TFieldCleanupProc(CleanupSlot^);
+      Cleanup(UserPtr, 0);
     end;
     { Every retain made while the instance was being destroyed must have
       been released by now, and nothing else: a count above CLASS_DYING
@@ -733,9 +723,38 @@ begin
     if PInteger(Base)^ <> CLASS_DYING then
       DestructorCountMismatch(ClassName, PInteger(Base)^);
     _BlaiseFreeMem(Pointer(Base));
-    if Raised <> nil then
-      _Raise(Raised);
   end;
+end;
+
+{ The destructor of the instance at UserPtr, or of a field released with it,
+  raised: the unwinder passes its field cleanup and has the destruction
+  completed here (UNW_DYING).  The remaining fields are released -- each is
+  nil-ed before its release, so none is released twice -- and the block is
+  freed.  A field whose destructor raises in turn replaces the exception in
+  flight, as during unwinding (exception-unwind-cleanup-design D1).  The
+  loop, not a nested walk per field, keeps the stack flat. }
+procedure _ClassAbandon(UserPtr: Pointer);
+var
+  Base: PChar;
+  CleanupSlot: PPointer;
+  Raised, Again: Pointer;
+begin
+  Base := PChar(UserPtr) - CLASS_HDR;
+  CleanupSlot := PPointer(Base + 8);
+  Raised := nil;
+  repeat
+    Again := _CleanupGuarded(CleanupSlot^, UserPtr, 1);
+    if Again <> nil then
+    begin
+      _ClassRelease(Raised);
+      Raised := Again;
+    end;
+  until Again = nil;
+  if PInteger(Base)^ <> CLASS_DYING then
+    DestructorCountMismatch(nil, PInteger(Base)^);
+  _BlaiseFreeMem(Pointer(Base));
+  if Raised <> nil then
+    _Raise(Raised);
 end;
 
 { ------------------------------------------------------------------ }
@@ -817,13 +836,53 @@ begin
     LTInsert(Ptr, GLTTagDynArray, nil, 0);
 end;
 
+{ Release the managed elements of the array at Ptr, whose last reference is
+  gone.  Its count is parked at DA_DYING and Held covers it meanwhile: when
+  an element's destructor raises, the unwinder releases Held, and
+  _DynArrayRelease finds DA_DYING and calls AbandonElements for the rest.
+  Without a raise that costs nothing but the store. }
+procedure ReleaseElements(Ptr: Pointer; Hook: TDynElemHook);
+var
+  Held: array of Pointer;
+  Slot: PPointer;
+begin
+  PInteger(Ptr + DA_RC_OFS)^ := DA_DYING;
+  Slot := PPointer(@Held);
+  Slot^ := Ptr;
+  Hook(Ptr, PDaLen(Ptr + DA_LEN_OFS)^, 0);
+  Slot^ := nil;
+end;
+
+{ An element's destructor raised while the array at Ptr was destroyed: the
+  hook runs again for the remaining elements (every hook nils an element
+  before releasing it, so none is released twice), and the block is freed.
+  An exception raised here replaces the one in flight, as in
+  _ClassAbandon. }
+procedure AbandonElements(Ptr: Pointer);
+var
+  Hook: PPointer;
+  Raised, Again: Pointer;
+begin
+  Hook := PPointer(Ptr + DA_HOOK_OFS);
+  Raised := nil;
+  repeat
+    Again := _ElemsReleaseGuarded(Hook^, Ptr, PDaLen(Ptr + DA_LEN_OFS)^);
+    if Again <> nil then
+    begin
+      _ClassRelease(Raised);
+      Raised := Again;
+    end;
+  until Again = nil;
+  _BlaiseFreeMem(Ptr - DA_HDR_SIZE);
+  if Raised <> nil then
+    _Raise(Raised);
+end;
+
 procedure _DynArrayRelease(Ptr: Pointer);
 var
   RC:     PInteger;
   OldRC:  Int;
-  HookP:  ^Pointer;
-  LenP:   PDaLen;
-  Raised, Again: Pointer;
+  HookP:  PPointer;
 begin
   if Ptr = nil then Exit;
   RC := PInteger(Ptr + DA_RC_OFS);
@@ -833,36 +892,16 @@ begin
   begin
     if GLTEnabled then LTDelete(Ptr);
     { the last reference: release the managed elements first }
-    HookP := Ptr + DA_HOOK_OFS;
-    Raised := nil;
+    HookP := PPointer(Ptr + DA_HOOK_OFS);
     if HookP^ = Pointer(@_DynElemsString) then
-    begin
       { a string's release runs no code that can raise }
-      LenP := PDaLen(Ptr + DA_LEN_OFS);
-      _DynElemsString(Ptr, LenP^, 0);
-    end
+      _DynElemsString(Ptr, PDaLen(Ptr + DA_LEN_OFS)^, 0)
     else if HookP^ <> nil then
-    begin
-      { An element whose destructor raises does not leave the rest behind:
-        the hook runs again for them (every hook nils an element before
-        releasing it, so none is released twice), the block is freed, and
-        the exception propagates; one raised later replaces it, as in
-        _ClassRelease. }
-      LenP := PDaLen(Ptr + DA_LEN_OFS);
-      Raised := _ElemsReleaseGuarded(HookP^, Ptr, LenP^);
-      while Raised <> nil do
-      begin
-        Again := _ElemsReleaseGuarded(HookP^, Ptr, LenP^);
-        if Again = nil then
-          Break;
-        _ClassRelease(Raised);
-        Raised := Again;
-      end;
-    end;
+      ReleaseElements(Ptr, TDynElemHook(HookP^));
     _BlaiseFreeMem(Ptr - DA_HDR_SIZE);
-    if Raised <> nil then
-      _Raise(Raised);
-  end;
+  end
+  else if OldRC = DA_DYING then
+    AbandonElements(Ptr);
 end;
 
 procedure _DynElemsString(Data: Pointer; Count: Int64; ARetain: Int32);

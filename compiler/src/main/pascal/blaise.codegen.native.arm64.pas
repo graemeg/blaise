@@ -1068,6 +1068,8 @@ type
     function  TypeinfoSymForDesc(ADesc: TTypeDesc; const ATypeName: string): string;
     function  ClassSym(ATD: TTypeDecl): string;
     function  ClassDescOf(ATD: TTypeDecl): TRecordTypeDesc;
+    function  EmitCleanupEnter: Int;
+    procedure EmitCleanupLeave(AHandle: Int);
     procedure EmitClassCleanupFns;
     procedure EmitClassMetaSections;
     procedure EmitTlvAddr(const ASym: string);
@@ -4934,6 +4936,7 @@ end;
 procedure TArm64Backend.EmitEnvCleanupFn(AEnv: TRecordTypeDesc);
 var
   Sym: string;
+  H: Int;
 begin
   { The env record's field-cleanup routine, handed to _ClassAlloc: releases
     the managed captured values when the last closure (or the frame) drops
@@ -4945,15 +4948,9 @@ begin
   Self.Emit('.balign 4');
   EmitWeakDef(Sym);
   Self.Emit(Sym + ':');
-  Self.Emit(#9'stp x29, x30, [sp, #-16]!');
-  Self.Emit(#9'mov x29, sp');
-  Self.Emit(#9'str x19, [sp, #-16]!');
-  Self.Emit(#9'mov x19, x0');
+  H := EmitCleanupEnter();
   Self.EmitRecordFieldReleases(AEnv, 'x19');
-  Self.Emit(#9'ldr x19, [sp], #16');
-  Self.Emit(#9'mov sp, x29');
-  Self.Emit(#9'ldp x29, x30, [sp], #16');
-  Self.Emit(#9'ret');
+  EmitCleanupLeave(H);
 end;
 
 procedure TArm64Backend.EmitParenlessCtor(AFA: TFieldAccessExpr);
@@ -20089,9 +20086,60 @@ begin
   Result := TRecordTypeDesc(D);
 end;
 
+{ The entry of a field cleanup routine, _FieldCleanup_<T>(self, fieldsonly):
+  x19 = self.  Self also rests at [x29, #-8] under a DYING range, open until
+  EmitCleanupLeave: when a destructor run here raises, the unwinder has
+  _ClassAbandon finish the instance.  A fields-only run is _ClassAbandon's
+  own, so its slot holds nil. }
+function TArm64Backend.EmitCleanupEnter: Int;
+var
+  Lbl, LKeep: string;
+begin
+  Result := -1;
+  if FUnw <> nil then
+  begin
+    Lbl := FUnw.NewLabel('s');
+    Self.Emit(Lbl + ':');
+    FUnw.BeginRoutine(Lbl);
+    FUnw.SetCoverage(Lbl, Lbl);    { no slots, only the range }
+  end;
+  Self.Emit(#9'stp x29, x30, [sp, #-16]!');
+  Self.Emit(#9'mov x29, sp');
+  LKeep := NewLabel('fckeep');
+  Self.Emit(#9'mov x9, x0');
+  Self.Emit(#9'cbz x1, ' + LKeep);
+  Self.Emit(#9'mov x9, xzr');
+  Self.Emit(LKeep + ':');
+  Self.Emit(#9'stp x19, x9, [sp, #-16]!');
+  Self.Emit(#9'mov x19, x0');
+  if FUnw <> nil then
+  begin
+    Result := FUnw.OpenRange(UNW_DYING, -8, 0, 0, False, Lbl);
+    if Lbl <> '' then Self.Emit(Lbl + ':');
+  end;
+end;
+
+procedure TArm64Backend.EmitCleanupLeave(AHandle: Int);
+var
+  Lbl: string;
+begin
+  UnwStrOpndClose(AHandle);
+  Self.Emit(#9'ldr x19, [x29, #-16]');
+  { sp comes from the frame pointer, as in every other epilogue }
+  Self.Emit(#9'mov sp, x29');
+  Self.Emit(#9'ldp x29, x30, [sp], #16');
+  Self.Emit(#9'ret');
+  if FUnw <> nil then
+  begin
+    Lbl := FUnw.NewLabel('e');
+    Self.Emit(Lbl + ':');
+    FUnw.EndRoutine(Lbl);
+  end;
+end;
+
 procedure TArm64Backend.EmitClassCleanupFns;
 var
-  I: Int;
+  I, H: Int;
   TD: TTypeDecl;
   RT, Walk: TRecordTypeDesc;
   Sym, SkipLbl: string;
@@ -20121,16 +20169,13 @@ begin
     else
       EmitGloblDef(Sym);
     Self.Emit(Sym + ':');
-    Self.Emit(#9'stp x29, x30, [sp, #-16]!');
-    Self.Emit(#9'mov x29, sp');
-    Self.Emit(#9'str x19, [sp, #-16]!');
-    Self.Emit(#9'mov x19, x0');
+    H := EmitCleanupEnter();
     Walk := RT;
     while Walk <> nil do
     begin
       if Walk.HasDestroyMethod then
       begin
-        { x1 <> 0: the destructor raised, and _ClassRelease asks for the
+        { x1 <> 0: the destructor raised, and _ClassAbandon asks for the
           fields alone }
         SkipLbl := NewLabel('fcfields');
         Self.Emit(#9'cbnz x1, ' + SkipLbl);
@@ -20146,16 +20191,7 @@ begin
       Walk := Walk.Parent;
     end;
     Self.EmitRecordFieldReleases(RT, 'x19');
-    Self.Emit(#9'ldr x19, [sp], #16');
-    { Re-anchor sp from the frame pointer before restoring the pair, like
-      every other epilogue the backend emits.  The pushes here are balanced
-      today, so this is not a live bug — but it was the one epilogue shape
-      that would load GARBAGE INTO x29 if the release walk above ever left sp
-      displaced, and a corrupted x29 is exactly the failure that cost a
-      round to find (2026-07-23).  Cheap insurance. }
-    Self.Emit(#9'mov sp, x29');
-    Self.Emit(#9'ldp x29, x30, [sp], #16');
-    Self.Emit(#9'ret');
+    EmitCleanupLeave(H);
   end;
 end;
 

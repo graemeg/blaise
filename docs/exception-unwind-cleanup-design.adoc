@@ -480,6 +480,7 @@ per-fibre snapshot.  It allocates nothing and holds no managed values.
 | DYN    | `V := A^; A^ := nil; _DynArrayRelease(V)`
 | INTF   | `V := A^; A^ := nil; (A+8)^ := nil; _ClassRelease(V)` (obj half)
 | REFENV | `V := (A+8)^; (A+8)^ := nil; _ClassRelease(V)` (closure Env)
+| DYING  | `V := A^; A^ := nil; _ClassAbandon(V)` unless nil: an instance whose field cleanup is running
 | WEAK   | `_WeakClear(A)` (drop the slot's weak reference)
 | AGG    | `Hook(A)`; the hook releases and zeroes every managed field
 |===
@@ -968,14 +969,17 @@ note, and this document.
   the destructor's own walk stopped there (the block now closes the
   program's code); the aggregate hooks zero a field before releasing it,
   so a walk that re-enters a hook releases each field once; the replaced
-  exception is released (D1).  Later (2026-12-25): an instance whose
+  exception is released (D1).  Later (2026-12-29): an instance whose
   destructor raises is freed, its fields released, and the exception
-  propagates (`_ClassRelease` runs the cleanup under `_CleanupGuarded`, then
-  again with fields only if the destructor raised); a dynamic array whose
-  element's destructor raises is finished and freed
-  (`_ElemsReleaseGuarded`); an exception a `finally` body replaces is
-  released; an epilogue that raises leaves the rest of its frame to the
-  unwind.
+  propagates.  `_FieldCleanup_<T>` holds the instance in a DYING range, so
+  the unwinder has `_ClassAbandon` finish it; `_DynArrayRelease` parks an
+  array's count at `DA_DYING` in a covered local, so the unwinder's release
+  finishes the array when an element's destructor raises.  A release that
+  does not raise sets up no exception frame (a frame per release made
+  creating and freeing an object a third slower).  Walks nest, so `_Raise`
+  links them: a replaced exception gives way to the enclosing walk's.  An
+  exception a `finally` body replaces is released; an epilogue that raises
+  leaves the rest of its frame to the unwind.
 
 | 14 (benchmark)
 | macOS arm64, a raise caught 50 frames up, each frame holding a string:
