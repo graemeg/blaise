@@ -1862,10 +1862,12 @@ type
     procedure EmitMethodSretRecvToRax(ACall: TMethodCallExpr;
       MD: TMethodDecl; ARecvBufBytes: Int; const ARecvSave: string);
     { a record-returning method call through the flat slot block: sret
-      pointer, Self, then every argument shape, overflow on the stack }
+      pointer, Self, then every argument shape, overflow on the stack.  A
+      result that comes back in registers (ARegResult: a small record, a
+      closure) has no sret pointer, and is left there }
     procedure EmitMethodSretSlotCall(ACall: TMethodCallExpr; MD: TMethodDecl;
       const ASym: string; ARecvBufBytes: Int; const ARecvSave: string;
-      AForceStatic: Boolean);
+      AForceStatic, ARegResult: Boolean);
     { Store every logical argument into its 8-byte slot in the >6-slot call
       frame already allocated at (%rsp): slot I goes to (I+1)*8(%rsp) (slot 0 is
       reserved for Self).  Dispatches per arg kind — a hoisted akRecCall buffer
@@ -16080,6 +16082,7 @@ end;
 
 procedure TX86_64Backend.EmitMethodCallStmt(ACall: TMethodCallStmt);
 var
+  Lead: Int;
   UnwH:     Int;
   HoldDepth: Int;
   I:        Int;
@@ -16496,29 +16499,35 @@ begin
   end;
 
   UserSlots  := Self.CountArgSlots(MD.Params);
-  TotalSlots := UserSlots + 1;
+  { Self, after the hidden result pointer when there is one }
+  Lead := 1;
+  if IsSretDiscard then
+    Lead := 2;
+  TotalSlots := UserSlots + Lead;
   RecvSave := Self.PreEvalCallRecv(MD, ACall.ObjExpr, ACall.ObjectName, ACall.Args);
   { the field of Self the receiver is read from, when that is its form }
   IB := nil;
   if ACall.IsImplicitSelf then
     IB := ACall.ImplicitBaseInfo;
 
+  { the throwaway result buffer, its address in %rbx, for either strategy: the
+    stack path allocated none and freed one, which left %rsp wrong }
+  if IsSretDiscard then
+  begin
+    Self.Emit(#9'pushq %rbx');
+    Self.Emit(Format(#9'subq $%d, %%rsp', [SretBufSize]));
+    Self.Emit(#9'movq %rsp, %rbx');
+    Self.Emit(#9'movq %rbx, %rdi');
+    Self.Emit(#9'xorl %esi, %esi');
+    Self.Emit(Format(#9'movq $%d, %%rdx', [SretBytes]));
+    Self.Emit(#9'callq memset');
+  end;
+
   if TotalSlots <= 6 then
   begin
     { ≤6 total slots: push/pop strategy (Self in %rdi, args in %rsi..%r9).
       When IsSretDiscard is set, %rdi holds the throwaway buffer and Self
       shifts to %rsi, so user args start at %rdx (IntBase = 2). }
-    if IsSretDiscard then
-    begin
-      Self.Emit(#9'pushq %rbx');
-      Self.Emit(Format(#9'subq $%d, %%rsp', [SretBufSize]));
-      Self.Emit(#9'movq %rsp, %rbx');
-      Self.Emit(#9'movq %rbx, %rdi');
-      Self.Emit(#9'xorl %esi, %esi');
-      Self.Emit(Format(#9'movq $%d, %%rdx', [SretBytes]));
-      Self.Emit(#9'callq memset');
-    end;
-
     Self.BeginCallArgs(MD.Params, ACall.Args);
     for I := 0 to ACall.Args.Count - 1 do
     begin
@@ -16591,7 +16600,7 @@ begin
     HTotal := Self.EmitArgHoist(MD.Params, nil, True, '', ACall.Args, HD, HK, nil);
     Self.Emit(Format(#9'subq $%d, %%rsp', [AllocSz]));
 
-    Self.EmitArgsToSlots(ACall.Args, MD.Params, AllocSz, HTotal, HD, HK, 1);
+    Self.EmitArgsToSlots(ACall.Args, MD.Params, AllocSz, HTotal, HD, HK, Lead);
 
     if ACall.IsImplicitSelf and (ACall.ImplicitBaseInfo <> nil) then
     begin
@@ -16637,9 +16646,11 @@ begin
     if (RecvSave = '') and Self.CallRecvHolds(MD, ACall.ObjExpr,
          ACall.ObjectName, ACall.IsVarParam, IB, ACall.ResolvedClassType) then
       Self.EmitHoldRecvReg('%rax');
-    Self.Emit(Format(#9'movq %%rax, 0(%%rsp)', []));
+    Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [(Lead - 1) * 8]));
+    if IsSretDiscard then
+      Self.Emit(#9'movq %rbx, 0(%rsp)');
 
-    CleanUp := Self.EmitMethodOverflowLoad(MD.Params, ACall.Args, AllocSz, 1);
+    CleanUp := Self.EmitMethodOverflowLoad(MD.Params, ACall.Args, AllocSz, Lead);
   end;
 
   if MD.VTableSlot >= 0 then
@@ -28223,29 +28234,41 @@ end;
 
 procedure TX86_64Backend.EmitMethodSretSlotCall(ACall: TMethodCallExpr;
   MD: TMethodDecl; const ASym: string; ARecvBufBytes: Int;
-  const ARecvSave: string; AForceStatic: Boolean);
+  const ARecvSave: string; AForceStatic, ARegResult: Boolean);
 var
   HD, HK: TList<Int>;
-  HTotal, AllocSz, CleanUp: Int;
+  HTotal, AllocSz, CleanUp, Lead: Int;
+  SelfReg: string;
 begin
   { Layout: slot 0 = the saved sret destination (pushed by the caller just
     above the hoist region), slot 1 = Self, then each argument's flat slots
     (EmitArgsToSlots).  EmitMethodOverflowLoad loads %rdi/%rsi/.. and
-    %xmm0.. and relocates the overflow below the block. }
+    %xmm0.. and relocates the overflow below the block.  Without an sret
+    pointer Self is slot 0. }
+  Lead := 2;
+  SelfReg := '%rsi';
+  if ARegResult then
+  begin
+    Lead := 1;
+    SelfReg := '%rdi';
+  end;
   HD := TList<Int>.Create();
   HK := TList<Int>.Create();
   HTotal := Self.EmitArgHoist(MD.Params, nil, True, '', ACall.Args, HD, HK, nil);
-  AllocSz := (((Self.CountArgSlots(MD.Params) + 2) * 8 + 15) and (-16));
+  AllocSz := (((Self.CountArgSlots(MD.Params) + Lead) * 8 + 15) and (-16));
   Self.Emit(Format(#9'subq $%d, %%rsp', [AllocSz]));
-  Self.EmitArgsToSlots(ACall.Args, MD.Params, AllocSz, HTotal, HD, HK, 2);
-  Self.Emit(Format(#9'movq %d(%%rsp), %%rax', [AllocSz + HTotal]));
-  Self.Emit(#9'movq %rax, 0(%rsp)');
+  Self.EmitArgsToSlots(ACall.Args, MD.Params, AllocSz, HTotal, HD, HK, Lead);
+  if not ARegResult then
+  begin
+    Self.Emit(Format(#9'movq %d(%%rsp), %%rax', [AllocSz + HTotal]));
+    Self.Emit(#9'movq %rax, 0(%rsp)');
+  end;
   Self.EmitMethodSretRecvToRax(ACall, MD, ARecvBufBytes, ARecvSave);
-  Self.Emit(#9'movq %rax, 8(%rsp)');
-  CleanUp := Self.EmitMethodOverflowLoad(MD.Params, ACall.Args, AllocSz, 2);
+  Self.Emit(Format(#9'movq %%rax, %d(%%rsp)', [(Lead - 1) * 8]));
+  CleanUp := Self.EmitMethodOverflowLoad(MD.Params, ACall.Args, AllocSz, Lead);
   if (MD.VTableSlot >= 0) and not AForceStatic then
   begin
-    Self.Emit(#9'movq (%rsi), %rax');
+    Self.Emit(Format(#9'movq (%s), %%rax', [SelfReg]));
     Self.Emit(Format(#9'movq %d(%%rax), %%rax', [(MD.VTableSlot + 1) * 8]));
     Self.Emit(#9'callq *%rax');
   end
@@ -28347,6 +28370,16 @@ begin
     { (no zeroing of the destination: the capture below writes all of it,
       and zeroing it before the arguments cleared what they might read --
       see EmitSretCall) }
+    if Self.CountArgSlots(MD.Params) + 1 > 6 then
+    begin
+      { more slots than registers: they were counted past the last one, and
+        the call was refused }
+      Self.EmitMethodSretSlotCall(ACall, MD, Sym, RecvBufBytes, RecvSave,
+        AForceStatic, True);
+      Self.EmitRecordRegReturnCapture(LSretAddr, RetRec, RC, LSretIndirect);
+      Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr);
+      Exit;
+    end;
     Self.BeginCallArgs(MD.Params, ACall.Args);
     for I := 0 to ACall.Args.Count - 1 do
     begin
@@ -28417,7 +28450,7 @@ begin
   if HasFloat or (Self.CountArgSlots(MD.Params) + 2 > 6) then
   begin
     Self.EmitMethodSretSlotCall(ACall, MD, Sym, RecvBufBytes, RecvSave,
-      AForceStatic);
+      AForceStatic, False);
     Self.Emit(#9'addq $8, %rsp');   { reclaim the saved dest slot }
     Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr);
     Exit;

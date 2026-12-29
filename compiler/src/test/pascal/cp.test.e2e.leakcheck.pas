@@ -515,6 +515,11 @@ type
     { A static array from a procedural value crashed (arm64: assigned, x86-64:
       discarded), and a discarded owned result of one leaked }
     procedure TestDebug_ResultsOfProceduralValues;
+    { More argument slots than registers (x86-64): a small record or closure
+      result was refused, and discarding a record or interface result left the
+      stack pointer wrong }
+    procedure TestDebug_ManyArgumentsAndAggregateResult;
+    procedure TestDebug_ManyArgumentsAndDiscardedResult;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -8611,6 +8616,111 @@ begin
     'aab' + LE +
     '3' + LE +
     '9' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ManyArgumentsAndAggregateResult;
+const
+  Src = '''
+    program Many2;
+    uses ClassicPascalTypes;
+    type
+      TSm = record A, B: Int; end;
+      TFl = record X, Y: Double; end;
+      TFn = reference to function: Int;
+      TM = class
+        K: Int;
+        function Sm(A, B, C, D, E, F, G: Int): TSm; virtual;
+        function Fl(A, B, C, D, E, F, G: Int; H: Double): TFl;
+        function Fn(A, B, C, D, E, F, G: Int; const S: string): TFn;
+        function Own(A, B, C, D, E, F, G: Int): TSm;
+      end;
+      TD = class(TM) function Sm(A, B, C, D, E, F, G: Int): TSm; override; end;
+      TV = record K: Int; function Sm(A, B, C, D, E, F, G: Int): TSm; end;
+    function TM.Sm(A, B, C, D, E, F, G: Int): TSm; begin Result.A := A + B * 10 + C * 100; Result.B := F + G * 10 + Self.K; end;
+    function TD.Sm(A, B, C, D, E, F, G: Int): TSm; begin Result := inherited Sm(A, B, C, D, E, F, G); Result.A := Result.A + 5000; end;
+    function TM.Fl(A, B, C, D, E, F, G: Int; H: Double): TFl; begin Result.X := A + G; Result.Y := H + F; end;
+    function TM.Fn(A, B, C, D, E, F, G: Int; const S: string): TFn;
+    begin Result := function: Int begin Result := A + G * 10 + Length(S) * 100 + Self.K; end; end;
+    function TM.Own(A, B, C, D, E, F, G: Int): TSm; begin Result := Sm(A, B, C, D, E, F, G); end;
+    function TV.Sm(A, B, C, D, E, F, G: Int): TSm; begin Result.A := A; Result.B := G + Self.K; end;
+    function MkV(): TV; begin Result.K := 70; end;
+    var M: TM; R: TSm; L: TFl; N: TFn; V: TV; H: string;
+    begin
+      M := TD.Create(); M.K := 1000; V.K := 50; H := 'ab';
+      R := M.Sm(1,2,3,4,5,6,7); WriteLn(R.A, ' ', R.B);
+      R := M.Own(1,2,3,4,5,6,7); WriteLn(R.A, ' ', R.B);
+      R := V.Sm(1,2,3,4,5,6,7); WriteLn(R.A, ' ', R.B);
+      R := MkV().Sm(1,2,3,4,5,6,7); WriteLn(R.A, ' ', R.B);
+      L := M.Fl(1,2,3,4,5,6,7,1.5); WriteLn(L.X:0:1, ' ', L.Y:0:1);
+      N := M.Fn(1,2,3,4,5,6,7,H + 'c'); WriteLn(N());
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '5321 1076' + LE +
+    '5321 1076' + LE +
+    '1 57' + LE +
+    '1 77' + LE +
+    '8.0 7.5' + LE +
+    '1371' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ManyArgumentsAndDiscardedResult;
+const
+  Src = '''
+    program Disc;
+    type
+      IFoo = interface function V: Int; end;
+      TBig = record A, B, C: Int; S: string; end;
+      TM = class(TObject, IFoo)
+        K: Int;
+        function V: Int;
+        function B5(A, B, C, D, E: Int): TBig;
+        function B7(A, B, C, D, E, F, G: Int; const S: string): TBig; virtual;
+        function I5(A, B, C, D, E: Int): IFoo;
+        function I7(A, B, C, D, E, F, G: Int; const S: string): IFoo;
+        procedure Inner;
+      end;
+    var Log: string;
+    function TM.V: Int; begin Result := Self.K; end;
+    function TM.B5(A, B, C, D, E: Int): TBig; begin Self.K := Self.K + E; Result.A := 1; Result.S := Log; end;
+    function TM.B7(A, B, C, D, E, F, G: Int; const S: string): TBig; begin Self.K := Self.K + G * 10 + F; Result.C := 1; Result.S := S + 'z'; end;
+    function TM.I5(A, B, C, D, E: Int): IFoo; begin Self.K := Self.K + E; Result := Self; end;
+    function TM.I7(A, B, C, D, E, F, G: Int; const S: string): IFoo; begin Self.K := Self.K + Length(S) * 100 + G; Result := Self; end;
+    procedure TM.Inner; var A, B: Int; begin A := 7; B := 8; B7(1,2,3,4,5,6,7,'in'); I7(1,2,3,4,5,6,7,'in'); B5(1,2,3,4,5); I5(1,2,3,4,5); WriteLn(A, B, ' ', Self.K); end;
+    procedure Go;
+    var M: TM; A, B, C: Int; H: string;
+    begin
+      A := 11; B := 22; C := 33; H := 'q'; Log := 'l' + H;
+      M := TM.Create();
+      M.B5(1,2,3,4,5); WriteLn(M.K, ' ', A, B, C);
+      M.B7(1,2,3,4,5,6,7,H + 'w'); WriteLn(M.K, ' ', A, B, C);
+      M.I5(1,2,3,4,5); WriteLn(M.K, ' ', A, B, C);
+      M.I7(1,2,3,4,5,6,7,H + 'w'); WriteLn(M.K, ' ', A, B, C);
+      M.Inner(); WriteLn(M.K, ' ', A, B, C, H);
+    end;
+    begin Go(); end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '5 112233' + LE +
+    '81 112233' + LE +
+    '86 112233' + LE +
+    '293 112233' + LE +
+    '78 586' + LE +
+    '586 112233q' + LE, Output);
 end;
 
 initialization
