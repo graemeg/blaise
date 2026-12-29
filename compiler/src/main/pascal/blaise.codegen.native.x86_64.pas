@@ -16465,25 +16465,9 @@ begin
       SretShim.ObjExpr := nil;   { borrowed — do not free }
       SretShim.Free();
     end;
-    { the discarded result is an owned +1 for a managed type }
-    if ACall.ResolvedReturnTypeDesc <> nil then
-    begin
-      if ACall.ResolvedReturnTypeDesc.IsString() then
-      begin
-        Self.Emit(#9'movq %rax, %rdi');
-        Self.Emit(#9'callq _StringRelease');
-      end
-      else if ACall.ResolvedReturnTypeDesc.Kind = tyClass then
-      begin
-        Self.Emit(#9'movq %rax, %rdi');
-        Self.Emit(#9'callq _ClassRelease');
-      end
-      else if ACall.ResolvedReturnTypeDesc.Kind = tyDynArray then
-      begin
-        Self.Emit(#9'movq %rax, %rdi');
-        Self.Emit(#9'callq _DynArrayRelease');
-      end;
-    end;
+    { the discarded result is an owned +1 for a managed type, a closure's
+      environment included }
+    Self.EmitDiscardedRegResult(ACall.ResolvedReturnTypeDesc);
     Exit;
   end;
 
@@ -20734,8 +20718,7 @@ begin
     end;
     if PC.IsIndirectCall and (PC.ResolvedProcType <> nil) and
        ((AggRetRec(TProceduralTypeDesc(PC.ResolvedProcType).ReturnType) <> nil) or
-        ((TProceduralTypeDesc(PC.ResolvedProcType).ReturnType <> nil) and
-         (TProceduralTypeDesc(PC.ResolvedProcType).ReturnType.Kind = tyInterface))) then
+        RetInMemory(TProceduralTypeDesc(PC.ResolvedProcType).ReturnType)) then
     begin
       Self.EmitDiscardedIndirectRecordCall(PC.Name,
         TProceduralTypeDesc(PC.ResolvedProcType), PC.Args);
@@ -20745,6 +20728,10 @@ begin
     begin
       Self.EmitIndirectNamedCall(PC.Name,
         TProceduralTypeDesc(PC.ResolvedProcType), PC.Args);
+      { a discarded owned result is released, as after a direct call }
+      if PC.ResolvedProcType <> nil then
+        Self.EmitDiscardedRegResult(
+          TProceduralTypeDesc(PC.ResolvedProcType).ReturnType);
       Exit;
     end;
     if PC.IsImplicitSelfMethod and (PC.ResolvedDecl <> nil) then
@@ -27369,10 +27356,10 @@ begin
   { argument evaluation may have used %rbx; %rsp is balanced and still
     points at the buffer }
   Self.Emit(#9'movq %rsp, %rbx');
-  if RT.Kind = tyRecord then
+  if RT.Kind in [tyRecord, tyStaticArray] then
   begin
-    if not Self.IsRecordManagedClean(TRecordTypeDesc(RT)) then
-      Self.EmitRecordFieldReleases(TRecordTypeDesc(RT), '%rbx');
+    if ArcTypeHasManagedContent(RT) then
+      Self.EmitManagedReleaseAt(RT, '%rbx', True);
   end
   else if RT.Kind = tyInterface then
   begin
@@ -27581,9 +27568,12 @@ begin
   end;
 
   { Normalise the (32-bit-ABI) return value to the field signature's return
-    width.  Statement calls pass nil and need no result. }
+    width.  Statement calls pass nil and need no result: an owned one is
+    released. }
   if AResultType <> nil then
-    Self.EmitNarrowToType(AResultType);
+    Self.EmitNarrowToType(AResultType)
+  else if AProcType <> nil then
+    Self.EmitDiscardedRegResult(AProcType.ReturnType);
 end;
 
 procedure TX86_64Backend.EmitDiscardedRegResult(AType: TTypeDesc);
@@ -27617,13 +27607,13 @@ begin
   { Release what a DISCARDED record (or closure) result owns.  The callee
     handed its managed fields (or its environment reference) over; nothing
     else will let go of them. }
-  if AType.Kind = tyRecord then
+  if AType.Kind in [tyRecord, tyStaticArray] then
   begin
-    if not Self.IsRecordManagedClean(TRecordTypeDesc(AType)) then
+    if ArcTypeHasManagedContent(AType) then
     begin
       Self.Emit(#9'pushq %rbx');
       Self.Emit(Format(#9'leaq %s, %%rbx', [AScratch]));
-      Self.EmitRecordFieldReleases(TRecordTypeDesc(AType), '%rbx');
+      Self.EmitManagedReleaseAt(AType, '%rbx', True);
       Self.Emit(#9'popq %rbx');
     end;
   end

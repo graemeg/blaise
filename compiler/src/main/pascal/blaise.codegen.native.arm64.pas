@@ -5418,12 +5418,12 @@ begin
           EmitCallSym('_ClassRelease');
         end;
       end
-      else if (RT.Kind = tyRecord) and
-              not RecretManagedClean(TRecordTypeDesc(RT)) then
+      else if ArcTypeHasManagedContent(RT) then
       begin
+        { a record's fields, or a static array's elements }
         Self.Emit(#9'str x19, [sp, #-16]!');
         EmitSlotAddr('x19', Scratch);
-        Self.EmitRecordFieldReleases(TRecordTypeDesc(RT), 'x19', True);
+        Self.EmitManagedReleaseAt(RT, 'x19', True);
         Self.Emit(#9'ldr x19, [sp], #16');
       end;
     end;
@@ -7116,6 +7116,11 @@ begin
   if IsInlineBytesAgg(AExpr.ResolvedType) and
      (((AExpr is TFuncCallExpr) and
        (TFuncCallExpr(AExpr).ResolvedDecl <> nil)) or
+      { through a procedural variable, field or expression: as a scalar call
+        it left x8 to the callee as it was, which wrote through it }
+      ((AExpr is TFuncCallExpr) and TFuncCallExpr(AExpr).IsIndirectCall and
+       (TFuncCallExpr(AExpr).ResolvedProcType <> nil)) or
+      (AExpr is TIndirectFuncCallExpr) or IsProcFieldCallExpr(AExpr) or
       ((AExpr is TMethodCallExpr) and
        (TMethodCallExpr(AExpr).ResolvedMethod <> nil) and
        not TMethodCallExpr(AExpr).IsConstructorCall and
@@ -12373,10 +12378,12 @@ begin
     { statement-position call through a closure / method-pointer variable (a
       16-byte fat value): route to EmitFatPtrCall with the fat value's ADDRESS.
       The result (if any) is discarded — EmitFatPtrCall leaves it in x0/d0
-      harmlessly.  Mirrors the expression-position fat-callee arm. }
+      harmlessly, and an owned one is released.  Mirrors the
+      expression-position fat-callee arm. }
     EmitProcVarAddr('x9', ACall.Name);
     EmitFatPtrCall('x9',
       TProceduralTypeDesc(ACall.ResolvedProcType), ACall.Args);
+    EmitDiscardedProcResult(TProceduralTypeDesc(ACall.ResolvedProcType));
     Exit;
   end;
   if ACall.IsIndirectCall then

@@ -512,6 +512,9 @@ type
       end leaves the locals not yet released to the unwind, which releases
       them: they leaked, the epilogue was outside the frame's coverage }
     procedure TestDebug_EpilogueReleaseRaises;
+    { A static array from a procedural value crashed (arm64: assigned, x86-64:
+      discarded), and a discarded owned result of one leaked }
+    procedure TestDebug_ResultsOfProceduralValues;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -8557,6 +8560,57 @@ begin
     '3 caught kid 2 live=0' + LE +
     '4 caught kid 1 live=0' + LE +
     '5 caught kid 2 live=0' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ResultsOfProceduralValues;
+const
+  Src = '''
+    program StaPv;
+    uses SysUtils;
+    type
+      TSta = array[0..3] of string;
+      TBits = array[0..5] of Int;
+      TArr = array of string;
+      TF = function(N: Int): TSta;
+      TG = reference to function(N: Int): TBits;
+      TOb = function(N: Int): TObject;
+      TA = function(N: Int): TArr;
+      TRO = reference to function(N: Int): TObject;
+      TH = class F: TF; G: TG; O: TOb; A: TA; R: TRO; end;
+    function Mk(N: Int): TSta; begin Result[0] := 'a'; Result[3] := Result[0] + 'b'; end;
+    function MkO(N: Int): TObject; begin Result := TObject.Create(); end;
+    function MkA(N: Int): TArr; begin SetLength(Result, 2); Result[1] := IntToStr(N); end;
+    type TMk = reference to function: TG;
+    procedure Go;
+    var F: TF; G: TG; X: TSta; Y: TBits; H: TH; K: TMk; O: TOb; A: TA; R: TRO;
+    begin
+      F := @Mk; G := function(N: Int): TBits begin Result[5] := N; end;
+      H := TH.Create(); H.F := F; H.G := G;
+      O := @MkO; A := @MkA; R := function(N: Int): TObject begin Result := MkO(N); end;
+      H.O := O; H.A := A; H.R := R;
+      X := F(1); WriteLn(X[0], X[3]);
+      Y := G(2); WriteLn(Y[5]);
+      X := H.F(1); WriteLn(X[0], X[3]);
+      Y := H.G(3); WriteLn(Y[5]);
+      F(1); G(1); H.F(1); H.G(1); H.O(1); O(1); H.A(1); A(1); H.R(1); R(1);
+      K := function: TG begin Result := H.G; end;
+      Y := K()(9); WriteLn(Y[5]);
+    end;
+    begin Go(); end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'aab' + LE +
+    '2' + LE +
+    'aab' + LE +
+    '3' + LE +
+    '9' + LE, Output);
 end;
 
 initialization
