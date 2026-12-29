@@ -37,6 +37,9 @@ type
     procedure TestDebug_ValueMovesTheTarget_EveryType;
     { the trace of the same hazards, with the destructors they run }
     procedure TestDebug_ValueMovesTheTarget_Trace;
+    { @Obj().F and P := @O.F of a method-pointer field: the address of the
+      field, which x86-64 took for the forming of a method pointer }
+    procedure TestRun_AddressOfMethodPointerField;
   end;
 
 implementation
@@ -530,6 +533,32 @@ begin
     'i5 11: Range check error' + LE +
     'i1 shrink 12: Range check error' + LE +
     'o boom ~300 13: x' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestRun_AddressOfMethodPointerField;
+begin
+  AssertRunsOnAll('''
+    program MethodPtrAddr;
+    type
+      TMp = procedure of object;
+      PMp = ^TMp;
+      T = class
+        F: TMp;
+        N: Int;
+        procedure M();
+      end;
+    var O: T; P: PMp;
+    procedure T.M(); begin WriteLn('m', N); end;
+    function G(): T; begin Result := O; end;
+    function Q(): PMp; begin Result := @G().F; end;
+    begin
+      O := T.Create(); O.N := 4; O.F := @O.M;
+      P := @O.F; P^();
+      P := @G().F; P^();
+      P := Q(); P^();
+      O := nil;
+    end.
+    ''', 'm4' + LE + 'm4' + LE + 'm4' + LE, 0);
 end;
 
 initialization

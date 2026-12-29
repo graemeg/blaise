@@ -13681,6 +13681,7 @@ begin
     { @Obj.MethodName — method-pointer construction is handled at statement
       level (TAssignment) to write directly into the 16-byte destination slot. }
     if (AOE.Expr is TFieldAccessExpr) and
+       (TFieldAccessExpr(AOE.Expr).ResolvedMethod <> nil) and
        (TFieldAccessExpr(AOE.Expr).ResolvedType <> nil) and
        (TFieldAccessExpr(AOE.Expr).ResolvedType.Kind = tyProcedural) and
        TProceduralTypeDesc(TFieldAccessExpr(AOE.Expr).ResolvedType).IsMethodPtr then
