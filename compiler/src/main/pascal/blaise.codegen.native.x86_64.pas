@@ -859,6 +859,9 @@ type
       value: a class receiver as a whole, held to the end of the statement; of
       a record place its calls, indexes and pointers (PreEvalVarParts). }
     procedure EmitFieldRecvFirst(AFA: TFieldAssignment);
+    { Moves the owned interface pair on top of the stack to (%rcx), releases
+      what was there and drops the pair from the stack. }
+    procedure EmitMoveIntfTempToRcx;
     { %rax := %rax with a reference that the statement's end releases }
     procedure EmitHoldRax(AType: TTypeDesc);
     { AReg := the address of the field AFA writes: its receiver per shape
@@ -14629,6 +14632,22 @@ begin
     Self.Emit(Format(#9'addq $%d, %s', [AFA.FieldInfo.Offset, AReg]));
 end;
 
+procedure TX86_64Backend.EmitMoveIntfTempToRcx;
+begin
+  { the pair is stored, then the old obj released: a destructor the
+    release runs finds the new value
+    (BUG-20261217-arc-store-releases-before-store) }
+  Self.Emit(#9'pushq %rcx');
+  Self.Emit(#9'movq (%rcx), %rdi');
+  Self.Emit(#9'movq 8(%rsp), %rax');
+  Self.Emit(#9'movq %rax, (%rcx)');
+  Self.Emit(#9'movq 16(%rsp), %rax');
+  Self.Emit(#9'movq %rax, 8(%rcx)');
+  Self.Emit(#9'callq _ClassRelease');
+  Self.Emit(#9'popq %rcx');
+  Self.Emit(#9'addq $16, %rsp');
+end;
+
 procedure TX86_64Backend.EmitHoldRax(AType: TTypeDesc);
 begin
   Self.Emit(#9'pushq %rax');
@@ -21611,18 +21630,7 @@ begin
           Self.Emit(#9'imulq $16, %rax');
           Self.Emit(#9'addq %rax, %rcx');     { element address }
         end;
-        { the pair is stored, then the old obj released: a destructor the
-          release runs finds the new value
-          (BUG-20261217-arc-store-releases-before-store) }
-        Self.Emit(#9'pushq %rcx');
-        Self.Emit(#9'movq (%rcx), %rdi');
-        Self.Emit(#9'movq 8(%rsp), %rax');
-        Self.Emit(#9'movq %rax, (%rcx)');
-        Self.Emit(#9'movq 16(%rsp), %rax');
-        Self.Emit(#9'movq %rax, 8(%rcx)');
-        Self.Emit(#9'callq _ClassRelease');
-        Self.Emit(#9'popq %rcx');
-        Self.Emit(#9'addq $16, %rsp');
+        Self.EmitMoveIntfTempToRcx();
         Self.Emit(#9'popq %rbx');
         Exit;
       end;
@@ -23462,6 +23470,17 @@ begin
     save it, evaluate pointer into %rcx, then store through (%rcx). }
   if AStmt is TPointerWriteStmt then
   begin
+    { left to right: a pointer that makes a call comes first, any other is
+      read after the value, which may change it }
+    if (FPreArgs.IndexOf(TPointerWriteStmt(AStmt).PtrExpr) < 0) and
+       PointerFirst(TPointerWriteStmt(AStmt)) then
+    begin
+      PreMark := FPreArgs.Count;
+      Self.PreEvalNode(AStmt, TPointerWriteStmt(AStmt).PtrExpr);
+      Self.EmitStmtBody(AStmt);
+      Self.DropPreArgs(PreMark);
+      Exit;
+    end;
     if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
        (TPointerWriteStmt(AStmt).BaseTy.IsString() or
         (TPointerWriteStmt(AStmt).BaseTy.Kind in [tyClass, tyDynArray])) then
@@ -23498,16 +23517,32 @@ begin
         (obj at +0, itab at +8).  Without this arm the store fell through to
         the scalar path, which wrote only the 8-byte obj with NO retain and
         left the itab stale: TList<IFoo> was silently non-owning and the slot
-        dangled once the source variable died.  Compute the destination into
-        the callee-saved %r14 (it must survive the helper's ARC calls) and
-        delegate to EmitInterfaceToFieldSlotsAt, exactly as the static-array
-        interface element write does. }
-      Self.Emit(#9'pushq %r14');
-      Self.EmitExprToEax(TPointerWriteStmt(AStmt).PtrExpr);
-      Self.Emit(#9'movq %rax, %r14');
-      Self.EmitInterfaceToFieldSlotsAt(TPointerWriteStmt(AStmt).ValExpr,
-        '%r14', 0, TPointerWriteStmt(AStmt).BaseTy);
-      Self.Emit(#9'popq %r14');
+        dangled once the source variable died.  A value that may call goes to
+        a temporary first, as for an array-field element: it may move the
+        target. }
+      if ExprMayCall(TPointerWriteStmt(AStmt).ValExpr) then
+      begin
+        Self.Emit(#9'pushq %rbx');
+        Self.Emit(#9'subq $16, %rsp');
+        Self.Emit(#9'movq $0, (%rsp)');
+        Self.Emit(#9'movq $0, 8(%rsp)');
+        Self.Emit(#9'movq %rsp, %rbx');
+        Self.EmitInterfaceToFieldSlotsAt(TPointerWriteStmt(AStmt).ValExpr,
+          '%rbx', 0, TPointerWriteStmt(AStmt).BaseTy);
+        Self.EmitExprToEax(TPointerWriteStmt(AStmt).PtrExpr);
+        Self.Emit(#9'movq %rax, %rcx');
+        Self.EmitMoveIntfTempToRcx();
+        Self.Emit(#9'popq %rbx');
+      end
+      else
+      begin
+        Self.Emit(#9'pushq %r14');
+        Self.EmitExprToEax(TPointerWriteStmt(AStmt).PtrExpr);
+        Self.Emit(#9'movq %rax, %r14');
+        Self.EmitInterfaceToFieldSlotsAt(TPointerWriteStmt(AStmt).ValExpr,
+          '%r14', 0, TPointerWriteStmt(AStmt).BaseTy);
+        Self.Emit(#9'popq %r14');
+      end;
     end
     else if (TPointerWriteStmt(AStmt).BaseTy <> nil) and
             (TPointerWriteStmt(AStmt).BaseTy.Kind = tyDouble) then

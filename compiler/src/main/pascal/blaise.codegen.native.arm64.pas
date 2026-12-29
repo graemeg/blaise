@@ -15632,11 +15632,20 @@ end;
 procedure TArm64Backend.EmitPointerWrite(AStmt: TPointerWriteStmt);
 var
   Owned: Boolean;
+  PreMark: Int;
 begin
-  { P^ := V.  Value first, then pointer — evaluating the value cannot
-    invalidate a parked pointer, and an ARC release of the old pointee
-    happens only after the new value holds its own reference (a self-
-    assign through the pointer stays safe). }
+  { P^ := V.  Left to right: a pointer that makes a call comes first, any
+    other is read after the value, which may change it.  An ARC release of
+    the old pointee happens only after the new value holds its own reference
+    (a self-assign through the pointer stays safe). }
+  if (FPreNodes.IndexOf(AStmt.PtrExpr) < 0) and PointerFirst(AStmt) then
+  begin
+    PreMark := FPreNodes.Count;
+    Self.PreEvalNode(AStmt.PtrExpr);
+    EmitPointerWrite(AStmt);
+    DropPreNodes(PreMark);
+    Exit;
+  end;
   if AStmt.BaseTy = nil then
     InternalError('pointer write with no pointee type (the front end ' +
       'resolves P^)', AStmt);
@@ -15668,18 +15677,20 @@ begin
       EmitArcSwapAt('x9', '_ClassRelease');
     Exit;
   end;
-  { Interface pointee: a 16-byte fat pointer (obj at +0, itab at +8).  The
-    x86-64 backend delegates this to EmitInterfaceToFieldSlotsAt; arm64 has no
-    address-based fat-pointer store helper yet (its interface handling is all
-    named-slot based), so fail loud rather than emit a half-store that writes
-    the obj word and leaves the itab stale. }
   if AStmt.BaseTy.Kind = tyInterface then
   begin
-    { P^ := Intf: the pointee is an (obj, itab) pair -- the shared pair
-      store retains the new obj, releases the old and writes both halves }
+    { P^ := Intf: the pointee is an (obj, itab) pair.  The new obj is
+      retained, both halves written, then the old obj released. }
+    if not EmitIntfPairToX0X1(AStmt.ValExpr, AStmt.BaseTy) then
+    begin
+      Self.Emit(#9'stp x0, x1, [sp, #-16]!');
+      EmitCallSym('_ClassAddRef');
+      Self.Emit(#9'ldp x0, x1, [sp], #16');
+    end;
+    Self.Emit(#9'stp x0, x1, [sp, #-16]!');        { [pair] }
     Self.EmitExprToX0(AStmt.PtrExpr);
-    EmitPushX0();
-    EmitIntfStoreStacked(0, AStmt.ValExpr, AStmt.BaseTy);
+    Self.Emit(#9'mov x9, x0');
+    EmitPairSwapAt('x9', 0, 0);
     Exit;
   end;
   if IsMethodPtrType(AStmt.BaseTy) then
@@ -15720,11 +15731,10 @@ begin
   if IsJumboSetType(AStmt.BaseTy) then
   begin
     { P^ := <jumbo set>: copy the bitmap }
-    Self.EmitExprToX0(AStmt.PtrExpr);
-    EmitPushX0();
     Self.EmitExprToX0(AStmt.ValExpr);
-    Self.Emit(#9'mov x1, x0');
-    EmitPopTo('x0');
+    EmitPushX0();
+    Self.EmitExprToX0(AStmt.PtrExpr);
+    EmitPopTo('x1');
     EmitIntLiteral('x2', AStmt.BaseTy.RawSize());
     EmitCallSym('memcpy');
     Exit;
@@ -15738,8 +15748,6 @@ begin
       TRANSFER, so it is not retained again; a static array's call result is
       borrowed scratch, so its elements are always retained.  The two
       addresses live in callee-saved x19/x22 across the walk calls. }
-    Self.EmitExprToX0(AStmt.PtrExpr);
-    EmitPushX0();                                  { [ptr] }
     Self.Emit(#9'stp x19, x22, [sp, #-16]!');
     Owned := IsRecordCallArg(AStmt.ValExpr);
     if Owned then
@@ -15747,7 +15755,8 @@ begin
     else
       EmitRecAddrToX0(AStmt.ValExpr);
     Self.Emit(#9'mov x19, x0');
-    Self.Emit(#9'ldr x22, [sp, #16]');
+    Self.EmitExprToX0(AStmt.PtrExpr);
+    Self.Emit(#9'mov x22, x0');
     if (AStmt.BaseTy.Kind = tyRecord) and AggHasManaged(AStmt.BaseTy) then
     begin
       if not Owned then
@@ -15768,7 +15777,6 @@ begin
       EmitCallSym('memcpy');
     end;
     Self.Emit(#9'ldp x19, x22, [sp], #16');
-    Self.Emit(#9'add sp, sp, #16');                { drop the pointer }
     Exit;
   end;
   Self.EmitExprToX0(AStmt.ValExpr);

@@ -282,6 +282,8 @@ function FieldAddrAfterValue(AStmt: TFieldAssignment): Boolean;
   := V in a method) whose value may call: it may put another object there and
   free the first, so the variable is read after the value. }
 function FieldRecvMayMove(AStmt: TFieldAssignment): Boolean;
+{ True for P^ := V whose pointer makes a call, which comes before the value. }
+function PointerFirst(AStmt: TPointerWriteStmt): Boolean;
 { True for a field write whose receiver expression makes a call, which comes
   before the index and the value; a value that nothing can change may be
   loaded before it. }
@@ -1199,6 +1201,16 @@ begin
     (AStmt.IsElemWrite or
      not ((V is TIntLiteral) or (V is TFloatLiteral) or
           (V is TStringLiteral) or (V is TNilLiteral)));
+end;
+
+function PointerFirst(AStmt: TPointerWriteStmt): Boolean;
+var
+  V: TASTExpr;
+begin
+  V := AStmt.ValExpr;
+  Result := ExprMayCall(AStmt.PtrExpr) and
+    not ((V is TIntLiteral) or (V is TFloatLiteral) or
+         (V is TStringLiteral) or (V is TNilLiteral));
 end;
 
 function PlaceHasIndex(AExpr: TASTExpr): Boolean;

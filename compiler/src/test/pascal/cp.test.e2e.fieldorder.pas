@@ -8,9 +8,9 @@
 
 unit cp.test.e2e.fieldorder;
 
-{ The order of a write to a field: 'Recv.F := V' evaluates a receiver
-  that contains a call first, then the value, and forms the address of the
-  field last (ADR-0153).  Two of the programs are generated: every type a
+{ The order of a write to a field: 'Recv.F := V' and 'P()^ := V' evaluate a
+  receiver that contains a call first, then the value, and form the address of
+  the field last (ADR-0153).  Two of the programs are generated: every type a
   field can have, through every kind of receiver, because each code generator
   has a separate store for most types. }
 
@@ -207,6 +207,7 @@ begin
     ''' + EachType('''
     procedure TC.Set$N(AV: $T); begin F$N := AV; end;
     function V$N(): $T; begin T := T + 'v'; Result := $V; end;
+    function Q$N(): P$N; begin T := T + 'r'; Result := @G.F$N; end;
     procedure Do$N();
     begin
       GetG().F$N := V$N(); Check('object $N');
@@ -217,6 +218,7 @@ begin
       D[I(1)].F$N := V$N(); Check('array of records $N');
       O[I(1)].F$N := V$N(); Check('array of objects $N');
       RecPtr()^.F$N := V$N(); Check('pointer to record $N');
+      Q$N()^ := V$N(); Check('pointer $N');
     end;
 
     ''') + '''
@@ -226,7 +228,7 @@ begin
 
     ''' + EachType('  Do$N();' + LE) +
     '  WriteLn(''checked '', Checked);' + LE + 'end.' + LE,
-    'checked ' + IntToStr(8 * Length(FieldTypes)) + LE, 0);
+    'checked ' + IntToStr(9 * Length(FieldTypes)) + LE, 0);
 end;
 
 procedure TE2EFieldOrderTests.TestDebug_ValueMovesTheTarget_EveryType;
@@ -310,6 +312,7 @@ begin
         2: begin Z$N := nil; W$N := nil; end;
       end;
     end;
+    function Q$N(): P$N; begin Result := @GetG().F$N; end;
     procedure Reset$N();
     begin
       Reset();
@@ -349,6 +352,9 @@ begin
       Reset$N(); K := G;
       try GetG().Inner.F$N := V$N(); R := $C[K.Inner.F$N]$ except on E: Exception do R := E.Message end;
       Check('GetG().Inner.F $N', R, Want('$X', False));
+      Reset$N(); K := G;
+      try Q$N()^ := V$N(); R := $C[K.F$N]$ except on E: Exception do R := E.Message end;
+      Check('Q()^ $N', R, Want('$X', False));
       { nothing but the statement holds the object the value replaces }
       Reset$N(); K := nil;
       try GetG().F$N := V$N(); except on E: Exception do R := E.Message end;
@@ -367,7 +373,7 @@ begin
       WriteLn('alive ', Alive, ' checked ', Checked, ' end');
     end.
     ''',
-    'alive 0 checked ' + IntToStr(5 * (10 * Length(FieldTypes) + 6)) + ' end');
+    'alive 0 checked ' + IntToStr(5 * (11 * Length(FieldTypes) + 6)) + ' end');
 end;
 
 procedure TE2EFieldOrderTests.TestDebug_ValueMovesTheTarget_Trace;
