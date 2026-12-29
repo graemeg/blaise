@@ -79,6 +79,22 @@ type
     ParentWaits: Boolean;        { its parent is not declared yet }
   end;
 
+  { An interface of the block being analysed, or an instance of a generic one,
+    that has not all its members: they name types declared later. }
+  TOpenInterface = class
+    [Unretained] Desc: TInterfaceTypeDesc;
+    [Unretained] Def: TInterfaceTypeDef;
+    Name: string;
+    DeclUnit: string;            { an instance's: its generic's }
+    [Unretained] ParamNames: TStringList;  { an instance's; else nil }
+    Args: TStringList;
+    ArgTypes: TObjectList;       { what Args were where the instance was
+                                   written; not owned }
+    [Unretained] Block: TBlock;  { the types being analysed then, or nil }
+    MethodsDone: Boolean;        { the parent and all methods are there }
+    Line, Col: Int;
+  end;
+
   { What StepOut left. }
   TSetAside = class
     Scopes: TObjectList;
@@ -271,6 +287,7 @@ type
     FWaitingDesc:          TRecordTypeDesc;  { not owned: its descriptor }
     FWaitingInstances:     TObjectList;  { owned TWaitingInstance }
     FOpenInstances:        TObjectList;  { owned TOpenInstance }
+    FOpenInterfaces:       TObjectList;  { owned TOpenInterface }
     FImporting:            Boolean;      { FDeclaring for a cached unit }
     FDeclaring:            Boolean;      { the types of a block are being
                                            declared: none has members yet }
@@ -820,6 +837,31 @@ type
       used as an array index type when OrdinalIndexRange said no. }
     procedure RejectArrayIndexType(const AName: string; AIdxType: TTypeDesc);
     procedure RejectCyclicIntfParent(AIntf: TInterfaceTypeDesc; ALine, ACol: Int);
+    { Notes ADesc, declared by ADef, as one that has no members yet. }
+    function OpenInterface(ADesc: TInterfaceTypeDesc; ADef: TInterfaceTypeDef;
+      ALine, ACol: Int): TOpenInterface;
+    { The parent of an open interface, if it is known already: a constraint
+      may ask for it while the types are being declared. }
+    procedure SetEarlyIntfParent(AOpen: TOpenInterface);
+    { Its parent, its parent's methods and its own, after its ancestors have
+      theirs. }
+    procedure AddIntfMethods(AOpen: TOpenInterface);
+    { The properties of an interface that has its methods, and the types of
+      parameters that were not known before.  ALast: what is unknown now is
+      an error. }
+    procedure AddIntfProperties(AOpen: TOpenInterface; ALast: Boolean);
+    { AddIntfMethods or, with AProperties, AddIntfProperties, seen from where
+      the interface is declared. }
+    procedure FillInterface(AOpen: TOpenInterface;
+      AProperties, ALast: Boolean);
+    { The same for every open interface of ABlock. }
+    procedure FillInterfaces(ABlock: TBlock; AProperties, ALast: Boolean);
+    { An error in an open interface: at its declaration, or where the
+      instance is written. }
+    procedure OpenInterfaceError(AOpen: TOpenInterface; const AText: string);
+    { A name in the declaration of AOpen, with its type arguments. }
+    function OpenInterfaceName(AOpen: TOpenInterface;
+      const AName: string): string;
     { Warn when an enum's declared ordinals are so sparse that indexing an
       array by it allocates far more slots than the enum has members.  The
       span is correct but easy to reach unintentionally: (HTTP_OK = 200,
@@ -1894,6 +1936,9 @@ type
       ADeclUnit: string; AArgs: TStringList): TOpenInstance;
     function FindOpenInstance(const AInstName: string): TOpenInstance;
     function OpenInstanceOf(ADesc: TTypeDesc): TOpenInstance;
+    { Whether AClass or an ancestor has a method AName. }
+    function HasMethodOfName(AClass: TRecordTypeDesc;
+      const AName: string): Boolean;
     { Leaves the instance as it is, to be finished later. }
     procedure ParkInstance(AInst: TOpenInstance; AObj: TGenericInstanceBase);
     { Builds what the parked instance ADesc lacks, if its parent allows. }
@@ -2025,6 +2070,9 @@ type
       fields; FinishImportedInstances builds the instances whose parent is
       complete. }
     procedure BeginImportedTypes;
+    { Gives AIntf, an instance of a generic interface that waits, the methods
+      of its ancestors and its own. }
+    procedure FillImportedInterface(AIntf: TInterfaceTypeDesc);
     procedure EndImportedNames;
     procedure FinishImportedInstances;
 
@@ -2789,6 +2837,7 @@ begin
   FInstances := TStringList.Create();
   FWaitingInstances := TObjectList.Create(True);
   FOpenInstances := TObjectList.Create(True);
+  FOpenInterfaces := TObjectList.Create(True);
   FEnumMemberRefs       := TObjectList.Create(True);  { owns the holders }
   FEnumOrderCounter     := 0;
   FGenericFuncTemplates := TStringList.Create();
@@ -2895,6 +2944,7 @@ begin
   FInstances.Free();
   FWaitingInstances.Free();
   FOpenInstances.Free();
+  FOpenInterfaces.Free();
   FGenericViews.Free();
   FBoundStatics.Free();
   FUnitChainLists.Free();
@@ -6728,6 +6778,8 @@ var
   PinSym:   TSymbol;
   SavedHiddenName, SavedHiddenUnit: string;
   Inst: TOpenInstance;
+  Known: TObjectList;
+  InstSym: TSymbol;
 begin
   Result := False;
   AHidden := False;
@@ -6743,7 +6795,18 @@ begin
   { Resolve the type arguments HERE, where the instantiation was written, before
     the view changes what their names mean.  Split exactly as the
     Instantiate*Core routines split them, so the pins match their spellings. }
+  Known := nil;
   Inst := Self.FindOpenInstance(AInstName);
+  if Inst <> nil then
+    Known := Inst.ArgTypes
+  else if FOpenInterfaces.Count > 0 then
+  begin
+    InstSym := FTable.GlobalScope().LookupLocal(AInstName);
+    if (InstSym <> nil) and (InstSym.TypeDesc is TInterfaceTypeDesc) and
+       (TInterfaceTypeDesc(InstSym.TypeDesc).Open <> nil) then
+      Known :=
+        TOpenInterface(TInterfaceTypeDesc(InstSym.TypeDesc).Open).ArgTypes;
+  end;
   BrOpen := StrPos('<', AInstName);
   if BrOpen >= 0 then
   begin
@@ -6760,8 +6823,8 @@ begin
           SavedHiddenName := FTable.LastHiddenName;
           SavedHiddenUnit := FTable.LastHiddenUnit;
           FTable.ClearLastHidden();
-          if Inst <> nil then
-            ArgType := TTypeDesc(Inst.ArgTypes.Items[I])
+          if Known <> nil then
+            ArgType := TTypeDesc(Known.Items[I])
           else
             ArgType := FindTypeOrInstantiate(Args.Strings[I]);
           if (ArgType <> nil) or (FTable.LastHiddenName = '') then
@@ -9741,7 +9804,15 @@ begin
         Self.UseSiteError(Format(
           'Unknown interface ''%s'' in implements list of ''%s''',
           [Key, ATypeName]));
-      RT.AddImplements(TInterfaceTypeDesc(FldType));
+      IntfDesc := TInterfaceTypeDesc(FldType);
+      RT.AddImplements(IntfDesc);
+      { an instance of a cached unit was judged with its source }
+      if (FProg <> nil) or (FCurrentUnit <> nil) then
+        for K := 0 to IntfDesc.MethodCount() - 1 do
+          if not Self.HasMethodOfName(RT, IntfDesc.MethodName(K)) then
+            Self.UseSiteError(Format('Class ''%s'' does not implement ' +
+              'method ''%s'' from interface ''%s''',
+              [ATypeName, IntfDesc.MethodName(K), Key]));
     end;
 
     if Resumed then
@@ -9806,6 +9877,18 @@ begin
   Result := nil;
   if ADesc is TRecordTypeDesc then
     Result := TOpenInstance(TRecordTypeDesc(ADesc).OpenInstance);
+end;
+
+function TSemanticAnalyser.HasMethodOfName(AClass: TRecordTypeDesc;
+  const AName: string): Boolean;
+begin
+  while AClass <> nil do
+  begin
+    if AClass.FindMethodSym(AName) <> '' then
+      Exit(True);
+    AClass := AClass.Parent;
+  end;
+  Result := False;
 end;
 
 procedure TSemanticAnalyser.ParkInstance(AInst: TOpenInstance;
@@ -9878,6 +9961,12 @@ begin
   FDeclaring := True;
 end;
 
+procedure TSemanticAnalyser.FillImportedInterface(AIntf: TInterfaceTypeDesc);
+begin
+  if AIntf.Open <> nil then
+    Self.FillInterface(TOpenInterface(AIntf.Open), False, False);
+end;
+
 procedure TSemanticAnalyser.EndImportedNames;
 begin
   FImporting := False;
@@ -9885,6 +9974,8 @@ begin
   { judged where they were written, see ResolveImportedTypeName }
   FTable.SuppressVisibility := FTable.SuppressVisibility + 1;
   try
+    Self.FillInterfaces(nil, False, False);
+    Self.FillInterfaces(nil, True, True);
     Self.FoldWaitingInstances();
   finally
     FTable.SuppressVisibility := FTable.SuppressVisibility - 1;
@@ -9970,6 +10061,13 @@ begin
     Inst := TOpenInstance(FOpenInstances.Items[I]);
     if Inst.ParentWaits and (Inst.Block = ABlock) then
       Self.SetInstanceParent(Inst, Inst.ParentName);
+    Inc(I);
+  end;
+  I := 0;
+  while I < FOpenInterfaces.Count do
+  begin
+    if TOpenInterface(FOpenInterfaces.Items[I]).Block = ABlock then
+      Self.SetEarlyIntfParent(TOpenInterface(FOpenInterfaces.Items[I]));
     Inc(I);
   end;
   Result := TObjectList.Create(False);
@@ -10396,14 +10494,10 @@ var
   Args:        TStringList;
   Templ:       TGenericInterfaceDef;
   TemplObj:    TObject;
-  I, K:        Int;
-  MDecl:       TMethodDecl;
-  Par:         TMethodParam;
+  I:           Int;
   Sym:         TSymbol;
   GII:         TGenericInterfaceInstance;
-  VarFlags:    string;
-  ParentName:  string;
-  ParentDesc:  TTypeDesc;
+  Open:        TOpenInterface;
 begin
   Result := nil;
 
@@ -10439,56 +10533,20 @@ begin
     Result := FTable.NewInterfaceType(ATypeName);
     Sym    := TSymbol.Create(ATypeName, skType, Result);
     FTable.DefineGlobal(Sym);
-
-    { Resolve an optional PARENT interface and inherit its methods, mirroring
-      the non-generic path in AnalyseTypeDecls.  The parent name is written in
-      terms of THIS template's parameters (IDeriv<T> = interface(IBase<T>)), so
-      substitute them first — IBase<T> with T:=Integer becomes IBase<Integer>,
-      which FindTypeOrInstantiate then materialises like any other instance.  A
-      concrete parent (interface(IBase<Integer>)) substitutes to itself.
-      Parent methods are added BEFORE the template's own, matching the
-      non-generic ordering so an override keeps the same slot order. }
-    if Templ.IntfDef.ParentName <> '' then
-    begin
-      ParentName := SubstTypeParam(Templ.IntfDef.ParentName,
-        Templ.ParamNames, Args);
-      ParentDesc := Self.FindTypeOrInstantiate(ParentName);
-      if (ParentDesc = nil) or not (ParentDesc is TInterfaceTypeDesc) then
-        SemanticError(
-          Format('Unknown parent interface ''%s'' for ''%s''',
-            [ParentName, ATypeName]), 0, 0);
-      Result.Parent := TInterfaceTypeDesc(ParentDesc);
-      Self.RejectCyclicIntfParent(Result, 0, 0);
-      for I := 0 to Result.Parent.MethodCount() - 1 do
-        Result.AddMethod(Result.Parent.MethodName(I),
-          Result.Parent.MethodReturnTypeName(I),
-          Result.Parent.MethodParamVarFlagsStr(I),
-          Result.Parent.CloneMethodParams(I));
-    end;
-
-    { Register interface method names with substituted return types + var-param flags }
-    for I := 0 to Templ.IntfDef.Methods.Count - 1 do
-    begin
-      MDecl    := TMethodDecl(Templ.IntfDef.Methods.Items[I]);
-      VarFlags := '';
-      for K := 0 to MDecl.Params.Count - 1 do
-      begin
-        Par := TMethodParam(MDecl.Params.Items[K]);
-        if K > 0 then VarFlags := VarFlags + ',';
-        if Par.IsVarParam then VarFlags := VarFlags + '1'
-                          else VarFlags := VarFlags + '0';
-      end;
-      Result.AddMethod(MDecl.Name,
-        SubstTypeParam(MDecl.ReturnTypeName, Templ.ParamNames, Args),
-        VarFlags, IntfParamInfosFor(MDecl, Templ.ParamNames, Args));
-    end;
+    Open := Self.OpenInterface(Result, Templ.IntfDef, 0, 0);
+    Open.DeclUnit := FTable.GenericDeclUnit(BaseName);
+    Open.ParamNames := Templ.ParamNames;
+    Open.Args := TStringList.Create();
+    Open.Args.AddStrings(Args);
+    Open.ArgTypes := TObjectList.Create(False);
+    for I := 0 to Args.Count - 1 do
+      Open.ArgTypes.Add(Self.FindJudgedType(Args.Strings[I]));
 
     { Register the instantiation for codegen }
     GII          := TGenericInterfaceInstance.Create();
     GII.InstName := ATypeName;
     GII.IntfDef  := nil;
     GII.TypeDesc := Result;
-    TakeInstanceDeps(GII);
     Result.GenericInst := GII;
     if FCurrentUnit <> nil then
       FCurrentUnit.GenericIntfInstances.Add(GII)
@@ -10496,6 +10554,17 @@ begin
       FProg.GenericIntfInstances.Add(GII)
     else
       FPendingGenericIntfInstances.Add(GII);
+
+    { While the types of a block are being declared the members wait: they,
+      or those of an ancestor, may name one that comes later. }
+    if FDeclaring then
+      Self.SetEarlyIntfParent(Open)
+    else
+    begin
+      Self.AddIntfMethods(Open);
+      Self.AddIntfProperties(Open, FTypeBlock = nil);
+    end;
+    TakeInstanceDeps(GII);
   finally
     Args.Free();
   end;
@@ -12872,6 +12941,274 @@ begin
       SemanticError(Format('Cyclic interface inheritance: %s', [Chain]),
         ALine, ACol);
     P := P.Parent;
+  end;
+end;
+
+function TSemanticAnalyser.OpenInterface(ADesc: TInterfaceTypeDesc;
+  ADef: TInterfaceTypeDef; ALine, ACol: Int): TOpenInterface;
+begin
+  Result := TOpenInterface.Create();
+  Result.Desc := ADesc;
+  Result.Def := ADef;
+  Result.Name := ADesc.Name;
+  Result.Block := FTypeBlock;
+  Result.Line := ALine;
+  Result.Col := ACol;
+  FOpenInterfaces.Add(Result);
+  ADesc.Open := Result;
+end;
+
+procedure TSemanticAnalyser.OpenInterfaceError(AOpen: TOpenInterface;
+  const AText: string);
+begin
+  if AOpen.ParamNames <> nil then
+    Self.UseSiteError(AText)
+  else
+    SemanticError(AText, AOpen.Line, AOpen.Col);
+end;
+
+function TSemanticAnalyser.OpenInterfaceName(AOpen: TOpenInterface;
+  const AName: string): string;
+begin
+  if (AOpen.ParamNames = nil) or (AName = '') then
+    Result := AName
+  else
+    Result := SubstTypeParam(AName, AOpen.ParamNames, AOpen.Args);
+end;
+
+procedure TSemanticAnalyser.SetEarlyIntfParent(AOpen: TOpenInterface);
+var
+  ParentName: string;
+  Parent: TTypeDesc;
+  Up: TInterfaceTypeDesc;
+begin
+  { one that is missing, or among its own descendants, is AddIntfMethods' to
+    refuse }
+  ParentName := Self.OpenInterfaceName(AOpen, AOpen.Def.ParentName);
+  if (ParentName = '') or (AOpen.Desc.Parent <> nil) or
+     (Self.PendingNameIn(ParentName) <> '') then
+    Exit;
+  try
+    Parent := Self.FindTypeOrInstantiate(ParentName);
+  except
+    { a constraint may ask for members of its type arguments }
+    on E: ESemanticError do
+      Exit;
+  end;
+  if not (Parent is TInterfaceTypeDesc) then
+    Exit;
+  Up := TInterfaceTypeDesc(Parent);
+  while (Up <> nil) and (Up <> AOpen.Desc) do
+    Up := Up.Parent;
+  if Up = nil then
+    AOpen.Desc.Parent := TInterfaceTypeDesc(Parent);
+end;
+
+procedure TSemanticAnalyser.AddIntfMethods(AOpen: TOpenInterface);
+var
+  ParentName, VarFlags: string;
+  Parent: TTypeDesc;
+  Up: TInterfaceTypeDesc;
+  MDecl: TMethodDecl;
+  I, K: Int;
+begin
+  if AOpen.MethodsDone then
+    Exit;
+  if (AOpen.Def.ParentName <> '') and (AOpen.Desc.Parent = nil) then
+  begin
+    ParentName := Self.OpenInterfaceName(AOpen, AOpen.Def.ParentName);
+    Parent := Self.FindTypeOrInstantiate(ParentName);
+    if not (Parent is TInterfaceTypeDesc) then
+      Self.OpenInterfaceError(AOpen, Format(
+        'Unknown parent interface ''%s'' for ''%s''',
+        [ParentName, AOpen.Name]));
+    AOpen.Desc.Parent := TInterfaceTypeDesc(Parent);
+    Self.RejectCyclicIntfParent(AOpen.Desc, AOpen.Line, AOpen.Col);
+  end;
+  AOpen.MethodsDone := True;
+  { its parent's come first, so that an itab of its parent's methods is the
+    start of its own }
+  Up := AOpen.Desc.Parent;
+  if Up <> nil then
+  begin
+    if Up.Open <> nil then
+      Self.FillInterface(TOpenInterface(Up.Open), False, False);
+    for I := 0 to Up.MethodCount() - 1 do
+      AOpen.Desc.AddMethod(Up.MethodName(I), Up.MethodReturnTypeName(I),
+        Up.MethodParamVarFlagsStr(I), Up.CloneMethodParams(I));
+  end;
+  for I := 0 to AOpen.Def.Methods.Count - 1 do
+  begin
+    MDecl := TMethodDecl(AOpen.Def.Methods.Items[I]);
+    VarFlags := '';
+    for K := 0 to MDecl.Params.Count - 1 do
+    begin
+      if K > 0 then
+        VarFlags := VarFlags + ',';
+      if TMethodParam(MDecl.Params.Items[K]).IsVarParam then
+        VarFlags := VarFlags + '1'
+      else
+        VarFlags := VarFlags + '0';
+    end;
+    AOpen.Desc.AddMethod(MDecl.Name,
+      Self.OpenInterfaceName(AOpen, MDecl.ReturnTypeName), VarFlags,
+      IntfParamInfosFor(MDecl, AOpen.ParamNames, AOpen.Args));
+  end;
+end;
+
+procedure TSemanticAnalyser.AddIntfProperties(AOpen: TOpenInterface;
+  ALast: Boolean);
+var
+  Intf: TInterfaceTypeDesc;
+  Decl: TPropertyDecl;
+  Info: TPropertyInfo;
+  Param: TIntfParamInfo;
+  TypeDesc, IndexType: TTypeDesc;
+  TypeName: string;
+  Params: TObjectList;
+  I, J: Int;
+  Left: Boolean;
+begin
+  Intf := AOpen.Desc;
+  Left := False;
+  for I := 0 to Intf.MethodCount() - 1 do
+  begin
+    Params := Intf.MethodParams(I);
+    if Params = nil then
+      Continue;
+    for J := 0 to Params.Count - 1 do
+    begin
+      Param := TIntfParamInfo(Params.Items[J]);
+      if (Param.TypeDesc <> nil) or Param.IsOpenArray or
+         (StrPos('<', Param.TypeName) >= 0) or
+         not SameText(Param.DeclUnit, FCurrentUnitName) then
+        Continue;
+      Param.TypeDesc := LookupDeclaredType(Param.TypeName);
+      if Param.TypeDesc = nil then
+        Left := True;
+    end;
+  end;
+  { Accessors must be methods of the interface itself or an inherited one:
+    interfaces have no fields. }
+  for I := 0 to AOpen.Def.Properties.Count - 1 do
+  begin
+    Decl := TPropertyDecl(AOpen.Def.Properties.Items[I]);
+    if Intf.HasOwnProperty(Decl.Name) then
+      Continue;
+    if (Decl.ReadName <> '') and not Intf.HasMethod(Decl.ReadName) then
+      Self.OpenInterfaceError(AOpen, Format('Interface property ''%s.%s'': ' +
+        'read accessor ''%s'' is not a method of the interface',
+        [AOpen.Name, Decl.Name, Decl.ReadName]));
+    if (Decl.WriteName <> '') and not Intf.HasMethod(Decl.WriteName) then
+      Self.OpenInterfaceError(AOpen, Format('Interface property ''%s.%s'': ' +
+        'write accessor ''%s'' is not a method of the interface',
+        [AOpen.Name, Decl.Name, Decl.WriteName]));
+    TypeName := Self.OpenInterfaceName(AOpen, Decl.TypeName);
+    TypeDesc := Self.FindTypeOrInstantiate(TypeName);
+    IndexType := nil;
+    if (TypeDesc <> nil) and (Decl.IndexTypeName <> '') then
+    begin
+      TypeName := Self.OpenInterfaceName(AOpen, Decl.IndexTypeName);
+      IndexType := Self.FindTypeOrInstantiate(TypeName);
+    end;
+    if (TypeDesc = nil) or (Decl.IndexTypeName <> '') and (IndexType = nil) then
+    begin
+      if ALast then
+        Self.OpenInterfaceError(AOpen, Format(
+          'Unknown type ''%s'' for interface property ''%s.%s''',
+          [TypeName, AOpen.Name, Decl.Name]));
+      Left := True;
+      Continue;
+    end;
+    Info := TPropertyInfo.Create();
+    Info.Name := Decl.Name;
+    Info.TypeDesc := TypeDesc;
+    { Canonical method casing: link-time symbols are case-sensitive. }
+    if Decl.ReadName <> '' then
+      Info.ReadMethod := Intf.MethodName(Intf.MethodIndex(Decl.ReadName));
+    if Decl.WriteName <> '' then
+      Info.WriteMethod := Intf.MethodName(Intf.MethodIndex(Decl.WriteName));
+    Info.IndexParamName := Decl.IndexParamName;
+    Info.IndexTypeDesc := IndexType;
+    Info.IsDefault := Decl.IsDefault;
+    Intf.AddProperty(Info);
+  end;
+  if ALast or not Left then
+  begin
+    Intf.Open := nil;
+    FOpenInterfaces.Remove(AOpen);
+  end;
+end;
+
+procedure TSemanticAnalyser.FillInterface(AOpen: TOpenInterface;
+  AProperties, ALast: Boolean);
+var
+  Aside: TSetAside;
+  Viewed, Hidden, IsInstance: Boolean;
+  Inst: TGenericInstanceBase;
+  Found: TGenericInstanceBase;
+  I: Int;
+begin
+  if (AOpen = nil) or (AOpen.MethodsDone and not AProperties) then
+    Exit;
+  if AProperties and not AOpen.MethodsDone then
+    Self.FillInterface(AOpen, False, False);
+  IsInstance := AOpen.ParamNames <> nil;
+  Inst := TGenericInstanceBase(AOpen.Desc.GenericInst);
+  Aside := nil;
+  if FTypeBlock <> nil then
+    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+  try
+    if not IsInstance then
+    begin
+      if AProperties then
+        Self.AddIntfProperties(AOpen, ALast)
+      else
+        Self.AddIntfMethods(AOpen);
+      Exit;
+    end;
+    Self.BeginInstance(AOpen.Name, True);
+    Self.BeginInstanceDeps();
+    try
+      Viewed := Self.EnterGenericView(AOpen.DeclUnit, AOpen.Name, True, Hidden);
+      try
+        if AProperties then
+          Self.AddIntfProperties(AOpen, ALast)
+        else
+          Self.AddIntfMethods(AOpen);
+      finally
+        if Viewed then
+          Self.LeaveGenericView();
+      end;
+      Found := TGenericInstanceBase.Create();
+      Self.TakeInstanceDeps(Found);
+      for I := 0 to Length(Found.Deps) - 1 do
+        Inst.AddDep(TGenericInstanceBase(Found.Deps[I]));
+    finally
+      Self.EndInstanceDeps(nil);
+      Self.EndInstance();
+    end;
+  finally
+    if Aside <> nil then
+      Self.StepBack(Aside);
+  end;
+end;
+
+procedure TSemanticAnalyser.FillInterfaces(ABlock: TBlock;
+  AProperties, ALast: Boolean);
+var
+  I: Int;
+  Open: TOpenInterface;
+begin
+  I := 0;
+  while I < FOpenInterfaces.Count do
+  begin
+    Open := TOpenInterface(FOpenInterfaces.Items[I]);
+    if Open.Block = ABlock then
+      Self.FillInterface(Open, AProperties, ALast);
+    { it leaves the list when it has everything }
+    if (I < FOpenInterfaces.Count) and (FOpenInterfaces.Items[I] = Open) then
+      Inc(I);
   end;
 end;
 
@@ -16345,11 +16682,16 @@ begin
       begin
         TD.ResolvedDesc := FTable.FindType(TD.Name);
         ForwardDecls.Delete(FwdIdx);
+        Self.SetEarlyIntfParent(Self.OpenInterface(
+          TInterfaceTypeDesc(TD.ResolvedDesc), TInterfaceTypeDef(TD.Def),
+          TD.Line, TD.Col));
         Continue;
       end;
       IntfDesc := FTable.NewInterfaceType(TD.Name);
       Sym      := TSymbol.Create(TD.Name, skType, IntfDesc);
       DefineTypeLastWins(Sym, TD, TD.Line, TD.Col);
+      Self.SetEarlyIntfParent(Self.OpenInterface(IntfDesc,
+        TInterfaceTypeDef(TD.Def), TD.Line, TD.Col));
       Continue;
     end
     else if TD.Def is TEnumTypeDef then
@@ -16527,6 +16869,8 @@ begin
   Order := Self.MemberOrder(ABlock);
   Self.FoldWaitingInstances();
   FDeclaring := False;
+  { the methods of the interfaces, before any body of an instance calls one }
+  Self.FillInterfaces(ABlock, False, False);
 
   { Pass 2 — resolve parent, fields, and method signatures for each type. }
   for I := 0 to Order.Count - 1 do
@@ -16558,85 +16902,12 @@ begin
       Continue;
     end;
 
-    { Interface types: register methods and resolve optional parent }
+    { An interface has its methods; its properties, unless their types are
+      nested in a class or record whose turn is still to come }
     if TD.Def is TInterfaceTypeDef then
     begin
-      ITD      := TInterfaceTypeDef(TD.Def);
-      IntfSym  := FTable.Lookup(TD.Name);
-      IntfDesc := TInterfaceTypeDesc(IntfSym.TypeDesc);
-      if ITD.ParentName <> '' then
-      begin
-        Sym := FTable.Lookup(ITD.ParentName);
-        if (Sym = nil) or not (Sym.TypeDesc is TInterfaceTypeDesc) then
-          SemanticError(
-            Format('Unknown parent interface ''%s'' for ''%s''',
-              [ITD.ParentName, TD.Name]),
-            TD.Line, TD.Col);
-        IntfDesc.Parent := TInterfaceTypeDesc(Sym.TypeDesc);
-        Self.RejectCyclicIntfParent(IntfDesc, TD.Line, TD.Col);
-        { Inherit parent methods (propagate var-param flags too) }
-        for J := 0 to IntfDesc.Parent.MethodCount() - 1 do
-          IntfDesc.AddMethod(IntfDesc.Parent.MethodName(J),
-            IntfDesc.Parent.MethodReturnTypeName(J),
-            IntfDesc.Parent.MethodParamVarFlagsStr(J),
-            IntfDesc.Parent.CloneMethodParams(J));
-      end;
-      for J := 0 to ITD.Methods.Count - 1 do
-      begin
-        MDecl    := TMethodDecl(ITD.Methods.Items[J]);
-        VarFlags := '';
-        for K := 0 to MDecl.Params.Count - 1 do
-        begin
-          Par := TMethodParam(MDecl.Params.Items[K]);
-          if K > 0 then VarFlags := VarFlags + ',';
-          if Par.IsVarParam then VarFlags := VarFlags + '1'
-                            else VarFlags := VarFlags + '0';
-        end;
-        IntfDesc.AddMethod(MDecl.Name, MDecl.ReturnTypeName, VarFlags,
-          IntfParamInfosFor(MDecl, nil, nil));
-      end;
-      { Register interface properties.  Accessors must be methods of the
-        interface itself (or an inherited one) — interfaces have no fields,
-        so field-backed accessors cannot exist. }
-      for J := 0 to ITD.Properties.Count - 1 do
-      begin
-        PropDecl := TPropertyDecl(ITD.Properties.Items[J]);
-        if IntfDesc.FindProperty(PropDecl.Name) <> nil then Continue;
-        if (PropDecl.ReadName <> '') and
-           not IntfDesc.HasMethod(PropDecl.ReadName) then
-          SemanticError(Format(
-            'Interface property ''%s.%s'': read accessor ''%s'' is not a method of the interface',
-            [TD.Name, PropDecl.Name, PropDecl.ReadName]), TD.Line, TD.Col);
-        if (PropDecl.WriteName <> '') and
-           not IntfDesc.HasMethod(PropDecl.WriteName) then
-          SemanticError(Format(
-            'Interface property ''%s.%s'': write accessor ''%s'' is not a method of the interface',
-            [TD.Name, PropDecl.Name, PropDecl.WriteName]), TD.Line, TD.Col);
-        PropInfo := TPropertyInfo.Create();
-        PropInfo.Name := PropDecl.Name;
-        PropInfo.TypeDesc := FindTypeOrInstantiate(PropDecl.TypeName);
-        if PropInfo.TypeDesc = nil then
-        begin
-          PropInfo.Free();
-          SemanticError(Format(
-            'Unknown type ''%s'' for interface property ''%s.%s''',
-            [PropDecl.TypeName, TD.Name, PropDecl.Name]), TD.Line, TD.Col);
-        end;
-        { Canonical method casing — link-time symbols are case-sensitive. }
-        if PropDecl.ReadName <> '' then
-          PropInfo.ReadMethod :=
-            IntfDesc.MethodName(IntfDesc.MethodIndex(PropDecl.ReadName));
-        if PropDecl.WriteName <> '' then
-          PropInfo.WriteMethod :=
-            IntfDesc.MethodName(IntfDesc.MethodIndex(PropDecl.WriteName));
-        { the index, as for a class property: without it an indexed access
-          dispatched the accessor with the index dropped }
-        PropInfo.IndexParamName := PropDecl.IndexParamName;
-        if PropDecl.IndexTypeName <> '' then
-          PropInfo.IndexTypeDesc := FindTypeOrInstantiate(PropDecl.IndexTypeName);
-        PropInfo.IsDefault := PropDecl.IsDefault;
-        IntfDesc.AddProperty(PropInfo);
-      end;
+      IntfDesc := TInterfaceTypeDesc(TD.ResolvedDesc);
+      Self.FillInterface(TOpenInterface(IntfDesc.Open), True, False);
       Continue;
     end;
 
@@ -17267,7 +17538,10 @@ begin
     RT.MembersPending := False;
     Self.FinishParked(nil);
   end;
+  Self.FillInterfaces(ABlock, True, True);
   Self.FinishParked(ABlock);
+  { those the instances just finished have made }
+  Self.FillInterfaces(ABlock, True, True);
 
   { Every record has its fields now: one that holds itself has no size. }
   for I := 0 to ABlock.TypeDecls.Count - 1 do

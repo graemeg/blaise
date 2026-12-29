@@ -401,6 +401,11 @@ type
     FProperties:  TObjectList;  { owned TPropertyInfo — accessors are interface methods }
     [Unretained] FParent:      TInterfaceTypeDesc;  { not owned; nil if no parent }
   public
+    { What is still to be filled in, the analyser's TOpenInterface; nil for an
+      interface that has all its members. }
+    [Unretained] Open: TObject;
+    { The importer's: its methods have not been read yet. }
+    MethodsPending: Boolean;
     constructor Create(const AName: string);
     destructor Destroy; override;
     { AParams (owned TIntfParamInfo list, may be nil) passes to the type. }
@@ -423,6 +428,8 @@ type
       redeclared appears twice) }
     function  MethodNameCount(const AName: string): Int;
     procedure AddProperty(AInfo: TPropertyInfo);
+    { Whether the interface itself declares the property AName. }
+    function  HasOwnProperty(const AName: string): Boolean;
     { Walks the parent chain — a child interface sees inherited properties. }
     function  FindProperty(const AName: string): TPropertyInfo;
     function  FindDefaultProperty: TPropertyInfo;
@@ -1951,6 +1958,16 @@ end;
 procedure TInterfaceTypeDesc.AddProperty(AInfo: TPropertyInfo);
 begin
   FProperties.Add(AInfo);
+end;
+
+function TInterfaceTypeDesc.HasOwnProperty(const AName: string): Boolean;
+var
+  I: Int;
+begin
+  for I := 0 to FProperties.Count - 1 do
+    if SameText(TPropertyInfo(FProperties.Items[I]).Name, AName) then
+      Exit(True);
+  Result := False;
 end;
 
 function TInterfaceTypeDesc.FindProperty(const AName: string): TPropertyInfo;

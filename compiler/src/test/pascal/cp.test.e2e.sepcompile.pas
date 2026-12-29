@@ -121,6 +121,8 @@ type
     { a class whose parent, or a field whose type, is declared later: the
       importer laid it out without the parent's fields and slots }
     procedure TestLaterParents_FromCache;
+    { the same of interfaces, plain and generic, with their properties }
+    procedure TestInterfaceLaterParents_FromCache;
     { a property of a generic type nothing else in the unit has made: its type
       was lost, and the compiler crashed }
     procedure TestPropertyOfGenericType_FromCache;
@@ -1738,6 +1740,61 @@ begin
     Rc := RunBinary(ProgBin, Captured);
     AssertEquals(Tag, AWant, Captured);
   end;
+end;
+
+procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;
+const
+  UnitSrc =
+    '''
+    unit ud1;
+    interface
+    type
+      IX = interface(IG<Int>) function X(): Int; property PX: Int read X; end;
+      IG<T> = interface(IH<T>) function A(): T; property PA: T read A; end;
+      TH = class public type TN = record V: Int; end; end;
+      TC = class(TObject, IX) function A(): Int; function B(N: TH.TN): Int; function X(): Int; function H(): Int; end;
+      IH<T> = interface(IB) function H(): T; property P: T read H; end;
+      IB = interface function B(N: TH.TN): Int; end;
+      IK = interface;
+      IL = interface(IK) function L(): Int; property P: Int read L; end;
+      IK = interface function K(): Int; property P: Int read K; end;
+      TL = class(TObject, IL) function L(): Int; function K(): Int; end;
+    function Mk(): IX;
+    function MkL(): IL;
+    implementation
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.B(N: TH.TN): Int; begin Result := N.V end;
+    function TC.X(): Int; begin Result := 3 end;
+    function TC.H(): Int; begin Result := 4 end;
+    function TL.L(): Int; begin Result := 5 end;
+    function TL.K(): Int; begin Result := 6 end;
+    function Mk(): IX; begin Result := TC.Create() end;
+    function MkL(): IL; begin Result := TL.Create() end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program ud1p;
+    uses ud1;
+    type IZ = interface(IX) function Z(): Int; end;
+      TZ = class(TC, IZ) function A(): Int; function B(N: TH.TN): Int; function X(): Int; function H(): Int; function Z(): Int; end;
+    function TZ.A(): Int; begin Result := 1 end;
+    function TZ.B(N: TH.TN): Int; begin Result := N.V end;
+    function TZ.X(): Int; begin Result := 3 end;
+    function TZ.H(): Int; begin Result := 4 end;
+    function TZ.Z(): Int; begin Result := 7 end;
+    var X: IX; G: IG<Int>; H: IH<Int>; W: IB; N: TH.TN; L: IL; K: IK; Z: IZ;
+    begin
+      N.V := 2;
+      X := Mk(); G := X; H := G; W := H;
+      WriteLn(X.A(), X.B(N), X.X(), X.H(), G.A(), G.B(N), H.H(), H.B(N), W.B(N), X.PX, X.PA, X.P, H.P);
+      L := MkL(); K := L; WriteLn(L.L(), L.K(), L.P, K.K(), K.P);
+      Z := TZ.Create(); X := Z; W := Z; WriteLn(Z.A(), Z.B(N), Z.X(), Z.H(), Z.Z(), Z.PA, X.X(), W.B(N))
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('ud1', UnitSrc, 'ud1p', ProgSrc,
+    '1234124223144' + #10 + '56566' + #10 + '12347132' + #10);
 end;
 
 procedure TSepCompileTests.TestLaterParents_FromCache;

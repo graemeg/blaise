@@ -94,6 +94,10 @@ type
     procedure TestSemantic_AsExpr_Interface_OK;
     procedure TestSemantic_AsExpr_Interface_ResultType;
     procedure TestSemantic_CyclicIntfInheritance_Rejected;
+    { Parents and members declared after the interface }
+    procedure TestSemantic_ClassBeforeItsInterface_ChecksMethods;
+    procedure TestSemantic_GenericClass_LacksInterfaceMethod;
+    procedure TestSemantic_CyclicGenericIntf_Rejected;
     procedure TestSemantic_CyclicGenericIntfInheritance_Rejected;
 
     { ------------------------------------------------------------------ }
@@ -751,6 +755,69 @@ end;
 
 { BUG-20260920-cyclic-intf-inheritance-hangs: a cycle in the parent chain
   hung the compiler; it is a semantic error naming the chain. }
+procedure TInterfaceTests.TestSemantic_ClassBeforeItsInterface_ChecksMethods;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+      program P;
+      type
+        TC = class(TObject, IA) function A(): Int; end;
+        IA = interface function A(): Int; function Lacks(): Int; end;
+      function TC.A(): Int; begin Result := 1 end;
+      begin
+      end.
+      ''');
+  AssertTrue('its own: ' + Msg, Pos('Class ''TC'' does not implement ' +
+    'method ''Lacks'' from interface ''IA''', Msg) >= 0);
+  Msg := SemanticError('''
+      program P;
+      type
+        IA = interface(IB) function A(): Int; end;
+        TC = class(TObject, IA) function A(): Int; end;
+        IB = interface function Lacks(): Int; end;
+      function TC.A(): Int; begin Result := 1 end;
+      begin
+      end.
+      ''');
+  AssertTrue('its parent''s: ' + Msg, Pos('Class ''TC'' does not implement ' +
+    'method ''Lacks'' from interface ''IA''', Msg) >= 0);
+end;
+
+procedure TInterfaceTests.TestSemantic_GenericClass_LacksInterfaceMethod;
+var
+  Msg: string;
+begin
+  { it ended in an internal error of the code generator }
+  Msg := SemanticError('''
+      program P;
+      type
+        IVal = interface function Get(): Int; end;
+        TG<T> = class(TObject, IVal) X: T; end;
+      var V: TG<Int>;
+      begin
+        V := TG<Int>.Create()
+      end.
+      ''');
+  AssertTrue(Msg, Pos('does not implement method ''Get'' from interface ' +
+    '''IVal''', Msg) >= 0);
+end;
+
+procedure TInterfaceTests.TestSemantic_CyclicGenericIntf_Rejected;
+var
+  Msg: string;
+begin
+  Msg := SemanticError('''
+      program P;
+      type
+        IB = interface(IG<Int>) end;
+        IG<T> = interface(IB) function A(): T; end;
+      begin
+      end.
+      ''');
+  AssertTrue(Msg, Pos('Cyclic interface inheritance: IB -> IG<', Msg) >= 0);
+end;
+
 procedure TInterfaceTests.TestSemantic_CyclicIntfInheritance_Rejected;
 var
   Msg: string;
@@ -778,7 +845,7 @@ begin
       end.
       ''');
   AssertTrue('two-link cycle: ' + Msg,
-    Pos('Cyclic interface inheritance: IB -> IA -> IB', Msg) >= 0);
+    Pos('Cyclic interface inheritance: IA -> IB -> IA', Msg) >= 0);
   Msg := SemanticError('''
       program P;
       type
@@ -800,7 +867,7 @@ begin
       end.
       ''');
   AssertTrue('three-link cycle: ' + Msg,
-    Pos('Cyclic interface inheritance: IC -> IB -> IA -> IC', Msg) >= 0);
+    Pos('Cyclic interface inheritance: IA -> IC -> IB -> IA', Msg) >= 0);
   AssertEquals('an acyclic chain is still accepted', '', SemanticError('''
       program P;
       type

@@ -845,19 +845,57 @@ begin
       Exit(TMethodDecl(AMethods.Items[I]).Name);
 end;
 
-procedure RegisterInterface(AEntry: TTypeEntry; ATable: TSymbolTable;
-                            const AUnitName: string;
-                            ASemantic: TSemanticAnalyser);
+procedure RegisterInterface(AEntry: TTypeEntry; AIface: TUnitInterface;
+  ATable: TSymbolTable; ASemantic: TSemanticAnalyser); forward;
+
+{ AIntf, an ancestor of an interface of AIface, gets its methods, if it is one
+  of AIface whose turn is still to come or an instance that waits for one. }
+procedure CompleteAncestor(AIntf: TInterfaceTypeDesc; AIface: TUnitInterface;
+  ATable: TSymbolTable; ASemantic: TSemanticAnalyser);
+var
+  I: Int;
+  Entry: TTypeEntry;
+  Sym: TSymbol;
+begin
+  if AIntf = nil then
+    Exit;
+  if AIntf.Open <> nil then
+  begin
+    CompleteAncestor(AIntf.Parent, AIface, ATable, ASemantic);
+    if ASemantic <> nil then
+      ASemantic.FillImportedInterface(AIntf);
+    Exit;
+  end;
+  if not AIntf.MethodsPending then
+    Exit;
+  for I := 0 to AIface.Types.Count - 1 do
+  begin
+    Entry := TTypeEntry(AIface.Types.Items[I]);
+    if not (Entry.Def is TInterfaceTypeDef) then
+      Continue;
+    Sym := ATable.Lookup(Entry.Name);
+    if (Sym <> nil) and (Sym.TypeDesc = AIntf) then
+    begin
+      RegisterInterface(Entry, AIface, ATable, ASemantic);
+      Exit;
+    end;
+  end;
+end;
+
+procedure RegisterInterface(AEntry: TTypeEntry; AIface: TUnitInterface;
+  ATable: TSymbolTable; ASemantic: TSemanticAnalyser);
 var
   IntfDef:  TInterfaceTypeDef;
   IntfDesc: TInterfaceTypeDesc;
   Sym:      TSymbol;
-  ParentSym: TSymbol;
+  Parent:   TTypeDesc;
+  AUnitName: string;
   M:        TMethodDecl;
   I:        Int;
   PropDecl: TPropertyDecl;
   PropInfo: TPropertyInfo;
 begin
+  AUnitName := AIface.Name;
   IntfDef  := TInterfaceTypeDef(AEntry.Def);
 
   Sym := ATable.Lookup(AEntry.Name);
@@ -866,6 +904,7 @@ begin
   else
   begin
     IntfDesc := ATable.NewInterfaceType(AEntry.Name);
+    IntfDesc.MethodsPending := True;
     Sym := TSymbol.Create(AEntry.Name, skType, IntfDesc);
     Sym.OwningUnit := AUnitName;
     if not ATable.Define(Sym) then
@@ -875,12 +914,18 @@ begin
     end;
   end;
 
+  { an interface derived from it had it registered already }
+  if not IntfDesc.MethodsPending then
+    Exit;
+  IntfDesc.MethodsPending := False;
+
   if IntfDef.ParentName <> '' then
   begin
-    ParentSym := ATable.Lookup(IntfDef.ParentName);
-    if (ParentSym <> nil) and (ParentSym.TypeDesc is TInterfaceTypeDesc) then
+    Parent := ResolveImportTypeName(IntfDef.ParentName, ATable, ASemantic);
+    if Parent is TInterfaceTypeDesc then
     begin
-      IntfDesc.Parent := TInterfaceTypeDesc(ParentSym.TypeDesc);
+      IntfDesc.Parent := TInterfaceTypeDesc(Parent);
+      CompleteAncestor(IntfDesc.Parent, AIface, ATable, ASemantic);
       { Inherit parent methods so FindMethod walks transparently. }
       for I := 0 to IntfDesc.Parent.MethodCount() - 1 do
         IntfDesc.AddMethod(
@@ -904,7 +949,7 @@ begin
   for I := 0 to IntfDef.Properties.Count - 1 do
   begin
     PropDecl := TPropertyDecl(IntfDef.Properties.Items[I]);
-    if IntfDesc.FindProperty(PropDecl.Name) <> nil then Continue;
+    if IntfDesc.HasOwnProperty(PropDecl.Name) then Continue;
     PropInfo := TPropertyInfo.Create();
     PropInfo.Name := PropDecl.Name;
     PropInfo.TypeDesc :=
@@ -1555,6 +1600,7 @@ begin
     else if Entry.Def is TInterfaceTypeDef then
     begin
       Sym := TSymbol.Create(Entry.Name, skType, ATable.NewInterfaceType(Entry.Name));
+      TInterfaceTypeDesc(Sym.TypeDesc).MethodsPending := True;
       Sym.OwningUnit := AIface.Name;
       DefineImportedType(Sym, ATable, AIface.Name);
     end;
@@ -1594,7 +1640,7 @@ begin
     else if Entry.Def is TTypeAliasDef then
       RegisterAlias(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TInterfaceTypeDef then
-      RegisterInterface(Entry, ATable, AIface.Name, ASemantic)
+      RegisterInterface(Entry, AIface, ATable, ASemantic)
     else if Entry.Def is TClassTypeDef then
       Opened[I] := OpenClass(Entry, ATable, AIface.Name, ASemantic)
     else if Entry.Def is TRecordTypeDef then

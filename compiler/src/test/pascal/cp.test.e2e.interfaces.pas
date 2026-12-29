@@ -230,6 +230,14 @@ type
     procedure TestRun_IntfCall_ConstToUInt64Param;
     procedure TestRun_IntfResult_FromArrayFieldElement;
     procedure TestCompile_CyclicIntfInheritance_ReportsNotHangs;
+    { An interface whose parent is declared after it copied no methods of it: a
+      call through the parent ran another method. }
+    procedure TestRun_Intf_LaterParent;
+    { The same with an instance of a generic interface at either end. }
+    procedure TestRun_Intf_GenericLaterParent;
+    { A plain interface derives from an instance; a property declared again
+      hides its parent's; an instance has the properties of its generic. }
+    procedure TestRun_Intf_GenericParentAndProperties;
     { P := G(Q) where G returns an interface and takes Q as a var or out
       parameter (or a float).  x86-64 pushed every argument's VALUE, so the
       callee wrote through the variable's contents as a pointer: nothing
@@ -2763,6 +2771,181 @@ begin
   AssertLeakFreeOnAll(Src, '');
 end;
 
+procedure TE2EInterfaceTests.TestRun_Intf_LaterParent;
+const
+  Src1 = '''
+    program w10;
+    type
+      IA = interface(IB) function A(): Int; end;
+      IB = interface function B(): Int; end;
+      TC = class(TObject, IA) public function A(): Int; function B(): Int; end;
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.B(): Int; begin Result := 2 end;
+    var V: IA; W: IB;
+    begin V := TC.Create(); WriteLn(V.A()); W := V; WriteLn(W.B()) end.
+    ''';
+  Src2 = '''
+    program a1;
+    type
+      TC = class(TObject, IA) function A(): Int; function B(): Int; end;
+      IA = interface(IB) function A(): Int; end;
+      IB = interface function B(): Int; end;
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.B(): Int; begin Result := 2 end;
+    var X: IA; W: IB;
+    begin X := TC.Create(); W := X; WriteLn(X.A(), X.B(), W.B()); W := TC.Create(); WriteLn(W.B()) end.
+    ''';
+  Src3 = '''
+    program a6;
+    type
+      IA = interface;
+      IK = interface(IA) function K(): Int; end;
+      IA = interface function A(): Int; end;
+      TC = class(TObject, IK) function A(): Int; function K(): Int; end;
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.K(): Int; begin Result := 2 end;
+    var X: IK; W: IA;
+    begin X := TC.Create(); W := X; WriteLn(X.A(), X.K(), W.A()) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '1' + LE + '2' + LE, 0);
+  AssertRunsOnAll(Src2, '122' + LE + '2' + LE, 0);
+  AssertRunsOnAll(Src3, '121' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_Intf_GenericLaterParent;
+const
+  Src1 = '''
+    program q11;
+    type
+      IGen<T> = interface(IBase) function V(): T; end;
+      TP<T> = class(TObject, IGen<T>) public
+        X: T;
+        function V(): T; function B(): Int;
+      end;
+      TR = record F: IGen<Int64>; P: TP<Int64>; X: Int64; end;
+      TC = class public const Z = SizeOf(TR); end;
+      IBase = interface function B(): Int; end;
+    function TP<T>.V(): T; begin Result := X end;
+    function TP<T>.B(): Int; begin Result := 8 end;
+    var R: TR; Q: IBase;
+    begin R.P := TP<Int64>.Create(); R.P.X := 3; R.F := R.P; Q := R.F; WriteLn(R.F.V(), R.F.B(), Q.B(), ' ', TC.Z) end.
+    ''';
+  Src2 = '''
+    program a2;
+    type
+      IG<T> = interface(IB) function A(): T; end;
+      TC = class(TObject, IG<Int>) function A(): Int; function B(): Int; end;
+      IB = interface function B(): Int; end;
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.B(): Int; begin Result := 2 end;
+    var X: IG<Int>; W: IB;
+    begin X := TC.Create(); W := X; WriteLn(X.A(), X.B(), W.B()) end.
+    ''';
+  Src3 = '''
+    program a4;
+    type
+      IX = interface(IG<Int>) function X(): Int; property PX: Int read X; end;
+      IG<T> = interface(IH<T>) function A(): T; end;
+      TC = class(TObject, IX) function A(): Int; function B(): Int; function X(): Int; function H(): Int; end;
+      IH<T> = interface(IB) function H(): T; end;
+      IB = interface function B(): Int; property PB: Int read B; end;
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.B(): Int; begin Result := 2 end;
+    function TC.X(): Int; begin Result := 3 end;
+    function TC.H(): Int; begin Result := 4 end;
+    var X: IX; G: IG<Int>; H: IH<Int>; W: IB;
+    begin X := TC.Create(); G := X; H := G; W := H; WriteLn(X.A(), X.B(), X.X(), X.H(), G.A(), G.B(), H.H(), H.B(), W.B(), X.PX, X.PB) end.
+    ''';
+  Src4 = '''
+    program b8;
+    type
+      TG<T> = class public I: IA; function Go(): Int; begin Result := I.A() + I.B() end; end;
+      TK = class(TG<Int>) end;
+      IA = interface(IB) function A(): Int; end;
+      IB = interface function B(): Int; end;
+      TC = class(TObject, IA) function A(): Int; function B(): Int; end;
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.B(): Int; begin Result := 2 end;
+    var K: TK;
+    begin K := TK.Create(); K.I := TC.Create(); WriteLn(K.Go()) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '388 32' + LE, 0);
+  AssertRunsOnAll(Src2, '122' + LE, 0);
+  AssertRunsOnAll(Src3, '12341242232' + LE, 0);
+  AssertRunsOnAll(Src4, '3' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_Intf_GenericParentAndProperties;
+const
+  Src1 = '''
+    program b1;
+    type
+      IG<T> = interface function G(): T; end;
+      IK = interface(IG<Int>) function K(): Int; end;
+      TC = class(TObject, IK) function G(): Int; function K(): Int; end;
+    function TC.G(): Int; begin Result := 1 end;
+    function TC.K(): Int; begin Result := 2 end;
+    var X: IK; W: IG<Int>;
+    begin X := TC.Create(); W := X; WriteLn(X.G(), X.K(), W.G()) end.
+    ''';
+  Src2 = '''
+    program b2;
+    type
+      IB = interface function B(): Int; property P: Int read B; end;
+      IA = interface(IB) function A(): Int; property P: Int read A; end;
+      TC = class(TObject, IA) function A(): Int; function B(): Int; end;
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.B(): Int; begin Result := 2 end;
+    var X: IA; W: IB;
+    begin X := TC.Create(); W := X; WriteLn(X.P, W.P) end.
+    ''';
+  Src3 = '''
+    program b3;
+    type
+      IG<T> = interface function G(): T; property P: T read G; end;
+      TC = class(TObject, IG<Int>) function G(): Int; end;
+    function TC.G(): Int; begin Result := 5 end;
+    var X: IG<Int>;
+    begin X := TC.Create(); WriteLn(X.P) end.
+    ''';
+  Src4 = '''
+    program b7;
+    type
+      TBase = class function A(): Int; end;
+      IA = interface function A(): Int; end;
+      TG<T> = class(TBase, IA) X: T; end;
+    function TBase.A(): Int; begin Result := 1 end;
+    var X: IA;
+    begin X := TG<Int>.Create(); WriteLn(X.A()) end.
+    ''';
+  Src5 = '''
+    program b9;
+    type
+      TH = class
+       public type TN = record V: Int; end;
+      end;
+      IA = interface(IB) function A(): Int; end;
+      IB = interface function B(N: TH.TN; const M: TH.TN): Int; property Q: TH.TN read GQ; function GQ(): TH.TN; end;
+      TC = class(TObject, IA) function A(): Int; function B(N: TH.TN; const M: TH.TN): Int; function GQ(): TH.TN; end;
+    function TC.A(): Int; begin Result := 1 end;
+    function TC.B(N: TH.TN; const M: TH.TN): Int; begin Result := N.V + M.V end;
+    function TC.GQ(): TH.TN; begin Result.V := 9 end;
+    var X: IA; N: TH.TN;
+    begin N.V := 3; X := TC.Create(); WriteLn(X.A(), X.B(N, N), X.Q.V, X.GQ().V) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '121' + LE, 0);
+  AssertRunsOnAll(Src2, '12' + LE, 0);
+  AssertRunsOnAll(Src3, '5' + LE, 0);
+  AssertRunsOnAll(Src4, '1' + LE, 0);
+  AssertRunsOnAll(Src5, '1699' + LE, 0);
+end;
+
 { BUG-20260920-cyclic-intf-inheritance-hangs: the compiler binary spun
   forever on a cyclic parent chain; it must exit with the diagnostic. }
 procedure TE2EInterfaceTests.TestCompile_CyclicIntfInheritance_ReportsNotHangs;
@@ -2796,7 +2979,7 @@ begin
   AssertTrue('the cycle is rejected',
     CompileNativeCLI(Src, False, '', BinFile, ToolOut) <> 0);
   AssertTrue('names the chain: ' + ToolOut,
-    Pos('Cyclic interface inheritance: IB -> IA -> IB', ToolOut) >= 0);
+    Pos('Cyclic interface inheritance: IA -> IB -> IA', ToolOut) >= 0);
 end;
 
 { Result := FSlots[I] -- an interface element of a static-array field --
