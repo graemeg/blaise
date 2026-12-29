@@ -41,6 +41,11 @@ type
       across calls of its comparison and refuses to go on after one }
     FVersion:  Int;
     procedure Grow;
+    { Empty the collection, which releases what it holds, and free its
+      storage when AFree is set: also when a destructor raises, whose
+      exception leaves once all is done. }
+    procedure ReleaseAll(AFree: Boolean);
+    procedure FreeStorage;
     function  SortCompare(C: TComparison<T>; A, B, AVersion: Int): Int32;
     { Build a list from a literal, so a fixed sequence reads as one
       expression instead of a Create plus a run of Add calls:
@@ -97,6 +102,11 @@ type
     FCount:    Int;
     FCapacity: Int;
     procedure Grow;
+    { Empty the collection, which releases what it holds, and free its
+      storage when AFree is set: also when a destructor raises, whose
+      exception leaves once all is done. }
+    procedure ReleaseAll(AFree: Boolean);
+    procedure FreeStorage;
     procedure Push(Value: T);
     function  Pop: T;
     function  Peek: T;
@@ -118,7 +128,11 @@ type
     FHead:     Int;
     FTail:     Int;
     procedure Grow;
-    procedure ReleaseElements;
+    { Empty the collection, which releases what it holds, and free its
+      storage when AFree is set: also when a destructor raises, whose
+      exception leaves once all is done. }
+    procedure ReleaseAll(AFree: Boolean);
+    procedure FreeStorage;
     procedure Enqueue(Value: T);
     function  Dequeue: T;
     function  Peek: T;
@@ -142,6 +156,11 @@ type
     FHashCap:   Int;
     procedure Grow;
     procedure HashInvalidate;
+    { Empty the collection, which releases what it holds, and free its
+      storage when AFree is set: also when a destructor raises, whose
+      exception leaves once all is done. }
+    procedure ReleaseAll(AFree: Boolean);
+    procedure FreeStorage;
     procedure HashInsertIdx(AIdx: Int);
     procedure HashRebuild;
     function  IndexOf(const Value: T): Int;
@@ -218,7 +237,11 @@ type
     procedure HashRemoveIdx(AIdx: Int);
     procedure HashRebuild;
     function  FindKey(const Key: K): Int;
-    procedure ReleaseEntries;
+    { Empty the collection, which releases what it holds, and free its
+      storage when AFree is set: also when a destructor raises, whose
+      exception leaves once all is done. }
+    procedure ReleaseAll(AFree: Boolean);
+    procedure FreeStorage;
     { Build a map from two PARALLEL literals -- keys and values positionally
       paired:
 
@@ -274,7 +297,11 @@ type
     procedure HashInsertIdx(AIdx: Int);
     procedure HashRebuild;
     function  FindKey(const Key: K): Int;
-    procedure ReleaseEntries;
+    { Empty the collection, which releases what it holds, and free its
+      storage when AFree is set: also when a destructor raises, whose
+      exception leaves once all is done. }
+    procedure ReleaseAll(AFree: Boolean);
+    procedure FreeStorage;
     { Build a map from two PARALLEL literals -- keys and values positionally
       paired:
 
@@ -726,22 +753,48 @@ begin
   Dst^ := Empty
 end;
 
-procedure TList<T>.Clear;
+procedure TList<T>.ReleaseAll(AFree: Boolean);
 var
-  I:     Int;
-  Slot:  ^T;
+  I: Int;
+  Raised: TObject;
+  Slot: ^T;
   Empty: T;
 begin
-  Self.FVersion := Self.FVersion + 1;
-  { Release each managed element before dropping the count (see Destroy). }
   I := 0;
+  Raised := nil;
   while I < Self.FCount do
-  begin
-    Slot  := Pointer(Self.FData) + I * SizeOf(T);
-    Slot^ := Empty;
-    I     := I + 1
-  end;
-  Self.FCount := 0
+    { left by a destructor that raises.  Its slot is empty already, so the
+      walk takes up where it stopped; the newest exception stands. }
+    try
+      while I < Self.FCount do
+      begin
+        Slot := Pointer(Self.FData) + I * SizeOf(T);
+        Slot^ := Empty;
+        I := I + 1
+      end
+    except
+      on E: TObject do
+        Raised := E;
+    end;
+  if AFree then
+    Self.FreeStorage();
+  Self.FCount := 0;
+  if Raised <> nil then
+    raise Raised
+end;
+
+procedure TList<T>.FreeStorage;
+begin
+  FreeMem(Self.FData);
+  Self.FData := nil;
+  Self.FCount := 0;
+  Self.FCapacity := 0
+end;
+
+procedure TList<T>.Clear;
+begin
+  Self.FVersion := Self.FVersion + 1;
+  Self.ReleaseAll(False)
 end;
 
 function TList<T>.IsEmpty: Boolean;
@@ -750,26 +803,8 @@ begin
 end;
 
 destructor TList<T>.Destroy;
-var
-  I:     Int;
-  Slot:  ^T;
-  Empty: T;
 begin
-  { Release each managed element so freeing the list cascades to its items
-    (Blaise is reference-counted): storing a zero-initialised T through the
-    slot runs the compiler's ARC discipline — the old element is released; for
-    a plain (non-managed) T the store is a harmless zero write. }
-  I := 0;
-  while I < Self.FCount do
-  begin
-    Slot  := Pointer(Self.FData) + I * SizeOf(T);
-    Slot^ := Empty;
-    I     := I + 1
-  end;
-  FreeMem(Self.FData);
-  Self.FData     := nil;
-  Self.FCount    := 0;
-  Self.FCapacity := 0
+  Self.ReleaseAll(True)
 end;
 
 function TList<T>.GetEnumerator: TListEnumerator<T>;
@@ -864,22 +899,47 @@ begin
   Result := Src^
 end;
 
-procedure TStack<T>.Clear;
+procedure TStack<T>.ReleaseAll(AFree: Boolean);
 var
-  I:     Int;
-  Slot:  ^T;
+  I: Int;
+  Raised: TObject;
+  Slot: ^T;
   Empty: T;
 begin
-  { Release each managed element before dropping the count (see
-    TList<T>.Destroy for why the zero-store is the release primitive). }
   I := 0;
+  Raised := nil;
   while I < Self.FCount do
-  begin
-    Slot  := Pointer(Self.FData) + I * SizeOf(T);
-    Slot^ := Empty;
-    I     := I + 1
-  end;
-  Self.FCount := 0
+    { left by a destructor that raises.  Its slot is empty already, so the
+      walk takes up where it stopped; the newest exception stands. }
+    try
+      while I < Self.FCount do
+      begin
+        Slot := Pointer(Self.FData) + I * SizeOf(T);
+        Slot^ := Empty;
+        I := I + 1
+      end
+    except
+      on E: TObject do
+        Raised := E;
+    end;
+  if AFree then
+    Self.FreeStorage();
+  Self.FCount := 0;
+  if Raised <> nil then
+    raise Raised
+end;
+
+procedure TStack<T>.FreeStorage;
+begin
+  FreeMem(Self.FData);
+  Self.FData := nil;
+  Self.FCount := 0;
+  Self.FCapacity := 0
+end;
+
+procedure TStack<T>.Clear;
+begin
+  Self.ReleaseAll(False)
 end;
 
 function TStack<T>.IsEmpty: Boolean;
@@ -888,22 +948,8 @@ begin
 end;
 
 destructor TStack<T>.Destroy;
-var
-  I:     Int;
-  Slot:  ^T;
-  Empty: T;
 begin
-  I := 0;
-  while I < Self.FCount do
-  begin
-    Slot  := Pointer(Self.FData) + I * SizeOf(T);
-    Slot^ := Empty;
-    I     := I + 1
-  end;
-  FreeMem(Self.FData);
-  Self.FData     := nil;
-  Self.FCount    := 0;
-  Self.FCapacity := 0
+  Self.ReleaseAll(True)
 end;
 
 { ------------------------------------------------------------------ }
@@ -988,31 +1034,53 @@ begin
   Result := Src^
 end;
 
-{ Release every live element.  The storage is circular, so the live slots are
-  (FHead + I) mod FCapacity for I in 0..FCount-1 — not 0..FCount-1. }
-procedure TQueue<T>.ReleaseElements;
+{ The storage is circular, so the live slots are (FHead + I) mod FCapacity
+  for I in 0..FCount-1, not 0..FCount-1. }
+procedure TQueue<T>.ReleaseAll(AFree: Boolean);
 var
-  I:     Int;
-  Slot:  ^T;
+  I: Int;
+  Raised: TObject;
+  Slot: ^T;
   Empty: T;
 begin
-  if Self.FCapacity = 0 then
-    Exit;
   I := 0;
+  Raised := nil;
   while I < Self.FCount do
-  begin
-    Slot  := Pointer(Self.FData) + ((Self.FHead + I) mod Self.FCapacity) * SizeOf(T);
-    Slot^ := Empty;
-    I     := I + 1
-  end
+    { left by a destructor that raises.  Its slot is empty already, so the
+      walk takes up where it stopped; the newest exception stands. }
+    try
+      while I < Self.FCount do
+      begin
+        Slot := Pointer(Self.FData) + ((Self.FHead + I) mod Self.FCapacity) * SizeOf(T);
+        Slot^ := Empty;
+        I := I + 1
+      end
+    except
+      on E: TObject do
+        Raised := E;
+    end;
+  if AFree then
+    Self.FreeStorage();
+  Self.FCount := 0;
+  Self.FHead := 0;
+  Self.FTail := 0;
+  if Raised <> nil then
+    raise Raised
+end;
+
+procedure TQueue<T>.FreeStorage;
+begin
+  FreeMem(Self.FData);
+  Self.FData := nil;
+  Self.FCount := 0;
+  Self.FCapacity := 0;
+  Self.FHead := 0;
+  Self.FTail := 0
 end;
 
 procedure TQueue<T>.Clear;
 begin
-  Self.ReleaseElements();
-  Self.FCount := 0;
-  Self.FHead  := 0;
-  Self.FTail  := 0
+  Self.ReleaseAll(False)
 end;
 
 function TQueue<T>.IsEmpty: Boolean;
@@ -1022,13 +1090,7 @@ end;
 
 destructor TQueue<T>.Destroy;
 begin
-  Self.ReleaseElements();
-  FreeMem(Self.FData);
-  Self.FData     := nil;
-  Self.FCount    := 0;
-  Self.FCapacity := 0;
-  Self.FHead     := 0;
-  Self.FTail     := 0
+  Self.ReleaseAll(True)
 end;
 
 { ------------------------------------------------------------------ }
@@ -1209,21 +1271,49 @@ begin
     Result.Include(AItems[I])
 end;
 
-procedure TSet<T>.Clear;
+procedure TSet<T>.ReleaseAll(AFree: Boolean);
 var
-  I:     Int;
-  Slot:  ^T;
+  I: Int;
+  Raised: TObject;
+  Slot: ^T;
   Empty: T;
 begin
   I := 0;
+  Raised := nil;
   while I < Self.FCount do
-  begin
-    Slot  := Pointer(Self.FData) + I * SizeOf(T);
-    Slot^ := Empty;
-    I     := I + 1
-  end;
+    { left by a destructor that raises.  Its slot is empty already, so the
+      walk takes up where it stopped; the newest exception stands. }
+    try
+      while I < Self.FCount do
+      begin
+        Slot := Pointer(Self.FData) + I * SizeOf(T);
+        Slot^ := Empty;
+        I := I + 1
+      end
+    except
+      on E: TObject do
+        Raised := E;
+    end;
+  if AFree then
+    Self.FreeStorage();
   Self.FCount := 0;
-  Self.HashInvalidate()
+  Self.HashInvalidate();
+  if Raised <> nil then
+    raise Raised
+end;
+
+procedure TSet<T>.FreeStorage;
+begin
+  Self.HashInvalidate();
+  FreeMem(Self.FData);
+  Self.FData := nil;
+  Self.FCount := 0;
+  Self.FCapacity := 0
+end;
+
+procedure TSet<T>.Clear;
+begin
+  Self.ReleaseAll(False)
 end;
 
 function TSet<T>.IsEmpty: Boolean;
@@ -1232,23 +1322,8 @@ begin
 end;
 
 destructor TSet<T>.Destroy;
-var
-  I:     Int;
-  Slot:  ^T;
-  Empty: T;
 begin
-  I := 0;
-  while I < Self.FCount do
-  begin
-    Slot  := Pointer(Self.FData) + I * SizeOf(T);
-    Slot^ := Empty;
-    I     := I + 1
-  end;
-  Self.HashInvalidate();
-  FreeMem(Self.FData);
-  Self.FData     := nil;
-  Self.FCount    := 0;
-  Self.FCapacity := 0
+  Self.ReleaseAll(True)
 end;
 
 { ------------------------------------------------------------------ }
@@ -1622,12 +1697,7 @@ begin
 end;
 procedure TDictionary<K, V>.Clear;
 begin
-  Self.ReleaseEntries();
-  if Self.FUsed > 0 then
-    ZeroMem(Self.FDead, Self.FUsed);
-  Self.FCount := 0;
-  Self.FUsed := 0;
-  Self.HashInvalidate();
+  Self.ReleaseAll(False)
 end;
 
 function TDictionary<K, V>.GetItem(const Key: K): V;
@@ -1661,23 +1731,56 @@ end;
 
 { Release every live key AND value.  Both axes matter — a
   TDictionary<String, TFoo> holds a managed ref on each side. }
-procedure TDictionary<K, V>.ReleaseEntries;
+procedure TDictionary<K, V>.ReleaseAll(AFree: Boolean);
 var
-  I:        Int;
-  KSlot:    ^K;
-  VSlot:    ^V;
+  I: Int;
+  Raised: TObject;
+  KSlot: ^K;
+  VSlot: ^V;
   EmptyKey: K;
   EmptyVal: V;
 begin
   I := 0;
+  Raised := nil;
   while I < Self.FUsed do
-  begin
-    KSlot  := Pointer(Self.FKeys)   + I * SizeOf(K);
-    VSlot  := Pointer(Self.FValues) + I * SizeOf(V);
-    KSlot^ := EmptyKey;
-    VSlot^ := EmptyVal;
-    I      := I + 1
-  end
+    { left by a destructor that raises.  Its slot is empty already, so the
+      walk takes up where it stopped; the newest exception stands. }
+    try
+      while I < Self.FUsed do
+      begin
+        KSlot := Pointer(Self.FKeys) + I * SizeOf(K);
+        VSlot := Pointer(Self.FValues) + I * SizeOf(V);
+        KSlot^ := EmptyKey;
+        VSlot^ := EmptyVal;
+        I := I + 1
+      end
+    except
+      on E: TObject do
+        Raised := E;
+    end;
+  if AFree then
+    Self.FreeStorage();
+  if Self.FUsed > 0 then
+    ZeroMem(Self.FDead, Self.FUsed);
+  Self.FCount := 0;
+  Self.FUsed := 0;
+  Self.HashInvalidate();
+  if Raised <> nil then
+    raise Raised
+end;
+
+procedure TDictionary<K, V>.FreeStorage;
+begin
+  Self.HashInvalidate();
+  FreeMem(Self.FKeys);
+  FreeMem(Self.FValues);
+  FreeMem(Self.FDead);
+  Self.FKeys := nil;
+  Self.FValues := nil;
+  Self.FDead := nil;
+  Self.FCount := 0;
+  Self.FUsed := 0;
+  Self.FCapacity := 0
 end;
 
 function TDictionary<K, V>.IsEmpty: Boolean;
@@ -1687,17 +1790,7 @@ end;
 
 destructor TDictionary<K, V>.Destroy;
 begin
-  Self.ReleaseEntries();
-  Self.HashInvalidate();
-  FreeMem(Self.FKeys);
-  FreeMem(Self.FValues);
-  FreeMem(Self.FDead);
-  Self.FKeys     := nil;
-  Self.FValues   := nil;
-  Self.FDead     := nil;
-  Self.FCount    := 0;
-  Self.FUsed     := 0;
-  Self.FCapacity := 0
+  Self.ReleaseAll(True)
 end;
 
 { ------------------------------------------------------------------ }
@@ -1975,24 +2068,51 @@ begin
   Result := Self.FCount
 end;
 
-{ Release every live key AND value (see TDictionary<K,V>.ReleaseEntries). }
-procedure TOrderedDictionary<K, V>.ReleaseEntries;
+{ Every live key and value (see TDictionary<K,V>). }
+procedure TOrderedDictionary<K, V>.ReleaseAll(AFree: Boolean);
 var
-  I:        Int;
-  KSlot:    ^K;
-  VSlot:    ^V;
+  I: Int;
+  Raised: TObject;
+  KSlot: ^K;
+  VSlot: ^V;
   EmptyKey: K;
   EmptyVal: V;
 begin
   I := 0;
+  Raised := nil;
   while I < Self.FCount do
-  begin
-    KSlot  := Pointer(Self.FKeys)   + I * SizeOf(K);
-    VSlot  := Pointer(Self.FValues) + I * SizeOf(V);
-    KSlot^ := EmptyKey;
-    VSlot^ := EmptyVal;
-    I      := I + 1
-  end
+    { left by a destructor that raises.  Its slot is empty already, so the
+      walk takes up where it stopped; the newest exception stands. }
+    try
+      while I < Self.FCount do
+      begin
+        KSlot := Pointer(Self.FKeys) + I * SizeOf(K);
+        VSlot := Pointer(Self.FValues) + I * SizeOf(V);
+        KSlot^ := EmptyKey;
+        VSlot^ := EmptyVal;
+        I := I + 1
+      end
+    except
+      on E: TObject do
+        Raised := E;
+    end;
+  if AFree then
+    Self.FreeStorage();
+  Self.FCount := 0;
+  Self.HashInvalidate();
+  if Raised <> nil then
+    raise Raised
+end;
+
+procedure TOrderedDictionary<K, V>.FreeStorage;
+begin
+  Self.HashInvalidate();
+  FreeMem(Self.FKeys);
+  FreeMem(Self.FValues);
+  Self.FKeys := nil;
+  Self.FValues := nil;
+  Self.FCount := 0;
+  Self.FCapacity := 0
 end;
 
 function TOrderedDictionary<K, V>.IsEmpty: Boolean;
@@ -2002,14 +2122,7 @@ end;
 
 destructor TOrderedDictionary<K, V>.Destroy;
 begin
-  Self.ReleaseEntries();
-  Self.HashInvalidate();
-  FreeMem(Self.FKeys);
-  FreeMem(Self.FValues);
-  Self.FKeys     := nil;
-  Self.FValues   := nil;
-  Self.FCount    := 0;
-  Self.FCapacity := 0
+  Self.ReleaseAll(True)
 end;
 
 end.
