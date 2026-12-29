@@ -27,6 +27,8 @@ type
     { the debug records: packed, with pointers that are not aligned, and a
       comment on most lines }
     procedure TestRun_DebugOpdf_EachAssemblerAndLinker;
+    { a thread variable of another object, which ld checks is one }
+    procedure TestRun_ThreadVarOfAUnit_EachAssemblerAndLinker;
   end;
 
 implementation
@@ -170,6 +172,49 @@ begin
       FCompilerArgs := nil;
       AssertEquals(What + 'output', '''
         unit0 a "quoted" # and \ text
+        ''', Output);
+      AssertEquals(What + 'exit code', 0, Code);
+    end;
+end;
+
+procedure TE2EAssemblersTests.TestRun_ThreadVarOfAUnit_EachAssemblerAndLinker;
+const
+  Ids: array[0..1] of string = ('internal', 'external');
+var
+  Output, What: string;
+  Code, A, L: Int;
+begin
+  if not E2ERunsOnHost() or not ToolchainAvailable() then
+  begin
+    Ignore('<no assembler for the target>');
+    Exit;
+  end;
+  WriteScratchUnit('''
+    unit ut;
+    interface
+    threadvar TV: Int;
+    procedure Bump();
+    implementation
+    procedure Bump(); begin TV := TV + 1; end;
+    end.
+    ''');
+  for A := 0 to 1 do
+    for L := 0 to 1 do
+    begin
+      What := Ids[A] + ' assembler, ' + Ids[L] + ' linker: ';
+      SetLength(FCompilerArgs, 4);
+      FCompilerArgs[0] := '--assembler';
+      FCompilerArgs[1] := Ids[A];
+      FCompilerArgs[2] := '--linker';
+      FCompilerArgs[3] := Ids[L];
+      CompileAndRunInScratch('''
+        program p;
+        uses ut;
+        begin TV := 5; Bump(); WriteLn(TV); end.
+        ''', Output, Code);
+      FCompilerArgs := nil;
+      AssertEquals(What + 'output', '''
+        6
         ''', Output);
       AssertEquals(What + 'exit code', 0, Code);
     end;

@@ -597,6 +597,11 @@ begin
   R.SymIndex := ASymIndex;
   R.RType    := ARType;
   R.Addend   := AAddend;
+  { a thread variable of another object: a linker refuses the reference unless
+    the undefined symbol says so, as GNU as makes it }
+  if (ARType = crkTPOFF32) and
+     TElfWriterSym(FSymbols.Items[ASymIndex]).IsExtern then
+    TElfWriterSym(FSymbols.Items[ASymIndex]).SType := cstTLS;
   if Sec.RelocCount = Length(Sec.Relocs) then
     SetLength(Sec.Relocs, Sec.RelocCount * 2 + 8);
   Sec.Relocs[Sec.RelocCount] := R;
