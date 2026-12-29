@@ -225,8 +225,11 @@ typed by its context, in the manner of Go's untyped constants:
   constant beside another *constant* expression keeps its type, so the
   operation has the value it has in a constant declaration: `Int8(4) - C`
   with `C: UInt64 = 7` is `18446744073709551613`, and `V - C` with
-  `V: Int8` holding 4 is `-3`.  (Beside a negative `Int64` constant, `C`
-  still adapts.)
+  `V: Int8` holding 4 is `-3`.  Beside a negative `Int64` constant too:
+  `-4 + C` is `3` and `-4 - C` is `18446744073709551605`, as declared.
+  A comparison is no constant operation: a negative constant without a
+  type is refused beside a `UInt64` (`C > -1`), and one with a type
+  compares by value (`C > Int64(-1)` is `True`).
 . *Otherwise `Int`*, or `UInt64` for a value above `High(Int64)`.
 
 The effects of the default are confined to positions with no context:

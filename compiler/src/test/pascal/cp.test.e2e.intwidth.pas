@@ -32,6 +32,7 @@ type
     procedure TestRun_IntegerOverflow_EveryConsumer;
     procedure TestRun_UInt64Constant_InConstantOperation;
     procedure TestRun_UInt64ConstantOperation_StoredWhereItFits;
+    procedure TestRun_UInt64Constant_BesideNegativeConstant;
     { the promotion for every narrow kind; storing back truncates }
     procedure TestRun_PromotedArithmetic_EveryKind;
     { shl/shr/sar wrap at 32 bits; narrow operands shift as 32 bits }
@@ -751,6 +752,59 @@ begin
     SemanticError(Head + 'High(Int64) + C7 end.')) >= 0);
   AssertTrue('below zero', Pos('Type mismatch',
     SemanticError(Head + 'C7 - 8 end.')) >= 0)
+end;
+
+procedure TE2EIntWidthTests.TestRun_UInt64Constant_BesideNegativeConstant;
+const
+  Src = '''
+    program BesideNegative;
+    const
+      C7: UInt64 = 7;
+      N4 = -4;
+      A8: Int8 = 64;
+      Z: UInt64 = 0;
+      K1 = -4 + C7;
+      K2 = N4 * C7;
+      K3 = C7 div N4;
+      K4 = N4 - C7;
+      K5 = (N4 * 2) + C7;
+      K6 = not A8 + Z;
+      K7 = Int64(-4) + C7;
+      K8 = Int64(-128) + C7;
+      K9 = Low(Int64) + C7;
+      K10 = Int8(-128) + C7;
+    var
+      X: Int64;
+    begin
+      WriteLn(-4 + C7, ' ', K1);
+      WriteLn(N4 * C7, ' ', K2);
+      WriteLn(C7 div N4, ' ', K3);
+      WriteLn(N4 - C7, ' ', K4);
+      WriteLn((N4 * 2) + C7, ' ', K5);
+      WriteLn(not A8 + Z, ' ', K6);
+      WriteLn(Int64(-4) + C7, ' ', K7);
+      WriteLn(Int64(-128) + C7, ' ', K8, ' ', Int64(-128) + C7 < 0);
+      WriteLn(Low(Int64) + C7, ' ', K9);
+      WriteLn(Int8(-128) + C7, ' ', K10);
+      X := -4 + C7;
+      WriteLn(X)
+    end.
+    ''';
+begin
+  { an operation on constants alone has one value, inline or declared }
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src,
+    '3 3' + LE +
+    '18446744073709551588 18446744073709551588' + LE +
+    '0 0' + LE +
+    '18446744073709551605 18446744073709551605' + LE +
+    '18446744073709551615 18446744073709551615' + LE +
+    '18446744073709551551 18446744073709551551' + LE +
+    '3 3' + LE +
+    '18446744073709551495 18446744073709551495 False' + LE +
+    '9223372036854775815 9223372036854775815' + LE +
+    '18446744073709551495 18446744073709551495' + LE +
+    '3' + LE, 0)
 end;
 
 initialization

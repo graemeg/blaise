@@ -678,7 +678,7 @@ type
       out AValue: Int64): Boolean;
     { True when the constant AConst stays a UInt64 beside AOther, because
       that is a constant expression too. }
-    function  KeepsUInt64Const(AConst: TASTExpr; AConstType: TTypeDesc;
+    function  KeepsUInt64Const(AOp: TBinaryOp; AConst: TASTExpr; AConstType: TTypeDesc;
       AOther: TASTExpr; AOtherType: TTypeDesc): Boolean;
     { The same for the UInt64 operand of a unary minus, which may also be
       High(UInt64) or a UInt64 cast of a constant. }
@@ -11348,6 +11348,20 @@ begin
 
   if ACalls and (AExpr is TFuncCallExpr) then
     Exit(Self.TryEvalConstCall(TFuncCallExpr(AExpr), AValue));
+
+  { not of an integer has the operand's type, as at run time (ADR-0086) }
+  if AExpr is TNotExpr then
+  begin
+    if not Self.TryEvalConst(TNotExpr(AExpr).Expr, ACalls, L) then Exit;
+    if (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyBoolean) then
+      AValue := Ord(L = 0)
+    else if IsIntKindType(TNotExpr(AExpr).Expr.ResolvedType) then
+      AValue := Self.TruncConstToOrdinal(not L,
+        TNotExpr(AExpr).Expr.ResolvedType)
+    else
+      Exit;
+    Exit(True);
+  end;
 
   if AExpr is TNegExpr then
   begin
@@ -30791,18 +30805,19 @@ begin
     Result := FTable.TypeInt64;
 end;
 
-function TSemanticAnalyser.KeepsUInt64Const(AConst: TASTExpr;
+function TSemanticAnalyser.KeepsUInt64Const(AOp: TBinaryOp; AConst: TASTExpr;
   AConstType: TTypeDesc; AOther: TASTExpr; AOtherType: TTypeDesc): Boolean;
 var
   V: Int64;
 begin
   { an operation on constants alone has the type and the value it has in a
-    constant declaration, where a UInt64 operand makes it a UInt64.  Beside a
-    negative Int64 the constant adapts, as beside an Int64 variable: a UInt64
-    would be an error there }
+    constant declaration, where a UInt64 operand makes it a UInt64, beside a
+    negative constant too (AdoptUInt64ForConst converts that one).  A
+    comparison is no constant operation: beside a negative Int64 it compares
+    by value, the constant adapting as beside an Int64 variable }
   Result := (AConstType.Kind = tyUInt64) and (AOtherType.Kind <> tyUInt64) and
     IsSimpleIntConst(AConst) and Self.TryEvalConst(AOther, True, V) and
-    ((AOtherType.Kind <> tyInt64) or (V >= 0));
+    ((V >= 0) or (AOtherType.Kind <> tyInt64) or not IsComparisonOp(AOp));
 end;
 
 { D4, rule 2: a simple constant beside a typed integer operand takes that
@@ -30815,8 +30830,8 @@ begin
   if ABin.Op in [boShl, boShr, boSar, boIn] then Exit;
   if not (IsIntKindType(LType) and IsIntKindType(RType)) then Exit;
   if LType = RType then Exit;
-  if Self.KeepsUInt64Const(ABin.Right, RType, ABin.Left, LType) or
-     Self.KeepsUInt64Const(ABin.Left, LType, ABin.Right, RType) then
+  if Self.KeepsUInt64Const(ABin.Op, ABin.Right, RType, ABin.Left, LType) or
+     Self.KeepsUInt64Const(ABin.Op, ABin.Left, LType, ABin.Right, RType) then
     Exit;
   if IsSimpleIntConst(ABin.Right) and not IsSimpleIntConst(ABin.Left) and
      Self.ConstFitsIntType(ABin.Right, LType) then
@@ -30839,15 +30854,22 @@ end;
 procedure TSemanticAnalyser.AdoptUInt64ForConst(ABin: TBinaryExpr;
   var LType, RType: TTypeDesc);
 var
-  V: Int64;
+  V, W: Int64;
 begin
   if (LType = nil) or (RType = nil) then Exit;
+  { a negative constant converts too when the UInt64 is a constant as well:
+    an operation on constants alone is what it is in a constant declaration
+    (a comparison is none) }
   if (LType.Kind = tyUInt64) and (RType.Kind = tyInt64) and
-     ((Self.TryEvalConst(ABin.Right, True, V) and (V >= 0)) or
+     ((Self.TryEvalConst(ABin.Right, True, V) and
+       ((V >= 0) or (not IsComparisonOp(ABin.Op) and
+                     Self.TryEvalConst(ABin.Left, True, W)))) or
       Self.IsNonNegativeInt(ABin.Right)) then
     RType := FTable.TypeUInt64
   else if (RType.Kind = tyUInt64) and (LType.Kind = tyInt64) and
-     ((Self.TryEvalConst(ABin.Left, True, V) and (V >= 0)) or
+     ((Self.TryEvalConst(ABin.Left, True, V) and
+       ((V >= 0) or (not IsComparisonOp(ABin.Op) and
+                     Self.TryEvalConst(ABin.Right, True, W)))) or
       Self.IsNonNegativeInt(ABin.Left)) then
     LType := FTable.TypeUInt64;
 end;
