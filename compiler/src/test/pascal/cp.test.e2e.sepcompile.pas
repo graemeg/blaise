@@ -1719,17 +1719,21 @@ begin
   DeleteFile(UnitObj);
   WriteFile(UnitPas, AUnitSrc);
   WriteFile(ProgPas, AProgSrc);
+  { some units use the stdlib: name it, as a host without a configured one
+    needs }
   for Pass := 0 to 1 do
   begin
     Tag := AUnit + ' pass ' + IntToStr(Pass);
     if Pass = 1 then
     begin
-      Rc := RunBlaise(['--source', UnitPas, '--output', UnitObj], Captured);
+      Rc := RunBlaise(['--source', UnitPas, '--output', UnitObj,
+                       '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
       AssertEquals(Tag + ' unit (out: ' + Captured + ')', 0, Rc);
       DeleteFile(UnitPas);
     end;
     Rc := RunBlaise(['--source', ProgPas, '--output', ProgBin,
-                     '--unit-path', FScratch], Captured);
+                     '--unit-path', FScratch,
+                     '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
     AssertEquals(Tag + ' (out: ' + Captured + ')', 0, Rc);
     Rc := RunBinary(ProgBin, Captured);
     AssertEquals(Tag, AWant, Captured);
@@ -2598,12 +2602,16 @@ begin
     begin
       if Pass = 1 then
       begin
-        Rc := RunBlaise(['--source', DepPas, '--output', DepObj], Captured);
+        { the unit uses Generics.Collections: name the stdlib, as a host
+          without a configured one needs }
+        Rc := RunBlaise(['--source', DepPas, '--output', DepObj,
+                         '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
         AssertEquals('blaise(hidarg) (out: ' + Captured + ')', 0, Rc);
         DeleteFile(DepPas);
       end;
       Rc := RunBlaise(['--source', AppPas, '--output', AppBin,
-                       '--unit-path', FScratch], Captured);
+                       '--unit-path', FScratch,
+                       '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
       AssertEquals(Sections[I] + IntToStr(Pass) + ': blaise(usehid) (out: ' +
         Captured + ')', 0, Rc);
       Rc := RunBinary(AppBin, Captured);
