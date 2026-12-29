@@ -532,6 +532,14 @@ type
     procedure TestDebug_RecordMethodReturningInterface;
     { x86-64: 'X := P(N)' was read as a cast to a method pointer }
     procedure TestDebug_MethodPointerFromProceduralCall;
+    { Every kind of result by every form of call, kept and discarded: with
+      nothing raised, with an argument or receiver that raises while it is
+      released after the call (the result leaked), and with a raise in the
+      callee }
+    procedure TestDebug_ResultsAndRaisingReleases;
+    { A record a method was called on leaked when the call or an argument
+      raised }
+    procedure TestDebug_RecordReceiverOfRaisingCall;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -549,7 +557,7 @@ type
 implementation
 
 uses
-  classes, sysutils, process;
+  classes, sysutils, strutils, process;
 
 procedure TE2ELeakCheckTests.SetUp;
 begin
@@ -8945,6 +8953,254 @@ begin
     '5' + LE +
     '7' + LE +
     '8' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ResultsAndRaisingReleases;
+const
+  Head = '''
+    program ResMx;
+    uses SysUtils;
+    type
+      IFoo = interface function V: Int; end;
+      TR = class(TObject, IFoo)
+        N: Int;
+        constructor Create(AN: Int);
+        destructor Destroy; override;
+        function V: Int;
+      end;
+      TArr = array of TR;
+      TRec = record A, B: TR; S: string; C: TR; end;
+      TProc = reference to procedure;
+      TSta = array[0..1] of TR;
+    var Born, Died, RaiseN: Int; Bang: Boolean;
+    constructor TR.Create(AN: Int); begin Self.N := AN; Born := Born + 1; end;
+    destructor TR.Destroy;
+    begin
+      Died := Died + 1;
+      if (RaiseN <> 0) and (Self.N = RaiseN) then raise Exception.Create('d1');
+    end;
+    function TR.V: Int; begin Result := Self.N; end;
+    procedure Boom; begin if Bang then begin Bang := False; raise Exception.Create('d1'); end; end;
+    function MkRec(N: Int): TRec;
+    begin Result.A := TR.Create(N); Result.B := TR.Create(N + 1); Result.S := 's' + IntToStr(N); Result.C := TR.Create(N + 2); end;
+    function MkArr(N: Int): TArr;
+    begin SetLength(Result, 2); Result[0] := TR.Create(N); Result[1] := TR.Create(N + 1); end;
+
+    ''';
+  { $N names the kind of result, $T is its type and $B a body that builds one }
+  Kind = '''
+    type
+      TB$N = class(TR) function V$N(O: TR): $T; virtual; end;
+      I$N = interface
+        function I$N(O: TR): $T;
+        function N$N(): $T;
+      end;
+      TM$N = class(TB$N, I$N)
+        function V$N(O: TR): $T; override;
+        function I$N(O: TR): $T;
+        function N$N(): $T;
+        property L$N: $T read N$N;
+        function W$N(A, B, C, D, E, F: Int; O: TR): $T;
+        static function S$N(O: TR): $T;
+        procedure P$N;
+      end;
+      TQ$N = record
+        A: TR; S: string; B: TR;
+        function R$N(O: TR): $T;
+      end;
+      TF$N = function(O: TR): $T;
+      TC$N = reference to function(O: TR): $T;
+      TH$N = class P: TF$N; C: TC$N; end;
+    var M$N: TM$N; J$N: I$N;
+    function F$N(O: TR): $T; $B
+    function G$N(A, B, C, D, E, F: Int; O: TR): $T; $B
+    function Q$N(const R: TRec): $T; $B
+    function TB$N.V$N(O: TR): $T; $B
+    function TM$N.V$N(O: TR): $T; $B
+    function TM$N.I$N(O: TR): $T; $B
+    function TM$N.N$N(): $T; $B
+    function TM$N.W$N(A, B, C, D, E, F: Int; O: TR): $T; $B
+    static function TM$N.S$N(O: TR): $T; $B
+    function TQ$N.R$N(O: TR): $T; $B
+    procedure TM$N.P$N; var X: $T; begin X := inherited V$N(TR.Create(1)); end;
+    function MkM$N(N: Int): TM$N; begin Result := TM$N.Create(N); end;
+    function MkI$N(N: Int): I$N; begin Result := TM$N.Create(N); end;
+    function MkQ$N(N: Int): TQ$N; begin Result.A := TR.Create(N); Result.S := 's' + IntToStr(N); Result.B := TR.Create(N + 1); end;
+    function Eat$N(const X: $T): Int; begin Result := 1; end;
+    { a large local: the slots of the temporaries are far from the frame's base }
+    procedure Far$N(K: Int);
+    var Pad: array[0..79] of Int; X: $T;
+    begin
+      Pad[0] := 1;
+      case K of
+        37: Pad[1] := Eat$N(F$N(TR.Create(1)));
+        38: X := MkM$N(1).L$N;
+        39: Pad[1] := Eat$N(MkM$N(1).L$N);
+      end;
+    end;
+    procedure Go$N(K: Int);
+    var X: $T; PF: TF$N; PC: TC$N; H: TH$N;
+    begin
+      PF := @F$N; PC := function(O: TR): $T begin Result := F$N(nil); end;
+      H := TH$N.Create(); H.P := PF; H.C := PC;
+      case K of
+        0: X := F$N(TR.Create(1));
+        18: F$N(TR.Create(1));
+        1: X := G$N(1, 2, 3, 4, 5, 6, TR.Create(1));
+        19: G$N(1, 2, 3, 4, 5, 6, TR.Create(1));
+        2: X := Q$N(MkRec(1));
+        20: Q$N(MkRec(1));
+        3: X := M$N.V$N(TR.Create(1));
+        21: M$N.V$N(TR.Create(1));
+        4: X := M$N.W$N(1, 2, 3, 4, 5, 6, TR.Create(1));
+        22: M$N.W$N(1, 2, 3, 4, 5, 6, TR.Create(1));
+        5: X := TM$N.S$N(TR.Create(1));
+        23: TM$N.S$N(TR.Create(1));
+        6: X := J$N.I$N(TR.Create(1));
+        24: J$N.I$N(TR.Create(1));
+        7: X := PF(TR.Create(1));
+        25: PF(TR.Create(1));
+        8: X := PC(TR.Create(1));
+        26: PC(TR.Create(1));
+        9: X := H.P(TR.Create(1));
+        27: H.P(TR.Create(1));
+        10: X := H.C(TR.Create(1));
+        28: H.C(TR.Create(1));
+        11: X := MkM$N(1).N$N();
+        29: MkM$N(1).N$N();
+        12: X := MkM$N(20).V$N(TR.Create(1));
+        30: MkM$N(20).V$N(TR.Create(1));
+        13: X := MkI$N(1).N$N();
+        31: MkI$N(1).N$N();
+        14: X := MkI$N(20).I$N(TR.Create(1));
+        32: MkI$N(20).I$N(TR.Create(1));
+        15: X := TM$N.Create(1).N$N();
+        33: TM$N.Create(1).N$N();
+        16: X := MkQ$N(1).R$N(TR.Create(20));
+        34: MkQ$N(1).R$N(TR.Create(20));
+        17: X := MkQ$N(20).R$N(TR.Create(1));
+        35: MkQ$N(20).R$N(TR.Create(1));
+        36: M$N.P$N();
+      else
+        Far$N(K);
+      end;
+    end;
+
+    ''';
+  One = '''
+        M$N := TM$N.Create(900); J$N := M$N;
+        for M := 0 to 2 do
+          for K := 0 to 39 do
+          begin
+            Born := 0; Died := 0; RaiseN := 0; Bang := False;
+            if M = 1 then RaiseN := 1;
+            if M = 2 then Bang := True;
+            Raised := False;
+            try Go$N(K); except on E: Exception do Raised := E.Message = 'd1'; end;
+            if Raised <> (M > 0) then WriteLn('$N ', M, ' ', K, ': raised ', Raised);
+            if Born <> Died then WriteLn('$N ', M, ' ', K, ': ', Born - Died, ' left');
+          end;
+        RaiseN := 0; J$N := nil; M$N := nil;
+
+    ''';
+  Names: array[0..6] of string = ('Str', 'Obj', 'Itf', 'Arr', 'Rec', 'Clo', 'Sta');
+  Types: array[0..6] of string = ('string', 'TR', 'IFoo', 'TArr', 'TRec',
+    'TProc', 'TSta');
+  Bodies: array[0..6] of string = (
+    'begin Result := ''r'' + IntToStr(Born); Boom(); end;',
+    'begin Result := TR.Create(50); Boom(); end;',
+    'begin Result := TR.Create(50); Boom(); end;',
+    'begin Result := MkArr(50); Boom(); end;',
+    'begin Result := MkRec(50); Boom(); end;',
+    'var X: TR; begin X := TR.Create(50); Result := procedure begin if X = nil then Halt(1); end; Boom(); end;',
+    'begin Result[0] := TR.Create(50); Result[1] := TR.Create(51); Boom(); end;');
+
+  function Fill(const ASrc: string; AKind: Int): string;
+  begin
+    Result := ReplaceAll(ASrc, '$N', Names[AKind]);
+    Result := ReplaceAll(Result, '$T', Types[AKind]);
+    Result := ReplaceAll(Result, '$B', Bodies[AKind]);
+  end;
+
+var
+  Src, Main, Output: string;
+  ExitCode, I: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  Src := Head;
+  Main := '';
+  for I := 0 to High(Names) do
+  begin
+    Src := Src + Fill(Kind, I) + LE;
+    Main := Main + Fill(One, I) + LE;
+  end;
+  Src := Src + 'var M, K: Int; Raised: Boolean;' + LE + 'begin' + LE + Main +
+    '  WriteLn(''done'');' + LE + 'end.';
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'done' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RecordReceiverOfRaisingCall;
+const
+  Src = '''
+    program Chain;
+    uses SysUtils;
+    type
+      TT = class S: string; destructor Destroy; override; end;
+      TRM = record
+        A, B: TT; S: string;
+        function Next(N: Int): TRM;
+        function Sum(N: Int): Int;
+        procedure Go(N: Int);
+      end;
+      TH = class F: array of TRM; G: array[0..2] of TRM; end;
+    var Live: Int;
+    destructor TT.Destroy; begin Live := Live - 1; end;
+    procedure Bang(N: Int); begin if N = 1 then raise Exception.Create('x'); end;
+    function MkT(N: Int): TT; begin Result := TT.Create(); Result.S := 't' + IntToStr(N); Live := Live + 1; end;
+    function Mk(N: Int): TRM; begin Result.A := MkT(N); Result.B := MkT(N); Result.S := 'q' + IntToStr(N); Bang(N); end;
+    function TRM.Next(N: Int): TRM; begin Result.A := MkT(N); Result.B := MkT(N); Result.S := Self.S + 'n'; Bang(N); end;
+    function TRM.Sum(N: Int): Int; begin Result := N; Bang(N); end;
+    procedure TRM.Go(N: Int); begin Bang(N); end;
+    function Arg(N: Int): Int; begin Result := N; Bang(N); end;
+    procedure Run(K: Int);
+    var R: TRM; J: Int; H: TH;
+    begin
+      H := TH.Create(); SetLength(H.F, 3); J := 1;
+      case K of
+        0: R := Mk(10).Next(1);
+        1: J := Mk(10).Sum(1);
+        2: Mk(10).Go(1);
+        3: R := Mk(10).Next(20).Next(1);
+        4: J := Mk(10).Next(20).Sum(1);
+        5: R := Mk(10).Next(Arg(1));
+        6: J := Mk(10).Sum(Arg(1));
+        7: Mk(10).Next(1);
+        8: begin H.F[J] := Mk(5); H.F[J] := Mk(1); end;
+        9: begin H.G[J] := Mk(5); H.G[J] := Mk(1); end;
+      end;
+    end;
+    var K: Int;
+    begin
+      for K := 0 to 9 do
+      begin
+        try Run(K); WriteLn(K, ' did not raise'); except on E: Exception do; end;
+        if Live <> 0 then begin WriteLn(K, ': ', Live, ' left'); Live := 0; end;
+      end;
+      WriteLn('done');
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'done' + LE, Output);
 end;
 
 initialization

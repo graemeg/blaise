@@ -993,6 +993,10 @@ note, and this document.
   links them: a replaced exception gives way to the enclosing walk's.  An
   exception a `finally` body replaces is released; an epilogue that raises
   leaves the rest of its frame to the unwind.
+  The owned result of a call is held under a range of its own while the
+  call's arguments and receiver are released after it, where such a release
+  can raise: by its kind in the slot its registers are saved to, or as an
+  indirect AGG range through the address of its result buffer.
 
 | 14 (benchmark)
 | macOS arm64, a raise caught 50 frames up, each frame holding a string:

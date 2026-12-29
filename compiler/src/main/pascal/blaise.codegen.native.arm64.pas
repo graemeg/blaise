@@ -502,10 +502,19 @@ type
     function UnwRecArgOpen(AArg: TASTExpr): Int;
     function UnwClassSlotOpen(const ASlot: string): Int;
     function UnwShadowOpen(AKind: Int): Int;
+    { A call has just returned an owned result of AType, and the caller is
+      about to release arguments or a receiver, whose destructors may raise:
+      the result is the frame's until that is done.  It is in x0, in frame
+      slot ADest, or (ADest empty) in the buffer at sp + ASpOff.  Every result
+      register is kept.  -1: nothing owned; UnwStrOpndClose ends it, and the
+      caller drops the slots taken above FOpndTop. }
+    function UnwResultOpen(AType: TTypeDesc; const ADest: string;
+      ASpOff: Int): Int;
+    { Release the object in ASlot, an owned receiver whose call has returned a
+      result of AType: every register the result can occupy is kept. }
+    procedure EmitOwnedRecvRelease(const ASlot: string; AType: TTypeDesc;
+      const ADest: string; ASpOff: Int);
     function UnwStrKindOf(AExpr: TASTExpr): Int;
-    { Release the object in ASlot, an owned receiver whose call has returned:
-      every register the result can occupy is kept. }
-    procedure EmitOwnedRecvRelease(const ASlot: string);
     function NextIntArgDest(var ANInt, AStackOff: Int): string;
     function IsOwnedClassOperand(AExpr: TASTExpr): Boolean;
     procedure EmitReleaseParkedClass;
@@ -1180,7 +1189,7 @@ type
     function  IsIntfArg(ADecl: TMethodDecl; AIndex: Int;
       AArg: TASTExpr): Boolean;
     procedure EmitIntfDispatch(const AVarName: string; AIntf: TInterfaceTypeDesc;
-      AIdx: Int;
+      AIdx: Int; AResType: TTypeDesc;
       AArgs: TObjectList; AObjExpr: TASTExpr = nil; AVarParam: Boolean = False;
       AImplicitBase: TFieldInfo = nil; const ASret: string = '');
     procedure EmitIntfMetaSections;
@@ -2404,15 +2413,58 @@ begin
   if Lbl <> '' then Self.Emit(Lbl + ':');
 end;
 
-{ The release kind of an owned string transient: an rc = 1 result, or an
-  rc = 0 one (concat, built-in) that takes addref + release. }
-function TArm64Backend.UnwStrKindOf(AExpr: TASTExpr): Int;
+function TArm64Backend.UnwResultOpen(AType: TTypeDesc; const ADest: string;
+  ASpOff: Int): Int;
+var
+  K, Off, Hook: Int;
+  Slot, Lbl: string;
 begin
-  if ArcExprOwnsRef(AExpr) then Result := UNW_STR else Result := UNW_STR0;
+  Result := -1;
+  if AType = nil then Exit;
+  if AType.IsString() then
+    Exit(UnwShadowOpen(UNW_STR));
+  if AType.Kind = tyClass then
+    Exit(UnwShadowOpen(UNW_CLASS));
+  if AType.Kind = tyDynArray then
+    Exit(UnwShadowOpen(UNW_DYN));
+  Hook := 0;
+  if AType.Kind = tyInterface then
+    K := UNW_INTF
+  else if ArcTypeIsRefClosure(AType) then
+    K := UNW_REFENV
+  else if ArcTypeHasManagedContent(AType) then
+    K := UNW_AGG
+  else
+    Exit;
+  if ADest <> '' then
+  begin
+    if (FUnw = nil) or not FFrame.TryGetValue(ADest, Off) then Exit;
+    if K = UNW_AGG then
+      Hook := UnwAggHookPtr(AType);
+    Result := FUnw.OpenRange(K, -Off, 0, Hook, False, Lbl);
+  end
+  else if (ASpOff >= 0) and (K = UNW_AGG) then
+  begin
+    Slot := OpndSlot(FOpndTop);
+    FOpndTop := FOpndTop + 1;
+    EmitAddSubImm('add', 'x9', 'sp', ASpOff);
+    EmitStoreSlot('x9', Slot);
+    if (FUnw = nil) or not FFrame.TryGetValue(Slot, Off) then Exit;
+    Result := FUnw.OpenRange(K, -Off, UNW_F_INDIRECT, UnwAggHookPtr(AType),
+      False, Lbl);
+  end
+  else
+    Exit;
+  if Lbl <> '' then Self.Emit(Lbl + ':');
 end;
 
-procedure TArm64Backend.EmitOwnedRecvRelease(const ASlot: string);
+procedure TArm64Backend.EmitOwnedRecvRelease(const ASlot: string;
+  AType: TTypeDesc; const ADest: string; ASpOff: Int);
+var
+  Top, H: Int;
 begin
+  Top := FOpndTop;
+  H := UnwResultOpen(AType, ADest, ASpOff);
   Self.Emit(#9'stp x0, x1, [sp, #-16]!');
   Self.Emit(#9'stp d0, d1, [sp, #-16]!');
   Self.Emit(#9'stp d2, d3, [sp, #-16]!');
@@ -2421,6 +2473,15 @@ begin
   Self.Emit(#9'ldp d2, d3, [sp], #16');
   Self.Emit(#9'ldp d0, d1, [sp], #16');
   Self.Emit(#9'ldp x0, x1, [sp], #16');
+  UnwStrOpndClose(H);
+  FOpndTop := Top;
+end;
+
+{ The release kind of an owned string transient: an rc = 1 result, or an
+  rc = 0 one (concat, built-in) that takes addref + release. }
+function TArm64Backend.UnwStrKindOf(AExpr: TASTExpr): Int;
+begin
+  if ArcExprOwnsRef(AExpr) then Result := UNW_STR else Result := UNW_STR0;
 end;
 
 function TArm64Backend.StrTransSlot(AIdx: Int): string;
@@ -4298,6 +4359,7 @@ var
   MC: TMethodCallExpr;
   MD: TMethodDecl;
   OwnSlot: string;
+  OwnH: Int;
   EmptyArgs: TObjectList;
 begin
   { A call that RETURNS a closure / method pointer, lowered into a fresh
@@ -4411,7 +4473,8 @@ begin
     MC := TMethodCallExpr(AExpr);
     ATmp := NewFretSlot();
     EmitIntfDispatch(MC.ObjectName, TInterfaceTypeDesc(MC.ResolvedClassType),
-      TInterfaceTypeDesc(MC.ResolvedClassType).MethodIndex(MC.Name), MC.Args,
+      TInterfaceTypeDesc(MC.ResolvedClassType).MethodIndex(MC.Name),
+      AExpr.ResolvedType, MC.Args,
       MC.ObjExpr, MC.IsVarParam, nil, ATmp);
     Result := True;
     Exit;
@@ -4450,6 +4513,7 @@ begin
     keys on the method's VTableSlot) }
   MD := TMethodDecl(MC.ResolvedMethod);
   OwnSlot := '';
+  OwnH := -1;
   if MC.ObjExpr <> nil then
   begin
     Self.EmitExprToX0(MC.ObjExpr);
@@ -4462,6 +4526,7 @@ begin
       if not FFrame.ContainsKey(OwnSlot) then
         AddLocal(OwnSlot, 8);
       EmitStoreSlot('x0', OwnSlot);
+      OwnH := UnwClassSlotOpen(OwnSlot);
     end
     else if RecvCallHolds(MD, MC.ObjExpr.ResolvedType) and
             not RecvExprIsHeld(MC.ObjExpr) then
@@ -4485,8 +4550,8 @@ begin
   EmitCall(MD, MC.Name, MC.Args, ATmp, True, MD.VTableSlot);
   if OwnSlot <> '' then
   begin
-    EmitLoadSlot('x0', OwnSlot);
-    EmitCallSym('_ClassRelease');
+    UnwStrOpndClose(OwnH);
+    EmitOwnedRecvRelease(OwnSlot, MD.ResolvedReturnType, ATmp, -1);
   end;
   Result := True;
 end;
@@ -7089,6 +7154,7 @@ begin
         TInterfaceTypeDesc(TFieldAccessExpr(AExpr).ResolvedClassType),
         TInterfaceTypeDesc(TFieldAccessExpr(AExpr).ResolvedClassType)
           .MethodIndex(TFieldAccessExpr(AExpr).FieldName),
+          AExpr.ResolvedType,
         EmptyArgs, TFieldAccessExpr(AExpr).Base,
         TFieldAccessExpr(AExpr).IsVarParam, nil);
     finally
@@ -7126,6 +7192,7 @@ begin
       TInterfaceTypeDesc(TMethodCallExpr(AExpr).ResolvedClassType),
       TInterfaceTypeDesc(TMethodCallExpr(AExpr).ResolvedClassType).MethodIndex(
         TMethodCallExpr(AExpr).Name),
+        AExpr.ResolvedType,
       TMethodCallExpr(AExpr).Args, TMethodCallExpr(AExpr).ObjExpr,
       TMethodCallExpr(AExpr).IsVarParam, nil, JTmp);
     EmitSlotAddr('x0', JTmp);
@@ -11251,6 +11318,7 @@ begin
       EmitIntfDispatch(ME.ObjectName,
         TInterfaceTypeDesc(ME.ResolvedClassType),
         TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name),
+        AExpr.ResolvedType,
         ME.Args, ME.ObjExpr, ME.IsVarParam, nil, '__iret')
     else if (ME.ResolvedMethod <> nil) and not ME.IsConstructorCall and
             not ME.IsProcFieldCall then
@@ -14859,7 +14927,10 @@ var
   RecvRT: TRecordTypeDesc;
   RecvTmp, OwnedRecv: string;
   EmptyArgs: TObjectList;
+  RecvH, ResH, SaveTop, Off: Int;
+  Lbl: string;
 begin
+  RecvH := -1;
   RecvRT := nil;
   RecvTmp := '';
   OwnedRecv := '';
@@ -14908,7 +14979,8 @@ begin
       if not FFrame.ContainsKey(RecvTmp) then
         AddLocal(RecvTmp, AExpr.ResolvedType.RawSize());
       EmitIntfDispatch(ME.ObjectName, TInterfaceTypeDesc(ME.ResolvedClassType),
-        TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name), ME.Args,
+        TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name),
+        AExpr.ResolvedType, ME.Args,
         ME.ObjExpr, ME.IsVarParam, nil, RecvTmp);
       EmitAddSubImm('add', 'x0', 'sp', ASretSpOff);
       EmitSlotAddr('x1', RecvTmp);
@@ -14917,7 +14989,8 @@ begin
       Exit;
     end;
     EmitIntfDispatch(ME.ObjectName, TInterfaceTypeDesc(ME.ResolvedClassType),
-      TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name), ME.Args,
+      TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name),
+      AExpr.ResolvedType, ME.Args,
       ME.ObjExpr, ME.IsVarParam, nil, ADest);
     Exit;
   end;
@@ -14956,7 +15029,17 @@ begin
           released after the call, below }
         RecvTmp := EmitRecCallToRretSlot(ME.ObjExpr);
         if not RecretManagedClean(TRecordTypeDesc(ME.ObjExpr.ResolvedType)) then
+        begin
           RecvRT := TRecordTypeDesc(ME.ObjExpr.ResolvedType);
+          { the frame's until the release below: the arguments or the call
+            may raise }
+          if (FUnw <> nil) and FFrame.TryGetValue(RecvTmp, Off) then
+          begin
+            RecvH := FUnw.OpenRange(UNW_AGG, -Off, 0, UnwAggHookPtr(RecvRT),
+              False, Lbl);
+            if Lbl <> '' then Self.Emit(Lbl + ':');
+          end;
+        end;
       end
       else
         EmitRecAddrToX0(ME.ObjExpr);
@@ -14973,6 +15056,7 @@ begin
         if not FFrame.ContainsKey(OwnedRecv) then
           AddLocal(OwnedRecv, 8);
         EmitStoreSlot('x0', OwnedRecv);
+        RecvH := UnwClassSlotOpen(OwnedRecv);
       end
       else if RecvCallHolds(MD, ME.ObjExpr.ResolvedType) and
               not RecvExprIsHeld(ME.ObjExpr) then
@@ -14996,10 +15080,18 @@ begin
     { No adjustment for the receiver push: EmitCall's pop walk consumes it
       (ASelfPushed), so by the time x8 is set sp is back to this level. }
     EmitCall(MD, ME.Name, ME.Args, ADest, True, MD.VTableSlot, ASretSpOff);
+    UnwStrOpndClose(RecvH);
     if RecvRT <> nil then
+    begin
+      SaveTop := FOpndTop;
+      ResH := UnwResultOpen(MD.ResolvedReturnType, ADest, ASretSpOff);
       EmitRecTempFieldReleases(RecvRT, RecvTmp, 0);
+      UnwStrOpndClose(ResH);
+      FOpndTop := SaveTop;
+    end;
     if OwnedRecv <> '' then
-      EmitOwnedRecvRelease(OwnedRecv);
+      EmitOwnedRecvRelease(OwnedRecv, MD.ResolvedReturnType, ADest,
+        ASretSpOff);
     Exit;
   end;
   { A record returned through a procedural variable or closure (R := G(X)):
@@ -18708,6 +18800,8 @@ var
   CtorClass: TRecordTypeDesc;
   CtorSym, CtorSlot: string;
   CtorLine, RecvOff: Int;
+  ResH: Int;
+  HoldResult: Boolean;
   LastMayCall, PreMark: Int;
   LateArgs: TObjectList;
   LatePos: TList<Int>;
@@ -18734,6 +18828,7 @@ var
   end;
 
 begin
+  HoldResult := False;
   LastMayCall := AArgs.Count - 1;
   while (LastMayCall >= 0) and
         not ExprMayCall(TASTExpr(AArgs.Items[LastMayCall])) do
@@ -19767,6 +19862,24 @@ begin
       end;
     EmitPopTo('x0');
   end;
+  { an owned result is this frame's while the arguments are released: a
+    destructor may raise (a string's release cannot) }
+  ResH := -1;
+  for I := 0 to AArgs.Count - 1 do
+    if IsRecordCallArg(TASTExpr(AArgs.Items[I])) and
+       not RecretManagedClean(
+             TRecordTypeDesc(TASTExpr(AArgs.Items[I]).ResolvedType)) then
+      HoldResult := True;
+  if HoldResult or (Pos('C', TransShapes) >= 0) or
+     (Pos('D', TransShapes) >= 0) then
+    if not ADecl.IsConstructor then
+    begin
+      if ASretSpOff >= 0 then
+        ResH := UnwResultOpen(ADecl.ResolvedReturnType, ASretDest,
+          ASretSpOff + StackArea)
+      else
+        ResH := UnwResultOpen(ADecl.ResolvedReturnType, ASretDest, -1);
+    end;
   if TransN > 0 then
   begin
     { the call result must survive the releases -- ALL of its registers: a
@@ -19857,6 +19970,7 @@ begin
     Self.Emit(#9'ldp d0, d1, [sp], #16');
     Self.Emit(#9'ldp x0, x1, [sp], #16');
   end;
+  UnwStrOpndClose(ResH);
   FOpndTop := RecOpndTop;
   if StackArea > 0 then
     EmitAddSubImm('add', 'sp', 'sp', StackArea);
@@ -20781,8 +20895,8 @@ begin
 end;
 
 procedure TArm64Backend.EmitIntfDispatch(const AVarName: string;
-  AIntf: TInterfaceTypeDesc; AIdx: Int; AArgs: TObjectList;
-  AObjExpr: TASTExpr; AVarParam: Boolean; AImplicitBase: TFieldInfo;
+  AIntf: TInterfaceTypeDesc; AIdx: Int; AResType: TTypeDesc;
+  AArgs: TObjectList; AObjExpr: TASTExpr; AVarParam: Boolean; AImplicitBase: TFieldInfo;
   const ASret: string);
 var
   I: Int;
@@ -20910,6 +21024,7 @@ begin
       end;
       Decl.Params.Add(Par);
     end;
+    Decl.ResolvedReturnType := AResType;
     FIndirectSlot := Slot;
     EmitCall(Decl, '', AArgs, ASret, True, VIRT_INDIRECT);
   finally
@@ -20918,7 +21033,7 @@ begin
   if RecvSlot <> '' then
   begin
     UnwStrOpndClose(RecvH);
-    EmitOwnedRecvRelease(RecvSlot);
+    EmitOwnedRecvRelease(RecvSlot, AResType, ASret, -1);
   end;
 end;
 
@@ -21546,7 +21661,7 @@ procedure TArm64Backend.EmitMethodCallOnExpr(AMethod: TMethodDecl;
 var
   Owned: Boolean;
   Sz: Int;
-  SaveTop, RecvH: Int;
+  SaveTop, RecvH, ResH: Int;
   RecvSlot: string;
 begin
   if AMethod.IsRecordMethod and (AObjExpr.ResolvedType <> nil) and
@@ -21576,7 +21691,12 @@ begin
     UnwStrOpndClose(RecvH);
     FOpndTop := SaveTop;
     if not RecretManagedClean(TRecordTypeDesc(AObjExpr.ResolvedType)) then
+    begin
+      ResH := UnwResultOpen(AMethod.ResolvedReturnType, '', -1);
       EmitRecTempFieldReleases(TRecordTypeDesc(AObjExpr.ResolvedType), '', 0);
+      UnwStrOpndClose(ResH);
+      FOpndTop := SaveTop;
+    end;
     EmitAddSubImm('add', 'sp', 'sp', Sz);  { drop the temp }
     Exit;
   end;
@@ -21614,7 +21734,7 @@ begin
   if Owned then
   begin
     UnwStrOpndClose(RecvH);
-    EmitOwnedRecvRelease(RecvSlot);
+    EmitOwnedRecvRelease(RecvSlot, AMethod.ResolvedReturnType, '', -1);
   end;
   FOpndTop := SaveTop;
 end;
@@ -21735,6 +21855,7 @@ begin
         EmitIntfDispatch(AStmt.ObjectName,
           TInterfaceTypeDesc(AStmt.ResolvedClassType),
           TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+          AStmt.ResolvedReturnTypeDesc,
           AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
           Dest);
         if not RecretManagedClean(
@@ -21758,6 +21879,7 @@ begin
         EmitIntfDispatch(AStmt.ObjectName,
           TInterfaceTypeDesc(AStmt.ResolvedClassType),
           TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+          AStmt.ResolvedReturnTypeDesc,
           AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
           Dest);
         if TProceduralTypeDesc(AStmt.ResolvedReturnTypeDesc).IsReference then
@@ -21780,6 +21902,7 @@ begin
         EmitIntfDispatch(AStmt.ObjectName,
           TInterfaceTypeDesc(AStmt.ResolvedClassType),
           TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+          AStmt.ResolvedReturnTypeDesc,
           AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
           Tmp);
         DeferAggRelease(AStmt.ResolvedReturnTypeDesc);
@@ -21793,6 +21916,7 @@ begin
       EmitIntfDispatch(AStmt.ObjectName,
         TInterfaceTypeDesc(AStmt.ResolvedClassType),
         TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+        AStmt.ResolvedReturnTypeDesc,
         AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
         '__iret');
       EmitLoadSlot('x0', '__iret');
@@ -21802,6 +21926,7 @@ begin
     EmitIntfDispatch(AStmt.ObjectName,
       TInterfaceTypeDesc(AStmt.ResolvedClassType),
       TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+      AStmt.ResolvedReturnTypeDesc,
       AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo);
     EmitReleaseDiscardedResult(AStmt.ResolvedReturnTypeDesc);
     Exit;
@@ -22346,6 +22471,7 @@ begin
     EmitIntfDispatch(AExpr.ObjectName,
       TInterfaceTypeDesc(AExpr.ResolvedClassType),
       TInterfaceTypeDesc(AExpr.ResolvedClassType).MethodIndex(AExpr.Name),
+      AExpr.ResolvedType,
       AExpr.Args, AExpr.ObjExpr, AExpr.IsVarParam);
     Exit;
   end;

@@ -32,6 +32,12 @@ uses
   blaise.codegen.native.x86_64.abi;
 
 const
+  { Where a call left its result, for EmitHoistEpilogue: }
+  raRegs = 0;        { in its registers }
+  raSavedAddr = 1;   { in a buffer whose address was pushed just above the
+                       hoist region }
+  raR14 = 2;         { in a buffer whose address is in %r14 }
+
   { Per-argument hoist kinds recorded by EmitArgHoist, parallel to the
     depth list.  Kinds >= akRecCall reload a single saved 8-byte value in
     the arg loop; akOALit reloads the saved data pointer and pushes the
@@ -828,7 +834,8 @@ type
                                 AIsVarParam: Boolean;
                                 AIntf: TInterfaceTypeDesc;
                                 const AMethName: string; AArgs: TObjectList;
-                                AObjExpr: TASTExpr = nil;
+                                AObjExpr: TASTExpr;
+                                AResType: TTypeDesc;
                                 ADiscardIntfRet: Boolean = False);
     { Load a call-free interface receiver's fat pair: obj into %r10, itab
       into %rax.  The one receiver resolver shared by every itab dispatch
@@ -867,7 +874,8 @@ type
     function  IsFatValueCast(AExpr: TASTExpr): Boolean;
     procedure EmitInterfaceFieldCall(AFld: TFieldInfo; AIntf: TInterfaceTypeDesc;
                                 const AMethName: string; AArgs: TObjectList;
-                                ADiscardIntfRet: Boolean = False);
+                                AResType: TTypeDesc;
+                                     ADiscardIntfRet: Boolean = False);
     { Emit typeinfo / itab / impllist blocks for interfaces and the classes
       that implement them.  Mirrors the QBE backend's EmitInterfaceDefs. }
     procedure EmitInterfaceDefs(ATypeDecls: TObjectList;
@@ -1233,8 +1241,10 @@ type
                                       const AName, ADest: string;
                                       ADestIsIndirect: Boolean);
     { Free a record-call-receiver buffer materialised by EmitMethodSretCall. }
-    procedure EmitMethodSretRecvCleanup(ABytes: Int; ARecvExpr: TASTExpr);
-    procedure EmitRecvBufFieldReleases(ARecvExpr: TASTExpr);
+    procedure EmitMethodSretRecvCleanup(ABytes: Int; ARecvExpr: TASTExpr;
+                                        var ARecvH: Int; AResult: TTypeDesc);
+    procedure EmitRecvBufFieldReleases(ARecvExpr: TASTExpr;
+                                       AResult: TTypeDesc);
     procedure DeferOwnedClassRecv(ARecv: TASTExpr);
     { A method-call receiver the caller does not own for the length of the
       call is retained before it and released at the statement end. }
@@ -1637,6 +1647,18 @@ type
     function UnwRecvBufOpen(AObjExpr: TASTExpr): Int;
     function UnwScratchAggOpen(const AOperand: string; AType: TTypeDesc): Int;
     function UnwStackTempOpen(AType: TTypeDesc): Int;
+    { An owned call result of AType just saved from its registers, %rax at
+      (%rsp) and %rdx at 8(%rsp), while something whose destructor may raise
+      is released (-1: nothing owned there; UnwStrTempClose ends it). }
+    function UnwRegResultOpen(AType: TTypeDesc): Int;
+    { The same for a result the callee wrote through a pointer: that pointer
+      is at AOff(%rsp). }
+    function UnwResultAddrOpen(AType: TTypeDesc; AOff: Int): Int;
+    { The same around a receiver's release, %r14 holding the result's address:
+      it is pushed, twice for alignment, when there is something to hold.
+      Returns the range, for UnwR14ResultClose. }
+    function UnwR14ResultOpen(AType: TTypeDesc): Int;
+    procedure UnwR14ResultClose(AHandle: Int);
     function EmitCtorHoldBegin(): Int;
     procedure EmitCtorHoldEnd(var AHandle: Int);
     { A constructor call's instance is allocated only once its arguments
@@ -1726,10 +1748,14 @@ type
       values and the managed fields of hoisted record temporaries, preserving
       the call's return registers (%rax/%rdx/%xmm0/%xmm1), then reclaims
       ATotal + ABase bytes when AReclaim is True.  ABase = extra bytes (e.g.
-      overflow-arg cleanup) between %rsp and the hoist region at this point. }
+      overflow-arg cleanup) between %rsp and the hoist region at this point.
+      AResult = the type of the call's result (nil: nothing to hold): a release
+      may raise, and an owned result is this frame's while the releases run.
+      AResultAt = where the result is (ra*). }
     procedure EmitHoistEpilogue(AArgs: TObjectList; ADepths: TList<Int>;
                                 AKinds: TList<Int>; ATotal, ABase: Int;
-                                AReclaim: Boolean);
+                                AReclaim: Boolean; AResult: TTypeDesc;
+                                AResultAt: Int = raRegs);
     { Shape classification for a const-string argument — mirror of the QBE
       backend's ConstArgMode.  APinPlainLocals forces plain locals to pin
       (var/out string sibling param, or unknown parameter types). }
@@ -1787,7 +1813,7 @@ type
       where the post-call stack cleanup belongs) and pops the frame. }
     procedure BeginCallArgs(AParams: TObjectList; AArgs: TObjectList);
     procedure PushCallArg(APar: TMethodParam; AArg: TASTExpr; AIndex: Int);
-    procedure EndCallArgs;
+    procedure EndCallArgs(AResult: TTypeDesc; AResultAt: Int = raRegs);
     { Return the total number of integer register slots consumed by AParams.
       Most params = 1 slot; interface params = 2 slots (obj + itab); open-array
       params = 2 slots (ptr + high).  Used by pop loops so they count slots, not
@@ -5646,6 +5672,7 @@ procedure TX86_64Backend.EmitInterfaceCall(const AObjName: string;
                                            const AMethName: string;
                                            AArgs: TObjectList;
                                            AObjExpr: TASTExpr;
+                                           AResType: TTypeDesc;
                                            ADiscardIntfRet: Boolean);
 var
   SlotOff, Ps, ArgN: Int;
@@ -5656,6 +5683,7 @@ var
   RecvOnStack: Boolean;
   RecvH: Int;
   DiscSz: Int;
+  ResH: Int;
   CleanBytes: Int;
   SlotClasses: TList<Int>;
 begin
@@ -5677,6 +5705,7 @@ begin
   if RecvOnStack then
     RecvH := Self.UnwIntfRecvOpen();
   DiscSz := 0;
+  ResH := -1;
   if ADiscardIntfRet then
   begin
     { Throwaway sret buffer for a DISCARDED interface return: without it the
@@ -5684,6 +5713,7 @@ begin
     Self.Emit(#9'subq $16, %rsp');
     Self.Emit(#9'movq $0, (%rsp)');
     Self.Emit(#9'movq $0, 8(%rsp)');
+    ResH := Self.UnwIntfRecvOpen();
     DiscSz := 16;
   end;
   { Hoist record-call args and (shape-classified) string args — the
@@ -5758,7 +5788,8 @@ begin
       sees the register-only stack layout.  addq preserves the return
       registers (%rax/%rdx/%xmm0). }
     Self.Emit(Format(#9'addq $%d, %%rsp', [CleanBytes]));
-  Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, 0, True);
+  Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, 0, True, AResType);
+  Self.UnwStrTempClose(ResH);
   if ADiscardIntfRet then
   begin
     { Discarded owned return: release the obj half; statement position, so
@@ -5776,8 +5807,10 @@ begin
     Self.Emit(#9'movq %rax, 0(%rsp)');
     Self.Emit(#9'movq %rdx, 8(%rsp)');
     Self.Emit(#9'movsd %xmm0, 16(%rsp)');
+    ResH := Self.UnwRegResultOpen(AResType);
     Self.Emit(#9'movq 24(%rsp), %rdi');
     Self.Emit(#9'callq _ClassRelease');
+    Self.UnwStrTempClose(ResH);
     Self.Emit(#9'movq 0(%rsp), %rax');
     Self.Emit(#9'movq 8(%rsp), %rdx');
     Self.Emit(#9'movsd 16(%rsp), %xmm0');
@@ -5789,7 +5822,7 @@ end;
 
 procedure TX86_64Backend.EmitInterfaceFieldCall(AFld: TFieldInfo;
   AIntf: TInterfaceTypeDesc; const AMethName: string; AArgs: TObjectList;
-  ADiscardIntfRet: Boolean);
+  AResType: TTypeDesc; ADiscardIntfRet: Boolean);
 { Dispatch an interface method call through a class field.  The fat pointer
   lives at Self + AFld.Offset (obj) and Self + AFld.Offset + 8 (itab). }
 var
@@ -5799,10 +5832,12 @@ var
   HTotal, Pushed: Int;
   VFlags: string;
   CleanBytes: Int;
+  ResH: Int;
   SlotClasses: TList<Int>;
 begin
   ArgN := 0;
   if AArgs <> nil then ArgN := AArgs.Count;
+  ResH := -1;
   if ADiscardIntfRet then
   begin
     { Throwaway sret buffer for a DISCARDED interface return: without it the
@@ -5810,6 +5845,7 @@ begin
     Self.Emit(#9'subq $16, %rsp');
     Self.Emit(#9'movq $0, (%rsp)');
     Self.Emit(#9'movq $0, 8(%rsp)');
+    ResH := Self.UnwIntfRecvOpen();
   end;
   { Same unknown-signature hoist as EmitInterfaceCall. }
   HD := TList<Int>.Create();
@@ -5856,7 +5892,8 @@ begin
     { Reclaim spill region + still-pushed slots (addq preserves the return
       registers) so the epilogue sees the register-only layout. }
     Self.Emit(Format(#9'addq $%d, %%rsp', [CleanBytes]));
-  Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, 0, True);
+  Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, 0, True, AResType);
+  Self.UnwStrTempClose(ResH);
   if ADiscardIntfRet then
   begin
     { Discarded owned return: release the obj half (statement position). }
@@ -10358,7 +10395,7 @@ begin
       Self.EmitSelfDispatch(MD, FuncSymbolOf(FC));
       if CleanBytes > 0 then
         Self.Emit(Format(#9'addq $%d, %%rsp', [CleanBytes]));
-      Self.EndCallArgs();
+      Self.EndCallArgs(nil);
       Exit;
     end;
     { User function call whose return type is float. }
@@ -10547,6 +10584,7 @@ end;
 
 procedure TX86_64Backend.EmitExprToEax(AExpr: TASTExpr);
 var
+  RecvH: Int;
   RecvHeld: Boolean;
   UnwH: Int;
   UnwH2: Int;
@@ -11910,7 +11948,7 @@ begin
           a static callq would bind to the declaring class and break
           polymorphism (and link-fail for an abstract base). }
         Self.EmitSelfDispatch(MD, FuncSymbolOf(FC));
-        Self.EndCallArgs();
+        Self.EndCallArgs(MD.ResolvedReturnType);
       end
       else
         Self.EmitImplicitSelfCallOverflow(MD, FC.Args, FuncSymbolOf(FC));
@@ -12767,7 +12805,7 @@ begin
       loads obj/itab from it as for H.G.Greet() }
     Self.EmitInterfaceCall(FAE.RecordName, FAE.IsGlobal, FAE.IsVarParam,
       TInterfaceTypeDesc(FAE.ResolvedClassType), FAE.FieldName, nil,
-      FAE.Base);
+      FAE.Base, FAE.ResolvedType);
     if (FAE.ResolvedType <> nil) and
        not (FAE.ResolvedType.Kind in [tyInt64, tyUInt64, tyPointer, tyClass,
                                       tyString, tyPChar, tyInterface]) then
@@ -12845,7 +12883,10 @@ begin
     begin
       Self.EmitExprToEax(FAE.Base);
       if NativeExprOwnsRef(FAE.Base) then
+      begin
         Self.Emit(#9'pushq %rax');
+        RecvH := Self.UnwCtorOpen();
+      end;
       Self.Emit(#9'movq %rax, %rdi');
     end
     else if FAE.IsImplicitSelf then
@@ -12905,20 +12946,20 @@ begin
       Self.EmitNarrowToType(FAE.ResolvedType);
     if (FAE.Base <> nil) and NativeExprOwnsRef(FAE.Base) then
     begin
-      Self.Emit(#9'popq %rdi');
-      Self.Emit(#9'pushq %rax');
-      if IsFloatFamily(FAE.ResolvedType) then
-      begin
-        { a float result lives in %xmm0 across the release call }
-        Self.Emit(#9'subq $8, %rsp');
-        Self.Emit(#9'movsd %xmm0, (%rsp)');
-        Self.Emit(#9'callq _ClassRelease');
-        Self.Emit(#9'movsd (%rsp), %xmm0');
-        Self.Emit(#9'addq $8, %rsp');
-      end
-      else
-        Self.Emit(#9'callq _ClassRelease');
-      Self.Emit(#9'popq %rax');
+      { the receiver goes, the result kept in every register it can be in }
+      Self.UnwStrTempClose(RecvH);
+      Self.Emit(#9'subq $24, %rsp');
+      Self.Emit(#9'movq %rax, 0(%rsp)');
+      Self.Emit(#9'movq %rdx, 8(%rsp)');
+      Self.Emit(#9'movsd %xmm0, 16(%rsp)');
+      RecvH := Self.UnwRegResultOpen(FAE.ResolvedType);
+      Self.Emit(#9'movq 24(%rsp), %rdi');
+      Self.Emit(#9'callq _ClassRelease');
+      Self.UnwStrTempClose(RecvH);
+      Self.Emit(#9'movq 0(%rsp), %rax');
+      Self.Emit(#9'movq 8(%rsp), %rdx');
+      Self.Emit(#9'movsd 16(%rsp), %xmm0');
+      Self.Emit(#9'addq $32, %rsp');
     end;
     Exit;
   end;
@@ -14068,7 +14109,7 @@ begin
       pointer rather than bogus _obj/_itab operands. }
     Self.EmitInterfaceCall(ACall.ObjectName, ACall.IsGlobal, ACall.IsVarParam,
       TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.Name, ACall.Args,
-      ACall.ObjExpr);
+      ACall.ObjExpr, ACall.ResolvedType);
     Exit;
   end;
 
@@ -14250,13 +14291,13 @@ begin
     end
     else
       Self.Emit(#9'callq ' + Sym);
-    Self.EndCallArgs();
+    Self.EndCallArgs(MD.ResolvedReturnType);
     if RecvBufBytes > 0 then
     begin
       { Release the buffer's managed fields, free it and restore %rbx (none of
         which disturbs the return registers %rax/%rdx/%xmm0/%xmm1). }
       Self.UnwStrTempClose(RecvH);
-      Self.EmitRecvBufFieldReleases(ACall.ObjExpr);
+      Self.EmitRecvBufFieldReleases(ACall.ObjExpr, MD.ResolvedReturnType);
       Self.Emit(Format(#9'addq $%d, %%rsp', [RecvBufBytes]));
       Self.Emit(#9'popq %rbx');
     end;
@@ -14331,13 +14372,14 @@ begin
     end
     else
       Self.Emit(#9'callq ' + Sym);
-    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True);
+    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True,
+      MD.ResolvedReturnType);
     HD.Free();
     HK.Free();
     if RecvBufBytes > 0 then
     begin
       Self.UnwStrTempClose(RecvH);
-      Self.EmitRecvBufFieldReleases(ACall.ObjExpr);
+      Self.EmitRecvBufFieldReleases(ACall.ObjExpr, MD.ResolvedReturnType);
       Self.Emit(Format(#9'addq $%d, %%rsp', [RecvBufBytes]));
       Self.Emit(#9'popq %rbx');
     end;
@@ -14367,7 +14409,8 @@ begin
   CleanUp := Self.EmitMethodOverflowLoad(MD.Params, AArgs, AllocSz, 1);
   { Self is now in %rdi — dispatch (vtable-aware) exactly like Self.Method(). }
   Self.EmitSelfDispatch(MD, ASym);
-  Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True);
+  Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True,
+    MD.ResolvedReturnType);
   HD.Free();
   HK.Free();
 end;
@@ -16087,7 +16130,8 @@ end;
 
 procedure TX86_64Backend.EmitMethodCallStmt(ACall: TMethodCallStmt);
 var
-  Lead: Int;
+  RegRes: TTypeDesc;
+  Lead, SretH: Int;
   UnwH:     Int;
   HoldDepth: Int;
   I:        Int;
@@ -16152,7 +16196,7 @@ begin
         end
         else
           Self.Emit(#9'callq ' + Sym);
-        Self.EndCallArgs();
+        Self.EndCallArgs(nil);
         Self.EmitCtorHoldEnd(UnwH);
       end
       else
@@ -16176,7 +16220,7 @@ begin
         end
         else
           Self.Emit(#9'callq ' + Sym);
-        Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True);
+        Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True, nil);
         HD.Free();
         HK.Free();
         Self.EmitCtorHoldEnd(UnwH);
@@ -16280,12 +16324,13 @@ begin
     if ACall.IsImplicitSelf and (ACall.ImplicitBaseInfo <> nil) then
       Self.EmitInterfaceFieldCall(ACall.ImplicitBaseInfo,
         TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.Name, ACall.Args,
+        ACall.ResolvedReturnTypeDesc,
         (ACall.ResolvedReturnTypeDesc <> nil) and
         (ACall.ResolvedReturnTypeDesc.Kind = tyInterface))
     else
       Self.EmitInterfaceCall(ACall.ObjectName, ACall.IsGlobal, ACall.IsVarParam,
         TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.Name, ACall.Args,
-        ACall.ObjExpr,
+        ACall.ObjExpr, ACall.ResolvedReturnTypeDesc,
         (ACall.ResolvedReturnTypeDesc <> nil) and
         (ACall.ResolvedReturnTypeDesc.Kind = tyInterface));
     { a discarded owned scalar result (in %rax) is the caller's to release,
@@ -16506,6 +16551,7 @@ begin
   UserSlots  := Self.CountArgSlots(MD.Params);
   { Self, after the hidden result pointer when there is one }
   Lead := 1;
+  SretH := -1;
   if IsSretDiscard then
     Lead := 2;
   TotalSlots := UserSlots + Lead;
@@ -16526,6 +16572,10 @@ begin
     Self.Emit(#9'xorl %esi, %esi');
     Self.Emit(Format(#9'movq $%d, %%rdx', [SretBytes]));
     Self.Emit(#9'callq memset');
+    if IsIntfDiscard then
+      SretH := Self.UnwIntfRecvOpen()
+    else
+      SretH := Self.UnwStackTempOpen(SretRT);
   end;
 
   if TotalSlots <= 6 then
@@ -16670,17 +16720,22 @@ begin
   else
     Self.Emit(#9'callq ' + Sym);
 
+  { an sret result is not in the registers }
+  RegRes := nil;
+  if not IsSretDiscard then
+    RegRes := ACall.ResolvedReturnTypeDesc;
   if TotalSlots > 6 then
   begin
-    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True);
+    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True, RegRes);
     HD.Free();
     HK.Free();
   end
   else
-    Self.EndCallArgs();
+    Self.EndCallArgs(RegRes);
 
   if IsSretDiscard then
   begin
+    Self.UnwStrTempClose(SretH);
     if IsIntfDiscard then
     begin
       Self.Emit(#9'movq (%rbx), %rdi');     { the owned (+1) obj half }
@@ -16726,7 +16781,7 @@ begin
     Self.EmitPopMethodArgsToRegs(MD.Params, AArgs, 1);
     Self.Emit(#9'movq %r10, %rdi');
     Self.Emit(#9'callq ' + Sym);
-    Self.EndCallArgs();
+    Self.EndCallArgs(MD.ResolvedReturnType);
   end
   else
   begin
@@ -16748,7 +16803,8 @@ begin
     Self.Emit(Format(#9'movq %%rax, 0(%%rsp)', []));
     CleanUp := Self.EmitMethodOverflowLoad(MD.Params, AArgs, AllocSz, 1);
     Self.Emit(#9'callq ' + Sym);
-    Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True);
+    Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True,
+      MD.ResolvedReturnType);
     HD.Free();
     HK.Free();
   end;
@@ -20851,7 +20907,7 @@ begin
         Self.Emit(#9'movq %r10, %rdi');
         { Virtual implicit-Self call dispatches through the vtable. }
         Self.EmitSelfDispatch(MD, FuncSymbolFromDecl(MD));
-        Self.EndCallArgs();
+        Self.EndCallArgs(MD.ResolvedReturnType);
         Self.EmitDiscardedRegResult(MD.ResolvedReturnType);
         Exit;
       end;
@@ -20872,7 +20928,8 @@ begin
       Self.Emit(#9'movq %rax, 0(%rsp)');
       PCCleanUp := Self.EmitMethodOverflowLoad(MD.Params, PC.Args, PCAllocSz, 1);
       Self.EmitSelfDispatch(MD, FuncSymbolFromDecl(MD));
-      Self.EmitHoistEpilogue(PC.Args, PCHD, PCHK, PCHTotal, PCCleanUp, True);
+      Self.EmitHoistEpilogue(PC.Args, PCHD, PCHK, PCHTotal, PCCleanUp, True,
+        MD.ResolvedReturnType);
       PCHD.Free();
       PCHK.Free();
       Self.EmitDiscardedRegResult(MD.ResolvedReturnType);
@@ -25484,10 +25541,10 @@ end;
 
 procedure TX86_64Backend.EmitHoistEpilogue(AArgs: TObjectList;
   ADepths: TList<Int>; AKinds: TList<Int>; ATotal, ABase: Int;
-  AReclaim: Boolean);
+  AReclaim: Boolean; AResult: TTypeDesc; AResultAt: Int);
 var
-  I, K, Off: Int;
-  HasWork: Boolean;
+  I, K, Off, ResH, Area: Int;
+  HasWork, MayRaise: Boolean;
   NRanged, RBase, RNext: Int;
   Lbl: string;
 
@@ -25515,25 +25572,47 @@ begin
     raise ENativeCodeGenError.Create('unwind: hoist epilogue without its ranges');
   RNext := RBase;
   HasWork := False;
+  MayRaise := False;
   for I := 0 to AKinds.Count - 1 do
-    if AKinds.Get(I) >= akRecCall then
+  begin
+    K := AKinds.Get(I);
+    if K >= akRecCall then
       HasWork := True;
+    if (K in [akIntfConsume, akClassConsume, akDynConsume]) or
+       ((K = akRecCall) and
+        Self.UnwRecArgRanged(TASTExpr(AArgs.Items[I]))) then
+      MayRaise := True;
+  end;
   if HasWork then
   begin
     { Preserve the call's return registers across the release calls:
       %rax/%rdx (int and two-reg record returns), %xmm0/%xmm1 (float and
       SSE-class record returns).  %rbx is the record-release scratch. }
-    Self.Emit(#9'subq $40, %rsp');
+    Area := 40;
+    if MayRaise and (AResultAt = raR14) then
+      Area := 48;
+    Self.Emit(Format(#9'subq $%d, %%rsp', [Area]));
     Self.Emit(#9'movq %rax, 0(%rsp)');
     Self.Emit(#9'movq %rdx, 8(%rsp)');
     Self.Emit(#9'movq %rbx, 16(%rsp)');
     Self.Emit(#9'movsd %xmm0, 24(%rsp)');
     Self.Emit(#9'movsd %xmm1, 32(%rsp)');
+    ResH := -1;
+    if MayRaise and (AResultAt = raRegs) then
+      ResH := Self.UnwRegResultOpen(AResult)
+    else if MayRaise and (AResultAt = raSavedAddr) then
+      { the caller pushed the destination's address above the hoist region }
+      ResH := Self.UnwResultAddrOpen(AResult, Area + ABase + ATotal)
+    else if MayRaise then
+    begin
+      Self.Emit(#9'movq %r14, 40(%rsp)');
+      ResH := Self.UnwResultAddrOpen(AResult, 40);
+    end;
     for I := 0 to AKinds.Count - 1 do
     begin
       K := AKinds.Get(I);
       if K < akRecCall then Continue;
-      Off := 40 + ABase + ATotal - ADepths.Get(I);
+      Off := Area + ABase + ATotal - ADepths.Get(I);
       if (K = akStrPin) or (K = akStrConsume) then
       begin
         Self.Emit(Format(#9'movq %d(%%rsp), %%rdi', [Off]));
@@ -25566,12 +25645,13 @@ begin
           TRecordTypeDesc(TASTExpr(AArgs.Items[I]).ResolvedType), '%rbx');
       end;
     end;
+    Self.UnwStrTempClose(ResH);
     Self.Emit(#9'movq 0(%rsp), %rax');
     Self.Emit(#9'movq 8(%rsp), %rdx');
     Self.Emit(#9'movq 16(%rsp), %rbx');
     Self.Emit(#9'movsd 24(%rsp), %xmm0');
     Self.Emit(#9'movsd 32(%rsp), %xmm1');
-    Self.Emit(#9'addq $40, %rsp');
+    Self.Emit(Format(#9'addq $%d, %%rsp', [Area]));
   end;
   if FPreArgs.Count > 0 then
     for I := 0 to AArgs.Count - 1 do
@@ -25678,13 +25758,14 @@ begin
   F.Pushed := Pushed;
 end;
 
-procedure TX86_64Backend.EndCallArgs;
+procedure TX86_64Backend.EndCallArgs(AResult: TTypeDesc; AResultAt: Int);
 var
   F: TOALCallFrame;
 begin
   F := FOALFrames.Get(FOALFrames.Count - 1);
   FOALFrames.Delete(FOALFrames.Count - 1);
-  Self.EmitHoistEpilogue(F.Args, F.Depths, F.Kinds, F.Total, 0, True);
+  Self.EmitHoistEpilogue(F.Args, F.Depths, F.Kinds, F.Total, 0, True, AResult,
+    AResultAt);
   F.Free();
 end;
 
@@ -25814,6 +25895,8 @@ end;
 procedure TX86_64Backend.EmitCall(const AFuncSym: string; ADecl: TMethodDecl;
                                   AArgs: TObjectList; ASretOnStack: Boolean);
 var
+  RegRes: TTypeDesc;
+  ResAt: Int;
   I:              Int;
   Arg:            TASTExpr;
   IsVar:          Boolean;
@@ -26433,7 +26516,14 @@ begin
   end;
 
   Self.Emit(#9'callq ' + AFuncSym);
-  Self.EmitHoistEpilogue(AArgs, OALD, OALK, OALTotal, OverflowBytes, True);
+  RegRes := nil;
+  if ADecl <> nil then
+    RegRes := ADecl.ResolvedReturnType;
+  ResAt := raRegs;
+  if ASretOnStack then
+    ResAt := raSavedAddr;
+  Self.EmitHoistEpilogue(AArgs, OALD, OALK, OALTotal, OverflowBytes, True,
+    RegRes, ResAt);
   OALD.Free();
   OALK.Free();
   OverflowOffs.Free();
@@ -26651,7 +26741,7 @@ begin
     end
     else
       Self.Emit(#9'callq ' + AFuncSym);
-    Self.EmitHoistEpilogue(AArgs, OALD, OALK, OALTotal, Total, True);
+    Self.EmitHoistEpilogue(AArgs, OALD, OALK, OALTotal, Total, True, nil);
   finally
     Kinds.Free();
     Sizes.Free();
@@ -27134,6 +27224,8 @@ procedure TX86_64Backend.EmitCallIndirectEx(const APtrOperand: string;
                                             AArgs: TObjectList;
                                             AFatPtr, ASretSaved: Boolean);
 var
+  RegRes: TTypeDesc;
+  ResAt: Int;
   I:        Int;
   Arg:      TASTExpr;
   IsVar:    Boolean;
@@ -27347,7 +27439,14 @@ begin
       block (and any relocated overflow) allocated here }
     Self.Emit(Format(#9'movq %d(%%rsp), %%rdi', [CleanUp + HTotal]));
   Self.Emit(#9'callq *%r10');
-  Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True);
+  RegRes := nil;
+  if AProcType <> nil then
+    RegRes := AProcType.ReturnType;
+  ResAt := raRegs;
+  if ASretSaved then
+    ResAt := raSavedAddr;
+  Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True, RegRes,
+    ResAt);
   OvSlots.Free();
   IsFloatSlot.Free();
   HD.Free();
@@ -28155,33 +28254,44 @@ begin
     Self.DeferNativeClassRelease();
 end;
 
-procedure TX86_64Backend.EmitRecvBufFieldReleases(ARecvExpr: TASTExpr);
+procedure TX86_64Backend.EmitRecvBufFieldReleases(ARecvExpr: TASTExpr;
+  AResult: TTypeDesc);
+var
+  ResH: Int;
 begin
   if (ARecvExpr = nil) or (ARecvExpr.ResolvedType = nil) or
      (ARecvExpr.ResolvedType.Kind <> tyRecord) or
      Self.IsRecordManagedClean(TRecordTypeDesc(ARecvExpr.ResolvedType)) then
     Exit;
-  Self.Emit(#9'pushq %rax');
   Self.Emit(#9'pushq %rdx');
+  Self.Emit(#9'pushq %rax');
+  ResH := Self.UnwRegResultOpen(AResult);
   Self.Emit(#9'subq $16, %rsp');
   Self.Emit(#9'movsd %xmm0, (%rsp)');
   Self.Emit(#9'subq $16, %rsp');
   Self.Emit(#9'movsd %xmm1, (%rsp)');
   Self.EmitRecordFieldReleases(TRecordTypeDesc(ARecvExpr.ResolvedType), '%rbx');
+  Self.UnwStrTempClose(ResH);
   Self.Emit(#9'movsd (%rsp), %xmm1');
   Self.Emit(#9'addq $16, %rsp');
   Self.Emit(#9'movsd (%rsp), %xmm0');
   Self.Emit(#9'addq $16, %rsp');
-  Self.Emit(#9'popq %rdx');
   Self.Emit(#9'popq %rax');
+  Self.Emit(#9'popq %rdx');
 end;
 
 procedure TX86_64Backend.EmitMethodSretRecvCleanup(ABytes: Int;
-  ARecvExpr: TASTExpr);
+  ARecvExpr: TASTExpr; var ARecvH: Int; AResult: TTypeDesc);
+var
+  ResH: Int;
 begin
   if ABytes > 0 then
   begin
-    Self.EmitRecvBufFieldReleases(ARecvExpr);
+    { the result is in its destination by now, whose address is in %r14 }
+    Self.UnwStrTempClose(ARecvH);
+    ResH := Self.UnwR14ResultOpen(AResult);
+    Self.EmitRecvBufFieldReleases(ARecvExpr, nil);
+    Self.UnwR14ResultClose(ResH);
     { Mirror the prologue's pushes: subq buffer, pushq %rbx, pushq %r14
       (in that order) -> free buffer, popq %rbx, popq %r14. }
     Self.Emit(Format(#9'addq $%d, %%rsp', [ABytes]));
@@ -28250,7 +28360,7 @@ procedure TX86_64Backend.EmitMethodSretSlotCall(ACall: TMethodCallExpr;
   const ARecvSave: string; AForceStatic, ARegResult: Boolean);
 var
   HD, HK: TList<Int>;
-  HTotal, AllocSz, CleanUp, Lead: Int;
+  HTotal, AllocSz, CleanUp, Lead, ResAt: Int;
   SelfReg: string;
 begin
   { Layout: slot 0 = the saved sret destination (pushed by the caller just
@@ -28260,10 +28370,12 @@ begin
     pointer Self is slot 0. }
   Lead := 2;
   SelfReg := '%rsi';
+  ResAt := raSavedAddr;
   if ARegResult then
   begin
     Lead := 1;
     SelfReg := '%rdi';
+    ResAt := raRegs;
   end;
   HD := TList<Int>.Create();
   HK := TList<Int>.Create();
@@ -28287,7 +28399,8 @@ begin
   end
   else
     Self.Emit(#9'callq ' + ASym);
-  Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True);
+  Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, CleanUp, True,
+    MD.ResolvedReturnType, ResAt);
   HD.Free();
   HK.Free();
 end;
@@ -28297,6 +28410,7 @@ procedure TX86_64Backend.EmitMethodSretCall(ACall: TMethodCallExpr;
                                             ASretIsIndirect: Boolean;
                                             AForceStatic: Boolean);
 var
+  RecvH: Int;
   I:        Int;
   MD:       TMethodDecl;
   Sym:      string;
@@ -28342,6 +28456,7 @@ begin
     pointer FIRST, save it in callee-saved %r14, and re-express the rest of the
     routine as an indirect store through %r14. }
   RecvBufBytes := 0;
+  RecvH := -1;
   LSretAddr := ASretAddr;
   LSretIndirect := ASretIsIndirect;
   if (ACall.ObjExpr <> nil) and MD.IsRecordMethod and
@@ -28366,6 +28481,7 @@ begin
     Self.Emit(Format(#9'subq $%d, %%rsp', [RecvBufBytes]));
     Self.EmitRecordCallSretAt(ACall.ObjExpr, '(%rsp)');
     Self.Emit(#9'movq %rsp, %rbx');
+    RecvH := Self.UnwRecvBufOpen(ACall.ObjExpr);
   end;
 
   RecvSave := Self.PreEvalCallRecv(MD, ACall.ObjExpr, ACall.ObjectName,
@@ -28390,7 +28506,8 @@ begin
       Self.EmitMethodSretSlotCall(ACall, MD, Sym, RecvBufBytes, RecvSave,
         AForceStatic, True);
       Self.EmitRecordRegReturnCapture(LSretAddr, RetRec, RC, LSretIndirect);
-      Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr);
+      Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr, RecvH,
+      MD.ResolvedReturnType);
       Exit;
     end;
     Self.BeginCallArgs(MD.Params, ACall.Args);
@@ -28413,9 +28530,10 @@ begin
     end
     else
       Self.Emit(#9'callq ' + Sym);
-    Self.EndCallArgs();
+    Self.EndCallArgs(MD.ResolvedReturnType);
     Self.EmitRecordRegReturnCapture(LSretAddr, RetRec, RC, LSretIndirect);
-    Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr);
+    Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr, RecvH,
+      MD.ResolvedReturnType);
     Exit;
   end;
 
@@ -28465,7 +28583,8 @@ begin
     Self.EmitMethodSretSlotCall(ACall, MD, Sym, RecvBufBytes, RecvSave,
       AForceStatic, False);
     Self.Emit(#9'addq $8, %rsp');   { reclaim the saved dest slot }
-    Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr);
+    Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr, RecvH,
+      MD.ResolvedReturnType);
     Exit;
   end;
 
@@ -28497,11 +28616,12 @@ begin
     end
     else
       Self.Emit(#9'callq ' + Sym);
-    Self.EndCallArgs();
+    Self.EndCallArgs(MD.ResolvedReturnType, raSavedAddr);
   end;
   { Reclaim the saved dest slot. }
   Self.Emit(#9'addq $8, %rsp');
-  Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr);
+  Self.EmitMethodSretRecvCleanup(RecvBufBytes, ACall.ObjExpr, RecvH,
+      MD.ResolvedReturnType);
 end;
 
 { Sret an inherited record return: build a transient implicit-Self method node
@@ -28533,6 +28653,7 @@ end;
   (caller loads obj at 0(%rsp) and itab at 8(%rsp), then addq $16, %rsp). }
 procedure TX86_64Backend.EmitIntfSretCall(ACall: TFuncCallExpr);
 var
+  ResH: Int;
   I:      Int;
   MD:     TMethodDecl;
   FSym:   string;
@@ -28582,6 +28703,7 @@ begin
   Self.Emit(#9'subq $16, %rsp');
   Self.Emit(#9'movq $0, (%rsp)');
   Self.Emit(#9'movq $0, 8(%rsp)');
+  ResH := Self.UnwIntfRecvOpen();
   if ACall.IsImplicitSelfMethod then
   begin
     Pushed := 0;
@@ -28605,7 +28727,8 @@ begin
   { Post-call: release hoisted values (the 16-byte buffer sits between %rsp
     and the region), then slide the buffer down over the region so the
     caller's contract holds. }
-  Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 16, False);
+  Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 16, False, nil);
+  Self.UnwStrTempClose(ResH);
   Self.EmitSretBufferSlideDown(HTotal);
   HD.Free();
   HK.Free();
@@ -28613,6 +28736,7 @@ end;
 
 procedure TX86_64Backend.EmitIntfSretMethodCall(ACall: TMethodCallExpr);
 var
+  ResH: Int;
   SlotOff, ArgN: Int;
   IntfD: TInterfaceTypeDesc;
   HD: TList<Int>;
@@ -28647,6 +28771,7 @@ begin
   Self.Emit(#9'subq $16, %rsp');
   Self.Emit(#9'movq $0, (%rsp)');
   Self.Emit(#9'movq $0, 8(%rsp)');
+  ResH := Self.UnwIntfRecvOpen();
   Pushed := Self.PushIntfCallArgs(IntfD, ACall.Name, ACall.Args, VFlags, HD,
     HK, HTotal, 16);
   { Resolve the receiver: obj into %r10, itab into %rax. }
@@ -28680,14 +28805,17 @@ begin
     Self.Emit(Format(#9'addq $%d, %%rsp', [OverflowBytes]));
   { Post-call: release hoisted values, then slide the buffer down over the
     hoist region so the caller's `fat pointer at (%rsp)` contract holds. }
-  Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 16, False);
+  Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 16, False, nil);
+  Self.UnwStrTempClose(ResH);
   Self.EmitSretBufferSlideDown(HTotal);
   if RecvOnStack then
   begin
     { drop the owned receiver, then move the result pair up over it }
     Self.UnwStrTempClose(RecvH);
+    ResH := Self.UnwIntfRecvOpen();
     Self.Emit(#9'movq 16(%rsp), %rdi');
     Self.Emit(#9'callq _ClassRelease');
+    Self.UnwStrTempClose(ResH);
     Self.Emit(#9'movq (%rsp), %rax');
     Self.Emit(#9'movq %rax, 16(%rsp)');
     Self.Emit(#9'movq 8(%rsp), %rax');
@@ -28740,6 +28868,7 @@ end;
 procedure TX86_64Backend.EmitIntfRecordSretDispatch(ACall: TMethodCallExpr;
   const ADest: string; ADestIsIndirect: Boolean);
 var
+  ResH: Int;
   SlotOff, ArgN: Int;
   IntfD: TInterfaceTypeDesc;
   HD: TList<Int>;
@@ -28844,7 +28973,8 @@ begin
     Self.Emit(#9'callq *%r11');
     if OverflowBytes > 0 then
       Self.Emit(Format(#9'addq $%d, %%rsp', [OverflowBytes]));
-    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 0, True);
+    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 0, True,
+      ACall.ResolvedType, raR14);
   end
   else
   begin
@@ -28859,7 +28989,8 @@ begin
       Self.Emit(Format(#9'addq $%d, %%rsp', [OverflowBytes]));
     { %r14 still holds the dest pointer (callee-saved across the call). }
     Self.EmitRecordRegReturnCapture('%r14', RetRec, RC, True);
-    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 0, True);
+    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 0, True,
+      ACall.ResolvedType, raR14);
   end;
   HD.Free();
   HK.Free();
@@ -28867,8 +28998,13 @@ begin
   begin
     { release the owned receiver; the result is already in the dest buffer }
     Self.UnwStrTempClose(RecvH);
-    Self.Emit(#9'movq (%rsp), %rdi');
+    ResH := Self.UnwR14ResultOpen(ACall.ResolvedType);
+    if ResH >= 0 then
+      Self.Emit(#9'movq 16(%rsp), %rdi')
+    else
+      Self.Emit(#9'movq (%rsp), %rdi');
     Self.Emit(#9'callq _ClassRelease');
+    Self.UnwR14ResultClose(ResH);
     Self.Emit(#9'addq $16, %rsp');
   end;
   Self.Emit(#9'popq %r14');
@@ -28877,6 +29013,7 @@ end;
 
 procedure TX86_64Backend.EmitClassIntfSretMethodCall(ACall: TMethodCallExpr);
 var
+  ResH: Int;
   I: Int;
   MD: TMethodDecl;
   Sym: string;
@@ -28911,6 +29048,7 @@ begin
     Self.Emit(#9'subq $16, %rsp');
     Self.Emit(#9'movq $0, (%rsp)');
     Self.Emit(#9'movq $0, 8(%rsp)');
+    ResH := Self.UnwIntfRecvOpen();
     Pushed := 0;
     for I := 0 to ACall.Args.Count - 1 do
       Self.EmitArgPush(TMethodParam(MD.Params.Items[I]),
@@ -28923,7 +29061,8 @@ begin
     Self.Emit(#9'callq ' + Sym);
     if OverflowBytes > 0 then
       Self.Emit(Format(#9'addq $%d, %%rsp', [OverflowBytes]));
-    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 16, False);
+    Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 16, False, nil);
+    Self.UnwStrTempClose(ResH);
     Self.EmitSretBufferSlideDown(HTotal);
     HD.Free();
     HK.Free();
@@ -28942,6 +29081,7 @@ begin
   Self.Emit(#9'subq $16, %rsp');
   Self.Emit(#9'movq $0, (%rsp)');
   Self.Emit(#9'movq $0, 8(%rsp)');
+  ResH := Self.UnwIntfRecvOpen();
   Pushed := 0;
   for I := 0 to ACall.Args.Count - 1 do
     Self.EmitArgPush(TMethodParam(MD.Params.Items[I]),
@@ -28971,7 +29111,8 @@ begin
     Self.Emit(Format(#9'addq $%d, %%rsp', [OverflowBytes]));
   { Post-call: release hoisted values, then slide the buffer down over the
     hoist region so the caller's `fat pointer at (%rsp)` contract holds. }
-  Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 16, False);
+  Self.EmitHoistEpilogue(ACall.Args, HD, HK, HTotal, 16, False, nil);
+  Self.UnwStrTempClose(ResH);
   Self.EmitSretBufferSlideDown(HTotal);
   HD.Free();
   HK.Free();
@@ -29676,6 +29817,51 @@ begin
   if Lbl <> '' then Self.Emit(Lbl + ':');
 end;
 
+function TX86_64Backend.UnwRegResultOpen(AType: TTypeDesc): Int;
+var
+  K: Int;
+  Lbl: string;
+begin
+  Result := -1;
+  if (FUnw = nil) or (AType = nil) then Exit;
+  if AType.IsString() then
+    K := UNW_STR
+  else if AType.Kind = tyClass then
+    K := UNW_CLASS
+  else if AType.Kind = tyDynArray then
+    K := UNW_DYN
+  else if ArcTypeIsRefClosure(AType) then
+    K := UNW_REFENV
+  else
+    Exit;
+  Result := FUnw.OpenRange(K, FSPDepth, 0, 0, True, Lbl);
+  if Lbl <> '' then Self.Emit(Lbl + ':');
+end;
+
+function TX86_64Backend.UnwResultAddrOpen(AType: TTypeDesc; AOff: Int): Int;
+var
+  Lbl: string;
+begin
+  Result := -1;
+  if (FUnw = nil) or not ArcTypeHasManagedContent(AType) then Exit;
+  Result := FUnw.OpenRange(UNW_AGG, FSPDepth - AOff, UNW_F_INDIRECT,
+    Self.UnwAggHookPtr(AType), True, Lbl);
+  if Lbl <> '' then Self.Emit(Lbl + ':');
+end;
+
+function TX86_64Backend.UnwR14ResultOpen(AType: TTypeDesc): Int;
+begin
+  Result := -1;
+  if ArcTypeHasManagedContent(AType) then
+    Result := Self.UnwAggBaseOpen(AType, '%r14');
+end;
+
+procedure TX86_64Backend.UnwR14ResultClose(AHandle: Int);
+begin
+  if AHandle >= 0 then
+    Self.UnwAggBaseClose(AHandle);
+end;
+
 { The new instance in %rax held across its constructor call: in callee-saved
   %rbx for the call, and in a 16-byte stack slot (alignment kept) that the
   unwind tables cover -- the walk cannot see a register.  Emitted with or
@@ -29788,7 +29974,7 @@ begin
     end
     else
       Self.Emit(#9'callq ' + ASym);
-    Self.EndCallArgs();
+    Self.EndCallArgs(nil);
     Self.EmitCtorHoldEnd(UnwH);
   end
   else
@@ -29813,7 +29999,7 @@ begin
     end
     else
       Self.Emit(#9'callq ' + ASym);
-    Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True);
+    Self.EmitHoistEpilogue(AArgs, HD, HK, HTotal, CleanUp, True, nil);
     HD.Free();
     HK.Free();
     Self.EmitCtorHoldEnd(UnwH);
