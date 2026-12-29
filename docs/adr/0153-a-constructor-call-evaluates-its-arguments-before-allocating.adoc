@@ -63,6 +63,18 @@ Consequences visible to a program:
   (indexes, call results, pointers), but its address is formed after the
   last argument: `P(DA[I(1)], Grow())` calls `I` before `Grow` and writes
   into the array `Grow` left.
+* A write to a field follows the same rule.  `Recv.F := V` evaluates a
+  receiver that contains a call first, then `V`, and forms the address of
+  the field last:
+** An object that a call returns (`Get().F := V`) is held until the
+   statement ends, so the write lands in that object even when `V` replaces
+   or frees it elsewhere.
+** A receiver that is a place (`D[I()].F := V`, `P()^.F := V`) has its
+   calls, indexes and range checks run first.  It is located again after
+   `V`: the write lands in the array `V` left, and raises when `V` made it
+   too short.
+** A receiver without a call (`G.F := V`) is read after `V`, as the
+   variable of `X := V` is.
 
 == Rationale
 
@@ -99,4 +111,5 @@ argument raised) is outside the class author's control.
 * `docs/exception-unwind-cleanup-design.adoc`, decision D2.
 * Tests: `TUnwindE2ETests.TestRun_RaisingCtorArgument_BuildsNoInstance`,
   `TestRun_CtorForms_WideAndTypedArguments` and
-  `TUnwindAsmTests.TestCtorCall_ArgsBeforeAlloc`.
+  `TUnwindAsmTests.TestCtorCall_ArgsBeforeAlloc`; for field writes,
+  `TE2EFieldOrderTests`.

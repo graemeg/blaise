@@ -311,6 +311,8 @@ type
       once (MakeObj().Arr[I] := V), and the slot holding it }
     [Unretained] FFieldRecvStmt: TFieldAssignment;
     FFieldRecvSlot: string;
+    { the field write whose receiver EmitFieldRecvFirst has evaluated }
+    [Unretained] FFieldReadyStmt: TFieldAssignment;
     { what the NEXT dynamic-array index check releases before it raises:
       an owned value parked for a store (A[I] := V where V shrank A).
       FRngFailLoad loads it into FRngFailReg; then FRngFailSym is called on
@@ -330,8 +332,10 @@ type
     FRngFailSlot: string;
     { A[I] := V on a named dynamic array: the write whose element address,
       parked before V is evaluated, EmitElemStoreStacked re-derives after V
-      (V may resize or replace the array), and the slot holding its index }
-    [Unretained] FElemRefresh: TStaticSubscriptAssign;
+      (V may resize or replace the array), and the slot holding its index.
+      Or a field write that FieldAddrAfterValue names, whose field address
+      is formed again }
+    [Unretained] FElemRefresh: TASTStmt;
     FElemRefreshIdx: string;
     { '__opnd.<n>' park slots in use by the string operators being emitted
       (unwind design D4: an operand held across a later call lives at a
@@ -342,8 +346,8 @@ type
       which EmitExprToX0 reads in its place.  Not owned. }
     FPreNodes: TObjectList;
     FPreNodeSlots: TStringList;
-    { an owned value parked in a '_pendrel.<n>' slot: cleared when read,
-      which hands the reference to the code that reads it }
+    { a call result, which the statement holds to its end: each read adds
+      the reference that the code reading a call result releases }
     FPreNodeHand: TList<Boolean>;
     FStrTransTop: Int;       { '__strtrans.<n>' park slots in use by the
                                    calls currently being emitted -- a call
@@ -442,6 +446,10 @@ type
       freed block) }
     procedure PreEvalVarParts(AExpr: TASTExpr);
     procedure PreEvalNode(AExpr: TASTExpr);
+    { Drops the parts evaluated since FPreNodes held AMark entries. }
+    procedure DropPreNodes(AMark: Int);
+    { Retains the object or dynamic array in x0, which is kept. }
+    procedure EmitAddRefKeepX0(AType: TTypeDesc);
     { True when AParams has any var/out string param (the F(const A; var B)
       alias hazard that forces a plain-local source to pin). }
     function  ParamsHaveVarString(AParams: TObjectList): Boolean;
@@ -685,6 +693,10 @@ type
       element-store logic as EmitStaticElemAssign, sourcing the array from a
       record field slot instead of a plain variable. }
     procedure EmitFieldElemAssign(AStmt: TFieldAssignment);
+    { What a field write's receiver expression runs, ahead of the index and the
+      value: a class receiver as a whole, held to the end of the statement; of
+      a record place its calls, indexes and pointers (PreEvalVarParts). }
+    procedure EmitFieldRecvFirst(AStmt: TFieldAssignment);
     procedure EmitFieldElemAssignBody(AStmt: TFieldAssignment);
     { Compute the address of Rec.Field[Index] into x0 — called AFTER the value
       expression is materialised so a value that reallocates the field's
@@ -805,7 +817,7 @@ type
       AOwnedRec: Boolean);
     { Re-derive the element address parked at [sp, #AOff] for ARef after
       its value was evaluated (x0/x1 preserved); no-op when ARef is nil }
-    procedure EmitRefreshParkedElemAddr(ARef: TStaticSubscriptAssign;
+    procedure EmitRefreshParkedElemAddr(ARef: TASTStmt;
       const AIdx: string; AElemSize, AOff: Int);
     procedure EmitRaise(AStmt: TRaiseStmt);
     procedure EmitRepeat(AStmt: TRepeatStmt);
@@ -1143,6 +1155,8 @@ type
       error when it is outside the array's bounds (ADR-0144).  x16 and x17
       are clobbered. }
     procedure EmitIndexCheck(ACall: TFuncCallExpr);
+    procedure EmitNonOwningStoreAt(AFld: TFieldInfo; const ABase: string;
+      AOff: Int);
     procedure EmitNonOwningFieldStore(AFld: TFieldInfo; const ABase: string);
     { ABaseInfo describes the CONTAINING field for a nested Self path
       (Self.FIntermediate.SubField) — AFld then describes only SubField, whose
@@ -1990,38 +2004,56 @@ begin
   end;
 end;
 
+procedure TArm64Backend.DropPreNodes(AMark: Int);
+begin
+  while FPreNodes.Count > AMark do
+  begin
+    FPreNodes.Delete(FPreNodes.Count - 1);
+    FPreNodeSlots.Delete(FPreNodeSlots.Count - 1);
+    FPreNodeHand.Delete(FPreNodeHand.Count - 1);
+  end;
+end;
+
+procedure TArm64Backend.EmitAddRefKeepX0(AType: TTypeDesc);
+begin
+  EmitPushX0();
+  if AType.Kind = tyClass then
+    EmitCallSym('_ClassAddRef')
+  else
+    EmitCallSym('_DynArrayAddRef');
+  EmitPopTo('x0');
+end;
+
 procedure TArm64Backend.PreEvalNode(AExpr: TASTExpr);
 var
   Slot: string;
+  Held: Boolean;
 begin
   if (AExpr is TIntLiteral) or (AExpr is TNilLiteral) or
      ((AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant) or
      ((AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant) then
     Exit;
   Self.EmitExprToX0(AExpr);
-  { an owned call result waits in a pendrel slot, whose unwind range
-    releases it if a later argument raises; reading it hands it on to the
-    path's own deferral (EmitExprToX0 clears the slot) }
-  if (AExpr.ResolvedType <> nil) and
-     (AExpr.ResolvedType.Kind in [tyClass, tyDynArray]) and
-     ArcExprOwnsRef(AExpr) then
+  { an object or an array is held to the end of the statement: what comes
+    later may drop the last other reference to it.  Each read of a call
+    result adds the reference that its reader releases (EmitExprToX0). }
+  Held := (AExpr.ResolvedType <> nil) and
+    (AExpr.ResolvedType.Kind in [tyClass, tyDynArray]);
+  FPreNodeHand.Add(Held and ArcExprOwnsRef(AExpr));
+  if Held then
   begin
+    if not ArcExprOwnsRef(AExpr) then
+      EmitAddRefKeepX0(AExpr.ResolvedType);
     if AExpr.ResolvedType.Kind = tyClass then
       DeferNativeRelease('_ClassRelease')
     else
       DeferNativeRelease('_DynArrayRelease');
-    Slot := Format('_pendrel.n%d', [FPendingRelCount - 1]);
-    FPreNodeHand.Add(True);
-  end
-  else
-  begin
-    Slot := '__pvar.n' + IntToStr(FJArgN);
-    FJArgN := FJArgN + 1;
-    if not FFrame.ContainsKey(Slot) then
-      AddLocal(Slot, 8);
-    EmitStoreSlot('x0', Slot);
-    FPreNodeHand.Add(False);
   end;
+  Slot := '__pvar.n' + IntToStr(FJArgN);
+  FJArgN := FJArgN + 1;
+  if not FFrame.ContainsKey(Slot) then
+    AddLocal(Slot, 8);
+  EmitStoreSlot('x0', Slot);
   FPreNodes.Add(AExpr);
   FPreNodeSlots.Add(Slot);
 end;
@@ -3346,10 +3378,16 @@ end;
 procedure TArm64Backend.EmitNonOwningFieldStore(AFld: TFieldInfo;
   const ABase: string);
 begin
+  EmitNonOwningStoreAt(AFld, ABase, AFld.Offset);
+end;
+
+procedure TArm64Backend.EmitNonOwningStoreAt(AFld: TFieldInfo;
+  const ABase: string; AOff: Int);
+begin
   if AFld.IsWeak then
   begin
-    if AFld.Offset <> 0 then
-      EmitAddSubImm('add', 'x0', ABase, AFld.Offset)
+    if AOff <> 0 then
+      EmitAddSubImm('add', 'x0', ABase, AOff)
     else
       Self.Emit(Format(#9'mov x0, %s', [ABase]));
     Self.Emit(#9'ldr x1, [sp]');
@@ -3358,7 +3396,7 @@ begin
   else
   begin
     Self.Emit(#9'ldr x0, [sp]');
-    Self.Emit(Format(#9'str x0, [%s, #%d]', [ABase, AFld.Offset]));
+    Self.Emit(Format(#9'str x0, [%s, #%d]', [ABase, AOff]));
   end;
 end;
 
@@ -5740,7 +5778,10 @@ var
   RelStr: Boolean;
   CVStore: TAssignment;
   CVElem: TStaticSubscriptAssign;
-  ShadowTop, ShadowH: Int;
+  SavedReady, SavedRecvStmt: TFieldAssignment;
+  SavedRecvSlot, SavedRefIdx: string;
+  SavedRef: TASTStmt;
+  PreMark: Int;
 begin
   RelStr := False;
   if AStmt.IsClassVarWrite then
@@ -5872,12 +5913,72 @@ begin
     end;
     Exit;
   end;
+  if (AStmt <> FFieldReadyStmt) and FieldRecvFirst(AStmt) then
+  begin
+    { left to right: the receiver, then the write with it at hand.  Saved and
+      restored: the value may hold a field write of its own. }
+    SavedReady := FFieldReadyStmt;
+    SavedRecvStmt := FFieldRecvStmt;
+    SavedRecvSlot := FFieldRecvSlot;
+    PreMark := FPreNodes.Count;
+    FFieldReadyStmt := AStmt;
+    FFieldRecvStmt := nil;
+    FFieldRecvSlot := '';
+    EmitFieldRecvFirst(AStmt);
+    EmitFieldAssign(AStmt);
+    DropPreNodes(PreMark);
+    FFieldReadyStmt := SavedReady;
+    FFieldRecvStmt := SavedRecvStmt;
+    FFieldRecvSlot := SavedRecvSlot;
+    Exit;
+  end;
+  { the object in a variable: the store below evaluates the value first, but
+    for the kinds it hands to the stacked store }
+  if FieldAddrAfterValue(AStmt) or
+     (FieldRecvMayMove(AStmt) and
+      not (IsIntFam(AStmt.FieldInfo.TypeDesc) or
+           AStmt.FieldInfo.TypeDesc.IsString() or
+           (AStmt.FieldInfo.TypeDesc.Kind in [tyClass, tyRecord, tySingle,
+              tyDouble, tyPointer, tyPChar]))) then
+  begin
+    { stored like an array element, at the field's own address, which is
+      formed (and its indexes checked) before the value and again after }
+    EmitFieldAssignSlotAddrToX0(AStmt);
+    EmitPushX0();
+    SavedRef := FElemRefresh;
+    SavedRefIdx := FElemRefreshIdx;
+    FElemRefresh := AStmt;
+    FElemRefreshIdx := '';
+    if (AStmt.FieldInfo.TypeDesc.Kind = tyInterface) and
+       (AStmt.FieldInfo.IsWeak or AStmt.FieldInfo.IsUnretained) then
+      EmitIntfStoreStacked(0, AStmt.Expr, AStmt.FieldInfo.TypeDesc,
+        AStmt.FieldInfo.IsWeak, AStmt.FieldInfo.IsUnretained)
+    else if AStmt.FieldInfo.IsWeak or AStmt.FieldInfo.IsUnretained then
+    begin
+      FElemRefresh := nil;
+      Self.EmitExprToX0(AStmt.Expr);
+      EmitPushX0();                   { [addr][value] }
+      if ArcExprOwnsRef(AStmt.Expr) then
+        ArmRngFailRelease(AStmt.FieldInfo.TypeDesc, 0, False);
+      EmitRefreshParkedElemAddr(AStmt, '', 0, 16);
+      Self.Emit(#9'ldr x9, [sp, #16]');
+      EmitNonOwningStoreAt(AStmt.FieldInfo, 'x9', 0);
+      EmitPopTo('x0');
+      if ArcExprOwnsRef(AStmt.Expr) then
+        EmitCallSym('_ClassRelease');
+      Self.Emit(#9'add sp, sp, #16'); { drop the address }
+    end
+    else
+      EmitElemStoreStacked(AStmt.FieldInfo.TypeDesc, AStmt.Expr, AStmt);
+    FElemRefresh := SavedRef;
+    FElemRefreshIdx := SavedRefIdx;
+    Exit;
+  end;
   if (AStmt.ObjExpr <> nil) and not AStmt.IsElemWrite then
   begin
     { chained base: A.B.C := v — the base expression yields the instance.
-      An OWNED transient base (a call result, +1) is kept in a second slot
-      and released after the field store, so the object survives the write
-      but its temporary +1 does not leak.  An element write (A.B.Arr[i] := v)
+      An OWNED transient base (a call result, +1) is released at the end of
+      the statement.  An element write (A.B.Arr[i] := v)
       is routed to EmitFieldElemAssign instead — the field-store machinery
       here would drop the index and write the value over the array slot. }
     if AStmt.FieldInfo = nil then
@@ -5894,20 +5995,13 @@ begin
       EmitInstanceFieldStoreStacked(AStmt.FieldInfo, AStmt.Expr);
       Exit;
     end;
-    Self.EmitExprToX0(AStmt.ObjExpr);
-    if ArcExprOwnsRef(AStmt.ObjExpr) then
+    if AStmt = FFieldRecvStmt then
+      EmitLoadSlot('x0', FFieldRecvSlot)
+    else
     begin
-      EmitPushX0();                 { [obj] — the +1 copy, released below }
-      { the value's evaluation may raise }
-      ShadowTop := FOpndTop;
-      ShadowH := UnwShadowOpen(UNW_CLASS);
-      EmitPushX0();                 { [obj][obj] — consumed by the store }
-      EmitInstanceFieldStoreStacked(AStmt.FieldInfo, AStmt.Expr);
-      UnwStrOpndClose(ShadowH);
-      FOpndTop := ShadowTop;
-      EmitPopTo('x0');              { the retained copy }
-      EmitCallSym('_ClassRelease');
-      Exit;
+      Self.EmitExprToX0(AStmt.ObjExpr);
+      if ArcExprOwnsRef(AStmt.ObjExpr) then
+        DeferNativeClassRelease();
     end;
     EmitPushX0();
     EmitInstanceFieldStoreStacked(AStmt.FieldInfo, AStmt.Expr);
@@ -6089,6 +6183,29 @@ begin
   end;
 end;
 
+procedure TArm64Backend.EmitFieldRecvFirst(AStmt: TFieldAssignment);
+begin
+  if (AStmt.ObjExpr.ResolvedType = nil) or
+     (AStmt.ObjExpr.ResolvedType.Kind <> tyClass) then
+  begin
+    Self.PreEvalVarParts(AStmt.ObjExpr);
+    Exit;
+  end;
+  Self.EmitExprToX0(AStmt.ObjExpr);
+  { an owned receiver's release is deferred; the value or the index could
+    drop the last other reference to a borrowed one }
+  if ArcExprOwnsRef(AStmt.ObjExpr) then
+    DeferNativeClassRelease()
+  else if ExprMayCall(AStmt.Expr) or ExprMayCall(AStmt.PropIndexExpr) then
+    EmitHoldRecv();
+  FFieldRecvSlot := '__frecv.n' + IntToStr(FJArgN);
+  FJArgN := FJArgN + 1;
+  if not FFrame.ContainsKey(FFieldRecvSlot) then
+    AddLocal(FFieldRecvSlot, 8);
+  EmitStoreSlot('x0', FFieldRecvSlot);
+  FFieldRecvStmt := AStmt;
+end;
+
 procedure TArm64Backend.EmitFieldElemAssign(AStmt: TFieldAssignment);
 var
   SavedStmt: TFieldAssignment;
@@ -6105,40 +6222,9 @@ begin
   SavedSlot := FFieldIdxSlot;
   FFieldIdxStmt := nil;
   FFieldIdxSlot := '';
-  { left to right: a class receiver expression that may run code
-    (MakeObj().Arr[I]) is evaluated first, once, and parked; the slot
-    address is derived from it from here on.  A record returned by a call
-    cannot be parked (its result buffer may be reused while the value is
-    evaluated), so that receiver is still evaluated after the value and
-    skips the early check. }
-  if (AStmt.FieldInfo <> nil) and (AStmt.ObjExpr <> nil) and
-     ExprMayCall(AStmt.ObjExpr) and (AStmt.ObjExpr.ResolvedType <> nil) and
-     (AStmt.ObjExpr.ResolvedType.Kind = tyClass) and
-     (AStmt.FieldInfo.TypeDesc <> nil) then
-  begin
-    Self.EmitExprToX0(AStmt.ObjExpr);
-    { held to the end of the statement: an owned receiver's release is
-      deferred, a borrowed one is retained (the value or the index could
-      drop the last other reference to it) }
-    if not ArcExprOwnsRef(AStmt.ObjExpr) then
-    begin
-      EmitPushX0();
-      EmitCallSym('_ClassAddRef');
-      EmitPopTo('x0');
-    end;
-    DeferNativeClassRelease();
-    FFieldRecvSlot := '__frecv.n' + IntToStr(FJArgN);
-    FJArgN := FJArgN + 1;
-    if not FFrame.ContainsKey(FFieldRecvSlot) then
-      AddLocal(FFieldRecvSlot, 8);
-    EmitStoreSlot('x0', FFieldRecvSlot);
-    FFieldRecvStmt := AStmt;
-  end;
   if (AStmt.FieldInfo <> nil) and (AStmt.FieldInfo.TypeDesc <> nil) and
      (AStmt.FieldInfo.TypeDesc.Kind = tyDynArray) and
-     (AStmt.PropIndexExpr <> nil) and
-     not ((AStmt.ObjExpr <> nil) and ExprMayCall(AStmt.ObjExpr) and
-          (AStmt <> FFieldRecvStmt)) then
+     (AStmt.PropIndexExpr <> nil) then
   begin
     FFieldIdxSlot := '__fidx.n' + IntToStr(FJArgN);
     FJArgN := FJArgN + 1;
@@ -6155,9 +6241,7 @@ begin
   end
   else if (AStmt.FieldInfo <> nil) and (AStmt.FieldInfo.TypeDesc <> nil) and
      (AStmt.FieldInfo.TypeDesc.Kind = tyStaticArray) and
-     (AStmt.PropIndexExpr <> nil) and
-     not ((AStmt.ObjExpr <> nil) and ExprMayCall(AStmt.ObjExpr) and
-          (AStmt <> FFieldRecvStmt)) then
+     (AStmt.PropIndexExpr <> nil) then
   begin
     { a static-array field: its index is evaluated before the value too
       (left to right), and parked for EmitFieldElemAddrToX0 }
@@ -7112,7 +7196,7 @@ begin
     begin
       EmitLoadSlot('x0', FPreNodeSlots.Strings[PreIdx]);
       if FPreNodeHand.Get(PreIdx) then
-        EmitStoreSlot('xzr', FPreNodeSlots.Strings[PreIdx]);
+        EmitAddRefKeepX0(AExpr.ResolvedType);
       Exit;
     end;
   end;
@@ -11381,7 +11465,11 @@ procedure TArm64Backend.EmitIntfStoreStacked(AOff: Int;
   AValueExpr: TASTExpr; AIntfType: TTypeDesc; AWeak, AUnretained: Boolean);
 var
   Owned: Boolean;
+  Ref: TASTStmt;
 begin
+  { a write whose parked address is formed again after the value }
+  Ref := FElemRefresh;
+  FElemRefresh := nil;
   if AWeak or AUnretained then
   begin
     { a NON-OWNING interface slot (a field, or a [Weak] variable behind an
@@ -11391,6 +11479,12 @@ begin
       for a non-owning class field (EmitInstanceFieldStore) }
     Owned := EmitIntfPairToX0X1(AValueExpr, AIntfType);
     Self.Emit(#9'stp x0, x1, [sp, #-16]!');      { [base][obj,itab] }
+    if Ref <> nil then
+    begin
+      if Owned then
+        ArmRngFailRelease(AIntfType, 0, False);
+      EmitRefreshParkedElemAddr(Ref, '', 0, 16);
+    end;
     Self.Emit(#9'ldr x9, [sp, #16]');
     if AWeak then
     begin
@@ -13072,7 +13166,7 @@ procedure TArm64Backend.EmitElemStoreStacked(AElem: TTypeDesc; AValue: TASTExpr;
   ANode: TASTNode);
 var
   Elem: TTypeDesc;
-  Ref: TStaticSubscriptAssign;
+  Ref: TASTStmt;
   RefIdx: string;
   ESz: Int;
 begin
@@ -13297,7 +13391,7 @@ procedure TArm64Backend.EmitStaticElemAssign(AStmt: TStaticSubscriptAssign);
 var
   Elem: TTypeDesc;
   RefSlot, SavedRefIdx: string;
-  SavedRef: TStaticSubscriptAssign;
+  SavedRef: TASTStmt;
 begin
   if AStmt.PropWriteInfo <> nil then
   begin
@@ -13746,9 +13840,11 @@ begin
   end;
 end;
 
-procedure TArm64Backend.EmitRefreshParkedElemAddr(ARef: TStaticSubscriptAssign;
+procedure TArm64Backend.EmitRefreshParkedElemAddr(ARef: TASTStmt;
   const AIdx: string; AElemSize, AOff: Int);
 var
+  Sub: TStaticSubscriptAssign;
+  Hold: Int;
   SLoad, SReg, SSym: string;
   SRec: TRecordTypeDesc;
 begin
@@ -13766,8 +13862,18 @@ begin
   SSym := FRngFailSym;
   SRec := FRngFailRec;
   DisarmRngFailRelease();
+  Sub := nil;
+  if ARef is TStaticSubscriptAssign then
+    Sub := TStaticSubscriptAssign(ARef);
+  Hold := 16;
+  if Sub = nil then
+  begin
+    { a Single value waits in s0, and reading a held receiver calls }
+    Self.Emit(#9'str d0, [sp, #-16]!');
+    Hold := 32;
+  end;
   Self.Emit(#9'stp x0, x1, [sp, #-16]!');
-  if (ARef.BaseExpr <> nil) and (SLoad <> '') then
+  if ((Sub = nil) or (Sub.BaseExpr <> nil)) and (SLoad <> '') then
   begin
     { locating a static array inside a dynamic one emits that array's
       own checks (DA[I]): the parked value is released by any of them }
@@ -13786,9 +13892,19 @@ begin
     EmitStoreSlot('x0', FRngFailSlot);
     Self.Emit(#9'ldr x0, [sp]');                 { restore the value }
   end;
-  EmitDynNamedBaseToX0(ARef);
+  if Sub = nil then
+  begin
+    EmitFieldAssignSlotAddrToX0(TFieldAssignment(ARef));
+    DisarmRngFailRelease();
+    EmitAddSubImm('add', 'x9', 'sp', AOff + Hold);
+    Self.Emit(#9'str x0, [x9]');
+    Self.Emit(#9'ldp x0, x1, [sp], #16');
+    Self.Emit(#9'ldr d0, [sp], #16');
+    Exit;
+  end;
+  EmitDynNamedBaseToX0(Sub);
   EmitLoadSlot('x1', AIdx);
-  if ARef.ResolvedArrayType.Kind = tyDynArray then
+  if Sub.ResolvedArrayType.Kind = tyDynArray then
   begin
     FRngFailLoad := SLoad;
     FRngFailReg := SReg;
@@ -19766,12 +19882,7 @@ begin
       Self.Emit(Format(#9'str x0, [sp, #%d]',
         [(PopRegs.Count - 1 - LatePos.Get(I)) * 16]));
     end;
-    while FPreNodes.Count > PreMark do
-    begin
-      FPreNodes.Delete(FPreNodes.Count - 1);
-      FPreNodeSlots.Delete(FPreNodeSlots.Count - 1);
-      FPreNodeHand.Delete(FPreNodeHand.Count - 1);
-    end;
+    DropPreNodes(PreMark);
     if CtorAlloc then
     begin
       CtorAllocated := True;

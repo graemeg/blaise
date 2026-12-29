@@ -272,6 +272,22 @@ function AccessPathHasCall(AExpr: TASTExpr): Boolean;
   node counts as a call, and so does a property getter or a method call
   reached through a field -- since a call can run arbitrary code. }
 function ExprMayCall(AExpr: TASTExpr): Boolean;
+{ True for a write to a field, through a receiver expression, whose address
+  must be formed after the value: the value may call, and what it calls may
+  resize the array, or replace the object, that the address leads through
+  (DA[I].F := Grow()).  Not for a class receiver that makes a call itself: its
+  instance is evaluated first and held (FieldRecvFirst). }
+function FieldAddrAfterValue(AStmt: TFieldAssignment): Boolean;
+{ True for a write to a field of the object in a variable (G.F := V, FInner.F
+  := V in a method) whose value may call: it may put another object there and
+  free the first, so the variable is read after the value. }
+function FieldRecvMayMove(AStmt: TFieldAssignment): Boolean;
+{ True for a field write whose receiver expression makes a call, which comes
+  before the index and the value; a value that nothing can change may be
+  loaded before it. }
+function FieldRecvFirst(AStmt: TFieldAssignment): Boolean;
+{ True when forming the address of the place AExpr checks an index. }
+function PlaceHasIndex(AExpr: TASTExpr): Boolean;
 { True when the left operand of an operator on large sets (their value is an
   address) must be copied before ARight is evaluated: it is a variable, a
   field or an element, and ARight may make a call, which may change it. }
@@ -1151,6 +1167,50 @@ begin
   if IsIndexCheck(AExpr) then
     Exit(ExprMayCall(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])));
   Result := True;
+end;
+
+function FieldRecvIsClass(AStmt: TFieldAssignment): Boolean;
+begin
+  Result := (AStmt.ObjExpr.ResolvedType <> nil) and
+    (AStmt.ObjExpr.ResolvedType.Kind = tyClass);
+end;
+
+function FieldAddrAfterValue(AStmt: TFieldAssignment): Boolean;
+begin
+  Result := (AStmt.ObjExpr <> nil) and (AStmt.FieldInfo <> nil) and
+    not AStmt.IsElemWrite and ExprMayCall(AStmt.Expr) and
+    not (FieldRecvIsClass(AStmt) and ExprMayCall(AStmt.ObjExpr));
+end;
+
+function FieldRecvMayMove(AStmt: TFieldAssignment): Boolean;
+begin
+  Result := (AStmt.ObjExpr = nil) and AStmt.IsClassAccess and
+    (AStmt.FieldInfo <> nil) and not AStmt.IsElemWrite and
+    ExprMayCall(AStmt.Expr);
+end;
+
+function FieldRecvFirst(AStmt: TFieldAssignment): Boolean;
+var
+  V: TASTExpr;
+begin
+  V := AStmt.Expr;
+  Result := (AStmt.ObjExpr <> nil) and (AStmt.FieldInfo <> nil) and
+    ExprMayCall(AStmt.ObjExpr) and
+    (AStmt.IsElemWrite or
+     not ((V is TIntLiteral) or (V is TFloatLiteral) or
+          (V is TStringLiteral) or (V is TNilLiteral)));
+end;
+
+function PlaceHasIndex(AExpr: TASTExpr): Boolean;
+var
+  FA: TFieldAccessExpr;
+begin
+  if AExpr is TStringSubscriptExpr then
+    Exit(True);
+  if not (AExpr is TFieldAccessExpr) then
+    Exit(False);
+  FA := TFieldAccessExpr(AExpr);
+  Result := (FA.PropIndexExpr <> nil) or PlaceHasIndex(FA.Base);
 end;
 
 function SetOperandMayCall(AExpr: TASTExpr): Boolean;

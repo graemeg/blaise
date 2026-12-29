@@ -144,9 +144,8 @@ type
     { the argument each entry belongs to: the argument itself, or a var
       argument whose index or base it is (PreEvalVarParts) }
     FPreOwners: TObjectList;
-    { an owned value parked in a '_pendrel.<n>' slot (PreEvalNode): the
-      slot is cleared when it is read, which hands the reference to the
-      code that reads it }
+    { a call result (PreEvalNode), which the statement holds to its end: each
+      read adds the reference that the code reading a call result releases }
     FPreHand: TList<Boolean>;
     { the open unwind range of each '_pendrel.<n>' frame slot (-1: none) }
     FUnwPend: TList<Int>;
@@ -342,6 +341,8 @@ type
       (MakeObj().Arr[I]): the write whose receiver was evaluated once, first,
       and the slot holding it (EmitFieldAssignSlotAddrToReg reloads it) }
     [Unretained] FFieldRecvFA: TFieldAssignment;
+    { the field write whose receiver EmitFieldRecvFirst has evaluated }
+    [Unretained] FFieldReadyFA: TFieldAssignment;
     FFieldRecvSlot: string;
     { what the NEXT dynamic-array index check releases before it raises:
       an owned value parked for a store (A[I] := V where V shrank A).
@@ -854,6 +855,12 @@ type
       receiver (MakeObj().F := V) is released at the statement end; nothing
       released it, so every such store leaked the instance. }
     procedure EmitFieldRecvToEax(AFA: TFieldAssignment);
+    { What a field write's receiver expression runs, ahead of the index and the
+      value: a class receiver as a whole, held to the end of the statement; of
+      a record place its calls, indexes and pointers (PreEvalVarParts). }
+    procedure EmitFieldRecvFirst(AFA: TFieldAssignment);
+    { %rax := %rax with a reference that the statement's end releases }
+    procedure EmitHoldRax(AType: TTypeDesc);
     { AReg := the address of the field AFA writes: its receiver per shape
       (chained base, sret Result, implicit Self, class or var-param variable,
       record variable) plus the field's offset }
@@ -903,7 +910,7 @@ type
       obj+itab), retaining the new obj and releasing the old. }
     procedure EmitInterfaceToFieldSlotsAt(AExpr: TASTExpr;
       const ABaseReg: string; AOffset: Int; AIntfType: TTypeDesc;
-      AWeak: Boolean = False; AUnretained: Boolean = False);
+      AWeak: Boolean = False; AUnretained: Boolean = False; ALate: TFieldAssignment = nil);
     { Compute the address of an interface-typed FIELD's contiguous fat pointer
       (obj at the address, itab at +8) into ADstReg (an AT&T register operand
       such as '%r15').  Handles the receiver shapes a TFieldAccessExpr can take:
@@ -1749,8 +1756,10 @@ type
       results, pointers) is evaluated now into slots, and its address formed
       later from them, so that it points into what the later arguments left
       (P(DA[I(1)], Grow()) wrote into a freed block) }
-    procedure PreEvalVarParts(AOwner, AExpr: TASTExpr);
-    procedure PreEvalNode(AOwner, AExpr: TASTExpr);
+    procedure PreEvalVarParts(AOwner: TASTNode; AExpr: TASTExpr);
+    procedure PreEvalNode(AOwner: TASTNode; AExpr: TASTExpr);
+    { Drops what was evaluated early since FPreArgs held AMark entries. }
+    procedure DropPreArgs(AMark: Int);
     { Loads AArg from its slot if PreEvalArg evaluated it in form AForm }
     function LoadPreArg(AArg: TASTExpr; AForm: Int): Boolean;
     { Phase C — post-call epilogue: releases pinned/consumed const-string
@@ -6604,11 +6613,13 @@ end;
 
 procedure TX86_64Backend.EmitInterfaceToFieldSlotsAt(AExpr: TASTExpr;
   const ABaseReg: string; AOffset: Int; AIntfType: TTypeDesc;
-  AWeak, AUnretained: Boolean);
+  AWeak, AUnretained: Boolean; ALate: TFieldAssignment);
 { Store an interface RHS into a contiguous fat-pointer field.  The destination
   base address is taken from ABaseReg into the callee-saved %r15 so it survives
   the ARC calls; obj slot is (%r15), itab slot is 8(%r15).  A [Weak] or
-  [Unretained] destination (AWeak / AUnretained) takes no reference. }
+  [Unretained] destination (AWeak / AUnretained) takes no reference.  ALate, for
+  such a destination: the field write whose field address is formed once the
+  value is evaluated, in place of ABaseReg. }
 var
   Intf:    TInterfaceTypeDesc;
   ClassRT: TRecordTypeDesc;
@@ -6622,7 +6633,8 @@ begin
 
   { Capture the destination base address in a callee-saved register. }
   Self.Emit(#9'pushq %r15');
-  Self.Emit(Format(#9'movq %s, %%r15', [ABaseReg]));
+  if ALate = nil then
+    Self.Emit(Format(#9'movq %s, %%r15', [ABaseReg]));
   if AOffset > 0 then
     Self.Emit(Format(#9'addq $%d, %%r15', [AOffset]));
   { Now (%r15) = obj slot, 8(%r15) = itab slot. }
@@ -6654,6 +6666,13 @@ begin
     begin
       Self.PushIntfBorrowPair(AExpr, False);
       Owned := False;
+    end;
+    if ALate <> nil then
+    begin
+      if Owned then
+        Self.ArmRngFailReleaseSticky(AIntfType, '(%rsp)');
+      Self.EmitFieldAssignSlotAddrToReg(ALate, '%r15');
+      Self.DisarmRngFailRelease();
     end;
     if AWeak then
     begin
@@ -14581,10 +14600,7 @@ end;
 procedure TX86_64Backend.EmitFieldAssignSlotAddrToReg(AFA: TFieldAssignment;
   const AReg: string);
 begin
-  if (AFA.ObjExpr <> nil) and (AFA = FFieldRecvFA) and (FFieldRecvSlot <> '') then
-    { the receiver evaluated up front (left to right) }
-    Self.Emit(Format(#9'movq %s, %s', [FFieldRecvSlot, AReg]))
-  else if AFA.ObjExpr <> nil then
+  if AFA.ObjExpr <> nil then
   begin
     Self.EmitFieldRecvToEax(AFA);
     Self.Emit(Format(#9'movq %%rax, %s', [AReg]));
@@ -14612,8 +14628,48 @@ begin
     Self.Emit(Format(#9'addq $%d, %s', [AFA.FieldInfo.Offset, AReg]));
 end;
 
+procedure TX86_64Backend.EmitHoldRax(AType: TTypeDesc);
+begin
+  Self.Emit(#9'pushq %rax');
+  Self.Emit(#9'movq %rax, %rdi');
+  if AType.Kind = tyClass then
+    Self.Emit(#9'callq _ClassAddRef')
+  else
+    Self.Emit(#9'callq _DynArrayAddRef');
+  Self.Emit(#9'popq %rax');
+  if AType.Kind = tyClass then
+    Self.DeferNativeRelease('_ClassRelease')
+  else
+    Self.DeferNativeRelease('_DynArrayRelease');
+end;
+
+procedure TX86_64Backend.EmitFieldRecvFirst(AFA: TFieldAssignment);
+begin
+  if (AFA.ObjExpr.ResolvedType = nil) or
+     (AFA.ObjExpr.ResolvedType.Kind <> tyClass) then
+  begin
+    Self.PreEvalVarParts(AFA, AFA.ObjExpr);
+    Exit;
+  end;
+  { an owned receiver's release is deferred by EmitFieldRecvToEax; the value
+    or the index could drop the last other reference to a borrowed one }
+  Self.EmitFieldRecvToEax(AFA);
+  if not NativeExprOwnsRef(AFA.ObjExpr) and
+     (ExprMayCall(AFA.Expr) or ExprMayCall(AFA.PropIndexExpr)) then
+    Self.EmitHoldRax(AFA.ObjExpr.ResolvedType);
+  FFieldRecvSlot := Self.NewScratchOperand(8);
+  Self.Emit(Format(#9'movq %%rax, %s', [FFieldRecvSlot]));
+  FFieldRecvFA := AFA;
+end;
+
 procedure TX86_64Backend.EmitFieldRecvToEax(AFA: TFieldAssignment);
 begin
+  if (AFA = FFieldRecvFA) and (FFieldRecvSlot <> '') then
+  begin
+    { evaluated up front (EmitFieldRecvFirst) }
+    Self.Emit(Format(#9'movq %s, %%rax', [FFieldRecvSlot]));
+    Exit;
+  end;
   Self.EmitExprToEax(AFA.ObjExpr);
   if (AFA.ObjExpr.ResolvedType <> nil) and
      (AFA.ObjExpr.ResolvedType.Kind = tyClass) and
@@ -19098,6 +19154,10 @@ end;
 
 procedure TX86_64Backend.EmitStmtBody(AStmt: TASTStmt);
 var
+  SavedReady, SavedRecvFA: TFieldAssignment;
+  SavedRecvSlot: string;
+  PreMark: Int;
+  NonOwning, AddrLate: Boolean;
   SavedSP: Int;
   PC:    TProcCall;
   Comp:  TCompoundStmt;
@@ -21404,6 +21464,25 @@ begin
     if FA.FieldInfo = nil then
       raise ENativeCodeGenError.Create(
         'native backend: field assignment has no resolved field info');
+    if (FA <> FFieldReadyFA) and FieldRecvFirst(FA) then
+    begin
+      { left to right: the receiver, then the write with it at hand.  Saved
+        and restored: the value may expand a routine that writes a field. }
+      SavedReady := FFieldReadyFA;
+      SavedRecvFA := FFieldRecvFA;
+      SavedRecvSlot := FFieldRecvSlot;
+      PreMark := FPreArgs.Count;
+      FFieldReadyFA := FA;
+      FFieldRecvFA := nil;
+      FFieldRecvSlot := '';
+      Self.EmitFieldRecvFirst(FA);
+      Self.EmitStmtBody(FA);
+      Self.DropPreArgs(PreMark);
+      FFieldReadyFA := SavedReady;
+      FFieldRecvFA := SavedRecvFA;
+      FFieldRecvSlot := SavedRecvSlot;
+      Exit;
+    end;
     { Element write into an array-typed field: Receiver.Field[Idx] := V.
       Evaluate the value, the scaled index, then the field slot address;
       for a dynamic array deref the slot to reach the data pointer; store
@@ -21413,25 +21492,8 @@ begin
       { R.S[I] := B on a string field: copy-on-write in the field's own slot,
         as the string-variable subscript write does.  %rbx holds the slot's
         address across _StringUnique, which may replace the string.  Left to
-        right: a class receiver that may run code is evaluated first and
-        held, then the index, then the byte; the slot is located last. }
-      if (FA.ObjExpr <> nil) and ExprMayCall(FA.ObjExpr) and
-         (FA.ObjExpr.ResolvedType <> nil) and
-         (FA.ObjExpr.ResolvedType.Kind = tyClass) then
-      begin
-        Self.EmitFieldRecvToEax(FA);
-        if not NativeExprOwnsRef(FA.ObjExpr) then
-        begin
-          Self.Emit(#9'pushq %rax');
-          Self.Emit(#9'movq %rax, %rdi');
-          Self.Emit(#9'callq _ClassAddRef');
-          Self.Emit(#9'popq %rax');
-          Self.DeferNativeClassRelease();
-        end;
-        FFieldRecvSlot := Self.NewScratchOperand(8);
-        Self.Emit(Format(#9'movq %%rax, %s', [FFieldRecvSlot]));
-        FFieldRecvFA := FA;
-      end;
+        right: what the receiver runs came first (EmitFieldRecvFirst), then
+        the index, then the byte; the slot is located last. }
       Self.EmitExprToEax(FA.PropIndexExpr);
       Self.Emit(#9'pushq %rax');                  { index }
       Self.EmitByteRhsToEax(FA.Expr);
@@ -21452,9 +21514,24 @@ begin
       Self.Emit(#9'movb %dl, (%rcx)');
       Exit;
     end;
-    if FA.IsElemWrite then
+    NonOwning := FA.FieldInfo.IsWeak or FA.FieldInfo.IsUnretained;
+    { the object in a variable: the arms below evaluate the value first, but
+      for these kinds }
+    AddrLate := FieldAddrAfterValue(FA) or
+      (FieldRecvMayMove(FA) and
+       ((FA.FieldInfo.TypeDesc.Kind in [tyInterface, tyRecord]) or
+        IsMethodPtrType(FA.FieldInfo.TypeDesc)));
+    if AddrLate and PlaceHasIndex(FA.ObjExpr) then
+      { the indexes of the place are checked before the value too, so
+        DA[I].F := V() with I out of range does not call V }
+      Self.EmitFieldAssignSlotAddrToReg(FA, '%rdx');
+    { a field whose address is formed after the value is stored like an array
+      element, at the field's own address }
+    if FA.IsElemWrite or (AddrLate and not NonOwning) then
     begin
-      if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
+      if AddrLate then
+        DAElemType := FA.FieldInfo.TypeDesc
+      else if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
         DAElemType := TDynArrayTypeDesc(FA.FieldInfo.TypeDesc).ElementType
       else
         DAElemType := TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).ElementType;
@@ -21464,35 +21541,7 @@ begin
         address after the value -- it may resize the array -- and check
         again; they reload the parked index. }
       IdxTmp := '';
-      { left to right: a class receiver expression that may run code
-        (MakeObj().Arr[I]) is evaluated first, once, and parked; the slot
-        address is derived from it from here on.  A record returned by a
-        call cannot be parked (its result buffer may be reused while the
-        value is evaluated), so that receiver is still evaluated after the
-        value and skips the early check. }
-      if (FA.ObjExpr <> nil) and ExprMayCall(FA.ObjExpr) and
-         (FA.ObjExpr.ResolvedType <> nil) and
-         (FA.ObjExpr.ResolvedType.Kind = tyClass) then
-      begin
-        Self.EmitFieldRecvToEax(FA);
-        { held to the end of the statement: EmitFieldRecvToEax defers an
-          owned receiver's release; a borrowed one is retained (the value
-          or the index could drop the last other reference to it) }
-        if not NativeExprOwnsRef(FA.ObjExpr) then
-        begin
-          Self.Emit(#9'pushq %rax');
-          Self.Emit(#9'movq %rax, %rdi');
-          Self.Emit(#9'callq _ClassAddRef');
-          Self.Emit(#9'popq %rax');
-          Self.DeferNativeClassRelease();
-        end;
-        FFieldRecvSlot := Self.NewScratchOperand(8);
-        Self.Emit(Format(#9'movq %%rax, %s', [FFieldRecvSlot]));
-        FFieldRecvFA := FA;
-      end;
-      if (FA.FieldInfo.TypeDesc.Kind = tyDynArray) and
-         not ((FA.ObjExpr <> nil) and ExprMayCall(FA.ObjExpr) and
-              (FA <> FFieldRecvFA)) then
+      if FA.IsElemWrite and (FA.FieldInfo.TypeDesc.Kind = tyDynArray) then
       begin
         IdxTmp := Self.NewScratchOperand(8);
         Self.EmitExprToEax(FA.PropIndexExpr);
@@ -21505,10 +21554,9 @@ begin
       end;
       { a static-array field: its index is evaluated before the value too
         (left to right), parked for the arms below }
-      if (IdxTmp = '') and (FA.FieldInfo.TypeDesc.Kind = tyStaticArray) and
-         ExprMayCall(FA.Expr) and not (FA.PropIndexExpr is TIntLiteral) and
-         not ((FA.ObjExpr <> nil) and ExprMayCall(FA.ObjExpr) and
-              (FA <> FFieldRecvFA)) then
+      if FA.IsElemWrite and (IdxTmp = '') and
+         (FA.FieldInfo.TypeDesc.Kind = tyStaticArray) and
+         ExprMayCall(FA.Expr) and not (FA.PropIndexExpr is TIntLiteral) then
       begin
         IdxTmp := Self.NewScratchOperand(8);
         Self.EmitExprToEax(FA.PropIndexExpr);
@@ -21536,24 +21584,32 @@ begin
         { (whatever the field's kind: the receiver's own checks count) }
         Self.ArmRngFailReleaseSticky(DAElemType, '(%rsp)');
         { Element address → %rcx, fresh (post-RHS), per receiver shape. }
-        if IdxTmp <> '' then
-          Self.Emit(Format(#9'movq %s, %%rax', [IdxTmp]))
+        if AddrLate then
+        begin
+          Self.EmitFieldAssignSlotAddrToReg(FA, '%rcx');
+          Self.DisarmRngFailRelease();
+        end
         else
-          Self.EmitExprToEax(FA.PropIndexExpr);
-        if (FA.FieldInfo.TypeDesc.Kind = tyStaticArray) and
-           (TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).LowBound <> 0) then
-          Self.Emit(Format(#9'subq $%d, %%rax',
-            [TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).LowBound]));
-        Self.Emit(#9'pushq %rax');         { element index }
-        Self.EmitFieldAssignSlotAddrToReg(FA, '%rcx');
-        if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
-          Self.Emit(#9'movq (%rcx), %rcx'); { heap data pointer (fresh) }
-        Self.Emit(#9'popq %rax');
-        if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
-          Self.EmitDynIndexCheck('%rcx');
-        Self.DisarmRngFailRelease();
-        Self.Emit(#9'imulq $16, %rax');
-        Self.Emit(#9'addq %rax, %rcx');     { element address }
+        begin
+          if IdxTmp <> '' then
+            Self.Emit(Format(#9'movq %s, %%rax', [IdxTmp]))
+          else
+            Self.EmitExprToEax(FA.PropIndexExpr);
+          if (FA.FieldInfo.TypeDesc.Kind = tyStaticArray) and
+             (TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).LowBound <> 0) then
+            Self.Emit(Format(#9'subq $%d, %%rax',
+              [TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).LowBound]));
+          Self.Emit(#9'pushq %rax');         { element index }
+          Self.EmitFieldAssignSlotAddrToReg(FA, '%rcx');
+          if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
+            Self.Emit(#9'movq (%rcx), %rcx'); { heap data pointer (fresh) }
+          Self.Emit(#9'popq %rax');
+          if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
+            Self.EmitDynIndexCheck('%rcx');
+          Self.DisarmRngFailRelease();
+          Self.Emit(#9'imulq $16, %rax');
+          Self.Emit(#9'addq %rax, %rcx');     { element address }
+        end;
         { the pair is stored, then the old obj released: a destructor the
           release runs finds the new value
           (BUG-20261217-arc-store-releases-before-store) }
@@ -21587,25 +21643,33 @@ begin
         receiver's (located after the value) and the element's }
       if NativeExprOwnsRef(FA.Expr) then
         Self.ArmRngFailReleaseSticky(DAElemType, '(%rsp)');
-      if IdxTmp <> '' then
-        Self.Emit(Format(#9'movq %s, %%rax', [IdxTmp]))
+      if AddrLate then
+      begin
+        Self.EmitFieldAssignSlotAddrToReg(FA, '%rcx');
+        Self.DisarmRngFailRelease();
+      end
       else
-        Self.EmitExprToEax(FA.PropIndexExpr);
-      if (FA.FieldInfo.TypeDesc.Kind = tyStaticArray) and
-         (TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).LowBound <> 0) then
-        Self.Emit(Format(#9'subq $%d, %%rax',
-          [TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).LowBound]));
-      Self.Emit(#9'pushq %rax');           { element index }
-      Self.EmitFieldAssignSlotAddrToReg(FA, '%rdx');
-      if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
-        Self.Emit(#9'movq (%rdx), %rdx');  { data pointer }
-      Self.Emit(#9'popq %rax');            { element index }
-      if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
-        Self.EmitDynIndexCheck('%rdx');
-      Self.DisarmRngFailRelease();
-      Self.Emit(Format(#9'imulq $%d, %%rax', [DAElemType.RawSize()]));
-      Self.Emit(#9'addq %rax, %rdx');
-      Self.Emit(#9'movq %rdx, %rcx');      { element address }
+      begin
+        if IdxTmp <> '' then
+          Self.Emit(Format(#9'movq %s, %%rax', [IdxTmp]))
+        else
+          Self.EmitExprToEax(FA.PropIndexExpr);
+        if (FA.FieldInfo.TypeDesc.Kind = tyStaticArray) and
+           (TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).LowBound <> 0) then
+          Self.Emit(Format(#9'subq $%d, %%rax',
+            [TStaticArrayTypeDesc(FA.FieldInfo.TypeDesc).LowBound]));
+        Self.Emit(#9'pushq %rax');           { element index }
+        Self.EmitFieldAssignSlotAddrToReg(FA, '%rdx');
+        if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
+          Self.Emit(#9'movq (%rdx), %rdx');  { data pointer }
+        Self.Emit(#9'popq %rax');            { element index }
+        if FA.FieldInfo.TypeDesc.Kind = tyDynArray then
+          Self.EmitDynIndexCheck('%rdx');
+        Self.DisarmRngFailRelease();
+        Self.Emit(Format(#9'imulq $%d, %%rax', [DAElemType.RawSize()]));
+        Self.Emit(#9'addq %rax, %rdx');
+        Self.Emit(#9'movq %rdx, %rcx');      { element address }
+      end;
       if IsFloatFamily(DAElemType) then
       begin
         Self.Emit(#9'popq %rax');
@@ -21734,6 +21798,12 @@ begin
       evaluates the RHS itself and applies ARC on the obj slot). }
     if FA.FieldInfo.TypeDesc.Kind = tyInterface then
     begin
+      if AddrLate then
+      begin
+        Self.EmitInterfaceToFieldSlotsAt(FA.Expr, '', 0, FA.FieldInfo.TypeDesc,
+          FA.FieldInfo.IsWeak, FA.FieldInfo.IsUnretained, FA);
+        Exit;
+      end;
       if FA.ObjExpr <> nil then
       begin
         Self.EmitFieldRecvToEax(FA);
@@ -22214,7 +22284,10 @@ begin
           the compiler's own CreateFmt desugar over-released a type descriptor
           that way, a use-after-free once nothing else leaked to mask it. }
         Self.Emit(#9'pushq %rax');            { new value }
+        if NativeExprOwnsRef(FA.Expr) then
+          Self.ArmRngFailReleaseSticky(FA.FieldInfo.TypeDesc, '(%rsp)');
         Self.EmitFieldRecvToEax(FA);
+        Self.DisarmRngFailRelease();
         Self.Emit(#9'movq %rax, %rcx');       { receiver base }
         Self.Emit(#9'popq %rax');
         Self.EmitNonOwningFieldStore(FA, '%rcx');
@@ -25159,35 +25232,35 @@ begin
   FPreHand.Add(False);
 end;
 
-procedure TX86_64Backend.PreEvalNode(AOwner, AExpr: TASTExpr);
+procedure TX86_64Backend.PreEvalNode(AOwner: TASTNode; AExpr: TASTExpr);
 var
   Slot: string;
+  Owned: Boolean;
 begin
   if (AExpr is TIntLiteral) or (AExpr is TNilLiteral) or
      ((AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant) or
      ((AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant) then
     Exit;
   Self.EmitExprToEax(AExpr);
-  { an owned call result waits in a pendrel slot, whose unwind range
-    releases it if a later argument raises; reading it hands it on to the
-    path's own deferral (LoadPreArg clears the slot) }
-  if (AExpr.ResolvedType <> nil) and
-     (AExpr.ResolvedType.Kind in [tyClass, tyDynArray]) and
-     NativeExprOwnsRef(AExpr) then
+  { an object or an array is held to the end of the statement: what comes
+    later may drop the last other reference to it.  Each read of a call
+    result adds the reference that its reader releases (LoadPreArg). }
+  Owned := (AExpr.ResolvedType <> nil) and
+    (AExpr.ResolvedType.Kind in [tyClass, tyDynArray]) and
+    NativeExprOwnsRef(AExpr);
+  if Owned then
   begin
     if AExpr.ResolvedType.Kind = tyClass then
       Self.DeferNativeRelease('_ClassRelease')
     else
       Self.DeferNativeRelease('_DynArrayRelease');
-    Slot := Self.VarOperand(Format('_pendrel.n%d', [FPendingRelCount - 1]));
-    FPreHand.Add(True);
   end
-  else
-  begin
-    Slot := Self.NewScratchOperand(8);
-    Self.Emit(Format(#9'movq %%rax, %s', [Slot]));
-    FPreHand.Add(False);
-  end;
+  else if (AExpr.ResolvedType <> nil) and
+          (AExpr.ResolvedType.Kind in [tyClass, tyDynArray]) then
+    Self.EmitHoldRax(AExpr.ResolvedType);
+  FPreHand.Add(Owned);
+  Slot := Self.NewScratchOperand(8);
+  Self.Emit(Format(#9'movq %%rax, %s', [Slot]));
   FPreArgs.Add(AExpr);
   FPreForms.Add(preValue);
   FPreUsed.Add(False);
@@ -25195,7 +25268,20 @@ begin
   FPreOwners.Add(AOwner);
 end;
 
-procedure TX86_64Backend.PreEvalVarParts(AOwner, AExpr: TASTExpr);
+procedure TX86_64Backend.DropPreArgs(AMark: Int);
+begin
+  while FPreArgs.Count > AMark do
+  begin
+    FPreArgs.Delete(FPreArgs.Count - 1);
+    FPreForms.Delete(FPreForms.Count - 1);
+    FPreUsed.Delete(FPreUsed.Count - 1);
+    FPreSlots.Delete(FPreSlots.Count - 1);
+    FPreOwners.Delete(FPreOwners.Count - 1);
+    FPreHand.Delete(FPreHand.Count - 1);
+  end;
+end;
+
+procedure TX86_64Backend.PreEvalVarParts(AOwner: TASTNode; AExpr: TASTExpr);
 var
   FAE: TFieldAccessExpr;
 begin
@@ -25253,7 +25339,15 @@ begin
   begin
     Self.Emit(Format(#9'movq %s, %%rax', [FPreSlots.Strings[I]]));
     if FPreHand.Get(I) then
-      Self.Emit(Format(#9'movq $0, %s', [FPreSlots.Strings[I]]));
+    begin
+      Self.Emit(#9'pushq %rax');
+      Self.Emit(#9'movq %rax, %rdi');
+      if AArg.ResolvedType.Kind = tyClass then
+        Self.Emit(#9'callq _ClassAddRef')
+      else
+        Self.Emit(#9'callq _DynArrayAddRef');
+      Self.Emit(#9'popq %rax');
+    end;
   end;
   Result := True;
 end;
