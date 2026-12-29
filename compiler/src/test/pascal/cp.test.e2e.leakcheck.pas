@@ -483,6 +483,27 @@ type
       but the last is replaced and released (a walk started inside another
       forgot the outer one's exception), and the stack stays flat }
     procedure TestDebug_ManyRaisingDestructors;
+    { A loop variable, a block-scoped variable or a closure environment whose old
+      value raises in its destructor kept a pointer to the freed instance }
+    procedure TestDebug_LoopVariablesOfRaisingItems;
+    { ... and an enumerator, an owned collection, the variable Supports sets }
+    procedure TestDebug_EnumeratorsThatRaise;
+    { SetLength and Delete released the dropped items while the variable still
+      held the array: a destructor that cleared it freed the block twice }
+    procedure TestDebug_ArrayVariableClearedByItsItems;
+    { ... and one that raised left the variable with a freed block }
+    procedure TestDebug_ArrayVariableOfRaisingItems;
+    { A record temporary or an overwritten record lost the fields after the one
+      that raised, a record or interface result the whole value (x86-64) }
+    procedure TestDebug_RecordsOfRaisingFields;
+    { A collection stopped at the first item that raised }
+    procedure TestDebug_CollectionsOfRaisingItems;
+    { SetLength released dropped strings twice, and wrote to the owner of an
+      array field that a dropped item's destructor had freed; a length whose
+      size wraps was accepted }
+    procedure TestDebug_ShrunkArrays;
+    { An object that is no Exception, raised by an item or in a task group }
+    procedure TestDebug_RaisedPlainObjects;
     { An indexed property keyed by a class or an interface is read through
       its getter, and an owned interface key from a call is released:
       arm64 refused the read and x86-64 crashed }
@@ -7677,6 +7698,751 @@ begin
     '3 kid 5 gone 5' + LE +
     '4 kid 2 gone 2' + LE +
     '5 kid 8 gone 2' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_LoopVariablesOfRaisingItems;
+const
+  Src = '''
+    program RaiseForIn;
+    uses SysUtils;
+    type
+      IFoo = interface function V: Int; end;
+      TR = class(TObject, IFoo) N: Int; constructor Create(AN: Int); destructor Destroy; override; function V: Int; end;
+      TArr = array of TR;
+      TRec = record A, B: TR; S: string; end;
+      TE<T> = class
+        I: Int; Cur: function(I: Int): T;
+        function MoveNext: Boolean;
+        function GetCurrent: T;
+        property Current: T read GetCurrent;
+      end;
+      TC<T> = class F: function(I: Int): T; function GetEnumerator: TE<T>; end;
+    constructor TR.Create(AN: Int); begin Self.N := AN; end;
+    destructor TR.Destroy; begin if Self.N mod 10 = 0 then raise Exception.Create('d' + IntToStr(Self.N)); end;
+    function TR.V: Int; begin Result := Self.N; end;
+    function TE<T>.MoveNext: Boolean; begin Self.I := Self.I + 1; Result := Self.I < 4; end;
+    function TE<T>.GetCurrent: T; begin Result := Self.Cur(Self.I); end;
+    function TC<T>.GetEnumerator: TE<T>; begin Result := TE<T>.Create(); Result.I := -1; Result.Cur := Self.F; end;
+    function FO(I: Int): TR; begin Result := TR.Create(I); end;
+    function FI(I: Int): IFoo; begin Result := TR.Create(I); end;
+    function FA(I: Int): TArr; begin SetLength(Result, 2); Result[0] := TR.Create(I); Result[1] := TR.Create(I + 1); end;
+    function FR(I: Int): TRec; begin Result.A := TR.Create(I); Result.B := TR.Create(I + 1); Result.S := 's' + IntToStr(I); end;
+    procedure L(K: Int);
+    var CO: TC<TR>; CI: TC<IFoo>; CA: TC<TArr>; CR: TC<TRec>; O: TR; F: IFoo; A: TArr; R: TRec; AA: array of TArr; G: TR; P: reference to procedure;
+    begin
+      case K of
+        1: begin CO := TC<TR>.Create(); CO.F := @FO; for O in CO do Write(O.N, ' '); end;
+        2: begin CI := TC<IFoo>.Create(); CI.F := @FI; for F in CI do Write(F.V(), ' '); end;
+        3: begin CA := TC<TArr>.Create(); CA.F := @FA; for A in CA do Write(A[0].N, ' '); end;
+        4: begin CR := TC<TRec>.Create(); CR.F := @FR; for R in CR do Write(R.A.N, ' '); end;
+        5: begin SetLength(AA, 2); AA[1] := FA(1); A := FA(0); for A in AA do Write(Length(A), ' '); end;
+        6: begin O := TR.Create(10); for O in FA(1) do Write(O.N, ' '); end;
+        7: begin G := TR.Create(10); P := procedure begin if G <> nil then Write(G.N, ' '); end; P(); for G in FA(1) do P(); end;
+        8: begin R := FR(0); SetLength(AA, 0); R := FR(3); end;
+      end;
+    end;
+    procedure Loop;
+    var I: Int;
+    begin
+      for I := 0 to 3 do begin var O: TR; O := TR.Create(I); Write(O.N, ' '); end;
+    end;
+    procedure LoopArr;
+    var I: Int;
+    begin
+      for I := 0 to 3 do begin var A: TArr; A := FA(I); Write(A[1].N, ' '); end;
+    end;
+    procedure LoopIntf;
+    var I: Int;
+    begin
+      for I := 0 to 3 do begin var F: IFoo; F := TR.Create(I); Write(F.V(), ' '); end;
+    end;
+    procedure Check;
+    var A: array[0..19] of TR; X, Y: array of Int; I: Int;
+    begin
+      for I := 0 to 19 do A[I] := TR.Create(I * 10 + 1);
+      SetLength(X, 2); SetLength(Y, 2);
+      if Pointer(X) = Pointer(Y) then WriteLn('one block handed out twice');
+      for I := 0 to 19 do if A[I].N <> I * 10 + 1 then WriteLn('overwritten');
+    end;
+    var K: Int;
+    begin
+      for K := 1 to 11 do
+      begin
+        Write(K, ': ');
+        try
+          case K of
+            9: Loop();
+            10: LoopArr();
+            11: LoopIntf();
+          else
+            L(K);
+          end;
+          WriteLn('no raise');
+        except
+          on E: Exception do WriteLn('caught ', E.Message);
+        end;
+        Check();
+      end;
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1: 0 caught d0' + LE +
+    '2: 0 caught d0' + LE +
+    '3: 0 caught d0' + LE +
+    '4: 0 caught d0' + LE +
+    '5: caught d0' + LE +
+    '6: caught d10' + LE +
+    '7: 10 caught d10' + LE +
+    '8: caught d0' + LE +
+    '9: 0 caught d0' + LE +
+    '10: 1 caught d0' + LE +
+    '11: 0 caught d0' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_EnumeratorsThatRaise;
+const
+  Src = '''
+    program RaiseEnum;
+    uses SysUtils;
+    type
+      IFoo = interface function V: Int; end;
+      TR = class(TObject, IFoo) N: Int; constructor Create(AN: Int); destructor Destroy; override; function V: Int; end;
+      TE = class
+        I: Int;
+        function MoveNext: Boolean;
+        function GetCurrent: Int;
+        property Current: Int read GetCurrent;
+        destructor Destroy; override;
+      end;
+      TC = class X: Int; function GetEnumerator: TE; destructor Destroy; override; end;
+    var Mode: Int;
+    constructor TR.Create(AN: Int); begin Self.N := AN; end;
+    destructor TR.Destroy; begin if Self.N = 0 then raise Exception.Create('d' + IntToStr(Self.N)); end;
+    function TR.V: Int; begin Result := Self.N; end;
+    function TE.MoveNext: Boolean; begin Self.I := Self.I + 1; Result := Self.I < 3; end;
+    function TE.GetCurrent: Int; begin Result := Self.I; end;
+    destructor TE.Destroy; begin if Mode in [2, 4, 5] then raise Exception.Create('enum'); end;
+    destructor TC.Destroy; begin if Mode in [3, 4] then raise Exception.Create('coll'); end;
+    function TC.GetEnumerator: TE; begin Result := TE.Create(); end;
+    procedure L(K: Int);
+    var F, G: IFoo; O: TR; I, J: Int; C: TC;
+    begin
+      case K of
+        1: begin F := TR.Create(0); O := TR.Create(5); if Supports(O, IFoo, F) then WriteLn(F.V()); end;
+        2, 3, 4: begin for I in TC.Create() do Write(I, ' '); end;
+        5: begin C := TC.Create(); for J := 0 to 1 do for I in C do Write(I, ' '); end;
+        6: begin F := TR.Create(0); G := TR.Create(1); F := G; end;
+        7: begin F := TR.Create(0); F := TR.Create(3) as IFoo; end;
+      end;
+    end;
+    { the loop variable shares the array with nobody else once AA is gone }
+    procedure Kept;
+    var AA: array of array of Int; V, B: array of Int;
+    begin
+      SetLength(AA, 1); SetLength(AA[0], 2); AA[0][0] := 7;
+      for V in AA do ;
+      AA := nil;
+      SetLength(B, 2); B[0] := 99;
+      WriteLn('kept ', V[0]);
+    end;
+    procedure Check;
+    var A: array[0..19] of TR; X, Y: array of Int; I: Int;
+    begin
+      for I := 0 to 19 do A[I] := TR.Create(I * 10 + 1);
+      SetLength(X, 2); SetLength(Y, 2);
+      if Pointer(X) = Pointer(Y) then WriteLn('one block handed out twice');
+      for I := 0 to 19 do if A[I].N <> I * 10 + 1 then WriteLn('overwritten');
+    end;
+    var K: Int;
+    begin
+      for K := 1 to 7 do
+      begin
+        Mode := K;
+        Write(K, ': ');
+        try L(K); WriteLn('no raise'); except on E: Exception do WriteLn('caught ', E.Message); end;
+        Mode := 0;
+        Check();
+      end;
+      Kept();
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1: caught d0' + LE +
+    '2: 1 2 caught enum' + LE +
+    '3: 1 2 caught coll' + LE +
+    '4: 1 2 caught enum' + LE +
+    '5: 1 2 caught enum' + LE +
+    '6: caught d0' + LE +
+    '7: caught d0' + LE +
+    'kept 7' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ArrayVariableClearedByItsItems;
+const
+  Src = '''
+    program ArrVars;
+    uses SysUtils;
+    type
+      TItem = class
+        S: string;
+        destructor Destroy; override;
+      end;
+      TArr = array of TItem;
+      TOwn = class;
+      TKid = class
+        [Unretained] O: TOwn;
+        destructor Destroy; override;
+      end;
+      TOwn = class
+        Kids: array of TKid;
+        Mode: Int;
+        destructor Destroy; override;
+      end;
+    var
+      G: TArr;
+      Mode, Dead: Int;
+    destructor TItem.Destroy;
+    var L: TArr;
+    begin
+      Inc(Dead);
+      if Mode = 1 then G := nil;
+      if Mode = 2 then SetLength(G, 0);
+      if Mode = 3 then begin L := G; L := nil; end;
+      if Mode = 4 then SetLength(G, Length(G) + 1);
+    end;
+    destructor TKid.Destroy;
+    begin Inc(Dead); if Self.O.Mode = 1 then Self.O.Kids := nil else SetLength(Self.O.Kids, 0); end;
+    destructor TOwn.Destroy;
+    begin end;
+    procedure Fill;
+    var I: Int;
+    begin
+      Mode := 0; G := nil; SetLength(G, 4);
+      for I := 0 to 3 do begin G[I] := TItem.Create(); G[I].S := 's' + IntToStr(I); end;
+    end;
+    procedure Use;
+    var A, B: array of Int; I: Int;
+    begin
+      SetLength(A, 4); SetLength(B, 4);
+      WriteLn('fresh arrays alias: ', Pointer(A) = Pointer(B));
+      for I := 0 to 3 do B[I] := I;
+    end;
+    procedure One(K: Int);
+    var I: Int; W: TOwn;
+    begin
+      case K of
+        1..4: begin Fill(); Mode := K; Dead := 0; SetLength(G, 0); WriteLn('dead ', Dead, ' len ', Length(G)); end;
+        5: begin Fill(); Mode := 1; Dead := 0; Delete(G, 0, 4); WriteLn('dead ', Dead, ' len ', Length(G)); end;
+        6: begin Fill(); Mode := 1; Dead := 0; G := nil; WriteLn('dead ', Dead, ' len ', Length(G)); end;
+        7, 8: begin W := TOwn.Create(); W.Mode := K - 6; SetLength(W.Kids, 3); for I := 0 to 2 do begin W.Kids[I] := TKid.Create(); W.Kids[I].O := W; end; W := nil; WriteLn('dead ', Dead); end;
+        9: begin W := TOwn.Create(); W.Mode := 1; SetLength(W.Kids, 3); for I := 0 to 2 do begin W.Kids[I] := TKid.Create(); W.Kids[I].O := W; end; SetLength(W.Kids, 0); WriteLn('dead ', Dead); end;
+      end;
+      Use();
+    end;
+    var K: Int;
+    begin
+      for K := 1 to 9 do One(K);
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'dead 4 len 0' + LE +
+    'fresh arrays alias: False' + LE +
+    'dead 4 len 0' + LE +
+    'fresh arrays alias: False' + LE +
+    'dead 4 len 0' + LE +
+    'fresh arrays alias: False' + LE +
+    'dead 4 len 4' + LE +
+    'fresh arrays alias: False' + LE +
+    'dead 4 len 0' + LE +
+    'fresh arrays alias: False' + LE +
+    'dead 4 len 0' + LE +
+    'fresh arrays alias: False' + LE +
+    'dead 7' + LE +
+    'fresh arrays alias: False' + LE +
+    'dead 10' + LE +
+    'fresh arrays alias: False' + LE +
+    'dead 13' + LE +
+    'fresh arrays alias: False' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ArrayVariableOfRaisingItems;
+const
+  Src = '''
+    program ArrRaise;
+    uses SysUtils;
+    type
+      ERD = class(Exception)
+        destructor Destroy; override;
+      end;
+      TX = class
+        S: string;
+        destructor Destroy; override;
+      end;
+      TH = class
+        A, B, C: TX;
+        S: string;
+      end;
+      TR = class
+        N: Int;
+        constructor Create(AN: Int);
+        destructor Destroy; override;
+      end;
+      TV = class
+        N: Int;
+        constructor Create(AN: Int);
+      end;
+      TArr = array of TR;
+      TArrV = array of TV;
+      TRecV = record P: array of TR; end;
+      THold = class
+        F: TArr;
+        procedure Go;
+      end;
+    var
+      GA: TArr;
+      GB: TArrV;
+    constructor TR.Create(AN: Int); begin Self.N := AN; end;
+    constructor TV.Create(AN: Int); begin Self.N := AN; end;
+    destructor TR.Destroy; begin raise Exception.Create('d' + IntToStr(Self.N)); end;
+    destructor ERD.Destroy; begin raise Exception.Create('erd'); end;
+    destructor TX.Destroy; begin raise ERD.Create('tx'); end;
+    procedure ArrERD;
+    var A: array of TX; I: Int;
+    begin
+      SetLength(A, 6); for I := 0 to 5 do begin A[I] := TX.Create(); A[I].S := 's' + IntToStr(I); end;
+    end;
+    procedure ObjERD;
+    var H: TH;
+    begin
+      H := TH.Create(); H.A := TX.Create(); H.B := TX.Create(); H.C := TX.Create(); H.S := 'h' + IntToStr(1);
+    end;
+    procedure Uaf;
+    var A: TArr; B: TArrV; C: TArrV;
+    begin
+      SetLength(A, 2); A[0] := TR.Create(1); A[1] := TR.Create(2);
+      try SetLength(A, 0); except on E: Exception do WriteLn('set ', E.Message, ' ', Length(A)); end;
+      SetLength(B, 2); B[0] := TV.Create(7); B[1] := TV.Create(8);
+      C := B;
+      WriteLn('A aliases B: ', Pointer(A) = Pointer(B), ' len ', Length(A));
+      A := nil; A := nil;
+      WriteLn('B[0] ', B[0].N);
+      C := nil;
+      SetLength(C, 2);
+      WriteLn('C aliases B: ', Pointer(C) = Pointer(B));
+      if B[0] = nil then WriteLn('B clobbered') else WriteLn('B[0] ', B[0].N);
+    end;
+    procedure Uaf2;
+    begin
+      SetLength(GA, 2); GA[0] := TR.Create(1); GA[1] := TR.Create(2);
+      try Delete(GA, 0, 2); except on E: Exception do WriteLn('del ', E.Message, ' ', Length(GA)); end;
+      SetLength(GB, 2); GB[0] := TV.Create(7); GB[1] := TV.Create(8);
+      GA := nil;
+      if Pointer(GB) <> nil then WriteLn('GB len ', Length(GB));
+      WriteLn(GB[0].N);
+    end;
+    procedure THold.Go;
+    begin
+      SetLength(Self.F, 2); Self.F[0] := TR.Create(1);
+      SetLength(Self.F, 0);
+    end;
+    procedure FieldU;
+    var H: THold;
+    begin
+      H := THold.Create(); H.Go();
+    end;
+    procedure DelPart;
+    var A: TArr; I: Int;
+    begin
+      SetLength(A, 4); for I := 0 to 3 do A[I] := TR.Create(I);
+      try Delete(A, 1, 1); except on E: Exception do WriteLn('del ', E.Message, ' ', Length(A)); end;
+      if A[0] = nil then WriteLn('A[0] nil');
+    end;
+    procedure One(K: Int);
+    begin
+      try
+        case K of
+          1: ArrERD();
+          2: ObjERD();
+          3: Uaf();
+          4: Uaf2();
+          5: FieldU();
+          6: DelPart();
+        end;
+        WriteLn(K, ' none');
+      except on E: Exception do WriteLn(K, ' ', E.Message);
+      end;
+    end;
+    var K: Int;
+    begin
+      for K := 1 to 6 do One(K);
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1 erd' + LE +
+    '2 erd' + LE +
+    'set d2 0' + LE +
+    'A aliases B: False len 0' + LE +
+    'B[0] 7' + LE +
+    'C aliases B: False' + LE +
+    'B[0] 7' + LE +
+    '3 none' + LE +
+    'del d2 0' + LE +
+    'GB len 2' + LE +
+    '7' + LE +
+    '4 none' + LE +
+    '5 d1' + LE +
+    'del d1 3' + LE +
+    '6 d3' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RecordsOfRaisingFields;
+const
+  Src = '''
+    program RecRaise;
+    uses SysUtils;
+    type
+      IFoo = interface function V: Int; end;
+      TR = class(TObject, IFoo)
+        N: Int;
+        constructor Create(AN: Int);
+        destructor Destroy; override;
+        function V: Int;
+      end;
+      TArr = array of TR;
+      TRec = record A, B: TR; S: string; function Sum: Int; end;
+      TProc = reference to procedure;
+    var Armed: Boolean; Dead: Int;
+    constructor TR.Create(AN: Int); begin Self.N := AN; end;
+    destructor TR.Destroy; begin Inc(Dead); if Armed then raise Exception.Create('d' + IntToStr(Self.N)); end;
+    function TR.V: Int; begin Result := Self.N; end;
+    function TRec.Sum: Int; begin Result := Self.A.N + Self.B.N; end;
+    function MkRec: TRec; begin Result.A := TR.Create(1); Result.B := TR.Create(2); Result.S := 's' + IntToStr(3); end;
+    function MkArr: TArr; begin SetLength(Result, 2); Result[0] := TR.Create(1); Result[1] := TR.Create(2); end;
+    procedure TakeRec(R: TRec); begin end;
+    procedure CTakeRec(const R: TRec); begin end;
+    procedure TakeObj(R: TR; S: TR); begin end;
+    procedure L6;
+    var R: TRec;
+    begin R := MkRec(); R := MkRec(); end;
+    procedure L7;
+    var R: array[0..1] of TRec; Q: array[0..1] of TRec;
+    begin R[0] := MkRec(); R[1] := MkRec(); R := Q; end;
+
+    type TG = class(TObject, IFoo) S: string; function V: Int; end;
+    function TG.V: Int; begin Result := 1; end;
+    function FI: IFoo;
+    begin Result := TG.Create(); raise Exception.Create('intf'); end;
+    function FR: TRec;
+    begin Result.S := 'a' + IntToStr(1); Result.A := TR.Create(3); raise Exception.Create('rec'); end;
+    procedure Intf; var I: IFoo; begin I := FI(); end;
+    procedure Rec; var R: TRec; begin R := FR(); end;
+    procedure One(K: Int);
+    begin
+      Dead := 0;
+      try
+        case K of
+          1: L6();
+          2: L7();
+          3: WriteLn(MkRec().Sum());
+          4: MkRec();
+          5: TakeRec(MkRec());
+          6: CTakeRec(MkRec());
+          7: WriteLn(MkRec().A.N);
+          8: Intf();
+          9: FI();
+          10: Rec();
+          11: FR();
+        end;
+        WriteLn(K, ' no raise');
+      except
+        on E: Exception do WriteLn(K, ' caught, ', Dead, ' gone');
+      end;
+    end;
+    var K: Int;
+    begin
+      Armed := True;
+      for K := 1 to 11 do One(K);
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '1 caught, 4 gone' + LE +
+    '2 caught, 4 gone' + LE +
+    '3 caught, 2 gone' + LE +
+    '4 caught, 2 gone' + LE +
+    '5 caught, 2 gone' + LE +
+    '6 caught, 2 gone' + LE +
+    '7 caught, 2 gone' + LE +
+    '8 caught, 0 gone' + LE +
+    '9 caught, 0 gone' + LE +
+    '10 caught, 1 gone' + LE +
+    '11 caught, 1 gone' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_CollectionsOfRaisingItems;
+const
+  Src = '''
+    program ListRaise;
+    uses SysUtils, Generics.Collections;
+    type
+      TR = class
+        N: Int;
+        S: string;
+        constructor Create(AN: Int);
+        destructor Destroy; override;
+      end;
+      TPair = record A: TR; S: string; B: TR; end;
+    var
+      Dead: Int;
+    constructor TR.Create(AN: Int);
+    begin
+      Self.N := AN;
+      Self.S := 'x' + IntToStr(AN);
+    end;
+    destructor TR.Destroy;
+    begin
+      Dead := Dead + 1;
+      raise Exception.Create('d' + IntToStr(Self.N));
+    end;
+    procedure One(K: Int);
+    var
+      I: Int;
+      L: TList<TR>;
+      St: TStack<TR>;
+      Q: TQueue<TR>;
+      D: TDictionary<string, TR>;
+      O: TOrderedDictionary<string, TR>;
+      E: TSet<TR>;
+      P: TList<TPair>;
+      R: TPair;
+      M: TDictionary<TR, TR>;
+    begin
+      case K of
+        0, 1: begin L := TList<TR>.Create(); for I := 0 to 4 do L.Add(TR.Create(I)); if K = 1 then L.Clear(); end;
+        2, 3: begin St := TStack<TR>.Create(); for I := 0 to 4 do St.Push(TR.Create(I)); if K = 3 then St.Clear(); end;
+        4, 5: begin Q := TQueue<TR>.Create(); for I := 0 to 4 do Q.Enqueue(TR.Create(I)); if K = 5 then Q.Clear(); end;
+        6, 7: begin D := TDictionary<string, TR>.Create(); for I := 0 to 4 do D.Add('k' + IntToStr(I), TR.Create(I)); if K = 7 then D.Clear(); end;
+        8: begin O := TOrderedDictionary<string, TR>.Create(); for I := 0 to 4 do O.Add('k' + IntToStr(I), TR.Create(I)); end;
+        9, 10: begin E := TSet<TR>.Create(); for I := 0 to 4 do E.Include(TR.Create(I)); if K = 10 then E.Clear(); end;
+        11: begin P := TList<TPair>.Create(); for I := 0 to 1 do begin R.A := TR.Create(I); R.S := IntToStr(I); R.B := TR.Create(I); P.Add(R); R.A := nil; R.B := nil; end; end;
+        12: begin M := TDictionary<TR, TR>.Create(); for I := 0 to 2 do M.Add(TR.Create(I), TR.Create(I)); end;
+      end;
+    end;
+    procedure Reuse;
+    var L: TList<TR>;
+    begin
+      L := TList<TR>.Create();
+      L.Add(TR.Create(1));
+      L.Add(TR.Create(2));
+      try L.Clear(); except on E: Exception do Write('cleared ', L.Count, ' '); end;
+      L.Add(TR.Create(3));
+      WriteLn(L[0].N, ' of ', L.Count);
+    end;
+    var K: Int;
+    begin
+      for K := 0 to 12 do
+      begin
+        Dead := 0;
+        try One(K); WriteLn(K, ' no raise'); except on E: Exception do WriteLn(K, ' caught, ', Dead, ' gone'); end;
+      end;
+      try Reuse(); except on E: Exception do WriteLn('caught ', E.Message); end;
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '0 caught, 5 gone' + LE +
+    '1 caught, 5 gone' + LE +
+    '2 caught, 5 gone' + LE +
+    '3 caught, 5 gone' + LE +
+    '4 caught, 5 gone' + LE +
+    '5 caught, 5 gone' + LE +
+    '6 caught, 5 gone' + LE +
+    '7 caught, 5 gone' + LE +
+    '8 caught, 5 gone' + LE +
+    '9 caught, 5 gone' + LE +
+    '10 caught, 5 gone' + LE +
+    '11 caught, 4 gone' + LE +
+    '12 caught, 6 gone' + LE +
+    'cleared 0 3 of 1' + LE +
+    'caught d3' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ShrunkArrays;
+const
+  Src = '''
+    program ArrShrink;
+    uses SysUtils, Generics.Collections;
+    type
+      TKid = class
+        N: Int;
+        destructor Destroy; override;
+      end;
+      TOwner = class
+        Items: array of TKid;
+      end;
+      TBad = class
+        destructor Destroy; override;
+      end;
+    var
+      Owner: TOwner;
+      Gone: Int;
+    destructor TKid.Destroy;
+    begin
+      Owner := nil;
+    end;
+    destructor TBad.Destroy;
+    begin
+      Gone := Gone + 1;
+      raise Exception.Create('bad');
+    end;
+    { the dropped strings were released twice, which freed S }
+    procedure Strings;
+    var A: array of string; S, T, U: string; I: Int;
+    begin
+      S := 'shared ' + IntToStr(12345);
+      SetLength(A, 6);
+      for I := 0 to 5 do A[I] := S;
+      SetLength(A, 1);
+      A := nil;
+      T := 'other  ' + IntToStr(67890);
+      U := 'third  ' + IntToStr(11111);
+      WriteLn(S, ', ', T, ', ', U);
+    end;
+    { the destructor of a dropped element frees the object the array is in }
+    procedure OwnerGoes;
+    var A, B: array of Int;
+    begin
+      Owner := TOwner.Create();
+      SetLength(Owner.Items, 3);
+      Owner.Items[2] := TKid.Create();
+      SetLength(Owner.Items, 1);
+      WriteLn('owner gone: ', Owner = nil);
+      SetLength(A, 2); SetLength(B, 2);
+      if Pointer(A) = Pointer(B) then WriteLn('one block handed out twice');
+    end;
+    { the length is the new one, also when a dropped element raises }
+    procedure Raising;
+    var A: array of TBad; I: Int;
+    begin
+      SetLength(A, 4);
+      for I := 1 to 3 do A[I] := TBad.Create();
+      Gone := 0;
+      try SetLength(A, 1); except on E: Exception do WriteLn(E.Message, ' ', Gone, ' gone, length ', Length(A)); end;
+    end;
+    { the size in bytes wrapped, and a tiny block had this length }
+    procedure Huge;
+    var A: array of Int;
+    begin
+      try
+        SetLength(A, High(Int64) div 4);
+        WriteLn('length ', Length(A));
+      except
+        on E: EOutOfMemory do WriteLn('refused');
+      end;
+    end;
+    procedure Many;
+    var L: TList<TBad>; I: Int;
+    begin
+      L := TList<TBad>.Create();
+      for I := 1 to 50000 do L.Add(TBad.Create());
+    end;
+    begin
+      Strings();
+      OwnerGoes();
+      Raising();
+      Huge();
+      Gone := 0;
+      try Many(); except on E: Exception do WriteLn(E.Message, ' ', Gone, ' gone'); end;
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'shared 12345, other  67890, third  11111' + LE +
+    'owner gone: True' + LE +
+    'bad 3 gone, length 1' + LE +
+    'refused' + LE +
+    'bad 50000 gone' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RaisedPlainObjects;
+const
+  Src = '''
+    program NonEx;
+    uses SysUtils, Async.Fibers, Async.Sync, Generics.Collections;
+    type
+      TOdd = class end;
+      TR = class destructor Destroy; override; end;
+    var Gone: Int;
+    destructor TR.Destroy; begin Gone := Gone + 1; raise TOdd.Create(); end;
+    procedure L; var A: TList<TR>; I: Int;
+    begin A := TList<TR>.Create(); for I := 1 to 5 do A.Add(TR.Create()); end;
+    procedure Sp(G: TTaskGroup); var C: TR;
+    begin C := TR.Create(); G.Spawn(procedure begin if C = nil then WriteLn('?'); end); end;
+    procedure F(Arg: Pointer); var G: TTaskGroup;
+    begin
+      G := TTaskGroup.Create(0); Sp(G); WriteLn(G.Wait(), ' ', G.FailMessage);
+      G := TTaskGroup.Create(0); G.Spawn(procedure begin raise TOdd.Create(); end); WriteLn(G.Wait(), ' ', G.FailMessage);
+    end;
+    begin
+      try L(); except on E: TObject do WriteLn(E.ClassName, ' ', Gone); end;
+      SpawnFiber(@F, nil); RunScheduler();
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', 'TOdd 5' + LE + 'False TOdd' + LE + 'False TOdd' + LE, Output);
 end;
 
 procedure TE2ELeakCheckTests.TestDebug_IndexedPropertyKeyedByReference;

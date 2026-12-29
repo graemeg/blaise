@@ -58,6 +58,8 @@ procedure _StringRelease(Ptr: Pointer);
 function _StringDisown(Ptr: Pointer): Pointer;
 procedure _DynArrayAddRef(Ptr: Pointer);
 procedure _DynArrayRelease(Ptr: Pointer);
+{ The unwinder's release of a dynamic array a frame holds. }
+procedure _DynArrayUnwind(Ptr: Pointer);
 { Element hooks for dynamic arrays of managed elements.  A hook retains
   (ARetain <> 0) or releases the Count elements starting at Data; the
   array's header records it (see _DynArraySetLengthM in runtime.str) and
@@ -191,6 +193,7 @@ function  _CleanupGuarded(Cleanup, Obj: Pointer; AFieldsOnly: Int64): Pointer;
   external name '_CleanupGuarded';
 function  _ElemsReleaseGuarded(Hook, Data: Pointer; Count: Int64): Pointer;
   external name '_ElemsReleaseGuarded';
+function  _ExcReplace(Old, New: Pointer): Pointer; external name '_ExcReplace';
 procedure _Raise(Obj: Pointer); external name '_Raise';
 procedure _WeakZeroSlots(Target: Pointer);       external name '_WeakZeroSlots';
 
@@ -745,10 +748,7 @@ begin
   repeat
     Again := _CleanupGuarded(CleanupSlot^, UserPtr, 1);
     if Again <> nil then
-    begin
-      _ClassRelease(Raised);
-      Raised := Again;
-    end;
+      Raised := _ExcReplace(Raised, Again);
   until Again = nil;
   if PInteger(Base)^ <> CLASS_DYING then
     DestructorCountMismatch(nil, PInteger(Base)^);
@@ -838,8 +838,8 @@ end;
 
 { Release the managed elements of the array at Ptr, whose last reference is
   gone.  Its count is parked at DA_DYING and Held covers it meanwhile: when
-  an element's destructor raises, the unwinder releases Held, and
-  _DynArrayRelease finds DA_DYING and calls AbandonElements for the rest.
+  an element's destructor raises, the unwinder comes to Held, and
+  _DynArrayUnwind has AbandonElements do the rest.
   Without a raise that costs nothing but the store. }
 procedure ReleaseElements(Ptr: Pointer; Hook: TDynElemHook);
 var
@@ -868,10 +868,7 @@ begin
   repeat
     Again := _ElemsReleaseGuarded(Hook^, Ptr, PDaLen(Ptr + DA_LEN_OFS)^);
     if Again <> nil then
-    begin
-      _ClassRelease(Raised);
-      Raised := Again;
-    end;
+      Raised := _ExcReplace(Raised, Again);
   until Again = nil;
   _BlaiseFreeMem(Ptr - DA_HDR_SIZE);
   if Raised <> nil then
@@ -899,9 +896,17 @@ begin
     else if HookP^ <> nil then
       ReleaseElements(Ptr, TDynElemHook(HookP^));
     _BlaiseFreeMem(Ptr - DA_HDR_SIZE);
-  end
-  else if OldRC = DA_DYING then
-    AbandonElements(Ptr);
+  end;
+end;
+
+procedure _DynArrayUnwind(Ptr: Pointer);
+begin
+  { DA_DYING exactly: ReleaseElements' own hold.  A frame that shares the
+    dying array counts above it, and only drops its reference. }
+  if PInteger(Ptr + DA_RC_OFS)^ = DA_DYING then
+    AbandonElements(Ptr)
+  else
+    _DynArrayRelease(Ptr);
 end;
 
 procedure _DynElemsString(Data: Pointer; Count: Int64; ARetain: Int32);
@@ -931,7 +936,7 @@ begin
     else
     begin
       { nil first: a destructor that raises leaves the rest to a second
-        pass (_DynArrayRelease), which must not release this one again }
+        pass (AbandonElements), which must not release this one again }
       Q := P^;
       P^ := nil;
       _ClassRelease(Q);

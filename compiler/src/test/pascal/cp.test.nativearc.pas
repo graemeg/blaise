@@ -653,8 +653,9 @@ const
 begin
   AssertEquals('the field is pinned, then the temp dismantled', '',
     AsmMissing(Src,
-      #9'callq _StringAddRef' + #10 + #9'pushq %rbx' + #10 +
-        #9'leaq 24(%rsp), %rbx',
+      { its release is registered before the walk, which may raise }
+      #9'callq _StringAddRef' + #10 + #9'movq 8(%rsp), %rax' + #10 +
+        #9'movq %rax, _pendrel_0(%rip)',
       #9'bl __StringAddRef' + #10 + #9'ldp x0, x1, [sp], #16'));
 end;
 

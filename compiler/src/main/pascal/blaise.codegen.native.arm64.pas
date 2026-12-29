@@ -1019,6 +1019,9 @@ type
     { x0 = array, x1 = new length: x0 := the resized array.  Passes the
       element hook (x3) to _DynArraySetLengthM when the element is managed. }
     procedure EmitDynSetLengthCall(AElem: TTypeDesc);
+    { SetLength on the array variable at the address in the first argument
+      register: the variable is updated before anything is released. }
+    procedure EmitDynSetLengthAtCall(AElem: TTypeDesc);
     { x0.. = the leading arguments: load the element size of AElem into
       ASizeReg and its hook (or nil) into AHookReg, then call ASym -- the
       tail every runtime.str dynamic-array routine takes }
@@ -1207,6 +1210,9 @@ type
       element scratch (x86 %r14); both callee-saved, saved as a 16-byte
       pair so sp alignment holds across the per-element runtime calls. }
     function  ArcNestedBaseReg: string; override;
+    function  UnwAggBaseOpen(AType: TTypeDesc;
+                             const ABaseReg: string): Int; override;
+    procedure UnwAggBaseClose(AHandle: Int); override;
     procedure ArcPushNestedBase(AOffset: Int;
                                 const ABaseReg: string); override;
     procedure Emit(const ALine: string); override;
@@ -3751,9 +3757,10 @@ begin
     EmitCallSym(PinSym);
     Self.Emit(#9'ldp x0, x1, [sp], #16');
   end;
-  EmitRecTempFieldReleases(ART, ATmp, 0);   { keeps x0:x1 / d0..d3 }
   if PinSym <> '' then
     DeferNativeRelease(RelSym);             { stores x0; x1 untouched }
+  { after the pinned value is covered: a destructor may raise in here }
+  EmitRecTempFieldReleases(ART, ATmp, 0);   { keeps x0:x1 / d0..d3 }
 end;
 
 procedure TArm64Backend.EmitRecTempFieldReleases(ART: TRecordTypeDesc;
@@ -3774,7 +3781,7 @@ begin
     EmitSlotAddr('x19', ASlot)
   else
     EmitAddSubImm('add', 'x19', 'sp', 64 + ASpOff);
-  Self.EmitRecordFieldReleases(ART, 'x19', False);
+  Self.EmitRecordFieldReleases(ART, 'x19', True);
   Self.Emit(#9'ldr x19, [sp], #16');
   Self.Emit(#9'ldp d2, d3, [sp], #16');
   Self.Emit(#9'ldp d0, d1, [sp], #16');
@@ -4541,8 +4548,7 @@ begin
     Env := TRecordTypeDesc(AStmt.EnvType);
     if Env = nil then
       InternalError('block env without an env record (set at every env allocation site)', AStmt);
-    EmitLoadSlot('x0', AStmt.EnvSlotName);
-    EmitCallSym('_ClassRelease');
+    EmitArcClearSlot(AStmt.EnvSlotName, '_ClassRelease');
     EmitIntLiteral('x0', Env.TotalSize());
     Self.Emit(Format(#9'adrp x1, %s@PAGE',
       [FieldCleanupSym(CodegenMangle(Env.Name))]));
@@ -4566,14 +4572,12 @@ begin
   begin
     if T.IsString() or (T.Kind in [tyClass, tyDynArray]) then
     begin
-      EmitLoadSlot('x0', Name);
       if T.IsString() then
-        EmitCallSym('_StringRelease')
+        EmitArcClearSlot(Name, '_StringRelease')
       else if T.Kind = tyClass then
-        EmitCallSym('_ClassRelease')
+        EmitArcClearSlot(Name, '_ClassRelease')
       else
-        EmitCallSym('_DynArrayRelease');
-      EmitStoreSlot('xzr', Name);
+        EmitArcClearSlot(Name, '_DynArrayRelease');
     end
     else if (T.Kind in [tyRecord, tyStaticArray]) or
             IsMethodPtrType(T) or (T.Kind = tyInterface) or
@@ -4586,7 +4590,7 @@ begin
       begin
         Self.Emit(#9'str x19, [sp, #-16]!');
         EmitSlotAddr('x19', Name);
-        Self.EmitManagedReleaseAt(T, 'x19', False);
+        Self.EmitManagedReleaseAt(T, 'x19', True);
         Self.Emit(#9'ldr x19, [sp], #16');
       end;
       EmitSlotAddr('x0', Name);
@@ -4766,6 +4770,11 @@ begin
   EmitCallSym('_DynArraySetLengthM');
 end;
 
+procedure TArm64Backend.EmitDynSetLengthAtCall(AElem: TTypeDesc);
+begin
+  EmitDynArrayRtlCall('_DynArraySetLengthAt', AElem, 'x2', 'x3');
+end;
+
 procedure TArm64Backend.EmitDynArrayRtlCall(const ASym: string;
   AElem: TTypeDesc; const ASizeReg, AHookReg: string);
 var
@@ -4850,7 +4859,8 @@ begin
   { the array is reached through its ADDRESS (the var-argument walk), so a
     var param, a capture, a Self field, a record field and an element are
     all updated where they live; the routine consumes the old reference and
-    returns the new one, which is stored back with no further ARC }
+    returns the new one, which is stored back with no further ARC (Delete
+    stores it itself, before it releases the old array) }
   EmitVarArgAddrToX0(Target);
   EmitPushX0();                                       { [&A] }
   if IsInsert then
@@ -4869,16 +4879,18 @@ begin
     Self.Emit(#9'mov x2, x0');                        { Count }
     Self.Emit(#9'ldr x1, [sp]');                      { Index }
   end;
-  Self.Emit(#9'ldr x9, [sp, #16]');
-  Self.Emit(#9'ldr x0, [x9]');                        { the old array }
+  Self.Emit(#9'ldr x0, [sp, #16]');                   { &A }
   if IsInsert then
+  begin
+    Self.Emit(#9'ldr x0, [x0]');                      { the old array }
     EmitDynArrayRtlCall('_DynArrayInsert',
-      TDynArrayTypeDesc(Target.ResolvedType).ElementType, 'x3', 'x4')
-  else
-    EmitDynArrayRtlCall('_DynArrayDelete',
       TDynArrayTypeDesc(Target.ResolvedType).ElementType, 'x3', 'x4');
-  Self.Emit(#9'ldr x9, [sp, #16]');
-  Self.Emit(#9'str x0, [x9]');
+    Self.Emit(#9'ldr x9, [sp, #16]');
+    Self.Emit(#9'str x0, [x9]');
+  end
+  else
+    EmitDynArrayRtlCall('_DynArrayDeleteAt',
+      TDynArrayTypeDesc(Target.ResolvedType).ElementType, 'x3', 'x4');
   Self.Emit(#9'add sp, sp, #32');
 end;
 
@@ -4919,7 +4931,7 @@ begin
     Self.Emit(#9'b ' + LNext);
     Self.Emit(LRel + ':');
     { nil each slot before its release: when a destructor raises,
-      _DynArrayRelease runs the hook again for the rest }
+      AbandonElements runs the hook again for the rest }
     Self.EmitManagedReleaseAt(T, 'x19', True);
     Self.Emit(LNext + ':');
     EmitAddSubImm('add', 'x19', 'x19', T.RawSize());
@@ -5411,7 +5423,7 @@ begin
       begin
         Self.Emit(#9'str x19, [sp, #-16]!');
         EmitSlotAddr('x19', Scratch);
-        Self.EmitRecordFieldReleases(TRecordTypeDesc(RT), 'x19', False);
+        Self.EmitRecordFieldReleases(TRecordTypeDesc(RT), 'x19', True);
         Self.Emit(#9'ldr x19, [sp], #16');
       end;
     end;
@@ -6667,7 +6679,7 @@ begin
   EmitIntLiteral('x2', Size);
   EmitCallSym('memcpy');                { store the new one }
   Self.Emit(#9'mov x22, sp');
-  Self.EmitManagedReleaseAt(AType, 'x22', False);
+  Self.EmitManagedReleaseAt(AType, 'x22', True);
   if NBytes <= 4095 then
     Self.Emit(Format(#9'add sp, sp, #%d', [NBytes]))
   else
@@ -9426,10 +9438,7 @@ begin
       Self.Emit(#9'ldr x0, [sp]');
       EmitCallSym('_ClassAddRef');
     end;
-    EmitLoadSlot('x0', TSupportsExpr(AExpr).OutVarName);
-    EmitCallSym('_ClassRelease');
-    EmitPopTo('x0');
-    EmitStoreSlot('x0', TSupportsExpr(AExpr).OutVarName);
+    EmitArcSwapSlot(TSupportsExpr(AExpr).OutVarName, '_ClassRelease');
     Self.Emit(#9'movz x0, #1');
     Self.Emit(Format(#9'b %s', [Lit]));
     Self.Emit(CondName + ':');
@@ -11978,23 +11987,18 @@ begin
       EmitPushX0();                                       { [N] }
       EmitLValueAddrToX0(TASTExpr(ACall.Args.Items[0]));
       EmitPushX0();                                       { [N][addr] }
-      Self.Emit(#9'ldr x0, [x0]');                        { old array }
       Self.Emit(#9'ldr x1, [sp, #16]');                   { N }
-      EmitDynSetLengthCall(TDynArrayTypeDesc(
+      EmitDynSetLengthAtCall(TDynArrayTypeDesc(
         TASTExpr(ACall.Args.Items[0]).ResolvedType).ElementType);
-      Self.Emit(#9'ldr x9, [sp]');                        { addr }
-      Self.Emit(#9'str x0, [x9]');
       Self.Emit(#9'add sp, sp, #32');
       Exit;
     end;
     EmitInt64ArgToX0(TASTExpr(ACall.Args.Items[1]));
     EmitPushX0();
-    EmitLoadSlot('x0', TIdentExpr(TASTExpr(ACall.Args.Items[0])).Name);
+    EmitSlotAddr('x0', TIdentExpr(TASTExpr(ACall.Args.Items[0])).Name);
     EmitPopTo('x1');
-    EmitDynSetLengthCall(TDynArrayTypeDesc(
+    EmitDynSetLengthAtCall(TDynArrayTypeDesc(
       TASTExpr(ACall.Args.Items[0]).ResolvedType).ElementType);
-    EmitStoreSlot('x0',
-      TIdentExpr(TASTExpr(ACall.Args.Items[0])).Name);
     Exit;
   end;
   if IsBuiltinCall(ACall, 'FreeMem') and (ACall.ResolvedDecl = nil) and
@@ -14153,14 +14157,15 @@ begin
         else
           EmitCallSym('_ClassAddRef');
       end;
+      { the new value is stored before the old one is released }
       EmitForInVarAddr('x9', AStmt);
-      Self.Emit(#9'ldr x0, [x9]');
       if AStmt.ResolvedVarType.IsString() then
-        EmitCallSym('_StringRelease')
+        EmitArcSwapAt('x9', '_StringRelease', 0)
       else if AStmt.ResolvedVarType.Kind = tyDynArray then
-        EmitCallSym('_DynArrayRelease')
+        EmitArcSwapAt('x9', '_DynArrayRelease', 0)
       else
-        EmitCallSym('_ClassRelease');
+        EmitArcSwapAt('x9', '_ClassRelease', 0);
+      Exit;
     end;
     EmitForInVarAddr('x9', AStmt);
     EmitPopTo('x0');
@@ -14182,15 +14187,12 @@ begin
       else
         EmitCallSym('_ClassAddRef');
     end;
-    EmitLoadSlot('x0', AStmt.VarName);
     if AStmt.ResolvedVarType.IsString() then
-      EmitCallSym('_StringRelease')
+      EmitArcSwapSlot(AStmt.VarName, '_StringRelease')
     else if AStmt.ResolvedVarType.Kind = tyDynArray then
-      EmitCallSym('_DynArrayRelease')
+      EmitArcSwapSlot(AStmt.VarName, '_DynArrayRelease')
     else
-      EmitCallSym('_ClassRelease');
-    EmitPopTo('x0');
-    EmitStoreSlot('x0', AStmt.VarName);
+      EmitArcSwapSlot(AStmt.VarName, '_ClassRelease');
     Exit;
   end;
   EmitStoreSlot('x0', AStmt.VarName);
@@ -14681,10 +14683,7 @@ begin
     end;
     EmitMethodCallCommon(GetE, 'GetEnumerator', EmptyArgs);
     EmitPushX0();
-    EmitLoadSlot('x0', AStmt.EnumVarName);
-    EmitCallSym('_ClassRelease');
-    EmitPopTo('x0');
-    EmitStoreSlot('x0', AStmt.EnumVarName);
+    EmitArcSwapSlot(AStmt.EnumVarName, '_ClassRelease');
     Self.Emit(CondL + ':');
     EmitLoadSlot('x0', AStmt.EnumVarName);
     EmitMethodCallCommon(MN, 'MoveNext', EmptyArgs);
@@ -14750,10 +14749,7 @@ begin
     Self.Emit(EndL + ':');
     if CollOwned then
     begin
-      EmitLoadSlot('x0', CollTmp);
-      EmitCallSym('_ClassRelease');
-      Self.Emit(#9'movz x0, #0');
-      EmitStoreSlot('x0', CollTmp);
+      EmitArcClearSlot(CollTmp, '_ClassRelease');
     end;
   finally
     EmptyArgs.Free();
@@ -17381,6 +17377,7 @@ var
   I: Int;
   S: TUnwSlot;
 begin
+  FAggCovered := FAggCovered + 1;        { the frame's slots cover them }
   for I := 0 to ASlots.Count - 1 do
   begin
     S := ASlots.Get(I);
@@ -17432,6 +17429,7 @@ begin
       end;
     end;
   end;
+  FAggCovered := FAggCovered - 1;
 end;
 
 { Emit the routines declared inside ADecl, as sibling top-level symbols
@@ -19833,7 +19831,7 @@ begin
       end;
       EmitAddSubImm('add', 'x19', 'sp', 64 + RecBase + RecOff);
       Self.EmitRecordFieldReleases(TRecordTypeDesc(Arg.ResolvedType), 'x19',
-        False);
+        True);
     end;
     RecOff := RecOff + AlignTo(Arg.ResolvedType.RawSize(), 16);
   end;
@@ -20112,6 +20110,7 @@ begin
   Self.Emit(LKeep + ':');
   Self.Emit(#9'stp x19, x9, [sp, #-16]!');
   Self.Emit(#9'mov x19, x0');
+  FAggCovered := FAggCovered + 1;      { _ClassAbandon finishes the fields }
   if FUnw <> nil then
   begin
     Result := FUnw.OpenRange(UNW_DYING, -8, 0, 0, False, Lbl);
@@ -20124,6 +20123,7 @@ var
   Lbl: string;
 begin
   UnwStrOpndClose(AHandle);
+  FAggCovered := FAggCovered - 1;
   Self.Emit(#9'ldr x19, [x29, #-16]');
   { sp comes from the frame pointer, as in every other epilogue }
   Self.Emit(#9'mov sp, x29');
@@ -21284,7 +21284,7 @@ begin
     begin
       Self.Emit(#9'str x19, [sp, #-16]!');
       EmitSlotAddr('x19', Tmp);
-      Self.EmitManagedReleaseAt(RT, 'x19', False);
+      Self.EmitManagedReleaseAt(RT, 'x19', True);
       Self.Emit(#9'ldr x19, [sp], #16');
     end;
     Exit;
@@ -23785,6 +23785,29 @@ end;
 function TArm64Backend.ArcNestedBaseReg: string;
 begin
   Result := 'x20';
+end;
+
+function TArm64Backend.UnwAggBaseOpen(AType: TTypeDesc;
+  const ABaseReg: string): Int;
+var
+  Slot, Lbl: string;
+  Off: Int;
+begin
+  Result := -1;
+  if (FUnw = nil) or (not FUnw.InRoutine()) then Exit;
+  Slot := OpndSlot(FOpndTop);
+  if not FFrame.TryGetValue(Slot, Off) then Exit;
+  FOpndTop := FOpndTop + 1;
+  EmitStoreSlot(ABaseReg, Slot);
+  Result := FUnw.OpenRange(UNW_AGG, -Off, UNW_F_INDIRECT,
+    UnwAggHookPtr(AType), False, Lbl);
+  if Lbl <> '' then Self.Emit(Lbl + ':');
+end;
+
+procedure TArm64Backend.UnwAggBaseClose(AHandle: Int);
+begin
+  UnwStrOpndClose(AHandle);
+  FOpndTop := FOpndTop - 1;
 end;
 
 procedure TArm64Backend.ArcPushNestedBase(AOffset: Int;

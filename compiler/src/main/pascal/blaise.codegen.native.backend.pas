@@ -95,6 +95,9 @@ type
       O(N^2) final concat) is the right structure — the same approach the QBE
       backend's TIRBuffer uses. }
     FAsm:      TStringBuilder;
+    { > 0 while an aggregate is released whose storage the unwinder already
+      finishes (see AggReleaseBegin) }
+    FAggCovered: Int;
     { the backend's exception unwind facts, shown every emitted line while
       a temporary's range is open, to learn whether a call that can raise
       lies inside it (nil: no tables) }
@@ -285,6 +288,18 @@ type
     function  ArcArrayElemReg: string; virtual; abstract;
     { End the static-array element walk (restore the scratch registers). }
     procedure ArcLeaveArrayWalk; virtual; abstract;
+    { Hold the address in ABaseReg under an indirect AGG range while the
+      aggregate of type AType there is released (-1: no tables here). }
+    function  UnwAggBaseOpen(AType: TTypeDesc;
+                             const ABaseReg: string): Int; virtual; abstract;
+    procedure UnwAggBaseClose(AHandle: Int); virtual; abstract;
+    function  AggReleaseBegin(AType: TTypeDesc; const ABaseReg: string;
+                              AZero: Boolean): Int;
+    procedure AggReleaseEnd(ACover: Int);
+    procedure WalkRecordReleases(ART: TRecordTypeDesc;
+                                 const ABaseReg: string; AZero: Boolean);
+    procedure WalkElemReleases(AType: TStaticArrayTypeDesc;
+                               const ABaseReg: string; AZero: Boolean);
 
     { ---- target-specific program lowering (abstract) ---- }
 
@@ -683,7 +698,80 @@ begin
     or (AType.Kind = tyDynArray) or (AType.Kind = tyInterface);
 end;
 
+{ What releasing the managed content of AType takes: ACount values, at least
+  one of which can run a destructor (ARaises). }
+procedure CountReleases(AType: TTypeDesc; var ACount: Int; var ARaises: Boolean);
+var
+  I, Before: Int;
+  F: TFieldInfo;
+begin
+  if AType = nil then Exit;
+  if AType.Kind = tyRecord then
+  begin
+    for I := 0 to TRecordTypeDesc(AType).Fields.Count - 1 do
+    begin
+      F := TFieldInfo(TRecordTypeDesc(AType).Fields.Items[I]);
+      if not (F.IsUnretained or F.IsWeak) then
+        CountReleases(F.TypeDesc, ACount, ARaises)
+      else if F.IsWeak then
+        ACount := ACount + 1;
+    end;
+  end
+  else if AType.Kind = tyStaticArray then
+  begin
+    Before := ACount;
+    CountReleases(TStaticArrayTypeDesc(AType).ElementType, ACount, ARaises);
+    if TStaticArrayTypeDesc(AType).HighBound >
+       TStaticArrayTypeDesc(AType).LowBound then
+      ACount := ACount + (ACount - Before);
+  end
+  else if ArcTypeIsRefClosure(AType) or ArcFieldIsManagedScalar(AType) then
+  begin
+    ACount := ACount + 1;
+    if not AType.IsString() then
+      ARaises := True;
+  end;
+end;
+
+{ A destructor that raises in the middle of an aggregate's release leaves the
+  rest of it to the unwinder: the outermost walk holds the aggregate's
+  address under an AGG range, whose hook releases what is not yet nil.  Not
+  where the storage is covered already (an epilogue's slots, an instance's
+  fields: FAggCovered), nor where nothing would be left. }
+function TNativeBackend.AggReleaseBegin(AType: TTypeDesc;
+  const ABaseReg: string; AZero: Boolean): Int;
+var
+  N: Int;
+  Raises: Boolean;
+begin
+  Result := -1;
+  FAggCovered := FAggCovered + 1;
+  if (FAggCovered > 1) or not AZero then Exit;
+  N := 0;
+  Raises := False;
+  CountReleases(AType, N, Raises);
+  if Raises and (N > 1) then
+    Result := Self.UnwAggBaseOpen(AType, ABaseReg);
+end;
+
+procedure TNativeBackend.AggReleaseEnd(ACover: Int);
+begin
+  FAggCovered := FAggCovered - 1;
+  if ACover >= 0 then
+    Self.UnwAggBaseClose(ACover);
+end;
+
 procedure TNativeBackend.EmitRecordFieldReleases(ART: TRecordTypeDesc;
+  const ABaseReg: string; AZero: Boolean);
+var
+  Cover: Int;
+begin
+  Cover := Self.AggReleaseBegin(ART, ABaseReg, AZero);
+  Self.WalkRecordReleases(ART, ABaseReg, AZero);
+  Self.AggReleaseEnd(Cover);
+end;
+
+procedure TNativeBackend.WalkRecordReleases(ART: TRecordTypeDesc;
   const ABaseReg: string; AZero: Boolean);
 var
   I: Int;
@@ -781,6 +869,16 @@ begin
 end;
 
 procedure TNativeBackend.EmitStaticArrayReleaseElems(
+  AType: TStaticArrayTypeDesc; const ABaseReg: string; AZero: Boolean);
+var
+  Cover: Int;
+begin
+  Cover := Self.AggReleaseBegin(AType, ABaseReg, AZero);
+  Self.WalkElemReleases(AType, ABaseReg, AZero);
+  Self.AggReleaseEnd(Cover);
+end;
+
+procedure TNativeBackend.WalkElemReleases(
   AType: TStaticArrayTypeDesc; const ABaseReg: string; AZero: Boolean);
 var
   I, ElemSize: Int;

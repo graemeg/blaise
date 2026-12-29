@@ -54,10 +54,11 @@ const
   UNW_STR0 = 8;      { an rc = 0 string transient (a concat or built-in
                        result): retained, then released, which frees it }
 
-  { Slot flags }
   UNW_DYING = 9;     { an instance whose field cleanup is running (its
                        destructor, or a field's, raised): _ClassAbandon
                        finishes it }
+
+  { Slot flags }
   UNW_F_INDIRECT = 1;          { the slot holds the value's address }
   { Range flags }
   UNW_F_SPANS_TRY = 2;         { open across a try: not released in the frame

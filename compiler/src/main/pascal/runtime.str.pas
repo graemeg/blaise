@@ -54,6 +54,10 @@ procedure _StringRelease(Ptr: Pointer);                external name '_StringRel
 { ... and the dynamic-array release, which runs the element hook on the last
   reference (SetLength drops a shared array's reference through it). }
 procedure _DynArrayRelease(Ptr: Pointer);              external name '_DynArrayRelease';
+procedure _DynElemsString(Data: Pointer; Count: Int64; ARetain: Int32);
+  external name '_DynElemsString';
+{ runtime.exc: raises EOutOfMemory, or runtime error 203; never returns }
+procedure _OutOfMemory; external name '_OutOfMemory';
 procedure _LeakTrackDynArray(Ptr: Pointer; ANew: Int32); external name '_LeakTrackDynArray';
 procedure _LeakTrackString(Ptr: Pointer; ANew: Int32); external name '_LeakTrackString';
 procedure _StringAddRef(Ptr: Pointer);                 external name '_StringAddRef';
@@ -141,6 +145,12 @@ function _DynArraySetLengthM(Ptr: Pointer; NewLen: Int64; ElemSize: Int32;
   Hook: Pointer): Pointer;
 function _DynArraySetLength(Ptr: Pointer; NewLen: Int64;
   ElemSize: Int32): Pointer;
+{ SetLength on the array variable at Slot.  The variable never refers to a
+  block being released: an element's destructor may read or assign it, and
+  may raise.  (The two above return the new value for the caller to store,
+  which a raise skipped; older compilers' code calls them.) }
+procedure _DynArraySetLengthAt(Slot: PPointer; NewLen: Int64; ElemSize: Int32;
+  Hook: Pointer);
 function _DynArrayLength(Ptr: Pointer): Int64;
 
 { Copy / + / Delete / Insert on dynamic arrays (FPC semantics).  Each takes
@@ -161,6 +171,10 @@ function _DynArrayFromElems(Src: Pointer; Count: Int64; ElemSize: Int32;
   Hook: Pointer): Pointer;
 function _DynArrayDelete(Ptr: Pointer; Index, Count: Int64; ElemSize: Int32;
   Hook: Pointer): Pointer;
+{ Delete on the array variable at Slot, which gets the new array before the
+  old one is released (see _DynArraySetLengthAt). }
+procedure _DynArrayDeleteAt(Slot: PPointer; Index, Count: Int64;
+  ElemSize: Int32; Hook: Pointer);
 function _DynArrayInsert(Ptr, Src: Pointer; Index: Int64; ElemSize: Int32;
   Hook: Pointer): Pointer;
 
@@ -1796,6 +1810,17 @@ begin
   Result := LenPtr^;
 end;
 
+{ The size of a block of ALen elements.  A length whose bytes do not fit an
+  Int64 is refused like any other request that cannot be met: the product
+  wrapped, and a tiny block claimed that length. }
+function DynArrayBytes(ALen: Int64; AElemSize: Int32): Int64;
+begin
+  if (ALen > High(Int32)) and (AElemSize > 0) and
+     (ALen > (High(Int64) - DA_HDR_SIZE) div AElemSize) then
+    _OutOfMemory();
+  Result := DA_HDR_SIZE + ALen * AElemSize;
+end;
+
 function _DynArraySetLengthM(Ptr: Pointer; NewLen: Int64; ElemSize: Int32;
   Hook: Pointer): Pointer;
 var
@@ -1824,7 +1849,7 @@ begin
     _DynArrayRelease(Ptr);
     Exit(nil);
   end;
-  DataSz  := DA_HDR_SIZE + NewLen * ElemSize;
+  DataSz := DynArrayBytes(NewLen, ElemSize);
   { Uniquely owned: resize the block in place.  The allocator keeps
     geometric headroom on a large block, so an append loop
     (SetLength(A, Length(A) + N) then fill the tail) is amortised O(n) --
@@ -1901,12 +1926,6 @@ begin
   Result := NewData;
 end;
 
-function _DynArraySetLength(Ptr: Pointer; NewLen: Int64;
-  ElemSize: Int32): Pointer;
-begin
-  Result := _DynArraySetLengthM(Ptr, NewLen, ElemSize, nil);
-end;
-
 { A fresh rc=1 block of ALen elements carrying AHook, or nil for ALen <= 0.
   The element bytes are left for the caller to fill. }
 function DynArrayNewBlock(ALen: Int64; AElemSize: Int32;
@@ -1919,7 +1938,7 @@ var
 begin
   if ALen <= 0 then
     Exit(nil);
-  Data := PChar(_BlaiseGetMem(DA_HDR_SIZE + ALen * AElemSize)) + DA_HDR_SIZE;
+  Data := PChar(_BlaiseGetMem(DynArrayBytes(ALen, AElemSize))) + DA_HDR_SIZE;
   HookSlot := Pointer(Data) + DA_HOOK_OFS;
   HookSlot^ := AHook;
   RC := Pointer(Data) + DA_RC_OFS;
@@ -1948,6 +1967,66 @@ begin
     H(PChar(ADst) + AAt * AElemSize, ACount, 1);
   end;
   Result := AAt + ACount;
+end;
+
+procedure _DynArraySetLengthAt(Slot: PPointer; NewLen: Int64; ElemSize: Int32;
+  Hook: Pointer);
+var
+  Old, Fresh, Tail: Pointer;
+  HookSlot: PPointer;
+  RC: ^Int32;
+  OldLen: Int64;
+begin
+  Old := Slot^;
+  if NewLen <= 0 then
+  begin
+    Slot^ := nil;
+    _DynArrayRelease(Old);
+    Exit;
+  end;
+  Tail := nil;
+  if Old <> nil then
+  begin
+    RC := Old + DA_RC_OFS;
+    OldLen := _DynArrayLength(Old);
+    if Hook = nil then
+    begin
+      HookSlot := Old + DA_HOOK_OFS;
+      Hook := HookSlot^;
+    end;
+    if RC^ <> 1 then
+    begin
+      { shared: the other holders keep the old block }
+      if OldLen > NewLen then
+        OldLen := NewLen;
+      Fresh := DynArrayNewBlock(NewLen, ElemSize, Hook);
+      DynArrayAppendRun(Fresh, 0, Old, 0, OldLen, ElemSize, Hook);
+      _libc_memset(Fresh + OldLen * ElemSize, 0, (NewLen - OldLen) * ElemSize);
+      Slot^ := Fresh;
+      _DynArrayRelease(Old);
+      Exit;
+    end;
+    if (OldLen > NewLen) and (Hook <> nil) and
+       (Hook <> Pointer(@_DynElemsString)) then
+    begin
+      { The dropped elements move to an array of their own, which goes last:
+        their destructors may raise, assign the variable, or free the object
+        it is a field of.  (A string's release runs no code.) }
+      Tail := DynArrayNewBlock(OldLen - NewLen, ElemSize, Hook);
+      MemCopy(Tail, PChar(Old) + NewLen * ElemSize,
+        (OldLen - NewLen) * ElemSize);
+      PDaLen(Old + DA_LEN_OFS)^ := NewLen;
+    end;
+  end;
+  Slot^ := _DynArraySetLengthM(Old, NewLen, ElemSize, Hook);
+  if Tail <> nil then
+    _DynArrayRelease(Tail);
+end;
+
+function _DynArraySetLength(Ptr: Pointer; NewLen: Int64;
+  ElemSize: Int32): Pointer;
+begin
+  Result := _DynArraySetLengthM(Ptr, NewLen, ElemSize, nil);
 end;
 
 function _DynArrayCopy(Src: Pointer; Index, Count: Int64; ElemSize: Int32;
@@ -1991,26 +2070,36 @@ begin
     DynArrayAppendRun(Result, 0, Src, 0, Count, ElemSize, Hook);
 end;
 
-function _DynArrayDelete(Ptr: Pointer; Index, Count: Int64; ElemSize: Int32;
-  Hook: Pointer): Pointer;
+procedure _DynArrayDeleteAt(Slot: PPointer; Index, Count: Int64;
+  ElemSize: Int32; Hook: Pointer);
 var
+  Old, Fresh: Pointer;
   Len, At: Int64;
 begin
-  Len := _DynArrayLength(Ptr);
+  Old := Slot^;
+  Len := _DynArrayLength(Old);
   { out of range, or nothing to delete: the holder keeps its array }
-  if (Index < 0) or (Index >= Len) or (Count <= 0) then Exit(Ptr);
+  if (Index < 0) or (Index >= Len) or (Count <= 0) then Exit;
   if Count > Len - Index then
     Count := Len - Index;
-  Result := DynArrayNewBlock(Len - Count, ElemSize, Hook);
-  if Result <> nil then
+  Fresh := DynArrayNewBlock(Len - Count, ElemSize, Hook);
+  if Fresh <> nil then
   begin
-    At := DynArrayAppendRun(Result, 0, Ptr, 0, Index, ElemSize, Hook);
-    DynArrayAppendRun(Result, At, Ptr, Index + Count, Len - Index - Count,
+    At := DynArrayAppendRun(Fresh, 0, Old, 0, Index, ElemSize, Hook);
+    DynArrayAppendRun(Fresh, At, Old, Index + Count, Len - Index - Count,
       ElemSize, Hook);
   end;
-  { the copies hold their own references: drop the holder's one to the old
+  { the copies hold their own references: drop the variable's one to the old
     block (the last reference releases its elements) }
-  _DynArrayRelease(Ptr);
+  Slot^ := Fresh;
+  _DynArrayRelease(Old);
+end;
+
+function _DynArrayDelete(Ptr: Pointer; Index, Count: Int64; ElemSize: Int32;
+  Hook: Pointer): Pointer;
+begin
+  _DynArrayDeleteAt(@Ptr, Index, Count, ElemSize, Hook);
+  Result := Ptr;
 end;
 
 function _DynArrayInsert(Ptr, Src: Pointer; Index: Int64; ElemSize: Int32;

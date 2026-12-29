@@ -963,7 +963,8 @@ begin
     AsmMissing(Src,
       #9'movq %r15, %rdi' + #10 + #9'movq %rbx, %rsi' + #10 +
         #9'movq $16, %rdx' + #10 + #9'callq memcpy' + #10 +
-        #9'movq 8(%r12), %rdi' + #10 + #9'callq _ClassRelease',
+        #9'movq 8(%r12), %rdi' + #10 + #9'movq $0, 8(%r12)' + #10 +
+        #9'callq _ClassRelease',
       #9'ldr x2, [x9, #8]' + #10 + #9'ldp x0, x1, [sp]' + #10 +
         #9'str x0, [x9, #0]' + #10 + #9'str x1, [x9, #8]' + #10 +
         #9'mov x0, x2' + #10 + #9'bl __ClassRelease'));

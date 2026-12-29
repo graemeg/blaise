@@ -94,6 +94,14 @@ The RTL functions for resize, length and release:
   (the copied elements are retained and this reference is dropped).  Returns
   a pointer to element 0.  A nil `Hook` keeps the old block's.
 
+`_DynArraySetLengthAt(Slot, NewLen, ElemSize, Hook)`::
+  The same for the array in the variable at `Slot`, which has its new value
+  before any dropped element is released: an element's destructor may raise,
+  or change the variable.  This is what `SetLength` calls.
+
+`_DynArrayDeleteAt(Slot, Index, Count, ElemSize)`::
+  `Delete` on the array in the variable at `Slot`, in the same order.
+
 `_DynArraySetLength(Ptr, NewLen, ElemSize)`::
   The same with no hook of its own -- the entry a compiler built before the
   hook existed calls, so it keeps working against a newer RTL.

@@ -574,9 +574,11 @@ begin
         #9'ldr x1, [sp], #16'));
   AssertEquals('SetLength through _cap_', '',
     AsmMissing(Src,
-      #9'movq -8(%rbp), %rdx' + #10 + #9'pushq %rdx',
+      { the address the _cap_ slot holds, not the array }
+      #9'movq -8(%rbp), %rdx' + #10 + #9'pushq %rdx' + #10 +
+        #9'movl $3, %eax' + #10 + #9'popq %rdi',
       #9'ldur x0, [x29, #-8]' + #10 + #9'str x0, [sp, #-16]!' + #10 +
-        #9'ldr x0, [x0]'));
+        #9'ldr x1, [sp, #16]'));
 end;
 
 procedure TProcFuncTests.TestCodegen_VarAndCapturedInterface_PairThroughPointer;

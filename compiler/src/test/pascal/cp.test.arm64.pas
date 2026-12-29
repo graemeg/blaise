@@ -6391,17 +6391,14 @@ begin
       WriteLn(Length(S.Cands))
     end.
     ''', TargetArm64);
-  { the SetLength routes through __DynArraySetLength via the field address:
-    compute &field, load old ptr, call, store new ptr back — NO plain-ident
-    slot store and NO extra __DynArrayRelease (the RTL moved ownership). }
-  AssertTrue('field-lvalue setlength',
-    Pos(#9'add x0, x0, #8' + LF + #9'str x0, [sp, #-16]!' + LF +
-        #9'ldr x0, [x0]' + LF + #9'ldr x1, [sp, #16]', AsmT) >= 0);
-  AssertTrue('calls __DynArraySetLength',
-    Pos(#9'bl __DynArraySetLength', AsmT) >= 0);
-  { the new pointer is stored back through the saved field address }
-  AssertTrue('stores new ptr through field addr',
-    Pos(#9'ldr x9, [sp]' + LF + #9'str x0, [x9]', AsmT) >= 0);
+  { the RTL gets the field's address: it stores the new array there before it
+    releases the items it drops, whose destructors may raise }
+  AssertTrue('the field address is computed',
+    Pos(#9'add x0, x0, #8', AsmT) >= 0);
+  AssertTrue('calls __DynArraySetLengthAt',
+    Pos(#9'bl __DynArraySetLengthAt', AsmT) >= 0);
+  AssertTrue('the result is not stored by the caller',
+    Pos(#9'ldr x9, [sp]' + LF + #9'str x0, [x9]', AsmT) < 0);
   Obj := AssembleArm64ToBytes(AsmT);
   F := ParseMachO(Obj, 'arm64slf.o');
   try

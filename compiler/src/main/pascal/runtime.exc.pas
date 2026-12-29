@@ -45,6 +45,9 @@ function _CleanupGuarded(Cleanup, Obj: Pointer; AFieldsOnly: Int64): Pointer;
 { The same for a dynamic array's element hook releasing Count elements
   at Data (AbandonElements in runtime.arc). }
 function _ElemsReleaseGuarded(Hook, Data: Pointer; Count: Int64): Pointer;
+{ New replaces the exception Old (nil: none), which is released.  Returns the
+  exception now in flight: New, or a later one that Old's destructor raised. }
+function _ExcReplace(Old, New: Pointer): Pointer;
 
 { Program teardown and Halt (ADR-0054).  A program's main registers its
   teardown routine once every unit is initialised: the main thread's
@@ -283,6 +286,40 @@ begin
   Result := ExcSlot^;
 end;
 
+{ Releases an exception that another one replaces.  Returns nil, or what its
+  own destructor raised. }
+function ReleaseGuarded(Obj: Pointer): Pointer;
+var
+  Frame: array[0..23] of Int64;
+  ExcSlot: PPointer;
+begin
+  _PushExcFrame(@Frame[0]);
+  if _blaise_setjmp(@Frame[0]) = 0 then
+  begin
+    _ClassRelease(Obj);
+    _PopExcFrame();
+    Exit(nil);
+  end;
+  _PopExcFrame();
+  ExcSlot := PPointer(Pointer(@Frame[0]) + OFS_EXCEPTION);
+  Result := ExcSlot^;
+end;
+
+function _ExcReplace(Old, New: Pointer): Pointer;
+var
+  Again: Pointer;
+begin
+  Result := New;
+  while Old <> nil do
+  begin
+    Again := ReleaseGuarded(Old);
+    if Again = nil then
+      Break;
+    Old := Result;
+    Result := Again;
+  end;
+end;
+
 function _ExcGetTop: Pointer;
 begin
   Result := g_exc_top;
@@ -310,8 +347,8 @@ end;
   frame-pointer chain from the raise up to the frame of the try that will
   catch, and for each frame it passes releases what the frame's routine
   record lists.  The walker keeps its state in its own frame, allocates
-  nothing and holds no managed value, so it is re-entrant and needs no
-  per-fibre state.  Block layout: uUnwindFacts.pas. }
+  nothing and holds no managed value, so it is re-entrant.  Walks in progress
+  are linked through g_unw_walk, which a fibre switch saves.  Block layout: uUnwindFacts.pas. }
 
 const
   UNW_MAGIC = 827807042;      { 'BUW1' }
@@ -355,6 +392,7 @@ procedure _ClassRelease(Ptr: Pointer); external name '_ClassRelease';
 procedure _DynArrayRelease(Ptr: Pointer); external name '_DynArrayRelease';
 procedure _WeakClear(Slot: Pointer); external name '_WeakClear';
 procedure _ClassAbandon(UserPtr: Pointer); external name '_ClassAbandon';
+procedure _DynArrayUnwind(Ptr: Pointer); external name '_DynArrayUnwind';
 
 var
   { set once, by SysUtils' initialization; nil without SysUtils }
@@ -486,7 +524,9 @@ begin
     end;
     UNW_DYN:
     begin
-      V := A^; A^ := nil; _DynArrayRelease(V);
+      V := A^; A^ := nil;
+      if V <> nil then
+        _DynArrayUnwind(V);
     end;
     UNW_INTF:
     begin
@@ -572,7 +612,7 @@ begin
   end;
   if AIsTarget then Exit;
   { the frame's own slots, if its code at APC is past the prologue's
-    zeroing and before the epilogue's own release }
+    zeroing and before the end of the epilogue's own releases }
   if (Off < PUInt32(ARtn + 8)^) or (Off >= PUInt32(ARtn + 12)^) then Exit;
   First := PUInt32(ARtn + 16)^;
   N := PUInt32(ARtn + 24)^;
@@ -742,13 +782,11 @@ begin
     released): one that escapes to that walk's handler replaces the
     in-flight exception (D1), which nothing else will release; one caught
     nearer (inside the destructor) leaves it in flight }
+  Replaced := nil;
   Outer := g_unw_walk;
   if (Outer <> nil) and (Outer^.Target = g_exc_top) then
   begin
     Replaced := Outer^.Obj;
-    Outer^.Obj := nil;
-    if Replaced <> Obj then
-      _ClassRelease(Replaced);
     { that walk is abandoned; the one around it goes on once this
       exception is caught, and may have its exception replaced in turn }
     Outer := Outer^.Outer;
@@ -757,6 +795,10 @@ begin
   Walk.Target := g_exc_top;
   Walk.Outer := Outer;
   g_unw_walk := @Walk;
+  { this walk is in place first: should the replaced exception's own
+    destructor raise, that exception replaces this one in turn }
+  if Replaced <> Obj then
+    _ClassRelease(Replaced);
   { release what the frames between here and the handler own; a
     destructor that runs may raise and catch on its own, so the exception
     state is set afterwards }

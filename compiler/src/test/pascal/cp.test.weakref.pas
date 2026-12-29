@@ -1120,7 +1120,7 @@ begin
   X86 := GenAsm(Src, TargetX86_64);
   Arm := GenAsm(Src, TargetArm64);
   AssertEquals('weak fields of a copied record',
-    'x86-64 add 2 release 2 clear 0, arm64 add 2 release 2 clear 0',
+    'x86-64 add 2 release 0 clear 2, arm64 add 2 release 0 clear 2',
     Format('x86-64 add %d release %d clear %d, ' +
       'arm64 add %d release %d clear %d',
       [CountOf(X86, #9'callq _WeakAddRef'), CountOf(X86, #9'callq _WeakRelease'),

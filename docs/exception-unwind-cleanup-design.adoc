@@ -266,7 +266,9 @@ leakcheck test in the step that covers it.
   linkers keep every copy's bytes and bind references to one
   (`TMachOLinker.CollectSymbols`, line 353; ELF strong-over-weak, line ~1124);
   Blaise emits no `.subsections_via_symbols` and no COMDAT groups, so ld64 and
-  GNU ld do not discard bytes either.  A per-object table that addresses its
+  GNU ld do not discard bytes either.  (Its Mach-O writer set the flag until
+  2026-12-29: ld64 then dropped unused copies, and a program linked with it
+  was unwound by records of other routines.)  A per-object table that addresses its
   own code through local labels describes whichever copy executes.
 . *`of object` method-pointer results are not owned.*  The rejected cleanup
   chain released the `+8` word of every `IsMethodPtrType` `Result`; only a
@@ -465,9 +467,10 @@ procedure _UnwindCleanup(ATarget: Pointer);
 . when the frame is *not* the target and `CovLo <= Off < CovHi`, every Slot,
   in table order (which mirrors the backend's epilogue order).
 
-The walker keeps all of its state in its own frame (no threadvars), so it is
-re-entrant, safe across a fibre switch inside a destructor, and needs no
-per-fibre snapshot.  It allocates nothing and holds no managed values.
+The walker keeps all of its state in its own frame, so it is re-entrant.  It
+allocates nothing and holds no managed values.  The walks in progress are
+linked: the threadvar `g_unw_walk` names the innermost, and a fibre switch
+saves it with the fibre's other exception state.
 
 === Release semantics
 
@@ -477,7 +480,7 @@ per-fibre snapshot.  It allocates nothing and holds no managed values.
 
 | STR    | `V := A^; A^ := nil; _StringRelease(V)`
 | CLASS  | `V := A^; A^ := nil; _ClassRelease(V)`
-| DYN    | `V := A^; A^ := nil; _DynArrayRelease(V)`
+| DYN    | `V := A^; A^ := nil; _DynArrayUnwind(V)`: `_DynArrayRelease`, unless the count says that the array's items are being released (`DA_DYING`); the rest of them is then released and the block freed
 | INTF   | `V := A^; A^ := nil; (A+8)^ := nil; _ClassRelease(V)` (obj half)
 | REFENV | `V := (A+8)^; (A+8)^ := nil; _ClassRelease(V)` (closure Env)
 | DYING  | `V := A^; A^ := nil; _ClassAbandon(V)` unless nil: an instance whose field cleanup is running
@@ -807,7 +810,7 @@ run the new e2e programs under `RunUnderValgrind` to catch use-after-free.
   `--no-unwind-tables`; `_UnwindInit` call in `_main`; walker and lookup in
   `runtime.exc` (no release yet)
 | `GenAsm` both ISAs: block shape, label placement (CovLo after zeroing,
-  CovHi at the exit label); `.text` identity test; e2e: a raise through
+  CovHi at the end of the epilogue's releases); `.text` identity test; e2e: a raise through
   1,000 frames is still caught; exceptions, fibres and threading e2e suites
   unchanged
 | data section, `_main`, `runtime.exc`
@@ -974,7 +977,17 @@ note, and this document.
   propagates.  `_FieldCleanup_<T>` holds the instance in a DYING range, so
   the unwinder has `_ClassAbandon` finish it; `_DynArrayRelease` parks an
   array's count at `DA_DYING` in a covered local, so the unwinder's release
-  finishes the array when an element's destructor raises.  A release that
+  finishes the array when an element's destructor raises.  A variable is
+  cleared, or given its new value, before its old value is released, since
+  the old block is gone when a destructor raises; for `SetLength` and
+  `Delete` the RTL gets the variable's address (`_DynArraySetLengthAt`,
+  `_DynArrayDeleteAt`), and a shrink moves the dropped elements to an array
+  of their own, released last.  An aggregate released outside an epilogue is held
+  under an AGG range whose hook releases the fields that are left, and an
+  x86-64 function that returns through a hidden buffer covers the buffer.
+  Each level of a chain of raising destructors nests a guard, a `_Raise` and
+  a walk: a linked list of some 3,500 such nodes exhausts an 8 MB stack
+  (one without raises, some 30,000).  A release that
   does not raise sets up no exception frame (a frame per release made
   creating and freeing an object a third slower).  Walks nest, so `_Raise`
   links them: a replaced exception gives way to the enclosing walk's.  An

@@ -320,8 +320,8 @@ begin
   AssertTrue('Free nils a class threadvar', Pos(' C(%rip)', Asm_) < 0);
   AssertTrue('an sret result into a record threadvar',
     Pos(' R(%rip)', Asm_) < 0);
-  AssertTrue('the dyn array is stored back through TLS',
-    Pos(#9'movq %rax, %fs:A@tpoff', Asm_) >= 0);
+  AssertTrue('the RTL gets the address of the dyn array''s TLS slot',
+    Pos(#9'leaq A@tpoff(%rdi), %rdi', Asm_) >= 0);
   AssertTrue('Free clears the TLS slot', Pos(#9'movq $0, %fs:C@tpoff', Asm_) >= 0);
 end;
 
