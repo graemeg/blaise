@@ -1067,6 +1067,12 @@ begin
     if AOpts.LinkLibs <> nil then
       for I := 0 to AOpts.LinkLibs.Count - 1 do
         Args.Add('-l' + AOpts.LinkLibs.Strings[I]);
+    { OPDF records are packed, so their pointers sit at any offset.  Apple's
+      ld refuses that with the chained fixups it writes by default; the older
+      rebase table, which the internal linker writes as well, can describe
+      it. }
+    if AOpts.OPDFEnabled and (AOpts.Target.OS = osMacOS) then
+      Args.Add('-Wl,-no_fixup_chains');
     ExitCode := RunProcess(Self.ToolPath('linker', AOpts.Target), Args, Msg);
   finally
     RTLObjs.Free();

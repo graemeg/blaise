@@ -92,6 +92,8 @@ type
     procedure TestWindows_ExceptionDirectory_CoversBlaiseFrames;
     procedure TestWindows_StaticRefused;
     procedure TestWindows_ExternalToolsRefused;
+    { Apple's ld refused the unaligned pointers of the OPDF records }
+    procedure TestExternalLinker_DebugOpdf;
     { --check: parse and analyse only (no output file, no toolchain);
       --diagnostics=json: one JSON object per line. }
     procedure TestCheck_CleanSourceSucceedsSilently;
@@ -646,6 +648,24 @@ begin
     '--rtl-src', FRTLPath], Out_);
   AssertTrue('refused', EC <> 0);
   AssertTrue('says why: ' + Out_, Pos('internal assembler and linker', Out_) >= 0);
+end;
+
+procedure TCLIContractTests.TestExternalLinker_DebugOpdf;
+var
+  Src, Bin, Out_: string;
+  EC: Int;
+begin
+  if not CompilerAvailable() then begin Ignore('<toolchain-missing>'); Exit; end;
+  Src := WriteScratchSource('program extopdf;' + LineEnding +
+    'type TR = class N: Int; end;' + LineEnding +
+    'var R: TR;' + LineEnding +
+    'begin R := TR.Create(); R.N := 3; WriteLn(R.N); end.');
+  Bin := FScratch + 'extopdf_' + IntToStr(FCounter);
+  EC := RunCompiler(['--source', Src, '--linker', 'external', '--debug-opdf',
+    '--rtl-src', FRTLPath, '--unit-path', FStdlibPath, '--output', Bin], Out_);
+  AssertEquals('links: ' + Out_, 0, EC);
+  AssertEquals('runs', 0, RunBinary(Bin, Out_));
+  AssertEquals('output', '3', Trim(Out_));
 end;
 
 procedure TCLIContractTests.TestHelpStillWorks;
