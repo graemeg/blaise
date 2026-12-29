@@ -673,6 +673,50 @@ begin
   end;
 end;
 
+const
+  { The stack of the threads that compile: reserved, not committed, so
+    only what the recursion of the passes reaches is used.  It holds
+    chains of about 130,000 operands in the costliest pass, the arm64
+    back end, and every nesting the parser allows many times over. }
+  CompilerStackSize = 256 * 1024 * 1024;
+
+{$IFDEF DARWIN}
+  RLIMIT_AS = 5;
+{$ELSE}
+{$IFDEF FREEBSD}
+  RLIMIT_AS = 10;
+{$ELSE}
+  RLIMIT_AS = 9;
+{$ENDIF}
+{$ENDIF}
+
+type
+  TResourceLimit = record
+    Soft: UInt64;
+    Hard: UInt64;
+  end;
+
+function GetResourceLimit(AResource: Int32; ALimit: Pointer): Int32;
+  external name 'getrlimit';
+
+{ The stack for each of ACount threads that compile at once:
+  CompilerStackSize, or where the address space is limited (ulimit -v) their
+  share of an eighth of it, and at least the 8 MiB of any thread. }
+function StackSizeFor(ACount: Int): Int64;
+var
+  Limit: TResourceLimit;
+  Share: UInt64;
+begin
+  Result := CompilerStackSize;
+  if GetResourceLimit(RLIMIT_AS, @Limit) <> 0 then
+    Exit;
+  Share := Limit.Soft div 8 div UInt64(ACount);
+  if Share < UInt64(CompilerStackSize) then
+    Result := Int64(Share);
+  if Result < 8 * 1024 * 1024 then
+    Result := 8 * 1024 * 1024;
+end;
+
 type
   TCompileWorker = class(TThread)
     WorkUnit: TUnit;
@@ -1043,6 +1087,22 @@ begin
   AOpts.BoundNames.AddStrings(ALoader.LinkOnlyBoundNames);
 end;
 
+{ Starts AWorker.  False when the system has no room for another thread and
+  AMayWait: the caller waits for one started before and tries again. }
+function StartedWorker(AWorker: TCompileWorker; AMayWait: Boolean): Boolean;
+begin
+  Result := True;
+  try
+    AWorker.Start();
+  except
+    on E: EThread do
+      if AMayWait then
+        Result := False
+      else
+        raise;
+  end;
+end;
+
 { Analyse the source-loaded units of AList (the loader's units, plus the
   top-level unit last in unit-as-source mode) in phases, for an order
   WholeUnitOrderValid rejects.  A unit's interface is analysed once every
@@ -1258,8 +1318,14 @@ var
   UnitOPath:   string;   { per-dep .o output path in incremental mode }
   UnitODir:    string;   { directory the per-dep .o/.bif files are written to }
   Workers:  TObjectList; { TCompileWorker threads for parallel incremental }
+  Joined: Int;  { how many workers were waited for }
   Worker:   TCompileWorker;
 
+{ The compiler's work, run on a thread with a stack of CompilerStackSize:
+  the parser and the passes recurse on the nesting of expressions and
+  statements and along the operators of a chain, and the 8 MiB of a main
+  thread held a chain of only about 4,000 operands in the arm64 back end. }
+procedure RunCompiler();
 begin
   OPDFAsmFile    := '';
   TopUnit        := nil;
@@ -1813,8 +1879,18 @@ begin
           Workers.Add(Worker);
           PrebuiltObjPaths.Add(UnitOPath);
         end;
+        Joined := 0;
         for I := 0 to Workers.Count - 1 do
-          TCompileWorker(Workers.Items[I]).Start();
+        begin
+          Worker := TCompileWorker(Workers.Items[I]);
+          Worker.StackSize := StackSizeFor(Workers.Count);
+          while not StartedWorker(Worker, Joined < I) do
+          begin
+            { no room for another: one before has to end }
+            TCompileWorker(Workers.Items[Joined]).WaitFor();
+            Inc(Joined);
+          end;
+        end;
         for I := 0 to Workers.Count - 1 do
         begin
           TCompileWorker(Workers.Items[I]).WaitFor();
@@ -2107,4 +2183,24 @@ begin
     if OPDFAsmFile <> '' then
       DeleteFile(OPDFAsmFile);
   end;
+end;
+
+type
+  TCompilerThread = class(TThread)
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TCompilerThread.Execute;
+begin
+  RunCompiler();
+end;
+
+var
+  CompilerThread: TCompilerThread;
+begin
+  CompilerThread := TCompilerThread.Create(True);
+  CompilerThread.StackSize := StackSizeFor(1);
+  CompilerThread.Start();
+  CompilerThread.WaitFor();
 end.

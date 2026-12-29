@@ -70,6 +70,10 @@ type
   protected
     procedure SetUp; override;
   published
+    { the threads of an incremental build share the address space that
+      'ulimit -v' allows: each asking for the compiler's full stack left
+      none for the others, or for the heap }
+    procedure TestLimitedAddressSpace_Compiles;
     { ---- Step 0: FPC CLI removal ---- }
     procedure TestHelpStillWorks;
     { --version prints the version banner and exits 0, without asking for
@@ -2360,6 +2364,27 @@ begin
   AssertEquals('compiles: ' + Out_, 0, EC);
   AssertEquals('runs', 0, RunBinary(Exe, Out_));
   AssertEquals('the --unit-path unit wins', 'cli', Trim(Out_));
+end;
+
+procedure TCLIContractTests.TestLimitedAddressSpace_Compiles;
+var
+  Src, Out_: string;
+  Rc: Int;
+begin
+  Rc := RunShell('test "$(uname -s)" = Linux && ulimit -v 1200000', Out_);
+  if Rc <> 0 then
+  begin
+    Ignore('the system does not limit the address space');
+    Exit;
+  end;
+  Src := FScratch + 'limited.pas';
+  WriteFile(Src, 'program limited; uses SysUtils, Classes, contnrs, ' +
+    'Generics.Collections; begin WriteLn(IntToStr(1)) end.');
+  Rc := RunShell('ulimit -v 1200000; ''' + FCompiler + ''' --source ''' + Src +
+    ''' --rtl-src ''' + FRTLPath + ''' --unit-path ''' + FStdlibPath +
+    ''' --unit-cache ''' + FScratch + 'limited-cache'' --output ''' + FScratch +
+    'limited''', Out_);
+  AssertEquals('compiles: ' + Out_, 0, Rc);
 end;
 
 function TCLIContractTests.RunShell(const AScript: string;

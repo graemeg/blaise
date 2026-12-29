@@ -28,6 +28,11 @@ type
     { An overload for the enumeration of the argument beats one for another
       enumeration, or for a subrange of it; routines and methods. }
     procedure TestRun_OverloadOnEnumerations;
+    { a chain of 20,000 operands compiles and runs: the
+      passes recurse along a chain, and the compiler's 8 MiB stack held
+      about 4,000 operands in the arm64 back end
+      (BUG-20261225-deep-expression-stack) }
+    procedure TestRun_LongChains_Compile;
     procedure TestRun_SizeOf_NestedType;
     procedure TestRun_Subrange_NamedBounds;
     { ADR-0152: an enumeration still converts to and from an integer and its
@@ -474,7 +479,7 @@ type
 implementation
 
 uses
-  classes, sysutils, blaise.codegen.target;
+  classes, sysutils, strutils, blaise.codegen.target;
 
 procedure TE2EMiscTests.SetUp;
 begin
@@ -7002,6 +7007,37 @@ begin
     '1 8 4' + LE +
     '24 5 24' + LE +
     '24 8' + LE, 0);
+end;
+
+{ N operands AOperand joined by AOp. }
+function JoinedChain(const AOperand, AOp: string; N: Int): string;
+var
+  I: Int;
+  B: TStringBuilder;
+begin
+  B := TStringBuilder.Create();
+  B.Append(AOperand);
+  for I := 2 to N do
+  begin
+    B.Append(AOp);
+    B.Append(AOperand)
+  end;
+  Result := B.ToString()
+end;
+
+procedure TE2EMiscTests.TestRun_LongChains_Compile;
+var
+  Src: string;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  Src := 'program P;' + LE + 'var' + LE + '  X: Int;' + LE + '  F: Float64;' +
+    LE + '  S: string;' + LE + 'begin' + LE + '  X := 1;' + LE +
+    '  F := 0.5;' + LE + '  S := ''ab'';' + LE +
+    '  X := ' + JoinedChain('X', ' + ', 20000) + ';' + LE +
+    '  F := ' + JoinedChain('F', ' + ', 20000) + ';' + LE +
+    '  S := ' + JoinedChain('S', ' + ', 20000) + ';' + LE +
+    '  WriteLn(X, '' '', F:0:1, '' '', Length(S))' + LE + 'end.' + LE;
+  AssertRunsOnAll(Src, '20000 10000.0 40000' + LE, 0);
 end;
 
 initialization
