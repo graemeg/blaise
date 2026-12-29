@@ -29,6 +29,7 @@ type
     function BuildProbe: TMachOFile;
   published
     procedure TestHeader_MagicCpuFiletype;
+    procedure TestWeakSymbolFirst_BytesBeforeIt;
     procedure TestSections_NamesAndOrder_ZerofillLast;
     procedure TestSections_FileOffsetsAndAddrs;
     procedure TestSymbols_OrderedLocalExtdefUndef;
@@ -168,6 +169,27 @@ begin
   Result := ParseMachO(Buf, 'probe.o');
 end;
 
+{ ld64 reports a weak symbol at the start of a section as a duplicate when
+  another object has one too. }
+procedure TMachOWriterTests.TestWeakSymbolFirst_BytesBeforeIt;
+var
+  W: TMachOObjectWriter;
+  F: TMachOFile;
+  Buf: string;
+begin
+  W := TMachOObjectWriter.Create();
+  W.AlignSection(cskData, 8);
+  W.DefineSymbol('_first_weak', cskData, 0, 0, csbWeak, cstObject);
+  W.AppendQWord(cskData, $1122334455667788);
+  W.DefineSymbol('_second', cskData, 8, 0, csbGlobal, cstObject);
+  W.AppendQWord(cskData, 7);
+  Buf := W.Finish();
+  F := ParseMachO(Buf, 'weak.o');
+  AssertEquals('the section grew', 32, Int(F.FindSection('__DATA', '__data').Size));
+  AssertEquals('weak symbol', 16, Int(F.FindSymbol('_first_weak').Value));
+  AssertEquals('the one behind it', 24, Int(F.FindSymbol('_second').Value));
+end;
+
 procedure TMachOWriterTests.TestHeader_MagicCpuFiletype;
 var
   F: TMachOFile;
@@ -177,8 +199,9 @@ begin
     AssertEquals(CPU_TYPE_ARM64, F.CpuType);
     AssertEquals(CPU_SUBTYPE_ARM64_ALL, F.CpuSubtype);
     AssertEquals(MH_OBJECT, F.FileType);
-    AssertTrue('MH_SUBSECTIONS_VIA_SYMBOLS set',
-      (F.Flags and MH_SUBSECTIONS_VIA_SYMBOLS) <> 0);
+    { with the flag ld64 may move code the unwind tables describe by offset }
+    AssertTrue('MH_SUBSECTIONS_VIA_SYMBOLS not set',
+      (F.Flags and MH_SUBSECTIONS_VIA_SYMBOLS) = 0);
     AssertEquals(1, F.Segments.Count);
     AssertEquals('', F.Segments.Get(0).Name);
   finally

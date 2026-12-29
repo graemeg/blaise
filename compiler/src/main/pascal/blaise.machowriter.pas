@@ -61,6 +61,7 @@ type
     Count:      Int;
     Size:       Int;       { for zerofill: logical size; else Count }
     Align:      Int;       { section alignment (power of 2) }
+    Lead:       Int;       { zero bytes put before the contents (see Finish) }
     Relocs:     array of TContainerReloc;
     RelocCount: Int;
     constructor Create(AKind: TContainerSectionKind);
@@ -837,8 +838,23 @@ begin
     it: a variable of a record type without fields has size 0. }
   SetLength(Defines, Ord(High(TContainerSectionKind)) + 1);
   for I := 0 to FSymbols.Count - 1 do
-    if not FSymbols.Get(I).IsExtern then
-      Defines[Ord(FSymbols.Get(I).Section)] := True;
+  begin
+    Sym := FSymbols.Get(I);
+    if Sym.IsExtern then Continue;
+    Defines[Ord(Sym.Section)] := True;
+    { ld64 takes a weak symbol at the very start of a section of such an
+      object for the section itself, and reports a second one as a duplicate:
+      some bytes go before it.  (Not in the thread-local sections, which
+      hold descriptors of a fixed size.) }
+    if (Sym.Bind = csbWeak) and (Sym.Value = 0) and
+       (Sym.Section in [cskText, cskRodata, cskData, cskBss]) then
+    begin
+      Sec := Self.GetSection(Sym.Section);
+      Sec.Lead := 16;
+      if Sec.Align > 16 then
+        Sec.Lead := Sec.Align;
+    end;
+  end;
   SetLength(SectOrdinalOf, Ord(High(TContainerSectionKind)) + 1);
   for I := 0 to Ord(High(TContainerSectionKind)) do
     SectOrdinalOf[I] := 0;
@@ -909,14 +925,14 @@ begin
       if IsZeroFill(Sec.Kind) then
       begin
         SecFileOff[I] := 0;
-        VmOff := VmOff + Sec.Size;
+        VmOff := VmOff + Sec.Lead + Sec.Size;
       end
       else
       begin
         FileOff := MoAlignUp(FileOff, Sec.Align);
         SecFileOff[I] := FileOff;
-        FileOff := FileOff + Sec.Count;
-        VmOff := VmOff + Sec.Count;
+        FileOff := FileOff + Sec.Lead + Sec.Count;
+        VmOff := VmOff + Sec.Lead + Sec.Count;
       end;
     end;
     FileSizeTotal := FileOff - DataStart;   { file-backed section bytes }
@@ -959,7 +975,7 @@ begin
                 'machowriter: ARM64_RELOC_ADDEND out of 24-bit range: '
                 + IntToStr(R.Addend));
             { ADDEND pseudo-relocation immediately precedes its target. }
-            PushRelocInfo(RelocBuf, R.Offset,
+            PushRelocInfo(RelocBuf, Sec.Lead + R.Offset,
               Int32(R.Addend) and $FFFFFF, False, 2, False,
               ARM64_RELOC_ADDEND);
             SecNReloc[I] := SecNReloc[I] + 1;
@@ -969,7 +985,7 @@ begin
               'machowriter: relocation kind ' + IntToStr(MachType)
               + ' cannot carry an addend');
         end;
-        PushRelocInfo(RelocBuf, R.Offset, NewIdxOf[R.SymIndex],
+        PushRelocInfo(RelocBuf, Sec.Lead + R.Offset, NewIdxOf[R.SymIndex],
           RelocIsPcRel(MachType), RelLen, True, MachType);
         SecNReloc[I] := SecNReloc[I] + 1;
       end;
@@ -1012,7 +1028,7 @@ begin
         if NSect = 0 then
           raise EMachOWriter.Create('machowriter: symbol "' + Sym.Name
             + '" defined in an empty/unemitted section');
-        NValue := SecAddr[NSect - 1] + Sym.Value;
+        NValue := SecAddr[NSect - 1] + Emitted[NSect - 1].Lead + Sym.Value;
       end;
       SymTabBuf.PushU32(StrOff);
       SymTabBuf.PushByte(NType);
@@ -1029,7 +1045,10 @@ begin
     Head.PushU32(MH_OBJECT);
     Head.PushU32(NCmds);
     Head.PushU32(SizeOfCmds);
-    Head.PushU32(MH_SUBSECTIONS_VIA_SYMBOLS);
+    { Not MH_SUBSECTIONS_VIA_SYMBOLS: with it ld64 drops the copies of a weak
+      routine it does not use and moves up the code behind them, while the
+      object's unwind block describes that code by offsets. }
+    Head.PushU32(0);   { flags }
     Head.PushU32(0);   { reserved }
 
     { ---- LC_SEGMENT_64 (single, unnamed) ---- }
@@ -1052,9 +1071,9 @@ begin
       PushName16(Head, SegName);
       Head.PushU64(SecAddr[I]);
       if IsZeroFill(Sec.Kind) then
-        Head.PushU64(Sec.Size)
+        Head.PushU64(Sec.Lead + Sec.Size)
       else
-        Head.PushU64(Sec.Count);
+        Head.PushU64(Sec.Lead + Sec.Count);
       Head.PushU32(SecFileOff[I]);
       Head.PushU32(Log2Align(Sec.Align));
       Head.PushU32(SecRelOff[I]);
@@ -1102,7 +1121,7 @@ begin
     begin
       Sec := Emitted[I];
       if IsZeroFill(Sec.Kind) then Continue;
-      Head.PadTo(SecFileOff[I]);
+      Head.PadTo(SecFileOff[I] + Sec.Lead);
       Head.AppendBytes(Sec.AsString());
     end;
 

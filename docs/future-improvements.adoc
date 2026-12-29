@@ -1565,8 +1565,9 @@ for Pascal users.
 
 . *Granular sections.*  Emit each routine and each global into its own
   section (`.text.<sym>` / `.data.<sym>` / `.bss.<sym>` on ELF; on Mach-O
-  rely on `MH_SUBSECTIONS_VIA_SYMBOLS`, which the writer already sets, so
-  atoms split at symbol boundaries).
+  set `MH_SUBSECTIONS_VIA_SYMBOLS`, so atoms split at symbol boundaries; the
+  writer leaves it clear because the unwind blocks address code by offset,
+  which must become relocations per routine first).
 . *Reachability in the internal linkers.*  Mark from the roots and keep only
   the sections reachable through relocations; discard the rest before layout.
 . *External linker path.*  Pass `--gc-sections` (ELF) or `-dead_strip`
@@ -1616,8 +1617,8 @@ about 2.5% longer.  The duplicates are unreachable; only their size is
 wasted.
 
 *Implementation outline.*  Treat each weak definition as an atom: on
-Mach-O the writer already sets `MH_SUBSECTIONS_VIA_SYMBOLS`, so a symbol's
-bytes run to the next symbol in its section; on ELF it needs the per-symbol
+Mach-O a symbol's bytes run to the next symbol in its section (the unwind
+blocks, which address code by offset, must then follow); on ELF it needs the per-symbol
 sections of <<Dead-code elimination (smart linking)>>.  When the linker
 collapses a weak symbol, it drops the losing atoms and their relocations
 before layout.  This is the smallest useful step towards dead-code
