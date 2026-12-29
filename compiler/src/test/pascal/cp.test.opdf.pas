@@ -82,6 +82,9 @@ type
     procedure TestOPDF_Facts_ExactScopeAndLocals;
     procedure TestOPDF_Facts_PerStatementLines;
     procedure TestOPDF_FunctionScope_LowPC;
+    { TBox<TRec>'s method over the program's TRec, whose symbol has the
+      program's name in it }
+    procedure TestOPDF_InstanceOverAProgramType;
     procedure TestOPDF_Parameter_RecType;
     procedure TestOPDF_LocalVar_RecType;
     procedure TestOPDF_LocalVar_RBPOffset;
@@ -1069,6 +1072,53 @@ begin
       ''');
   AssertTrue('method gets a function scope record',
     Pos('recFunctionScope: TThing_Bump', O) > 0);
+end;
+
+procedure TOPDFTests.TestOPDF_InstanceOverAProgramType;
+const
+  Targets: array[0..1] of string = (TargetX86_64, TargetArm64);
+var
+  T: Int;
+begin
+  for T := 0 to 1 do
+  begin
+    UnitOPDFUndefinedSyms('''
+      unit prg.sub;
+      interface
+      type
+        TRec = record C: Byte; end;
+      implementation
+      end.
+      ''', '''
+      program prg;
+      uses prg.sub;
+      type
+        TRec = record A: Int; end;
+        TBox<T> = class
+          V: T;
+          function Get(): T;
+        end;
+      function TBox<T>.Get(): T;
+      begin
+        Result := V;
+      end;
+      var
+        B: TBox<TRec>;
+        U: TBox<prg.sub.TRec>;
+      begin
+        B := TBox<TRec>.Create();
+        WriteLn(B.Get().A);
+        U := TBox<prg.sub.TRec>.Create();
+        WriteLn(U.Get().C);
+      end.
+      ''', Targets[T], False);
+    AssertTrue('over a type of the program, as declared',
+      Contains(FOPDF, '.ascii "TBox_TRec_Get"'));
+    AssertTrue('over a type of a unit',
+      Contains(FOPDF, '.ascii "TBox_prg.sub.TRec_Get"'));
+    AssertTrue('the type of a unit has its unit''s name',
+      Contains(FOPDF, ': prg.sub.TRec'));
+  end;
 end;
 
 procedure TOPDFTests.TestOPDF_DestructorScope_Emitted;

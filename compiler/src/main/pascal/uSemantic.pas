@@ -1832,6 +1832,8 @@ type
     procedure RegisterImportedGenericMethod(const AOwner: string;
       AMethod: TMethodDecl; const ADeclUnit: string);
     procedure Analyse(AProg: TProgram);
+    { Fills GUnitsUnderProgram. }
+    procedure NoteUnitsUnderProgram(AProg: TProgram);
     procedure AnalyseUnit(AUnit: TUnit);
     { Like AnalyseUnit but promotes interface-section symbols to the global
       scope so that subsequent Analyse(Prog) or AnalyseUnitForExport calls
@@ -2783,6 +2785,8 @@ begin
     before the real error is raised.  The hint is only added when the message
     names the hidden symbol, so a stale note is harmless. }
   if (FTable <> nil) and (FTable.LastHiddenName <> '')
+     { a name of another routine is hidden as well, but in no unit }
+     and (FTable.LastHiddenUnit <> '')
      and (Pos(LowerCase(FTable.LastHiddenName), LowerCase(Msg)) >= 0)
      and not SameText(FTable.LastHiddenUnit, 'ClassicPascalTypes') then
     Msg := Msg + Format(' (''%s'' is declared in unit ''%s'', which is not in the uses clause)',
@@ -4904,6 +4908,31 @@ begin
       FCurrentUsesChain.Add(AUsedUnits.Strings[I]);
 end;
 
+procedure TSemanticAnalyser.NoteUnitsUnderProgram(AProg: TProgram);
+var
+  I: Int;
+  Prefix: string;
+
+  procedure Note(const AUnit: string);
+  begin
+    if SameText(Copy(AUnit, 0, Length(Prefix)), Prefix) and
+       (GUnitsUnderProgram.IndexOf(AUnit) < 0) then
+      GUnitsUnderProgram.Add(AUnit);
+  end;
+
+begin
+  Prefix := AProg.Name + '.';
+  GUnitsUnderProgram := TStringList.Create();
+  GUnitsUnderProgram.CaseSensitive := False;
+  for I := 0 to AProg.UsedUnits.Count - 1 do
+    Note(AProg.UsedUnits.Strings[I]);
+  for I := 0 to FUnitIfaces.Count - 1 do
+    Note(FUnitIfaces.Strings[I]);
+  { a unit that only a used unit uses, in a build without unit interfaces }
+  for I := 0 to FTable.GlobalScope().SymbolCount() - 1 do
+    Note(FTable.GlobalScope().SymbolAt(I).OwningUnit);
+end;
+
 procedure TSemanticAnalyser.Analyse(AProg: TProgram);
 var
   I: Int;
@@ -4921,6 +4950,7 @@ begin
     a use'd unit's same-named export. }
   FTable.DefineOwningUnit := AProg.Name;
   GProgramOwner := AProg.Name;
+  NoteUnitsUnderProgram(AProg);
   { The program's own name and the names of directly used units are
     reserved identifiers — no top-level declaration may redeclare
     them (issue #84, matching FPC/Delphi). }

@@ -1223,6 +1223,9 @@ var
   { The program being compiled, whose name qualifies its types in
     TypeKeyName. }
   GProgramOwner: string;
+  { The units whose names start with the program's and a dot: 'wire.tcp' in
+    a program 'wire'.  Their types' qualifier is not the program's. }
+  GUnitsUnderProgram: TStringList;
 
 { True for a unit of the RTL, and for no unit at all.  Its definitions are
   bound weak: a whole-program-per-unit build inlines them into every object
@@ -3950,6 +3953,24 @@ begin
     ((C >= Ord('0')) and (C <= Ord('9'))) or (C = Ord('_'));
 end;
 
+{ True when AText starts with the name of a unit of GUnitsUnderProgram and a
+  dot. }
+function StartsWithUnit(const AText: string): Boolean;
+var
+  I: Int;
+  U: string;
+begin
+  Result := False;
+  if GUnitsUnderProgram = nil then
+    Exit;
+  for I := 0 to GUnitsUnderProgram.Count - 1 do
+  begin
+    U := GUnitsUnderProgram.Strings[I] + '.';
+    if SameText(Copy(AText, 0, Length(U)), U) then
+      Exit(True);
+  end;
+end;
+
 function WithoutProgramQualifier(const AText: string): string;
 var
   Q: string;
@@ -3965,7 +3986,8 @@ begin
     { a type's qualifier starts the text or follows a bracket, a comma, a
       space, a caret or a quote }
     if SameText(Copy(Result, I, Length(Q)), Q) and
-       ((I = 0) or (Pos(Copy(Result, I - 1, 1), '<, ^[(''"') >= 0)) then
+       ((I = 0) or (Pos(Copy(Result, I - 1, 1), '<, ^[(''"') >= 0)) and
+       not StartsWithUnit(StrCopyTail(Result, I)) then
       Result := Copy(Result, 0, I) + StrCopyTail(Result, I + Length(Q))
     else
       Inc(I);

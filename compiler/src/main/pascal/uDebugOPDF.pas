@@ -806,6 +806,9 @@ end;
   (MangleUnitPrefix). }
 function ShownMember(const ASymbol: string): string;
 const
+  { what '.0' to '.9' stand for (CodegenMangle), and how a name shows it }
+  Meant: array[0..9] of string = ('-', '<', ',', '>', ' ', '$', '@', '^', '[',
+    ']');
   Shown: array[0..9] of string = ('m', '_', '_', '', '_', '_D_', '_V_', '_P_',
     '_', '');
 var
@@ -826,8 +829,11 @@ begin
   Result := ReplaceAll(Result, '..', '_');
   for I := Ord('a') to Ord('d') do
     Result := ReplaceAll(Result, '.0' + Chr(I), '_');
+  for I := 0 to High(Meant) do
+    Result := ReplaceAll(Result, '.' + IntToStr(I), Meant[I]);
+  Result := WithoutProgramQualifier(Result);
   for I := 0 to High(Shown) do
-    Result := ReplaceAll(Result, '.' + IntToStr(I), Shown[I]);
+    Result := ReplaceAll(Result, Meant[I], Shown[I]);
 end;
 
 { The user-facing name of an emitted symbol: AsmSym, ProgramSymName and

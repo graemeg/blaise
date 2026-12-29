@@ -141,6 +141,9 @@ type
     { classes, variables and routines that spell the teardown of a unit, the
       halves of an interface variable and the routines the compiler writes }
     procedure TestRun_LabelsBesideUnitsAndVariables;
+    { program 'wire' with a unit 'wire.tcp': messages keep the unit's name;
+      and no unit is named for a name no unit declares }
+    procedure TestRun_ProgramNamedLikeAUnitsFirstPart;
   end;
 
 implementation
@@ -5506,6 +5509,48 @@ begin
     'eB1' + #10 +
     'mine2' + #10 +
     'mine3' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_ProgramNamedLikeAUnitsFirstPart;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('wire.tcp', '''
+    unit wire.tcp;
+    interface
+    type
+      TRec = record A: Int; end;
+      TBox<T> = class V: T; end;
+    implementation
+    end.
+    ''');
+  AssertRefused('a type of the unit', '''
+    program wire;
+    uses wire.tcp;
+    type
+      TOut = class
+      type
+        TRec = record A, B: Int; end;
+      end;
+    var
+      B: TBox<TOut.TRec>;
+      C: TBox<wire.tcp.TRec>;
+    begin
+      B := C;
+    end.
+    ''',
+    'expected ''TBox<TOut.TRec>'' but got ''TBox<wire.tcp.TRec>''');
+  AssertRefused('a name of another routine', '''
+    program P;
+    procedure A();
+    type TEn = (e1, e2);
+    begin WriteLn(Ord(e2)) end;
+    begin A(); WriteLn(Ord(e2)) end.
+    ''',
+    'Undeclared identifier ''e2'' at line');
 end;
 
 initialization
