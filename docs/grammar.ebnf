@@ -1488,8 +1488,8 @@ CompoundStmt
 (* Pointer write: P^ := Expr — store through pointer.  The pointer may be a
  * call result: GetP()^ := Expr. *)
 PointerWriteStmt
-    = IDENT CARET ASSIGN Expr
-    | IDENT LPAREN [ ArgList ] RPAREN CARET ASSIGN Expr
+    = IDENT { CallSuffix } CARET ASSIGN Expr      (* P^ := V; P^^ := V;
+                                                     A.B.P^ := V; F(X)^ := V *)
     ;
 
 (* An element of the array a pointer addresses, as a statement target:
@@ -1509,20 +1509,20 @@ DerefSubscriptStmt
  * dereference continues the chain, as it does in an expression:
  * P^.Inner^.V := Expr and R.Inner^.V := Expr write through the second
  * pointer, and so does an element, P^.Arr[I].F := Expr or
- * P^.Arr[I][J] := Expr (until 2026-12-04 these were parse errors). *)
+ * P^.Arr[I][J] := Expr (until 2026-12-04 these were parse errors).  Any chain
+ * may hold the dereference: A.B.P^.F := Expr, A[I].P^.F := Expr,
+ * P^^.F := Expr, P^.Fn(X)^.F := Expr and F(X).P^[I] := Expr (until 2026-12-29
+ * these were parse errors).  Without ':=', the chain must END in a call. *)
 DerefStmt
-    = IDENT [ LPAREN [ ArgList ] RPAREN ] CARET DOT IDENT { Selector }
-      ( ASSIGN Expr | [ LPAREN [ ArgList ] RPAREN ] )
+    = IDENT { CallSuffix } CARET CallSuffix { CallSuffix } [ ASSIGN Expr ]
     ;
 
 (* A statement through a call's result: F(args).A.B := Expr,
- * F(args).Arr[I] := Expr, F(args).M(...).  Without ':=', the chain must END in
- * a call with its parentheses: F(args).M; is an error, as X.M; is. *)
+ * F(args).Arr[I] := Expr, F(args).M(...), F(args)(X)^.G := Expr, and through
+ * a cast, TFoo(X).A := Expr.  Without ':=', the chain must END in a call with
+ * its parentheses: F(args).M; is an error, as X.M; is. *)
 CallChainStmt
-    = IDENT LPAREN [ ArgList ] RPAREN DOT IDENT { DOT IDENT }
-      ( ASSIGN Expr
-      | LBRACKET Expr RBRACKET ASSIGN Expr
-      | LPAREN [ ArgList ] RPAREN )
+    = IDENT LPAREN [ ArgList ] RPAREN CallSuffix { CallSuffix } [ ASSIGN Expr ]
     ;
 
 (* A call through the procedural VALUE an element or a dereference holds,
@@ -1541,7 +1541,7 @@ ExprCallStmt
       LPAREN [ ArgList ] RPAREN
     | IDENT DOT IDENT { Selector } LBRACKET Expr { COMMA Expr } RBRACKET
       { SubscriptSuffix } LPAREN [ ArgList ] RPAREN   (* A.B.Handlers[I](X); *)
-    | IDENT CARET LPAREN [ ArgList ] RPAREN
+    | IDENT { CallSuffix } CARET LPAREN [ ArgList ] RPAREN
     | IDENT LPAREN [ ArgList ] RPAREN LPAREN [ ArgList ] RPAREN { CallSuffix }
     | IDENT DOT IDENT LPAREN [ ArgList ] RPAREN LPAREN [ ArgList ] RPAREN
       { CallSuffix }                  (* Obj.GetFn()(X); *)

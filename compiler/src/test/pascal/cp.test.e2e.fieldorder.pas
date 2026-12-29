@@ -43,6 +43,9 @@ type
     { a statement whose designator goes on past an element of a field of a
       call's result: Get().Arr[I].F := V, Get().Arr[I].M() }
     procedure TestDebug_ChainPastElementOfCallResult;
+    { a statement chain past a dereference, whatever it starts with: A.B.P^,
+      A[I].P^, P^^, P^.Fn(X)^, O.GetFn()(X)^ }
+    procedure TestDebug_ChainPastDereference_EveryRoot;
   end;
 
 implementation
@@ -628,6 +631,45 @@ begin
     'g i v 1' + LE + 'g ab' + LE + 'g 2' + LE + 'g i c' + LE + 'g 3' + LE +
     'g 4' + LE + 'g go 4' + LE + 'g 5' + LE + 'g 6' + LE + 'g 7' + LE +
     'g 8' + LE + 'g ab' + LE + 'g show 9' + LE + '10' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_ChainPastDereference_EveryRoot;
+begin
+  AssertLeakFreeOnAll('''
+    program pc3;
+    type
+      TR = record F: Int; end; PR = ^TR; PPR = ^PR; TA = array[0..2] of Int; PA = ^TA;
+      TPr = procedure(I: Int); PPc = ^TPr;
+      TFn = function(I: Int): PR;
+      TC = class P: PR; PP: PPR; A: PA; Nx: TC; Arr: array of TC; C: PPc; function Fn(I: Int): PR; function GetFn(): TFn; end;
+      PC = ^TC;
+    var O: TC; Os: array of TC; R, R2: TR; P: PR; PP: PPR; A: TA; PO: PC; Pv: TPr;
+    function Pick(I: Int): PR; begin Result := @R; end;
+    function TC.Fn(I: Int): PR; begin Result := P; end;
+    function TC.GetFn(): TFn; begin Result := @Pick; end;
+    procedure Say(I: Int); begin Write('say', I, ' '); end;
+    begin
+      O := TC.Create(); O.Nx := O; P := @R; PP := @P; O.P := P; O.PP := PP; O.A := @A; Pv := @Say; O.C := @Pv; PO := @O;
+      SetLength(Os, 2); Os[1] := O; SetLength(O.Arr, 1); O.Arr[0] := O;
+      O.Nx.P^.F := 1; Write(R.F, ' ');
+      R2.F := 2; O.Nx.P^ := R2; Write(R.F, ' ');
+      O.Nx.A^[1] := 3; Write(A[1], ' ');
+      O.Nx.PP^^.F := 4; Write(R.F, ' ');
+      O.Arr[0].A^[1] := 5; Write(A[1], ' ');
+      Os[1].P^.F := 6; Write(R.F, ' ');
+      Os[1].Nx.A^[1] := 7; Write(A[1], ' ');
+      Os[1].Arr[0].P^.F := 8; Write(R.F, ' ');
+      PP^^.F := 9; Write(R.F, ' ');
+      R2.F := 10; PP^^ := R2; Write(R.F, ' ');
+      O.PP^^.F := 11; Write(R.F, ' ');
+      PO^.Fn(1)^.F := 12; Write(R.F, ' ');
+      O.GetFn()(1)^.F := 13; WriteLn(R.F);
+      O.Nx.C^(1); Os[1].C^(2); WriteLn();
+      O.Nx := nil; O.Arr := nil;
+    end.
+    ''',
+    '1 2 3 4 5 6 7 8 9 10 11 12 13' + LE +
+    'say1 say2 ' + LE);
 end;
 
 initialization

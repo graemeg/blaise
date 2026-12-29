@@ -5094,6 +5094,12 @@ begin
           SubNode.StrExpr := ChainBase;
           ChainBase := SubNode;
           SubNode.IndexExpr := ParseExpr();
+          if Check(tkComma) then
+          begin
+            { Name[I].Grid[J, K] ... -- the rest is an ordinary chain }
+            ChainBase := Self.ParseIndexTail(Self.FoldFieldSubscript(SubNode));
+            Exit(Self.ChainTailStmt(ChainBase, Name, Line, Col));
+          end;
           Expect(tkRBracket);
           if Check(tkAssign) then
           begin
@@ -5205,9 +5211,9 @@ begin
               Line, Col));
           Exit(MCall);
         end;
-        if Check(tkDot) or Check(tkLBracket) then
+        if Check(tkDot) or Check(tkLBracket) or Check(tkCaret) then
         begin
-          { Extend the chain: Name[I].F.…  or  Name[I].F[J]… }
+          { Extend the chain: Name[I].F.…  or  Name[I].F[J]…  or  Name[I].F^… }
           FldNode := TFieldAccessExpr.Create();
           FldNode.Line := Line;
           FldNode.Col := Col;
@@ -5262,10 +5268,11 @@ begin
       DerefNode.Expr   := PtrIdNode;
       Exit(ParseExprCallStmt(DerefNode, Line, Col));
     end;
-    if Check(tkLBracket) then
+    if Check(tkLBracket) or Check(tkCaret) then
     begin
       { Ident^[I] := V, Ident^[I].F := V -- an element of the array a pointer
-        addresses: an ordinary chain, as for Buf[0]^[1] := V }
+        addresses -- and Ident^^ := V: an ordinary chain, as for
+        Buf[0]^[1] := V }
       PtrIdNode        := TIdentExpr.Create();
       PtrIdNode.Line   := Line;
       PtrIdNode.Col    := Col;
@@ -5348,6 +5355,11 @@ begin
         if not Check(tkRParen) then
           ParseMethodCallArgList(MCall);
         Expect(tkRParen);
+        { Ident^.M(args)^.F := V, Ident^.M(args).N(): on past the call }
+        if Check(tkDot) or Check(tkLBracket) or Check(tkLParen) or
+          Check(tkCaret) then
+          Exit(Self.ChainTailStmt(Self.MethodCallStmtAsExpr(MCall), Name,
+            Line, Col));
         Exit(MCall);
       end;
       FldAssign         := TFieldAssignment.Create();
@@ -5648,7 +5660,7 @@ begin
           SecondLine := FCurrent.Line;
           SecondCol := FCurrent.Col;
           Advance();
-          if Check(tkDot) then
+          if Check(tkDot) or Check(tkCaret) then
           begin
             { Still more chain — extend field access path }
             FldNode          := TFieldAccessExpr.Create();
@@ -5658,6 +5670,14 @@ begin
             FldNode.FieldName:= SecondIdent;
             FldNode.MemberLine := SecondLine;
             FldNode.MemberCol := SecondCol;
+            if Check(tkCaret) then
+            begin
+              { A.B.P^.F := V, A.B.P^ := V, A.B.P^(X): an ordinary chain }
+              MCall.ObjExpr := nil;
+              MCall.Free();
+              MCall := nil;
+              Exit(Self.ChainTailStmt(FldNode, Name, Line, Col));
+            end;
             MCall.ObjExpr    := FldNode;
           end
           else if Check(tkLBracket) then
@@ -5814,8 +5834,8 @@ begin
             [Name, SecondIdent, Line, Col, FLexer.Filename]));
         end;
         { Name.GetFn(args)(more): a call through the procedural value the
-          method returns -- the full postfix chain, which must end in a call
-          (the GetFn(args)(more) twin is in the plain-call arm) }
+          method returns -- the full postfix chain, which ends in a call or
+          a write (the GetFn(args)(more) twin is in the plain-call arm) }
         if Check(tkLParen) then
         begin
           MCallExpr            := TMethodCallExpr.Create();
@@ -5829,7 +5849,7 @@ begin
             MCallExpr.Args.Add(MCall.Args.Extract(MCall.Args.Items[0]));
           MCall.Free();
           MCall := nil;
-          Exit(Self.CallChainStmt(Self.ParsePostfixChain(MCallExpr), Line, Col));
+          Exit(Self.ChainTailStmt(MCallExpr, Name, Line, Col));
         end;
         { Name.GetObj(args)[I] := V: an element of what the method returns }
         if Check(tkLBracket) then
@@ -5901,9 +5921,9 @@ begin
       Expect(tkRParen);
       CastRcv := FCallNode;
       if Check(tkLParen) then
-        { F(args)(more): a call through the procedural value F returns --
-          the full postfix chain, which must end in a call }
-        Exit(Self.CallChainStmt(Self.ParsePostfixChain(FCallNode), Line, Col));
+        { F(args)(more): a call through the procedural value F returns, or
+          a write to what that call leads to, F(args)(more)^.G := V }
+        Exit(Self.ChainTailStmt(FCallNode, Name, Line, Col));
       if Check(tkLBracket) then
         { F(args)[I] := V or F(args)[I].M(): an element of what F returns --
           a default-property write when F returns a class or record }
@@ -5930,6 +5950,9 @@ begin
           PtrWrite.ValExpr := ParseExpr();
           Exit(PtrWrite);
         end;
+        { F(args)^[I] := V, F(args)^^ := V, F(args)^(X); }
+        if Check(tkLBracket) or Check(tkCaret) or Check(tkLParen) then
+          Exit(Self.ChainTailStmt(DerefNode, Name, Line, Col));
         if not Check(tkDot) then
           raise EParseError.Create(Format(
             'Expected ''.'' or '':='' after ''^'' at line %d col %d in %s',
@@ -5980,6 +6003,9 @@ begin
           FldNode.MemberLine := SecondLine;
           FldNode.MemberCol := SecondCol;
           CastRcv            := FldNode;
+          { F(...).P^ := V, F(...).P^.G := V }
+          if Check(tkCaret) then
+            Exit(Self.ChainTailStmt(CastRcv, Name, Line, Col));
           if Check(tkLBracket) then
           begin
             { F(...).Arr[I] := V: an element write into an array field (or
