@@ -28944,40 +28944,9 @@ begin
   for I := 0 to ACall.Args.Count - 1 do
     Self.EmitArgPush(TMethodParam(MD.Params.Items[I]),
       TASTExpr(ACall.Args.Items[I]), 16 + HTotal, HD.Get(I), HK.Get(I), Pushed);
-  { Receiver into %r10 — mirrors EmitMethodCallExpr's resolution for
-    class-typed receivers. }
-  if ACall.ObjectName <> '' then
-  begin
-    if ACall.IsVarParam then
-    begin
-      Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand(ACall.ObjectName)]));
-      Self.Emit(#9'movq (%r10), %r10');
-    end
-    else if Self.IsCaptured(ACall.ObjectName) then
-    begin
-      Self.Emit(Format(#9'movq %s, %%r10',
-        [Self.VarOperand('_cap_' + ACall.ObjectName)]));
-      Self.Emit(#9'movq (%r10), %r10');
-    end
-    else Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand(ACall.ObjectName)]));
-  end
-  else if RecvSave <> '' then
-    Self.Emit(Format(#9'movq %s, %%r10', [RecvSave]))
-  else if ACall.ObjExpr <> nil then
-  begin
-    Self.EmitExprToEax(ACall.ObjExpr);
-    { an owned transient receiver (MkObj().GetIt(), a getter read) is
-      released after the statement -- it leaked -- and so is a fresh
-      constructor result (TFoo.Create().GetIt()), pinned first }
-    Self.DeferOwnedClassRecv(ACall.ObjExpr);
-    Self.Emit(#9'movq %rax, %r10');
-  end
-  else
-    Self.Emit(Format(#9'movq %s, %%r10', [Self.VarOperand('Self')]));
-  if (RecvSave = '') and
-     Self.CallRecvHolds(MD, ACall.ObjExpr, ACall.ObjectName, ACall.IsVarParam,
-       nil, ACall.ResolvedClassType) then
-    Self.EmitHoldRecvReg('%r10');
+  { a record method's Self is the record's address, not its first word }
+  Self.EmitMethodSretRecvToRax(ACall, MD, 0, RecvSave);
+  Self.Emit(#9'movq %rax, %r10');
   { Consume args into registers (shifted by 2: %rdi = sret buffer,
     %rsi = receiver); slots beyond the 4 remaining registers spill. }
   OverflowBytes := Self.EmitMethodRegArgs(MD.Params, ACall.Args, 2);

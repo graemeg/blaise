@@ -528,6 +528,8 @@ type
     { x86-64: closures and method pointers passed through an interface or a
       procedural value }
     procedure TestDebug_FatArgumentsOfIndirectCalls;
+    { x86-64: Self of a record method that returns an interface }
+    procedure TestDebug_RecordMethodReturningInterface;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -8851,6 +8853,44 @@ begin
     '-2 6' + LE +
     '-1 23 6' + LE +
     '-2 14' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_RecordMethodReturningInterface;
+const
+  Src = '''
+    program p5;
+    type IFoo = interface function V: Int; end;
+      TR = class(TObject, IFoo) N: Int; function V: Int; end;
+      TV = record K: Int; function R: IFoo; function R7(A, B, C, D, E, F, G: Int): IFoo; end;
+    function TR.V: Int; begin Result := Self.N; end;
+    function TV.R: IFoo; var T: TR; begin T := TR.Create(); T.N := Self.K; Result := T; end;
+    function TV.R7(A, B, C, D, E, F, G: Int): IFoo; var T: TR; begin T := TR.Create(); T.N := Self.K + G; Result := T; end;
+    procedure P(var W: TV); var I: IFoo; begin I := W.R(); WriteLn('var ', I.V()); I := W.R7(1,2,3,4,5,6,7); WriteLn('var7 ', I.V()); end;
+    var G: TV;
+    procedure Go;
+    var V: TV; I: IFoo;
+    begin
+      V.K := 77; G.K := 66;
+      I := V.R(); WriteLn(I.V());
+      I := V.R7(1,2,3,4,5,6,7); WriteLn(I.V());
+      I := G.R(); WriteLn(I.V());
+      P(V);
+    end;
+    begin Go(); end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '77' + LE +
+    '84' + LE +
+    '66' + LE +
+    'var 77' + LE +
+    'var7 84' + LE, Output);
 end;
 
 initialization
