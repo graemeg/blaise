@@ -520,6 +520,9 @@ type
       stack pointer wrong }
     procedure TestDebug_ManyArgumentsAndAggregateResult;
     procedure TestDebug_ManyArgumentsAndDiscardedResult;
+    { A floating-point result was lost to the destructor of the owned object
+      its method was called on (arm64) }
+    procedure TestDebug_FloatResultOfOwnedReceiver;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -8721,6 +8724,48 @@ begin
     '293 112233' + LE +
     '78 586' + LE +
     '586 112233q' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_FloatResultOfOwnedReceiver;
+const
+  Src = '''
+    program FltRecv;
+    uses ClassicPascalTypes;
+    type
+      IFl = interface function F(A: Double): Double; end;
+      TM = class(TObject, IFl)
+        N: Double; G: Int;
+        destructor Destroy; override;
+        function F(A: Double): Double;
+        function S(A: Double): Single;
+      end;
+    var Acc: Double;
+    destructor TM.Destroy; begin Acc := Acc * 3.5 + Self.N; Self.N := Acc / 7.0; end;
+    function TM.F(A: Double): Double; begin Result := A * 2.0; end;
+    function TM.S(A: Double): Single; begin Result := A * 2.0; end;
+    function MkM(): TM; begin Result := TM.Create(); Result.N := 1.25; end;
+    function MkI(): IFl; begin Result := TM.Create(); end;
+    function Fa(O: TM; A: Double): Double; begin Result := A + 0.5; end;
+    begin
+      Acc := 9.0;
+      WriteLn(MkM().F(21.0):0:2);
+      WriteLn(MkM().S(21.0):0:2);
+      WriteLn(MkI().F(21.0):0:2);
+      WriteLn(Fa(MkM(), 41.5):0:2);
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '42.00' + LE +
+    '42.00' + LE +
+    '42.00' + LE +
+    '42.00' + LE, Output);
 end;
 
 initialization

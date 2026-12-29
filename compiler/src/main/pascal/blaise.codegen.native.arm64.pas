@@ -503,6 +503,9 @@ type
     function UnwClassSlotOpen(const ASlot: string): Int;
     function UnwShadowOpen(AKind: Int): Int;
     function UnwStrKindOf(AExpr: TASTExpr): Int;
+    { Release the object in ASlot, an owned receiver whose call has returned:
+      every register the result can occupy is kept. }
+    procedure EmitOwnedRecvRelease(const ASlot: string);
     function NextIntArgDest(var ANInt, AStackOff: Int): string;
     function IsOwnedClassOperand(AExpr: TASTExpr): Boolean;
     procedure EmitReleaseParkedClass;
@@ -2406,6 +2409,18 @@ end;
 function TArm64Backend.UnwStrKindOf(AExpr: TASTExpr): Int;
 begin
   if ArcExprOwnsRef(AExpr) then Result := UNW_STR else Result := UNW_STR0;
+end;
+
+procedure TArm64Backend.EmitOwnedRecvRelease(const ASlot: string);
+begin
+  Self.Emit(#9'stp x0, x1, [sp, #-16]!');
+  Self.Emit(#9'stp d0, d1, [sp, #-16]!');
+  Self.Emit(#9'stp d2, d3, [sp, #-16]!');
+  EmitLoadSlot('x0', ASlot);
+  EmitCallSym('_ClassRelease');
+  Self.Emit(#9'ldp d2, d3, [sp], #16');
+  Self.Emit(#9'ldp d0, d1, [sp], #16');
+  Self.Emit(#9'ldp x0, x1, [sp], #16');
 end;
 
 function TArm64Backend.StrTransSlot(AIdx: Int): string;
@@ -14980,18 +14995,7 @@ begin
     if RecvRT <> nil then
       EmitRecTempFieldReleases(RecvRT, RecvTmp, 0);
     if OwnedRecv <> '' then
-    begin
-      { drop the owned receiver; the result survives in every register it
-        can occupy (x0:x1, d0..d3) }
-      Self.Emit(#9'stp x0, x1, [sp, #-16]!');
-      Self.Emit(#9'stp d0, d1, [sp, #-16]!');
-      Self.Emit(#9'stp d2, d3, [sp, #-16]!');
-      EmitLoadSlot('x0', OwnedRecv);
-      EmitCallSym('_ClassRelease');
-      Self.Emit(#9'ldp d2, d3, [sp], #16');
-      Self.Emit(#9'ldp d0, d1, [sp], #16');
-      Self.Emit(#9'ldp x0, x1, [sp], #16');
-    end;
+      EmitOwnedRecvRelease(OwnedRecv);
     Exit;
   end;
   { A record returned through a procedural variable or closure (R := G(X)):
@@ -20910,15 +20914,7 @@ begin
   if RecvSlot <> '' then
   begin
     UnwStrOpndClose(RecvH);
-    { keep every result register across the release }
-    Self.Emit(#9'stp x0, x1, [sp, #-16]!');
-    Self.Emit(#9'stp d0, d1, [sp, #-16]!');
-    Self.Emit(#9'stp d2, d3, [sp, #-16]!');
-    EmitLoadSlot('x0', RecvSlot);
-    EmitCallSym('_ClassRelease');
-    Self.Emit(#9'ldp d2, d3, [sp], #16');
-    Self.Emit(#9'ldp d0, d1, [sp], #16');
-    Self.Emit(#9'ldp x0, x1, [sp], #16');
+    EmitOwnedRecvRelease(RecvSlot);
   end;
 end;
 
@@ -21614,10 +21610,7 @@ begin
   if Owned then
   begin
     UnwStrOpndClose(RecvH);
-    EmitPushX0();               { park the result }
-    EmitLoadSlot('x0', RecvSlot);
-    EmitCallSym('_ClassRelease');
-    EmitPopTo('x0');
+    EmitOwnedRecvRelease(RecvSlot);
   end;
   FOpndTop := SaveTop;
 end;
