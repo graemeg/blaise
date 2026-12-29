@@ -961,6 +961,7 @@ procedure RegisterClass(AEntry: TTypeEntry; ATable: TSymbolTable;
                         const AUnitName: string;
                         ASemantic: TSemanticAnalyser = nil);
 var
+  Intf:     TTypeDesc;
   ClassDef: TClassTypeDef;
   RT:       TRecordTypeDesc;
   ParentRT: TRecordTypeDesc;
@@ -1120,19 +1121,22 @@ begin
   end;
 
   { Interface implements list — names are 'Unit.Type' (cross-unit) or
-    just 'Type' (local).  We strip any 'Unit.' prefix since the
-    flat symbol-table namespace doesn't carry unit qualification. }
+    just 'Type' (local). }
   for I := 0 to AEntry.Implements.Count - 1 do
   begin
     ParentName := AEntry.Implements.Strings[I];
-    { Strip any 'Unit.' qualifier — the unit name may itself be dotted
-      (e.g. 'blaise.codegen.ICodeGen'), so take the segment after the
-      LAST '.' as the type name.  The flat symbol-table namespace carries
-      no unit qualification. }
-    ParentName := StripUnitQualifier(ParentName);
-    Sym := ATable.Lookup(ParentName);
-    if (Sym <> nil) and (Sym.TypeDesc is TInterfaceTypeDesc) then
-      RT.AddImplements(TInterfaceTypeDesc(Sym.TypeDesc));
+    { '$builtin.IHas<ua.TRec>' is how the writer marks a name it has no unit
+      for.  A unit's name before the interface's says which of two of one
+      name is meant, so it stays; an instance ('IHas<Int>') may have to be
+      made here. }
+    if Pos('$builtin.', ParentName) = 0 then
+      ParentName := StrCopyTail(ParentName, 9);
+    Intf := ResolveImportTypeName(ParentName, ATable, ASemantic);
+    if (Intf = nil) and (Pos('<', ParentName) < 0) then
+      Intf := ResolveImportTypeName(StripUnitQualifier(ParentName), ATable,
+        ASemantic);
+    if Intf is TInterfaceTypeDesc then
+      RT.AddImplements(TInterfaceTypeDesc(Intf));
   end;
 
   { Properties. }

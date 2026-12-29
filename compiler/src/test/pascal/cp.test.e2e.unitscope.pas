@@ -135,6 +135,9 @@ type
     { 'class of T' as a type argument, for a class named like one of the
       generic's own unit }
     procedure TestRun_MetaclassInATypeArgument;
+    { a plain class whose interface is an instance of a generic, or has a
+      namesake in another used unit }
+    procedure TestRun_CachedClassKeepsItsInterfaces;
   end;
 
 implementation
@@ -5322,6 +5325,94 @@ begin
     end.
     ''',
     '5' + #10);
+end;
+
+procedure TE2EUnitScopeTests.TestRun_CachedClassKeepsItsInterfaces;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ux', '''
+    unit ux;
+    interface
+    type TRec = record A: Int; end;
+      IHas<T> = interface function Get(): T; end;
+      IPlain = interface function P(): Int; end;
+    implementation
+    end.
+    ''');
+  AddUnit('uy', '''
+    unit uy;
+    interface
+    type
+      IPlain = interface function Q(): Int; function Q2(): Int; end;
+    implementation
+    end.
+    ''');
+  AddUnit('uk', '''
+    unit uk;
+    interface
+    uses ux;
+    type
+      TLoc = record A: Int; end;
+      T1 = class(TObject, IHas<Int>) function Get(): Int; end;
+      T2 = class(TObject, IHas<TLoc>) function Get(): TLoc; end;
+    implementation
+    function T1.Get(): Int; begin Result := 1; end;
+    function T2.Get(): TLoc; begin Result.A := 2; end;
+    end.
+    ''');
+  AddUnit('uh', '''
+    unit uh;
+    interface
+    uses ux, uy;
+    type
+      TOne = class(TObject, IHas<ux.TRec>)
+        function Get(): ux.TRec;
+      end;
+      THas<T> = class(TObject, ux.IPlain)
+        V: T;
+        function P(): Int;
+      end;
+      TNamed = class(TObject, ux.IPlain)
+        function P(): Int;
+      end;
+    implementation
+    function TOne.Get(): ux.TRec; begin Result.A := 12; end;
+    function THas<T>.P(): Int; begin Result := 11; end;
+    function TNamed.P(): Int; begin Result := 13; end;
+    end.
+    ''');
+  AssertPrints('instances of a generic interface', '''
+    program p;
+    uses uk, uh, ux;
+    var
+      I: IHas<Int>;
+      L: IHas<TLoc>;
+      R: IHas<TRec>;
+    begin
+      I := T1.Create();
+      L := T2.Create();
+      R := TOne.Create();
+      WriteLn(I.Get(), ' ', L.Get().A, ' ', R.Get().A);
+    end.
+    ''',
+    '1 2 12' + #10);
+  AssertPrints('an interface with a namesake', '''
+    program p;
+    uses uh, ux;
+    var
+      I: ux.IPlain;
+    begin
+      I := THas<Int>.Create();
+      Write(I.P());
+      I := TNamed.Create();
+      WriteLn(' ', I.P());
+    end.
+    ''',
+    '11 13' + #10);
 end;
 
 initialization
