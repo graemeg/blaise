@@ -7987,13 +7987,13 @@ var
   Key:       string;
   Sym:       TSymbol;
 begin
-  CanonName := 'class of ' + ABase.Name;
+  CanonName := 'class of ' + TypeKeyName(ABase);
   Result := FTable.FindType(CanonName);
   if (Result is TMetaClassTypeDesc) and
      (TMetaClassTypeDesc(Result).BaseClass = ABase) then
     Exit;
-  { The name is not unique: the first-registered 'class of TFoo' may belong
-    to another unit's TFoo.  A namesake's metaclass is registered under a
+  { The name need not be unique: the first-registered 'class of TFoo' may
+    belong to another unit's TFoo.  A namesake's metaclass is registered under a
     unit-qualified key; the descriptor keeps the plain name. }
   Key := CanonName;
   if Result <> nil then

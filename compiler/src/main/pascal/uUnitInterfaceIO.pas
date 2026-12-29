@@ -54,7 +54,9 @@ uses
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
-  IFACE_VERSION = 56; { v56: the same format; the program's types are
+  IFACE_VERSION = 57; { v57: the same format; a metaclass is named in instance
+                          names with its class's unit (TBox<class of ua.TB>).
+                        v56: the same format; the program's types are
                           qualified in instance names (TBox<prg.TRec>).
                         v55: the same format; a unit's symbols are its name
                           and '.0.' before the declaration's (ua.0.Foo), its

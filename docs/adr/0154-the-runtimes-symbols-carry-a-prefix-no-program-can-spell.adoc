@@ -138,7 +138,7 @@ linked, and the tests find it earlier.
   the symbol table show the symbols, `program.write` for example.
 * The debug records keep `TFoo_Bar` for a method, the form debuggers look it up
   by. An `asm` block that names a method uses the symbol, `TFoo..Bar`.
-* The format version of cached interfaces is 56. Objects made by earlier
+* The format version of cached interfaces is 57. Objects made by earlier
   compilers refer to the earlier symbols and are compiled again. Adding a name
   to the list that had a prefix before requires a new version.
 * The following limits remain:

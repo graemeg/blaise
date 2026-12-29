@@ -132,6 +132,9 @@ type
     procedure TestRun_ProgramTypeInANestedArgument;
     { a generic class of a cached unit still implements its interfaces }
     procedure TestRun_CachedGenericClassKeepsItsInterfaces;
+    { 'class of T' as a type argument, for a class named like one of the
+      generic's own unit }
+    procedure TestRun_MetaclassInATypeArgument;
   end;
 
 implementation
@@ -5234,6 +5237,91 @@ begin
     end.
     ''',
     '3 2');
+end;
+
+procedure TE2EUnitScopeTests.TestRun_MetaclassInATypeArgument;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Ignore('<toolchain not available>');
+    Exit;
+  end;
+  AddUnit('ug', '''
+    unit ug;
+    interface
+    type
+      TShape = class
+        constructor Create(); 
+        function Name(): string;
+      end;
+      TBox<T> = class
+        V: T;
+        function Get(): T;
+      end;
+      TCls = class end;
+    implementation
+    constructor TShape.Create(); begin end;
+    function TShape.Name(): string; begin Result := 'ug'; end;
+    function TBox<T>.Get(): T; begin Result := V; end;
+    end.
+    ''');
+  AssertPrints('a class of the program', '''
+    program m;
+    uses ug, SysUtils;
+    type
+      TShape = class(ug.TShape)
+        N: Int;
+        constructor Create();
+        function Name(): string;
+      end;
+      TShapeClass = class of TShape;
+    constructor TShape.Create(); begin N := 5; end;
+    function TShape.Name(): string; begin Result := 'program ' + IntToStr(N); end;
+    var B: TBox<TShapeClass>;
+    begin
+      B := TBox<TShapeClass>.Create();
+      B.V := TShape;
+      WriteLn(B.V.Create().Name());
+    end.
+    ''',
+    'program 5' + #10);
+  AddUnit('um', '''
+    unit um;
+    interface
+    uses ug;
+    type
+      TCls = class
+        N: Int;
+        constructor Create(); virtual;
+      end;
+      TD = class(TCls) end;
+      TCRef = class of TCls;
+    procedure Go();
+    implementation
+    constructor TCls.Create();
+    begin
+      N := 5;
+    end;
+    procedure Go();
+    var
+      B: TBox<TCRef>;
+      O: TCRef;
+    begin
+      B := TBox<TCRef>.Create();
+      B.V := TD;
+      O := B.Get();
+      WriteLn(O.Create().N);
+    end;
+    end.
+    ''');
+  AssertPrints('a class of a unit', '''
+    program n;
+    uses um;
+    begin
+      Go();
+    end.
+    ''',
+    '5' + #10);
 end;
 
 initialization
