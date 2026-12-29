@@ -2767,10 +2767,14 @@ end;
 procedure TArm64Backend.EmitStoreSlot(const AReg, AName: string);
 var
   Off: Int;
-  Sym: string;
+  Sym, Scr: string;
 begin
   if PromoMove(AReg, AName, True) then
     Exit;
+  { the address goes through x9, unless the value is in it }
+  Scr := 'x9';
+  if AReg = 'x9' then
+    Scr := 'x16';
   if FFrame.TryGetValue(AName, Off) then
   begin
     if FPromo <> nil then
@@ -2779,8 +2783,8 @@ begin
       Self.Emit(Format(#9'stur %s, [x29, #-%d]', [AReg, Off]))
     else
     begin
-      EmitAddSubImm('sub', 'x9', 'x29', Off);
-      Self.Emit(Format(#9'str %s, [x9]', [AReg]));
+      EmitAddSubImm('sub', Scr, 'x29', Off);
+      Self.Emit(Format(#9'str %s, [%s]', [AReg, Scr]));
     end;
     Exit;
   end;
@@ -2798,8 +2802,8 @@ begin
   if (FGlobalNames.IndexOf(Sym) >= 0) or
      IsSymTableVar(AName) then
   begin
-    Self.Emit(Format(#9'adrp x9, _g_%s@PAGE', [Sym]));
-    Self.Emit(Format(#9'str %s, [x9, _g_%s@PAGEOFF]', [AReg, Sym]));
+    Self.Emit(Format(#9'adrp %s, _g_%s@PAGE', [Scr, Sym]));
+    Self.Emit(Format(#9'str %s, [%s, _g_%s@PAGEOFF]', [AReg, Scr, Sym]));
     Exit;
   end;
   InternalError('store to ''' + AName + ''', which is neither a frame slot ' +

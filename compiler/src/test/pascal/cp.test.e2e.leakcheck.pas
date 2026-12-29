@@ -523,6 +523,8 @@ type
     { A floating-point result was lost to the destructor of the owned object
       its method was called on (arm64) }
     procedure TestDebug_FloatResultOfOwnedReceiver;
+    { arm64: parameters that arrive on the stack and live deep in the frame }
+    procedure TestDebug_StackParametersDeepInFrame;
   protected
     { Compile AUnit1Src/AUnit2Src (either may be '') + AProgSrc with the real
       compiler binary on the DEFAULT incremental path (--debug --output),
@@ -8766,6 +8768,42 @@ begin
     '42.00' + LE +
     '42.00' + LE +
     '42.00' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_StackParametersDeepInFrame;
+const
+  Src = '''
+    program Deep;
+    type
+      TB = record X: array[0..39] of Int; end;
+    var G: Int;
+    function F(A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16, A17, A18, A19, A20, A21, A22,
+      A23, A24, A25, A26, A27, A28, A29, A30, A31, A32, A33, A34, A35, A36, A37, A38, A39, A40, A41, A42, A43, A44: Int): Int;
+    begin Result := A0 + A44 * 2 + A35 * 1000 + A20 * 100000; end;
+    function H(A, B, C: Int; const S: string; R1, R2, R3, R4, R5, R6, R7, R8: TB; Z: Int): Int;
+    var Pad: array[0..99] of Int;
+    begin
+      Pad[0] := 1;
+      Result := R1.X[0] + R5.X[1] * 10 + R8.X[39] * 100 + Z * 1000 + Length(S);
+    end;
+    var R: TB; I: Int;
+    begin
+      for I := 0 to 39 do R.X[I] := I + 1;
+      WriteLn(F(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+        23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44));
+      WriteLn(H(1, 2, 3, 'x', R, R, R, R, R, R, R, R, 7));
+    end.
+    ''';
+var
+  Output: string;
+  ExitCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertTrue('compile+run',
+    CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
+  AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
+  AssertEquals('stdout', '2035088' + LE +
+    '11022' + LE, Output);
 end;
 
 initialization
