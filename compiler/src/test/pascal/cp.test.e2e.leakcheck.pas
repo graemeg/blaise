@@ -384,6 +384,10 @@ type
       application, and a thread it owns -- used to outlive the units it
       uses, and its destructor read their already-released globals. }
     procedure TestDebug_ProgramGlobals_ReleasedBeforeUnitFinalization;
+    { the program's variables are released in the order they are declared,
+      whatever their types, and its static variables after them; a static
+      array of objects is among those }
+    procedure TestDebug_ProgramGlobals_ReleasedInDeclarationOrder;
     { BUG-20261214-halt-skips-finalization: Halt(N) runs the same teardown
       as the end of the program -- the program's globals, then every unit's
       finalization section and globals in reverse initialisation order --
@@ -9201,6 +9205,40 @@ begin
     CompileAndRunWithRTLDebugOn(beNative, Src, Output, ExitCode, True));
   AssertEquals('exit 0 (output: ' + Output + ')', 0, ExitCode);
   AssertEquals('stdout', 'done' + LE, Output);
+end;
+
+procedure TE2ELeakCheckTests.TestDebug_ProgramGlobals_ReleasedInDeclarationOrder;
+begin
+  AssertLeakFreeOnAll('''
+    program ReleaseOrder;
+    type
+      II = interface function Id(): Int; end;
+      T = class(TObject, II)
+        N: Int;
+        static var SA: array[0..1] of T;
+        static var SO: T;
+        static var SS: string;
+        function Id(): Int;
+        destructor Destroy; override;
+      end;
+      TR = record O: T; end;
+      TRf = reference to procedure;
+    function T.Id(): Int; begin Result := N; end;
+    destructor T.Destroy; begin Write('~', N, ' '); end;
+    function Mk(N: Int): T; begin Result := T.Create(); Result.N := N; end;
+    function Cap(O: T): TRf; begin Result := procedure() begin Write(O.N) end; end;
+    var
+      A: T; S: string; C: array of T; D: II;
+      [Weak] W: T;
+      [Weak] WI: II;
+      [Unretained] U: T;
+      E: TR; R: TRf; F: array[0..1] of T; Z: T;
+    begin
+      A := Mk(1); S := 'a'; S := S + 'b'; SetLength(C, 1); C[0] := Mk(3); D := Mk(4); E.O := Mk(5); R := Cap(Mk(6)); F[0] := Mk(7); F[1] := Mk(8); Z := Mk(9);
+      W := Z; WI := D; U := Z;
+      T.SA[0] := Mk(10); T.SA[1] := Mk(11); T.SO := Mk(12); T.SS := S + 'c';
+    end.
+    ''', '~1 ~3 ~4 ~5 ~6 ~7 ~8 ~9 ~10 ~11 ~12 ');
 end;
 
 initialization

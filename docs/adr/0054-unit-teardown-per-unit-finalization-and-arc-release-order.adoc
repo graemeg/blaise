@@ -27,11 +27,14 @@ order is:
 2. The ARC release walk over the unit's managed module globals
    (thread-vars excluded — per-thread lifetime; `[Unretained]` excluded —
    non-owning; `[Weak]` slots are cleared, not released).
+   The variables are released in the order they are declared, whatever their
+   types, and the static variables of classes and records after them.
 
 A variable is cleared before its value is released, so a destructor that runs
 during the teardown finds it empty, and may assign to it.
 
-The program's own globals are released before any unit teardown runs.
+The program's own globals are released before any unit teardown runs, in the
+same order.
 
 `Halt(N)` runs the same teardown before the program exits with `N`, as
 FPC and Delphi run the finalization sections on `Halt`.  The program's

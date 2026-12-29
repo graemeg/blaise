@@ -216,7 +216,10 @@ type
     FObjLocals:   TStringList;   { class-typed locals — released at scope exit }
     FWeakLocals:  TStringList;   { [Weak] class/interface locals — the obj slot is
                                    deregistered (_WeakClear) at scope exit }
-    FObjGlobals:  TStringList;   { class-typed globals — released at program exit }
+    FManagedGlobals: TStringList; { managed globals in the order they are
+                                   declared, Objects = type — released at
+                                   the program exit }
+    FWeakGlobals: TStringList;   { the [Weak] ones among them }
     FTlvGlobals:  TStringList;   { threadvar globals — Mach-O TLV descriptors }
     FTlvSize:     TDictionary<string, Int>;  { per-thread storage bytes }
     FGlobalWeak:  TStringList;   { globals bound weak: RTL-unit-owned copies
@@ -228,7 +231,6 @@ type
                                    emitted WEAK so the itab/impllist reference
                                    resolves and cross-unit copies dedup }
     FIntfLocals:  TStringList;   { interface locals (base name) — obj released at exit }
-    FIntfGlobals: TStringList;   { interface globals (prefixed base name) }
     FExcDepth:    Int;       { active exception frames at emission point }
     FExcSlotN:    Int;       { next _excf_N frame slot ordinal }
     FFinallyBodies: TObjectList; { not owned — TCompoundStmt per frame (nil =
@@ -248,9 +250,6 @@ type
     FLoopExcDepth: TStringList;  { FExcDepth at each enclosing loop's entry —
                                    break/continue unwind to it }
     FDynLocals:   TStringList;   { dyn-array locals — released at scope exit }
-    FDynGlobals:  TStringList;   { dyn-array globals — released at exit }
-    FStrGlobals:  TStringList;   { string program globals — released at
-                                   the program exit }
     FRecLocals:   TStringList;   { record locals; Objects = TRecordTypeDesc }
     { BY-VALUE record parameters of the routine being emitted.  The semantic
       pass marks EVERY record param IsVarParam=True ("records pass by reference
@@ -262,10 +261,8 @@ type
       as var/out and dereferenced its value (macOS arm64 on-device crash,
       2026-07-23).  Membership here is the explicit answer. }
     FByValRecParams: TStringList;
-    FRecGlobals:  TStringList;   { record program globals; Objects = desc }
     FRefLocals:   TStringList;   { 'reference to' closure locals — the Env half
                                    (+8) is _ClassRelease'd at scope exit (arkRefEnv) }
-    FRefGlobals:  TStringList;   { 'reference to' closure program globals }
     FGlobalSize:  TDictionary<string, Int>;  { bss size per global }
     FFloatNames:  TStringList;   { program-level float globals (parallel
                                    subset of FGlobalNames' world) }
@@ -1084,7 +1081,11 @@ type
     procedure EmitUnitInit(AUnit: TUnit);
     procedure EmitUnitSection(AUnit: TUnit; AStmts: TObjectList;
       const ASym: string; ARegistry: TStringList; AReleaseUnit: TUnit);
-    procedure EmitUnitGlobalRelease(const AName: string; ATy: TTypeDesc;
+    { Adds the global AName to those the program's end releases, when its type
+      holds a reference and it owns one ([Unretained] does not). }
+    procedure NoteManagedGlobal(const AName: string; ATy: TTypeDesc;
+      AIsWeak, AIsUnretained: Boolean);
+    procedure EmitGlobalRelease(const AName: string; ATy: TTypeDesc;
       AIsWeak: Boolean);
     procedure EmitUnitGlobalReleases(ABlock: TBlock);
     { The program's teardown routine (PROG_TEARDOWN_SYM), in REVERSE
@@ -1459,7 +1460,6 @@ begin
   FRtmpBusySize := TStringList.Create();
   FRtmpFree := TStringList.Create();
   FRtmpFreeSize := TStringList.Create();
-  FStrGlobals  := TStringList.Create();
   FModuleVarNames := TStringList.Create();
   FOwnModuleVars := TStringList.Create();
   FOwnModuleVars.Sorted := True;
@@ -1480,28 +1480,25 @@ begin
   FUnitEmittedClasses := TObjectList.Create(False);
   FObjLocals   := TStringList.Create();
   FWeakLocals  := TStringList.Create();
-  FObjGlobals  := TStringList.Create();
+  FManagedGlobals := TStringList.Create();
+  FWeakGlobals := TStringList.Create();
   FTlvGlobals  := TStringList.Create();
   FTlvSize     := TDictionary<string, Int>.Create();
   FGlobalWeak  := TStringList.Create();
   FIntfDecls   := TObjectList.Create(False);
   FGenericIntfInstances := TObjectList.Create(False);
   FIntfLocals  := TStringList.Create();
-  FIntfGlobals := TStringList.Create();
   FFinallyBodies := TObjectList.Create(False);
   FFinallyForBase := TList<Int>.Create();
   FHeldKinds := TList<Int>.Create();
   FHeldLoops := TList<Int>.Create();
   FLoopExcDepth := TStringList.Create();
   FDynLocals := TStringList.Create();
-  FDynGlobals := TStringList.Create();
   FRecLocals   := TStringList.Create();
   FByValRecParams := TStringList.Create();
   FCapVarParams := TStringList.Create();
   FFrameVarParams := TStringList.Create();
-  FRecGlobals  := TStringList.Create();
   FRefLocals   := TStringList.Create();
-  FRefGlobals  := TStringList.Create();
   FGlobalSize  := TDictionary<string, Int>.Create();
   FFrameSize   := 0;
   FLabelN      := 0;
@@ -1532,14 +1529,11 @@ begin
   FEnvPacked.Free();
   FHandlerVars.Free();
   FGlobalSize.Free();
-  FRecGlobals.Free();
   FRecLocals.Free();
   FByValRecParams.Free();
   FCapVarParams.Free();
   FFrameVarParams.Free();
   FRefLocals.Free();
-  FRefGlobals.Free();
-  FStrGlobals.Free();
   FModuleVarNames.Free();
   FOwnModuleVars.Free();
   FUnitInits.Free();
@@ -1556,21 +1550,20 @@ begin
   FDynElemHooks.Free();
   FObjLocals.Free();
   FWeakLocals.Free();
-  FObjGlobals.Free();
+  FManagedGlobals.Free();
+  FWeakGlobals.Free();
   FTlvGlobals.Free();
   FTlvSize.Free();
   FGlobalWeak.Free();
   FIntfDecls.Free();
   FGenericIntfInstances.Free();
   FIntfLocals.Free();
-  FIntfGlobals.Free();
   FFinallyBodies.Free();
   FFinallyForBase.Free();
   FHeldKinds.Free();
   FHeldLoops.Free();
   FLoopExcDepth.Free();
   FDynLocals.Free();
-  FDynGlobals.Free();
   FStrLocals.Free();
   FRtmpBusy.Free();
   FRtmpBusySize.Free();
@@ -22704,8 +22697,6 @@ begin
       FRecordDecls.Add(TDcl);
   end;
 
-  RegisterClassVars(AProg.Block.TypeDecls);
-  RegisterGenericStatics(AProg.GenericInstances, AProg.GenericRecordInstances);
   { Program-level variables become globals (int-family only for now). }
   for I := 0 to AProg.Block.Decls.Count - 1 do
   begin
@@ -22736,29 +22727,15 @@ begin
         FGlobalSize.Add(VD.Names.Strings[J], 16);
       if VD.InitConst <> nil then
         RegisterGlobalInit(VD.Names.Strings[J], VD);
-      if VD.ResolvedType.Kind = tyString then
-        FStrGlobals.Add(VD.Names.Strings[J]);
-      if (VD.ResolvedType.Kind = tyClass) and not VD.IsWeak and not VD.IsUnretained then
-        FObjGlobals.Add(VD.Names.Strings[J]);
-      if VD.ResolvedType.Kind = tyDynArray then
-        FDynGlobals.Add(VD.Names.Strings[J]);
-      { a 'reference to' closure global co-owns its Env — release at program
-        exit (arkRefEnv). }
-      if (VD.ResolvedType.Kind = tyProcedural) and
-         TProceduralTypeDesc(VD.ResolvedType).IsReference then
-        FRefGlobals.Add(VD.Names.Strings[J]);
+      NoteManagedGlobal(VD.Names.Strings[J], VD.ResolvedType, VD.IsWeak,
+        VD.IsUnretained);
       if VD.ResolvedType.Kind = tyInterface then
       begin
         FGlobalNames.Add(VD.Names.Strings[J] + '.itab');
         FGlobalSize.Add(VD.Names.Strings[J] + '.itab', 8);
-        if not (VD.IsWeak or VD.IsUnretained) then
-          FIntfGlobals.Add(VD.Names.Strings[J]);
       end;
       if VD.ResolvedType.Kind in [tyRecord, tyStaticArray] then
-      begin
-        FRecGlobals.AddObject(VD.Names.Strings[J], VD.ResolvedType);
-        FGlobalSize.Add(VD.Names.Strings[J], VD.ResolvedType.RawSize());
-      end
+        FGlobalSize.Add(VD.Names.Strings[J], VD.ResolvedType.RawSize())
       else if (VD.ResolvedType is TSetTypeDesc) and
               TSetTypeDesc(VD.ResolvedType).IsJumbo() then
         { a JUMBO set is an inline byte bitmap; RawSize is already rounded
@@ -22772,6 +22749,9 @@ begin
         FGlobalSize.Add(VD.Names.Strings[J], 8);
     end;
   end;
+  { after the variables, as a unit's teardown releases them }
+  RegisterClassVars(AProg.Block.TypeDecls);
+  RegisterGenericStatics(AProg.GenericInstances, AProg.GenericRecordInstances);
 
   { Generic RECORD instances need no registration here — a record carries no
     typeinfo and no vtable, so unlike a generic CLASS instance there is nothing
@@ -23527,8 +23507,17 @@ begin
   FFrameSize := 0;
 end;
 
-{ Release one global of a unit, in its teardown: the slot AName, of type ATy. }
-procedure TArm64Backend.EmitUnitGlobalRelease(const AName: string;
+procedure TArm64Backend.NoteManagedGlobal(const AName: string;
+  ATy: TTypeDesc; AIsWeak, AIsUnretained: Boolean);
+begin
+  if AIsUnretained or (ArcScopeExitReleaseKind(ATy) = arkNone) then Exit;
+  FManagedGlobals.AddObject(AName, ATy);
+  if AIsWeak then
+    FWeakGlobals.Add(AName);
+end;
+
+{ Release one global in a teardown: the slot AName, of type ATy. }
+procedure TArm64Backend.EmitGlobalRelease(const AName: string;
   ATy: TTypeDesc; AIsWeak: Boolean);
 begin
   case ArcScopeExitReleaseKind(ATy) of
@@ -23576,7 +23565,7 @@ end;
   vars, [Unretained]), so the predicate that decides whether a final exists
   and the walk inside it agree.  Every symbol released here is recorded in
   FFiniReleased: in a whole-program build the unit's globals also sit in the
-  program-exit lists, and _main must not release them a second time. }
+  program-exit list, and _main must not release them a second time. }
 procedure TArm64Backend.EmitUnitGlobalReleases(ABlock: TBlock);
 var
   I, J: Int;
@@ -23596,7 +23585,7 @@ begin
     for J := 0 to VD.Names.Count - 1 do
     begin
       N := GlobalSym(VD.Names.Strings[J]);
-      EmitUnitGlobalRelease(N, VD.ResolvedType, VD.IsWeak);
+      EmitGlobalRelease(N, VD.ResolvedType, VD.IsWeak);
     end;
   end;
   Statics := TObjectList.Create(False);
@@ -23604,7 +23593,7 @@ begin
   for I := 0 to Statics.Count - 1 do
   begin
     F := TFieldDecl(Statics.Items[I]);
-    EmitUnitGlobalRelease(F.ClassVarEmitName, F.ResolvedType, F.IsWeak);
+    EmitGlobalRelease(F.ClassVarEmitName, F.ResolvedType, F.IsWeak);
   end;
 end;
 
@@ -23614,7 +23603,7 @@ end;
   methods the semantic pass rewrites a bare reference to an identifier of
   that name, so registering the global is what makes those loads and stores
   resolve; the qualified TFoo.X forms are lowered against the same slot.
-  Managed kinds join the program-exit release lists like any global. }
+  Managed kinds join the program-exit release list like any global. }
 procedure TArm64Backend.RegisterClassVars(ATypeDecls: TObjectList);
 var
   I, J: Int;
@@ -23644,27 +23633,14 @@ begin
       T := FDecl.ResolvedType;
       if FGlobalNames.IndexOf(N) >= 0 then Continue;
       FGlobalNames.Add(N);
-      if T.Kind = tyString then
-        FStrGlobals.Add(N);
-      if (T.Kind = tyClass) and not FDecl.IsWeak and not FDecl.IsUnretained then
-        FObjGlobals.Add(N);
-      if T.Kind = tyDynArray then
-        FDynGlobals.Add(N);
-      if (T.Kind = tyProcedural) and TProceduralTypeDesc(T).IsReference then
-        FRefGlobals.Add(N);
+      NoteManagedGlobal(N, T, FDecl.IsWeak, FDecl.IsUnretained);
       if T.Kind = tyInterface then
       begin
         FGlobalNames.Add(N + '.itab');
         FGlobalSize.Items[N + '.itab'] := 8;
-        if not (FDecl.IsWeak or FDecl.IsUnretained) then
-          FIntfGlobals.Add(N);
       end;
       if T.Kind in [tyRecord, tyStaticArray] then
-      begin
-        if T.Kind = tyRecord then
-          FRecGlobals.AddObject(N, T);
-        FGlobalSize.Items[N] := T.RawSize();
-      end
+        FGlobalSize.Items[N] := T.RawSize()
       else if IsMethodPtrType(T) then
         FGlobalSize.Items[N] := 16
       else
@@ -23677,7 +23653,7 @@ end;
   bare emit name the semantic pass gives it (DefineGenericStaticVar), so the
   copies every instantiating object carries collapse into one slot at link
   time, as the instance's methods do (BUG-004).  A managed one is NOT added
-  to the per-kind release lists: releasing it in this object's teardown
+  to the release list: releasing it in this object's teardown
   would free it while a unit finalized later may still read it, and every
   instantiating object would release the one merged slot.  It is recorded
   in FGenStatic for a release routine and an RTL registration instead. }
@@ -23796,46 +23772,12 @@ begin
     Teardown").  Each is cleared before its release, so a destructor the
     release runs finds it nil, as after an assignment of nil.  A unit-owned global is released by its unit's final below,
     never here (FFiniReleased) -- in a whole-program build the unit's
-    globals share these lists with the program's. }
-  for I := 0 to FStrGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FStrGlobals.Strings[I]) >= 0 then Continue;
-    EmitArcClearSlot(FStrGlobals.Strings[I], '_StringRelease');
-  end;
-  for I := 0 to FRecGlobals.Count - 1 do
-    if AggHasManaged(TTypeDesc(FRecGlobals.Objects[I])) and
-       (FFiniReleased.IndexOf(FRecGlobals.Strings[I]) < 0) then
-    begin
-      Self.Emit(#9'str x19, [sp, #-16]!');
-      EmitSlotAddr('x19', FRecGlobals.Strings[I]);
-      Self.EmitManagedReleaseAt(TTypeDesc(FRecGlobals.Objects[I]),
-        'x19', True);
-      Self.Emit(#9'ldr x19, [sp], #16');
-    end;
-  for I := 0 to FObjGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FObjGlobals.Strings[I]) >= 0 then Continue;
-    EmitArcClearSlot(FObjGlobals.Strings[I], '_ClassRelease');
-  end;
-  for I := 0 to FIntfGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FIntfGlobals.Strings[I]) >= 0 then Continue;
-    EmitArcClearSlot(FIntfGlobals.Strings[I], '_ClassRelease');
-  end;
-  for I := 0 to FDynGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FDynGlobals.Strings[I]) >= 0 then Continue;
-    EmitArcClearSlot(FDynGlobals.Strings[I], '_DynArrayRelease');
-  end;
-  { release the Env half of 'reference to' closure globals (arkRefEnv) }
-  for I := 0 to FRefGlobals.Count - 1 do
-  begin
-    if FFiniReleased.IndexOf(FRefGlobals.Strings[I]) >= 0 then Continue;
-    EmitSlotAddr('x9', FRefGlobals.Strings[I]);
-    Self.Emit(#9'ldr x0, [x9, #8]');
-    Self.Emit(#9'stp xzr, xzr, [x9]');
-    EmitCallSym('_ClassRelease');
-  end;
+    globals share this list with the program's. }
+  for I := 0 to FManagedGlobals.Count - 1 do
+    if FFiniReleased.IndexOf(FManagedGlobals.Strings[I]) < 0 then
+      EmitGlobalRelease(FManagedGlobals.Strings[I],
+        TTypeDesc(FManagedGlobals.Objects[I]),
+        FWeakGlobals.IndexOf(FManagedGlobals.Strings[I]) >= 0);
   { last, the unit teardowns in REVERSE initialisation order: each runs its
     finalization section, then releases the unit's managed globals }
   for I := FUnitFinals.Count - 1 downto 0 do
@@ -23977,25 +23919,14 @@ begin
         FGlobalWeak.Add(N);
       if VD.InitConst <> nil then
         RegisterGlobalInit(N, VD);
-      if VD.ResolvedType.Kind = tyString then
-        FStrGlobals.Add(N);
-      if (VD.ResolvedType.Kind = tyClass) and not VD.IsWeak and not VD.IsUnretained then
-        FObjGlobals.Add(N);
-      if VD.ResolvedType.Kind = tyDynArray then
-        FDynGlobals.Add(N);
+      NoteManagedGlobal(N, VD.ResolvedType, VD.IsWeak, VD.IsUnretained);
       if VD.ResolvedType.Kind = tyInterface then
       begin
         FGlobalNames.Add(N + '.itab');
         FGlobalSize.Add(N + '.itab', 8);
-        if not (VD.IsWeak or VD.IsUnretained) then
-          FIntfGlobals.Add(N);
       end;
       if VD.ResolvedType.Kind in [tyRecord, tyStaticArray] then
-      begin
-        if VD.ResolvedType.Kind = tyRecord then
-          FRecGlobals.AddObject(N, VD.ResolvedType);
-        FGlobalSize.Add(N, VD.ResolvedType.RawSize());
-      end
+        FGlobalSize.Add(N, VD.ResolvedType.RawSize())
       else if IsMethodPtrType(VD.ResolvedType) then
         FGlobalSize.Add(N, 16)    { closure / method-pointer: Code + Env }
       else if (VD.ResolvedType is TSetTypeDesc) and
