@@ -1251,6 +1251,7 @@ begin
         how a free routine looks, and arm64's statement-call path dropped
         Self for an inherited method imported from a cached .bif. }
       MDecl.OwnerTypeName := AEntry.Name;
+      ASemantic.NameOverloadSlot(RT, MDecl);
       { an itab thunk dispatching through the slot needs the result type }
       if (MDecl.VTableSlot >= 0) and not MDecl.IsConstructor then
         RT.SetVTableRetType(MDecl.VTableSlot, MDecl.ResolvedReturnType);

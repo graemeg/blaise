@@ -2100,6 +2100,10 @@ type
     procedure FillImportedInterface(AIntf: TInterfaceTypeDesc);
     procedure EndImportedNames;
     procedure FinishImportedInstances;
+    { The vtable slot of ADecl, an overload of an imported class, goes by its
+      signature, as in the analysis of the source: an override in another unit
+      looks for that. }
+    procedure NameOverloadSlot(AType: TRecordTypeDesc; ADecl: TMethodDecl);
 
     { Register a TUnitInterface in FUnitIfaces, keyed by AIface.Name.
       AIface is NOT owned — caller (Blaise.pas) retains lifetime.
@@ -10117,6 +10121,15 @@ begin
   finally
     FTable.SuppressVisibility := FTable.SuppressVisibility - 1;
   end;
+end;
+
+procedure TSemanticAnalyser.NameOverloadSlot(AType: TRecordTypeDesc;
+  ADecl: TMethodDecl);
+begin
+  if ADecl.IsOverload and (ADecl.VTableSlot >= 0) and
+     (ADecl.VTableSlot < AType.VTableCount()) then
+    AType.VTableEntryAt(ADecl.VTableSlot).MethName :=
+      ADecl.Name + '$' + MangleParamSig(ADecl);
 end;
 
 procedure TSemanticAnalyser.FinishImportedInstances;

@@ -123,6 +123,8 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { an override of one overload of a virtual method of the unit }
+    procedure TestOverrideOfOverload_FromCache;
     { a generic method of the unit }
     procedure TestNestedTypeInGenericMethod_FromCache;
     { the parameter of an anonymous method in a method of the unit }
@@ -1884,6 +1886,40 @@ const
 begin
   AssertFromSourceAndCache('k6u', UnitSrc, 'k6p', ProgSrc,
     '7' + #10);
+end;
+
+procedure TSepCompileTests.TestOverrideOfOverload_FromCache;
+const
+  UnitSrc =
+    '''
+    unit uo1;
+    interface
+    type
+      TR = record A, B: Int64; end;
+      TK = class
+        function F(V: Int): Int; overload; virtual;
+        function F(V: TR): Int; overload; virtual;
+        function F(V: string): Int; overload; virtual;
+      end;
+    implementation
+    function TK.F(V: Int): Int; begin Result := 1 end;
+    function TK.F(V: TR): Int; begin Result := 2 end;
+    function TK.F(V: string): Int; begin Result := 3 end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program uo1p;
+    uses uo1;
+    type TL = class(TK) function F(V: string): Int; overload; override; function F(V: TR): Int; overload; override; end;
+    function TL.F(V: string): Int; begin Result := 30 end;
+    function TL.F(V: TR): Int; begin Result := 20 end;
+    var K: TK; R: TR;
+    begin K := TL.Create(); WriteLn(K.F(1), ' ', K.F('a'), ' ', K.F(R)) end.
+    ''';
+begin
+  AssertFromSourceAndCache('uo1', UnitSrc, 'uo1p', ProgSrc,
+    '1 30 20' + #10);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;
