@@ -31,12 +31,18 @@ type
       locals that had gone }
     procedure TestGroup_FreeWaitsForStragglers;
     procedure TestGroup_SpawnAfterCancelIsCancelled;
-    { GH #280: the last child and the deadline watchdog used the group after
-      the fiber waiting for it had freed it }
     { A group released by an exception's unwinding: its Destroy parks the
       fiber in the middle of the walk, and other fibers of that thread raise
       meanwhile (the thread kept a pointer to the parked fiber's walk). }
     procedure TestGroup_ReleasedWhileUnwinding;
+    { The last reference to a group went in one of its children, which then
+      waited for itself }
+    procedure TestGroup_LastReferenceInAChild;
+    { What a child's body captured raised when it was released: the child was
+      never counted out, and Wait did not return }
+    procedure TestGroup_RaisingCapture;
+    { GH #280: the last child and the deadline watchdog used the group after
+      the fiber waiting for it had freed it }
     procedure TestGroup_ManyShortGroupsWithDeadline;
   end;
 
@@ -337,6 +343,77 @@ begin
     SpawnFiber(@TgUnwindRunner, nil);
   RunSchedulerMC(4);
   AssertEquals('every exception arrived', 16 * 200, GTgRan);
+end;
+
+procedure TgOwnedByChild;
+var
+  G: TTaskGroup;
+begin
+  { its watchdog must go with it, too }
+  G := TTaskGroup.Create(5000);
+  G.Spawn(procedure
+    begin
+      G.Spawn(procedure begin FiberSleep(5000); end);
+      FiberSleep(1);
+      _AtomicAddInt32(@GTgRan, 1);
+    end);
+end;
+
+procedure TgOwnedByChildRunner(Arg: Pointer);
+begin
+  TgOwnedByChild();
+  _AtomicAddInt32(@GTgRan, 1);
+end;
+
+procedure TTaskGroupTests.TestGroup_LastReferenceInAChild;
+var
+  Started: Int64;
+begin
+  GTgRan := 0;
+  Started := MonotonicNowNs();
+  SpawnFiber(@TgOwnedByChildRunner, nil);
+  RunScheduler();
+  AssertEquals('the child and its spawner ended', 2, GTgRan);
+  AssertTrue('the other child was cancelled',
+    MonotonicNowNs() - Started < Int64(4000000000));
+end;
+
+type
+  TTgRaising = class
+    destructor Destroy; override;
+  end;
+
+destructor TTgRaising.Destroy;
+begin
+  raise Exception.Create('capture');
+end;
+
+procedure TgSpawnCapture(G: TTaskGroup);
+var
+  C: TTgRaising;
+begin
+  C := TTgRaising.Create();
+  G.Spawn(procedure begin if C <> nil then _AtomicAddInt32(@GTgRan, 1); end);
+end;
+
+procedure TgRaisingCaptureRunner(Arg: Pointer);
+var
+  G: TTaskGroup;
+begin
+  G := TTaskGroup.Create(0);
+  TgSpawnCapture(G);
+  if not G.Wait() and (G.FailMessage = 'capture') then
+    GTgResult := 1;
+end;
+
+procedure TTaskGroupTests.TestGroup_RaisingCapture;
+begin
+  GTgRan := 0;
+  GTgResult := -1;
+  SpawnFiber(@TgRaisingCaptureRunner, nil);
+  RunScheduler();
+  AssertEquals('the body ran', 1, GTgRan);
+  AssertEquals('the group failed with the exception', 1, GTgResult);
 end;
 
 procedure TTaskGroupTests.TestGroup_ManyShortGroupsWithDeadline;

@@ -193,6 +193,7 @@ type
     procedure WatchDeadline;
     procedure StopWatchdog;
     function Wait: Boolean;
+    function InChild: Boolean;
     { Cancel whatever still runs and wait for it. }
     procedure Finish;
   public
@@ -520,10 +521,22 @@ begin
       ;   { cancellation is a normal, non-failing end for a child }
     on E: Exception do
       Self.State.Fail(E.Message);
+    on E: TObject do      { any object can be raised }
+      Self.State.Fail(E.ClassName);
   end;
   { What the closure captured goes before the group is told: the fiber that
-    waits may then free what the captures refer to. }
-  Self.Body := nil;
+    waits may then free what the captures refer to.  A destructor that raises
+    here fails the group, as the body would. }
+  try
+    Self.Body := nil;
+  except
+    on E: EFiberCancelled do
+      ;
+    on E: Exception do
+      Self.State.Fail(E.Message);
+    on E: TObject do
+      Self.State.Fail(E.ClassName);
+  end;
   Self.State.ChildFinished(Self);
 end;
 
@@ -541,10 +554,26 @@ begin
   inherited Destroy();
 end;
 
+{ True in the fiber of one of the children, whose body may hold the last
+  reference to the group. }
+function TGroupState.InChild: Boolean;
+var
+  Child: TGroupChild;
+begin
+  pthread_mutex_lock(@Self.FMtx[0]);
+  Child := Self.FFirstChild;
+  while (Child <> nil) and (Child.Task <> CurrentFiberTask()) do
+    Child := Child.Next;
+  pthread_mutex_unlock(@Self.FMtx[0]);
+  Result := Child <> nil;
+end;
+
 procedure TGroupState.Finish;
 begin
   Self.CancelAll();
-  if CurrentFiberTask() <> nil then
+  { a child cannot wait for itself: when it lets the group go, the others are
+    cancelled and end on their own }
+  if (CurrentFiberTask() <> nil) and not Self.InChild() then
   begin
     pthread_mutex_lock(@Self.FMtx[0]);
     if Self.FRemaining > 0 then
@@ -557,7 +586,10 @@ begin
       Self.FWatchWaiters.Park(@Self.FMtx[0], TFiberWaiter.Create(), True)
     else
       pthread_mutex_unlock(@Self.FMtx[0]);
-  end;
+  end
+  else
+    { it would sleep out the deadline and hold up the scheduler }
+    Self.StopWatchdog();
   { A watchdog that never ran would keep this object through its closure. }
   pthread_mutex_lock(@Self.FMtx[0]);
   Self.FDeadlineTask := nil;
@@ -735,7 +767,8 @@ destructor TTaskGroup.Destroy;
 begin
   { A child's body refers to what its spawner owns: cancel whatever still
     runs and wait for it, also in a fiber that was itself cancelled.
-    Off-scheduler nothing can be waited for (and nothing runs). }
+    Off-scheduler nothing can be waited for (and nothing runs), nor in a
+    child of this group. }
   Self.FState.Finish();
   inherited Destroy();
 end;
