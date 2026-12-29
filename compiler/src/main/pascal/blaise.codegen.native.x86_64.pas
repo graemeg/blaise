@@ -4322,6 +4322,16 @@ begin
   end
   else
   begin
+    { an accessor marked `overload` has its signature in its symbol }
+    if AOwnerDesc is TRecordTypeDesc then
+      Sym := TRecordTypeDesc(AOwnerDesc).FindMethodSym(AMethod)
+    else
+      Sym := '';
+    if StrPos('$', Sym) >= 0 then
+    begin
+      Self.Emit(#9'callq ' + NativeMangle(Sym));
+      Exit;
+    end;
     { spelled as the method's own ResolvedEmitName is (uSemantic.OwnSymbol) }
     Sym := MemberSymName(Self.ClassSymFor(AOwnerDesc, AOwnerType),
       NativeMangle(AMethod));
@@ -6064,14 +6074,16 @@ var
   RC: TRecReturnClass;
 begin
   Result := '';
-  if not Self.ResolveItabEntry(AClassRT, AIntf, AIntf.MethodName(AIndex),
-    VSlot, Sym, RetType) then
+  if not Self.ResolveItabEntry(AClassRT, AIntf, AIndex, VSlot,
+    Sym, RetType) then
     Exit;
   if VSlot < 0 then
     Exit(NativeMangle(Sym));
   { A result type the semantic pass did not record on the slot: resolve the
     interface's own spelling of it. }
   RetName := AIntf.MethodReturnTypeName(AIndex);
+  if RetType = nil then
+    RetType := AIntf.MethodReturnType(AIndex);
   if (RetType = nil) and (RetName <> '') and (FSymTable <> nil) then
   begin
     RetType := FSymTable.FindType(RetName);

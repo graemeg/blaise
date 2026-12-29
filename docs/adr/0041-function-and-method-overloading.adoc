@@ -149,3 +149,21 @@ An override replaces the method it overrides in the merged set: a call
 through the descendant finds one candidate of that signature, not two.
 `inherited Name(args)`, a constructor included, resolves among the
 parent's overloads by the same rules as any other call.
+
+Without `overload` the slot is found by the method's name, and the override
+must then have the parameters and the result of the method it overrides: a
+call through the ancestor passes what the ancestor declares.  The same holds
+for the method that implements one of an interface.  It is the nearest one of
+that name, in the class or an ancestor, with the interface method's parameters
+and result; of several overloads the one that matches, wherever it stands.
+
+The types must be the same, however they are written: an alias, a set written
+out and a procedural type of the same shape match.  A subrange and its host
+type do not.  Two differences are allowed: `const`, as the argument is passed
+alike, and a result of a class that descends from the declared one.  A virtual
+constructor is judged like any other method.
+
+The types that an interface's methods name are those of the unit that declares
+the interface, also where another unit implements or calls it.  An instance of
+a generic interface names those of its generic's unit, and its type arguments
+are what they were where the instance was written.

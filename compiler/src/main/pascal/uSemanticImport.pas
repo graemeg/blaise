@@ -936,12 +936,7 @@ begin
       IntfDesc.Parent := TInterfaceTypeDesc(Parent);
       CompleteAncestor(IntfDesc.Parent, AIface, ATable, ASemantic);
       { Inherit parent methods so FindMethod walks transparently. }
-      for I := 0 to IntfDesc.Parent.MethodCount() - 1 do
-        IntfDesc.AddMethod(
-          IntfDesc.Parent.MethodName(I),
-          IntfDesc.Parent.MethodReturnTypeName(I),
-          IntfDesc.Parent.MethodParamVarFlagsStr(I),
-          IntfDesc.Parent.CloneMethodParams(I));
+      IntfDesc.InheritMethods(IntfDesc.Parent);
     end;
   end;
 
@@ -949,7 +944,7 @@ begin
   begin
     M := TMethodDecl(IntfDef.Methods.Items[I]);
     IntfDesc.AddMethod(M.Name, M.ReturnTypeName, ParamVarFlags(M),
-      ImportIntfParamInfos(M, ATable, AUnitName));
+      ImportIntfParamInfos(M, ATable, AUnitName), AUnitName);
   end;
 
   { Register interface properties.  Accessors are always interface methods
@@ -1164,6 +1159,7 @@ var
   MDecl:    TMethodDecl;
   I, J:     Int;
   SavedOwner: string;
+  Problem: string;
   Body: TRecordTypeDesc;
 begin
   ClassDef := TClassTypeDef(AEntry.Def);
@@ -1277,7 +1273,11 @@ begin
       Intf := ResolveImportTypeName(StripUnitQualifier(ParentName), ATable,
         ASemantic);
     if Intf is TInterfaceTypeDesc then
+    begin
       RT.AddImplements(TInterfaceTypeDesc(Intf));
+      if ASemantic <> nil then
+        ASemantic.BindIntfMethods(RT, TInterfaceTypeDesc(Intf), Problem);
+    end;
   end;
 
   SetImportedBody(RT, ASemantic);

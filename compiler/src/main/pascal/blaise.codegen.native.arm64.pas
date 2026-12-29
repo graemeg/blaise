@@ -20434,6 +20434,13 @@ begin
   D := AOwnerDesc;
   if (D = nil) and (FSymTable <> nil) then
     D := FSymTable.FindType(AOwnerType);
+  { an accessor marked `overload` has its signature in its symbol }
+  if D is TRecordTypeDesc then
+  begin
+    Result := TRecordTypeDesc(D).FindMethodSym(AMethod);
+    if Pos('$', Result) >= 0 then
+      Exit(DarwinSym(CodegenMangle(Result)));
+  end;
   { The prefix is spelled exactly as the method DEFINITION's name is, by the
     semantic pass's MangleUnitPrefix ('async.fibers.0.').  ClassPrefixOwner
     decides WHETHER a prefix applies (the program and System: none). }
@@ -21478,7 +21485,7 @@ begin
             is reached through this (possibly static-class) itab
             (BUG-20261215-intf-virtual-dispatch); any other method binds to
             its symbol. }
-          if ResolveItabEntry(ClassRT, ID, ID.MethodName(K), VSlot, MSym,
+          if ResolveItabEntry(ClassRT, ID, K, VSlot, MSym,
             RetType) then
           begin
             if VSlot >= 0 then

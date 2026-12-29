@@ -97,6 +97,8 @@ type
     { Parents and members declared after the interface }
     procedure TestSemantic_ClassBeforeItsInterface_ChecksMethods;
     procedure TestSemantic_GenericClass_LacksInterfaceMethod;
+    procedure TestSemantic_InterfaceMethod_OtherSignature_Rejected;
+    procedure TestSemantic_Override_OtherSignature_Rejected;
     procedure TestSemantic_CyclicGenericIntf_Rejected;
     procedure TestSemantic_CyclicGenericIntfInheritance_Rejected;
 
@@ -801,6 +803,142 @@ begin
       ''');
   AssertTrue(Msg, Pos('does not implement method ''Get'' from interface ' +
     '''IVal''', Msg) >= 0);
+end;
+
+procedure TInterfaceTests.TestSemantic_InterfaceMethod_OtherSignature_Rejected;
+var
+  Msg: string;
+begin
+  { it was called with what the interface declares }
+  Msg := SemanticError('''
+      program m1;
+      type
+        TS = record X, Y, Z: Int64; end;
+        IA = interface procedure P(A: TS); end;
+        TK = class(TObject, IA)
+          type TS = record X: Int64; end;
+          procedure P(A: TS);
+        end;
+      procedure TK.P(A: TS); begin WriteLn('p ', A.X) end;
+      var X: IA; U: TS;
+      begin
+        X := TK.Create(); U.X := 42; X.P(U);
+      end.
+      ''');
+  AssertTrue('m1: ' + Msg, Pos(
+    'from interface ''IA'': its ''P'' is declared (TK.TS)',
+    Msg) >= 0);
+  Msg := SemanticError('''
+      program m2;
+      type
+        TS = record X, Y, Z: Int64; end;
+        TT = record X: Int64; end;
+        IA = interface procedure P(A: TS); end;
+        TK = class(TObject, IA)
+          procedure P(A: TT);
+        end;
+      procedure TK.P(A: TT); begin WriteLn('p ', A.X) end;
+      var X: IA; U: TS;
+      begin
+        X := TK.Create(); U.X := 42; X.P(U);
+      end.
+      ''');
+  AssertTrue('m2: ' + Msg, Pos(
+    'from interface ''IA'': its ''P'' is declared (TT)',
+    Msg) >= 0);
+  Msg := SemanticError('''
+      program B6;
+      type
+        TS = record X, Y, Z: Int64; end;
+        IA = interface function P: TS; end;
+        TK = class(TObject, IA)
+          type TS = record X: Int64; end;
+          function P: TS;
+        end;
+      function TK.P: TS; begin Result.X := 4 end;
+      var X: IA;
+      begin X := TK.Create(); WriteLn(X.P().Z) end.
+      ''');
+  AssertTrue('B6: ' + Msg, Pos(
+    'from interface ''IA'': its ''P'' is declared (): TS',
+    Msg) >= 0);
+  Msg := SemanticError('''
+      program q9;
+      type
+        IA = interface function F(): Int; end;
+        TK = class(TObject, IA) function F(): string; end;
+      function TK.F(): string; begin Result := 'a' end;
+      begin end.
+      ''');
+  AssertTrue('q9: ' + Msg, Pos(
+    'from interface ''IA'': its ''F'' is declared (): string',
+    Msg) >= 0);
+end;
+
+procedure TInterfaceTests.TestSemantic_Override_OtherSignature_Rejected;
+var
+  Msg: string;
+begin
+  { it was called with what the ancestor declares }
+  Msg := SemanticError('''
+      program m3;
+      type
+        TS = record X, Y, Z: Int64; end;
+        TB = class procedure P(A: TS); virtual; end;
+        TK = class(TB)
+          type TS = record X: Int64; end;
+          procedure P(A: TS); override;
+        end;
+      procedure TB.P(A: TS); begin end;
+      procedure TK.P(A: TS); begin WriteLn('p ', A.X) end;
+      var X: TB; U: TS;
+      begin
+        X := TK.Create(); U.X := 42; X.P(U);
+      end.
+      ''');
+  AssertTrue('m3: ' + Msg, Pos(
+    '''TK.P'' does not match the method of ''TB'' it overrides',
+    Msg) >= 0);
+  Msg := SemanticError('''
+      program q6;
+      type
+        TB = class function P(A: Int): Int; virtual; end;
+        TK = class(TB) function P(A, B: Int): string; override; end;
+      function TB.P(A: Int): Int; begin Result := A end;
+      function TK.P(A, B: Int): string; begin Result := 'k' end;
+      var X: TB;
+      begin X := TK.Create(); WriteLn(X.P(4)) end.
+      ''');
+  AssertTrue('q6: ' + Msg, Pos(
+    '''TK.P'' does not match the method of ''TB'' it overrides',
+    Msg) >= 0);
+  Msg := SemanticError('''
+      program E2;
+      type
+        TB = class constructor Create(A: Int); virtual; end;
+        TK = class(TB) constructor Create(A: string); override; end;
+        TC = class of TB;
+      constructor TB.Create(A: Int); begin WriteLn('b', A) end;
+      constructor TK.Create(A: string); begin WriteLn('k') ; WriteLn(Length(A)) end;
+      var C: TC;
+      begin C := TK; C.Create(5) end.
+      ''');
+  AssertTrue('E2: ' + Msg, Pos(
+    '''TK.Create'' does not match the method of ''TB'' it overrides',
+    Msg) >= 0);
+  Msg := SemanticError('''
+      program q10;
+      type
+        TB = class procedure P(A: string); virtual; end;
+        TK<T> = class(TB) procedure P(A: T); override; end;
+      procedure TB.P(A: string); begin end;
+      procedure TK<T>.P(A: T); begin end;
+      var X: TK<string>; Y: TK<Int>;
+      begin X := TK<string>.Create(); Y := TK<Int>.Create() end.
+      ''');
+  AssertTrue('q10: ' + Msg, Pos(
+    '''TK<Int64>.P'' does not match the method of ''TB'' it overrides',
+    Msg) >= 0);
 end;
 
 procedure TInterfaceTests.TestSemantic_CyclicGenericIntf_Rejected;

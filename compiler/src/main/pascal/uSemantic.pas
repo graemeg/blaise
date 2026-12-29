@@ -103,6 +103,7 @@ type
     ViewUnit: string;
     ViewFloor: Int;
     ViewPins: TStringList;
+    [Unretained] Provider: TUsesChainProvider;
     [Unretained] InClass, MethodOwner, Body: TRecordTypeDesc;
   end;
 
@@ -296,6 +297,11 @@ type
     FPinning:              Int;          { how many instances are being made
                                            when the type arguments of the last
                                            are looked up where it is written }
+    FUnboundClasses:       TObjectList;  { not owned: classes of cached units,
+                                           and in parallel ... }
+    FUnboundIntfs:         TObjectList;  { ... an interface each implements,
+                                           whose methods are yet to be bound }
+    FBinding:              Boolean;      { BindImportedIntfs is at work }
     FNestedDecl:           TTypeDecl;    { not owned: whose nested types are
                                            being registered, or nil }
     FImporting:            Boolean;      { FDeclaring for a cached unit }
@@ -860,6 +866,9 @@ type
     { The parent of an open interface, if it is known already: a constraint
       may ask for it while the types are being declared. }
     procedure SetEarlyIntfParent(AOpen: TOpenInterface);
+    { The unit whose scope the types of AOpen's methods are named in: of an
+      instance its generic's. }
+    function OpenInterfaceUnit(AOpen: TOpenInterface): string;
     { Its parent, its parent's methods and its own, after its ancestors have
       theirs. }
     procedure AddIntfMethods(AOpen: TOpenInterface);
@@ -1296,6 +1305,21 @@ type
       AInstance names a generic instance, '' for any other class. }
     procedure ReportNoOverriddenMethod(AType: TRecordTypeDesc;
                 ADecl: TMethodDecl; const AInstance: string);
+    { Whether A and B take the same parameters, as far as a caller sees. }
+    function SameParams(A, B: TMethodDecl): Boolean;
+    { Whether parameters of the types A and B are passed the same values. }
+    function SameParamType(A, B: TTypeDesc): Boolean;
+    { Whether a method that returns AHas may stand for one that is declared to
+      return ADeclared: the same type, or a class descending from it. }
+    function FitsResult(ADeclared, AHas: TTypeDesc): Boolean;
+    { Raise an error when ADecl, an override in AType, does not have the
+      parameters and the result of the method whose slot it takes: a call
+      through the ancestor passes what that one declares. }
+    procedure CheckOverride(AType: TRecordTypeDesc; ADecl: TMethodDecl);
+    { Whether ADecl has the parameters and the result of method AIndex of
+      AIntf; AUnsure when a type of either is not known. }
+    function ImplementsIntfMethod(ADecl: TMethodDecl;
+      AIntf: TInterfaceTypeDesc; AIndex: Int; out AUnsure: Boolean): Boolean;
     { Raise the duplicate-signature error for ADecl, which repeats APrev. }
     procedure ReportDuplicateOverload(ADecl, APrev: TMethodDecl;
                 const AQualName: string);
@@ -1473,8 +1497,18 @@ type
     procedure ValidateIntfMethodVarArgs(AArgs: TObjectList;
       AIntf: TInterfaceTypeDesc; const AName: string; ALine, ACol: Int);
     function IntfParamInfosFor(AMethod: TMethodDecl;
-      AParamNames, AArgs: TStringList): TObjectList;
+      AParamNames, AArgs: TStringList;
+      const ADeclUnit: string): TObjectList;
     function ResolveIntfParam(AInfo: TIntfParamInfo): TTypeDesc;
+    { The result type of method AIndex of AIntf, nil for a procedure. }
+    function IntfResultType(AIntf: TInterfaceTypeDesc; AIndex: Int): TTypeDesc;
+    { The type of a call of AIntf's method AName, Int for a procedure. }
+    function IntfCallType(AIntf: TInterfaceTypeDesc; const AName: string;
+      ALine, ACol: Int): TTypeDesc;
+    { The type AName that a method of AIntf names, looked up in ADeclUnit,
+      which declared the method: here the name may mean another type. }
+    function IntfScopeType(AIntf: TInterfaceTypeDesc;
+      const AName, ADeclUnit: string): TTypeDesc;
     procedure AnalyseCaseStmt(AStmt: TCaseStmt);
     { A call of static method AExpr.Name on AType, ATypeName as written: the
       arguments, the overload and the checks. }
@@ -1956,9 +1990,6 @@ type
       ADeclUnit: string; AArgs: TStringList): TOpenInstance;
     function FindOpenInstance(const AInstName: string): TOpenInstance;
     function OpenInstanceOf(ADesc: TTypeDesc): TOpenInstance;
-    { Whether AClass or an ancestor has a method AName. }
-    function HasMethodOfName(AClass: TRecordTypeDesc;
-      const AName: string): Boolean;
     { Leaves the instance as it is, to be finished later. }
     procedure ParkInstance(AInst: TOpenInstance; AObj: TGenericInstanceBase);
     { Builds what the parked instance ADesc lacks, if its parent allows. }
@@ -2104,6 +2135,15 @@ type
       signature, as in the analysis of the source: an override in another unit
       looks for that. }
     procedure NameOverloadSlot(AType: TRecordTypeDesc; ADecl: TMethodDecl);
+    { Those BindIntfMethods left for later. }
+    procedure BindImportedIntfs;
+    { Binds each method of AIntf and its ancestors to the method of AType that
+      implements it: the nearest of its name with its parameters and result.
+      False, and the error for the first that has none, in AProblem.  For a
+      cached unit that waits until the unit is registered: the types are
+      looked up in it. }
+    function BindIntfMethods(AType: TRecordTypeDesc; AIntf: TInterfaceTypeDesc;
+      out AProblem: string): Boolean;
 
     { Register a TUnitInterface in FUnitIfaces, keyed by AIface.Name.
       AIface is NOT owned — caller (Blaise.pas) retains lifetime.
@@ -2615,6 +2655,9 @@ type
     SavedUnit:  string;        { the table's previous view unit }
     SavedFloor: Int;       { the table's previous view floor }
     SavedPins:  TStringList;   { the table's previous view pins (not owned) }
+    { ... and its provider: the table honours a view only with one, and there
+      is none yet while cached units are read }
+    [Unretained] SavedProvider: TUsesChainProvider;
     Pins:       TStringList;   { this view's type-argument pins (owned) }
     PinSyms:    TObjectList;   { owns the pinned TSymbols }
     DeclUnit:   string;        { the unit declaring the generic viewed }
@@ -2878,6 +2921,8 @@ begin
   FOpenInterfaces := TObjectList.Create(True);
   FInstanceOwners := TObjectList.Create(False);
   FInstanceBodies := TObjectList.Create(False);
+  FUnboundClasses := TObjectList.Create(False);
+  FUnboundIntfs := TObjectList.Create(False);
   FEnumMemberRefs       := TObjectList.Create(True);  { owns the holders }
   FEnumOrderCounter     := 0;
   FGenericFuncTemplates := TStringList.Create();
@@ -2987,6 +3032,8 @@ begin
   FOpenInterfaces.Free();
   FInstanceOwners.Free();
   FInstanceBodies.Free();
+  FUnboundClasses.Free();
+  FUnboundIntfs.Free();
   FGenericViews.Free();
   FBoundStatics.Free();
   FUnitChainLists.Free();
@@ -6539,6 +6586,8 @@ begin
     if (Sym <> nil) and SameText(Sym.OwningUnit, AIface.Name) then
       RegisterUnitSymbol(AIface.Name, Sym);
   end;
+  { its names can be looked up where it stands from here on }
+  Self.BindImportedIntfs();
 end;
 
 function TSemanticAnalyser.FindUnitIface(const AUnitName: string): TUnitInterface;
@@ -6971,6 +7020,8 @@ begin
   F.SavedUnit  := FTable.GenericViewUnit;
   F.SavedFloor := FTable.GenericViewFloor;
   F.SavedPins  := FTable.GenericViewPins;
+  F.SavedProvider := FTable.UsesChainProvider;
+  FTable.UsesChainProvider := Self;
   FGenericViews.Add(F);
   FCurrentUsesChain := TStringList.Create();
   FCurrentUsesChain.CaseSensitive := False;
@@ -6989,6 +7040,7 @@ begin
   FCurrentUsesChain.Free();
   FCurrentUsesChain := F.SavedChain;
   FTable.SetGenericView(F.SavedUnit, F.SavedFloor, F.SavedPins);
+  FTable.UsesChainProvider := F.SavedProvider;
   F.Pins.Free();
   F.PinSyms.Free();
   FGenericViews.Delete(FGenericViews.Count - 1);
@@ -9406,6 +9458,7 @@ end;
 
 function TSemanticAnalyser.InstantiateGenericCore(const ATypeName: string): TRecordTypeDesc;
 var
+  Problem: string;
   HiddenStatics: TObjectList;
   BracPos:  Int;
   BaseName: string;
@@ -9865,6 +9918,8 @@ begin
             0, 0);
         NewMDecl.ResolvedReturnType := ParType;
       end;
+      if NewMDecl.IsOverride then
+        Self.CheckOverride(RT, NewMDecl);
       { an itab thunk dispatching through the slot needs the result type }
       if (NewMDecl.VTableSlot >= 0) and not NewMDecl.IsConstructor then
         RT.SetVTableRetType(NewMDecl.VTableSlot, NewMDecl.ResolvedReturnType);
@@ -9948,12 +10003,9 @@ begin
       IntfDesc := TInterfaceTypeDesc(FldType);
       RT.AddImplements(IntfDesc);
       { an instance of a cached unit was judged with its source }
-      if (FProg <> nil) or (FCurrentUnit <> nil) then
-        for K := 0 to IntfDesc.MethodCount() - 1 do
-          if not Self.HasMethodOfName(RT, IntfDesc.MethodName(K)) then
-            Self.UseSiteError(Format('Class ''%s'' does not implement ' +
-              'method ''%s'' from interface ''%s''',
-              [ATypeName, IntfDesc.MethodName(K), Key]));
+      if not Self.BindIntfMethods(RT, IntfDesc, Problem) and
+         ((FProg <> nil) or (FCurrentUnit <> nil)) then
+        Self.UseSiteError(Problem);
     end;
 
     if Resumed then
@@ -10018,18 +10070,6 @@ begin
   Result := nil;
   if ADesc is TRecordTypeDesc then
     Result := TOpenInstance(TRecordTypeDesc(ADesc).OpenInstance);
-end;
-
-function TSemanticAnalyser.HasMethodOfName(AClass: TRecordTypeDesc;
-  const AName: string): Boolean;
-begin
-  while AClass <> nil do
-  begin
-    if AClass.FindMethodSym(AName) <> '' then
-      Exit(True);
-    AClass := AClass.Parent;
-  end;
-  Result := False;
 end;
 
 procedure TSemanticAnalyser.ParkInstance(AInst: TOpenInstance;
@@ -10121,15 +10161,6 @@ begin
   finally
     FTable.SuppressVisibility := FTable.SuppressVisibility - 1;
   end;
-end;
-
-procedure TSemanticAnalyser.NameOverloadSlot(AType: TRecordTypeDesc;
-  ADecl: TMethodDecl);
-begin
-  if ADecl.IsOverload and (ADecl.VTableSlot >= 0) and
-     (ADecl.VTableSlot < AType.VTableCount()) then
-    AType.VTableEntryAt(ADecl.VTableSlot).MethName :=
-      ADecl.Name + '$' + MangleParamSig(ADecl);
 end;
 
 procedure TSemanticAnalyser.FinishImportedInstances;
@@ -10690,7 +10721,10 @@ begin
     Open.Args.AddStrings(Args);
     Open.ArgTypes := TObjectList.Create(False);
     for I := 0 to Args.Count - 1 do
+    begin
       Open.ArgTypes.Add(Self.FindJudgedType(Args.Strings[I]));
+      Result.AddTypeArg(Args.Strings[I], TTypeDesc(Open.ArgTypes.Items[I]));
+    end;
 
     { Register the instantiation for codegen }
     GII          := TGenericInterfaceInstance.Create();
@@ -12389,12 +12423,14 @@ begin
   Result.ViewUnit := FTable.GenericViewUnit;
   Result.ViewFloor := FTable.GenericViewFloor;
   Result.ViewPins := FTable.GenericViewPins;
+  Result.Provider := FTable.UsesChainProvider;
   Result.Views := TObjectList.Create(True);
   if FGenericViews.Count > AViewCount then
   begin
     First := TGenericViewFrame(FGenericViews.Items[AViewCount]);
     FCurrentUsesChain := First.SavedChain;
     FTable.SetGenericView(First.SavedUnit, First.SavedFloor, First.SavedPins);
+    FTable.UsesChainProvider := First.SavedProvider;
     while FGenericViews.Count > AViewCount do
       Result.Views.Add(FGenericViews.Extract(
         FGenericViews.Items[FGenericViews.Count - 1]));
@@ -12419,6 +12455,7 @@ begin
       ASide.Views.Items[ASide.Views.Count - 1]));
   FCurrentUsesChain := ASide.Chain;
   FTable.SetGenericView(ASide.ViewUnit, ASide.ViewFloor, ASide.ViewPins);
+  FTable.UsesChainProvider := ASide.Provider;
   ASide.Scopes.Free();
   ASide.Views.Free();
   ASide.Free();
@@ -13228,9 +13265,16 @@ begin
     AOpen.Desc.Parent := TInterfaceTypeDesc(Parent);
 end;
 
+function TSemanticAnalyser.OpenInterfaceUnit(AOpen: TOpenInterface): string;
+begin
+  Result := FCurrentUnitName;
+  if (AOpen.ParamNames <> nil) and (AOpen.DeclUnit <> '') then
+    Result := AOpen.DeclUnit;
+end;
+
 procedure TSemanticAnalyser.AddIntfMethods(AOpen: TOpenInterface);
 var
-  ParentName, VarFlags: string;
+  ParentName, VarFlags, DeclUnit: string;
   Parent: TTypeDesc;
   Up: TInterfaceTypeDesc;
   MDecl: TMethodDecl;
@@ -13257,10 +13301,9 @@ begin
   begin
     if Up.Open <> nil then
       Self.FillInterface(TOpenInterface(Up.Open), False, False);
-    for I := 0 to Up.MethodCount() - 1 do
-      AOpen.Desc.AddMethod(Up.MethodName(I), Up.MethodReturnTypeName(I),
-        Up.MethodParamVarFlagsStr(I), Up.CloneMethodParams(I));
+    AOpen.Desc.InheritMethods(Up);
   end;
+  DeclUnit := Self.OpenInterfaceUnit(AOpen);
   for I := 0 to AOpen.Def.Methods.Count - 1 do
   begin
     MDecl := TMethodDecl(AOpen.Def.Methods.Items[I]);
@@ -13276,7 +13319,8 @@ begin
     end;
     AOpen.Desc.AddMethod(MDecl.Name,
       Self.OpenInterfaceName(AOpen, MDecl.ReturnTypeName), VarFlags,
-      IntfParamInfosFor(MDecl, AOpen.ParamNames, AOpen.Args));
+      IntfParamInfosFor(MDecl, AOpen.ParamNames, AOpen.Args, DeclUnit),
+      DeclUnit);
   end;
 end;
 
@@ -13288,26 +13332,56 @@ var
   Info: TPropertyInfo;
   Param: TIntfParamInfo;
   TypeDesc, IndexType: TTypeDesc;
-  TypeName: string;
+  TypeName, DeclUnit: string;
   Params: TObjectList;
-  I, J: Int;
-  Left: Boolean;
+  I, J, Own: Int;
+  Left, Local: Boolean;
 begin
   Intf := AOpen.Desc;
   Left := False;
-  for I := 0 to Intf.MethodCount() - 1 do
+  DeclUnit := Self.OpenInterfaceUnit(AOpen);
+  { a plain name now; an instance is made only when something asks for it
+    (IntfScopeType), but for an interface local to a routine: its names mean
+    what they say only here }
+  Local := (AOpen.ParamNames = nil) and (FModuleScopeDepth > 0) and
+    (FTable.ScopeDepth > FModuleScopeDepth);
+  Own := 0;
+  if Intf.Parent <> nil then
+    Own := Intf.Parent.MethodCount();
+  for I := Own to Intf.MethodCount() - 1 do
   begin
+    TypeName := Intf.MethodReturnTypeName(I);
+    if (TypeName <> '') and (Intf.MethodReturnType(I) = nil) and
+       ((StrPos('<', TypeName) < 0) or Local) and
+       SameText(Intf.MethodDeclUnit(I), DeclUnit) then
+    begin
+      if StrPos('<', TypeName) < 0 then
+        Intf.SetMethodReturnType(I, LookupDeclaredType(TypeName))
+      else
+        Intf.SetMethodReturnType(I, Self.FindTypeOrInstantiate(TypeName));
+      if Intf.MethodReturnType(I) = nil then
+        Left := True;
+    end;
     Params := Intf.MethodParams(I);
     if Params = nil then
       Continue;
     for J := 0 to Params.Count - 1 do
     begin
       Param := TIntfParamInfo(Params.Items[J]);
-      if (Param.TypeDesc <> nil) or Param.IsOpenArray or
-         (StrPos('<', Param.TypeName) >= 0) or
-         not SameText(Param.DeclUnit, FCurrentUnitName) then
+      if (Param.TypeDesc <> nil) or
+         not SameText(Param.DeclUnit, DeclUnit) then
         Continue;
-      Param.TypeDesc := LookupDeclaredType(Param.TypeName);
+      if not Param.IsOpenArray and (StrPos('<', Param.TypeName) < 0) then
+        Param.TypeDesc := LookupDeclaredType(Param.TypeName)
+      else if Local then
+      begin
+        TypeDesc := Self.FindTypeOrInstantiate(Param.TypeName);
+        if (TypeDesc <> nil) and Param.IsOpenArray then
+          TypeDesc := FTable.ParamTypeFor(TypeDesc, True);
+        Param.TypeDesc := TypeDesc;
+      end
+      else
+        Continue;
       if Param.TypeDesc = nil then
         Left := True;
     end;
@@ -16556,6 +16630,7 @@ var
   Key:        string;
   FldInfo:    TFieldInfo;
   IntfDesc:   TInterfaceTypeDesc;
+  Problem: string;
   IntfTD:     TTypeDesc;
   IntfName:   string;
   ITD:        TInterfaceTypeDef;
@@ -17576,6 +17651,8 @@ begin
           MDecl.VTableSlot := RT.FindVTableSlot(MangledKey);
           if MDecl.IsOverride and (MDecl.VTableSlot < 0) then
             ReportNoOverriddenMethod(RT, MDecl, '');
+          if MDecl.IsOverride then
+            Self.CheckOverride(RT, MDecl);
           { an itab thunk dispatching through the slot needs the result type }
           if not MDecl.IsConstructor then
             RT.SetVTableRetType(MDecl.VTableSlot, MDecl.ResolvedReturnType);
@@ -17744,27 +17821,8 @@ begin
             TD.Line, TD.Col);
         IntfDesc := TInterfaceTypeDesc(IntfTD);
         RT.AddImplements(IntfDesc);
-        for J := 0 to IntfDesc.MethodCount() - 1 do
-        begin
-          Key := IntfDesc.MethodName(J);
-          if RT.FindField(Key) = nil then
-          begin
-            { Check method exists in class — search method list }
-            MDecl := nil;
-            if TD.Def is TClassTypeDef then
-              for K := 0 to TClassTypeDef(TD.Def).Methods.Count - 1 do
-                if SameText(TMethodDecl(TClassTypeDef(TD.Def).Methods.Items[K]).Name, Key) then
-                begin
-                  MDecl := TMethodDecl(TClassTypeDef(TD.Def).Methods.Items[K]);
-                  Break;
-                end;
-            if MDecl = nil then
-              SemanticError(
-                Format('Class ''%s'' does not implement method ''%s'' from interface ''%s''',
-                  [TD.Name, Key, IntfName]),
-                TD.Line, TD.Col);
-          end;
-        end;
+        if not Self.BindIntfMethods(RT, IntfDesc, Problem) then
+          SemanticError(Problem, TD.Line, TD.Col);
       end;
 
     { This type's body is done — a nested name must not stay reachable bare
@@ -18205,7 +18263,8 @@ begin
   { the accessor is called by its plain name, which an overloaded method's
     symbol is not }
   if Decl.IsOverload and (Self.MethodsDeclaredBy(
-       Self.PropAccessorOwnerDesc(AOwner, AMethodName), AMethodName).Count > 1) then
+       Self.PropAccessorOwnerDesc(AOwner, AMethodName),
+       AMethodName).Count > 1) then
     SemanticError(Format(
       'Property ''%s'': %s accessor ''%s'' is overloaded, which is not supported',
       [AProp.Name, What, AMethodName]), ALine, ACol);
@@ -18230,8 +18289,17 @@ end;
 
 function TSemanticAnalyser.PropAccessorVSlot(AType: TRecordTypeDesc;
   const AMethodName: string): Int;
+var
+  Decl: TMethodDecl;
 begin
   Result := AType.FindVTableSlot(AMethodName);
+  { the slot of an overload goes by its signature }
+  if Result < 0 then
+  begin
+    Decl := Self.FindMethodDecl(AType, AMethodName);
+    if (Decl <> nil) and Decl.IsOverload then
+      Result := Decl.VTableSlot;
+  end;
 end;
 
 function TSemanticAnalyser.ResolveMethodOverload(AType: TRecordTypeDesc;
@@ -22038,7 +22106,7 @@ begin
     begin
       Idx := Intf.MethodIndex('GetEnumerator');
       if (Idx >= 0) and (Intf.MethodReturnTypeName(Idx) <> '') then
-        EnumType := Self.FindJudgedType(Intf.MethodReturnTypeName(Idx));
+        EnumType := Self.IntfResultType(Intf, Idx);
       Intf := Intf.Parent;
     end;
   end
@@ -23145,13 +23213,8 @@ end;
 
 function TSemanticAnalyser.ResolveIntfMethodReturn(AIntf: TInterfaceTypeDesc;
   const AMethName: string): TTypeDesc;
-var
-  RetName: string;
 begin
-  Result := nil;
-  RetName := AIntf.MethodReturnTypeName(AIntf.MethodIndex(AMethName));
-  if RetName <> '' then
-    Result := Self.FindJudgedType(RetName);
+  Result := Self.IntfResultType(AIntf, AIntf.MethodIndex(AMethName));
 end;
 
 procedure TSemanticAnalyser.AnalyseMethodCall(ACall: TMethodCallStmt);
@@ -25339,7 +25402,8 @@ begin
 end;
 
 function TSemanticAnalyser.IntfParamInfosFor(AMethod: TMethodDecl;
-  AParamNames, AArgs: TStringList): TObjectList;
+  AParamNames, AArgs: TStringList;
+  const ADeclUnit: string): TObjectList;
 var
   K: Int;
   Par: TMethodParam;
@@ -25362,27 +25426,94 @@ begin
     Info.IsOpenArray := Par.IsOpenArray;
     if (Par.DefaultValue <> nil) or Par.HasDefault then
       Info.DefaultParam := Par;
-    Info.DeclUnit := FCurrentUnitName;
+    Info.DeclUnit := ADeclUnit;
     if (not Info.IsOpenArray) and (StrPos('<', Info.TypeName) < 0) then
       Info.TypeDesc := LookupDeclaredType(Info.TypeName);
     Result.Add(Info);
   end;
 end;
 
+function TSemanticAnalyser.IntfScopeType(AIntf: TInterfaceTypeDesc;
+  const AName, ADeclUnit: string): TTypeDesc;
+var
+  Aside: TSetAside;
+  Viewed, Hidden: Boolean;
+  Depth, SavedPinning, I: Int;
+begin
+  Depth := FModuleScopeDepth;
+  if Depth = 0 then
+    Depth := FTable.ScopeDepth;
+  SavedPinning := FPinning;
+  Aside := Self.StepOut(0, Depth);
+  FTable.PushScope();
+  try
+    FPinning := 0;
+    { an instance's arguments may be types of the routine that wrote it }
+    for I := 0 to AIntf.TypeArgCount() - 1 do
+      if AIntf.TypeArg(I) <> nil then
+        FTable.Define(TSymbol.Create(AIntf.TypeArgName(I), skType,
+          AIntf.TypeArg(I)));
+    Viewed := False;
+    if not SameText(ADeclUnit, FCurrentUnitName) then
+      Viewed := Self.EnterGenericView(ADeclUnit, AIntf.Name, False, Hidden);
+    try
+      Result := Self.FindJudgedType(AName);
+    finally
+      if Viewed then
+        Self.LeaveGenericView();
+    end;
+  finally
+    FTable.PopScope();
+    Self.StepBack(Aside);
+    FPinning := SavedPinning;
+  end;
+  { an instance over a type local to a routine, as is the interface }
+  if Result = nil then
+    Result := Self.FindJudgedType(AName);
+end;
+
+function TSemanticAnalyser.IntfResultType(AIntf: TInterfaceTypeDesc;
+  AIndex: Int): TTypeDesc;
+var
+  Name: string;
+  Owner: TInterfaceTypeDesc;
+begin
+  Result := AIntf.MethodReturnType(AIndex);
+  Name := AIntf.MethodReturnTypeName(AIndex);
+  if (Result <> nil) or (Name = '') then
+    Exit;
+  Owner := AIntf.MethodOwner(AIndex);
+  Result := Self.IntfScopeType(Owner, Name, Owner.MethodDeclUnit(AIndex));
+  Owner.SetMethodReturnType(AIndex, Result);
+end;
+
+function TSemanticAnalyser.IntfCallType(AIntf: TInterfaceTypeDesc;
+  const AName: string; ALine, ACol: Int): TTypeDesc;
+var
+  Idx: Int;
+begin
+  Idx := AIntf.MethodIndex(AName);
+  Result := Self.IntfResultType(AIntf, Idx);
+  if Result <> nil then
+    Exit;
+  if AIntf.MethodReturnTypeName(Idx) <> '' then
+    SemanticError(Format('Unknown result type ''%s'' of ''%s.%s''',
+      [AIntf.MethodReturnTypeName(Idx), ShownTypeName(AIntf), AName]),
+      ALine, ACol);
+  Result := FTable.TypeInteger;
+end;
+
 function TSemanticAnalyser.ResolveIntfParam(AInfo: TIntfParamInfo): TTypeDesc;
 var
-  Elem: TTypeDesc;
+  Found: TTypeDesc;
 begin
   if AInfo.TypeDesc = nil then
   begin
-    if AInfo.IsOpenArray then
-    begin
-      Elem := FindTypeOrInstantiate(AInfo.TypeName);
-      if Elem <> nil then
-        AInfo.TypeDesc := FTable.ParamTypeFor(Elem, True);
-    end
-    else
-      AInfo.TypeDesc := FindTypeOrInstantiate(AInfo.TypeName);
+    Found := Self.IntfScopeType(TInterfaceTypeDesc(AInfo.Owner), AInfo.TypeName,
+      AInfo.DeclUnit);
+    if (Found <> nil) and AInfo.IsOpenArray then
+      Found := FTable.ParamTypeFor(Found, True);
+    AInfo.TypeDesc := Found;
   end;
   Result := AInfo.TypeDesc;
 end;
@@ -26458,6 +26589,278 @@ begin
     end;
 end;
 
+{ The parameters of AM as resolved, for a diagnostic. }
+function ParamList(AM: TMethodDecl): string;
+var
+  I: Int;
+  P: TMethodParam;
+begin
+  Result := '';
+  for I := 0 to AM.Params.Count - 1 do
+  begin
+    P := TMethodParam(AM.Params.Items[I]);
+    if Result <> '' then
+      Result := Result + '; ';
+    if P.IsOutParam then
+      Result := Result + 'out '
+    else if P.IsVarParam then
+      Result := Result + 'var '
+    else if P.IsConstParam then
+      Result := Result + 'const ';
+    if P.ResolvedType <> nil then
+      Result := Result + P.ResolvedType.Name
+    else
+      Result := Result + '?';
+  end;
+  Result := '(' + Result + ')';
+end;
+
+{ Its result, '' for a procedure. }
+function ResultText(AM: TMethodDecl): string;
+begin
+  if AM.ReturnTypeName = '' then
+    Result := ''
+  else
+    Result := ': ' + AM.ReturnTypeName;
+end;
+
+function TSemanticAnalyser.SameParams(A, B: TMethodDecl): Boolean;
+var
+  I: Int;
+  PA, PB: TMethodParam;
+begin
+  Result := False;
+  if A.Params.Count <> B.Params.Count then
+    Exit;
+  for I := 0 to A.Params.Count - 1 do
+  begin
+    PA := TMethodParam(A.Params.Items[I]);
+    PB := TMethodParam(B.Params.Items[I]);
+    { `const` is the callee's affair: the argument is passed alike }
+    if (PA.IsVarParam <> PB.IsVarParam) or (PA.IsOpenArray <> PB.IsOpenArray) then
+      Exit;
+    if (PA.ResolvedType <> nil) and (PB.ResolvedType <> nil) and
+       not Self.SameParamType(PA.ResolvedType, PB.ResolvedType) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+function TSemanticAnalyser.SameParamType(A, B: TTypeDesc): Boolean;
+begin
+  Result := ProcParamTypesMatch(A, B) or
+    ((A is TProceduralTypeDesc) and (B is TProceduralTypeDesc) and
+     TProceduralTypeDesc(A).IsCompatibleWith(TProceduralTypeDesc(B)));
+end;
+
+function TSemanticAnalyser.FitsResult(ADeclared, AHas: TTypeDesc): Boolean;
+var
+  Up: TRecordTypeDesc;
+begin
+  Result := Self.SameParamType(ADeclared, AHas);
+  { a descendant of the class is one }
+  if not Result and (ADeclared is TRecordTypeDesc) and
+     (AHas is TRecordTypeDesc) and (AHas.Kind = tyClass) then
+  begin
+    Up := TRecordTypeDesc(AHas).Parent;
+    while (Up <> nil) and not Result do
+    begin
+      Result := Up = ADeclared;
+      Up := Up.Parent;
+    end;
+  end;
+end;
+
+procedure TSemanticAnalyser.CheckOverride(AType: TRecordTypeDesc;
+  ADecl: TMethodDecl);
+var
+  Up: TRecordTypeDesc;
+  Methods: TObjectList;
+  I: Int;
+  M: TMethodDecl;
+begin
+  { an instance of a cached unit was judged with its source }
+  if (FProg = nil) and (FCurrentUnit = nil) then
+    Exit;
+  Up := AType.Parent;
+  while Up <> nil do
+  begin
+    Methods := MethodsDeclaredBy(Up, ADecl.Name);
+    for I := 0 to Methods.Count - 1 do
+    begin
+      M := TMethodDecl(Methods.Items[I]);
+      if (M.TypeParams <> nil) or (M.VTableSlot <> ADecl.VTableSlot) then
+        Continue;
+      { any constructor has a slot, for the class reference; only a virtual
+        one is called through it as declared }
+      if M.IsConstructor and not M.IsVirtual and not M.IsOverride then
+        Exit;
+      if not Self.SameParams(ADecl, M) or
+         ((ADecl.ReturnTypeName = '') <> (M.ReturnTypeName = '')) or
+         ((ADecl.ResolvedReturnType <> nil) and
+          (M.ResolvedReturnType <> nil) and
+          not Self.FitsResult(M.ResolvedReturnType,
+            ADecl.ResolvedReturnType)) then
+        SemanticError(Format('''%s.%s'' does not match the method of ''%s'' ' +
+          'it overrides: declared %s%s, overridden %s%s',
+          [AType.Name, ADecl.Name, Up.Name, ParamList(ADecl),
+           ResultText(ADecl), ParamList(M), ResultText(M)]),
+          ADecl.Line, ADecl.Col);
+      Exit;
+    end;
+    Up := Up.Parent;
+  end;
+end;
+
+function TSemanticAnalyser.ImplementsIntfMethod(ADecl: TMethodDecl;
+  AIntf: TInterfaceTypeDesc; AIndex: Int; out AUnsure: Boolean): Boolean;
+var
+  Params: TObjectList;
+  I: Int;
+  Info: TIntfParamInfo;
+  Par: TMethodParam;
+  Want: TTypeDesc;
+begin
+  Result := False;
+  AUnsure := False;
+  Params := AIntf.MethodParams(AIndex);
+  if Params <> nil then
+  begin
+    if Params.Count <> ADecl.Params.Count then
+      Exit;
+    for I := 0 to Params.Count - 1 do
+    begin
+      Info := TIntfParamInfo(Params.Items[I]);
+      Par := TMethodParam(ADecl.Params.Items[I]);
+      if (Info.IsVar <> Par.IsVarParam) or
+         (Info.IsOpenArray <> Par.IsOpenArray) then
+        Exit;
+      Want := Self.ResolveIntfParam(Info);
+      if (Want = nil) or (Par.ResolvedType = nil) then
+        AUnsure := AUnsure or (Info.TypeName <> '') or (Par.TypeName <> '')
+      else if not Self.SameParamType(Want, Par.ResolvedType) then
+        Exit;
+    end;
+  end;
+  if (AIntf.MethodReturnTypeName(AIndex) = '') <> (ADecl.ReturnTypeName = '') then
+    Exit;
+  if ADecl.ReturnTypeName <> '' then
+  begin
+    Want := Self.IntfResultType(AIntf, AIndex);
+    if (Want = nil) or (ADecl.ResolvedReturnType = nil) then
+      AUnsure := True
+    else if not Self.FitsResult(Want, ADecl.ResolvedReturnType) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+procedure TSemanticAnalyser.NameOverloadSlot(AType: TRecordTypeDesc;
+  ADecl: TMethodDecl);
+begin
+  if ADecl.IsOverload and (ADecl.VTableSlot >= 0) and
+     (ADecl.VTableSlot < AType.VTableCount()) then
+    AType.VTableEntryAt(ADecl.VTableSlot).MethName :=
+      ADecl.Name + '$' + MangleParamSig(ADecl);
+end;
+
+procedure TSemanticAnalyser.BindImportedIntfs;
+var
+  I: Int;
+  Problem: string;
+begin
+  FBinding := True;
+  try
+    { looking up a type may make an instance, which adds to the lists }
+    I := 0;
+    while I < FUnboundClasses.Count do
+    begin
+      { judged with its source }
+      Self.BindIntfMethods(TRecordTypeDesc(FUnboundClasses.Items[I]),
+        TInterfaceTypeDesc(FUnboundIntfs.Items[I]), Problem);
+      Inc(I);
+    end;
+  finally
+    FBinding := False;
+  end;
+  FUnboundClasses.Clear();
+  FUnboundIntfs.Clear();
+end;
+
+function TSemanticAnalyser.BindIntfMethods(AType: TRecordTypeDesc;
+  AIntf: TInterfaceTypeDesc; out AProblem: string): Boolean;
+var
+  Up: TRecordTypeDesc;
+  Methods: TObjectList;
+  I, J: Int;
+  M, Found, Near: TMethodDecl;
+  Hides, Unsure, Perhaps: Boolean;
+begin
+  AProblem := '';
+  if not FBinding and (FProg = nil) and (FCurrentUnit = nil) then
+  begin
+    FUnboundClasses.Add(AType);
+    FUnboundIntfs.Add(AIntf);
+    Exit(True);
+  end;
+  while AIntf <> nil do
+  begin
+    for J := 0 to AIntf.MethodCount() - 1 do
+    begin
+      Found := nil;
+      Near := nil;
+      Hides := False;
+      Perhaps := False;
+      Up := AType;
+      while (Up <> nil) and (Found = nil) and not Hides do
+      begin
+        Methods := MethodsDeclaredBy(Up, AIntf.MethodName(J));
+        for I := 0 to Methods.Count - 1 do
+        begin
+          M := TMethodDecl(Methods.Items[I]);
+          if (M.TypeParams <> nil) or M.IsStatic or M.IsOperator then
+            Continue;
+          if Near = nil then
+            Near := M;
+          { without `overload` it hides those of the ancestors }
+          if not M.IsOverload then
+            Hides := True;
+          if Self.ImplementsIntfMethod(M, AIntf, J, Unsure) then
+            if Unsure then
+              Perhaps := True
+            else
+            begin
+              Found := M;
+              Break;
+            end;
+        end;
+        Up := Up.Parent;
+      end;
+      if Found <> nil then
+      begin
+        if Found.ResolvedEmitName <> '' then
+          AType.BindIntfMethod(AIntf, J, Found.ResolvedEmitName);
+      end
+      { one with a type that is not known is left to be found by its name }
+      else if not Perhaps and
+              (AType.FindField(AIntf.MethodName(J)) = nil) then
+      begin
+        if AProblem = '' then
+        begin
+          AProblem := Format('Class ''%s'' does not implement method ''%s'' ' +
+            'from interface ''%s''', [AType.Name, AIntf.MethodName(J),
+             AIntf.Name]);
+          if Near <> nil then
+            AProblem := AProblem + Format(': its ''%s'' is declared %s%s',
+              [Near.Name, ParamList(Near), ResultText(Near)]);
+        end;
+      end;
+    end;
+    AIntf := AIntf.Parent;
+  end;
+  Result := AProblem = '';
+end;
+
 { An out-of-line method implementation must repeat its declaration's
   parameter list and result type: the declaration is what callers are
   checked against, so an implementation reading its parameters as other
@@ -26467,40 +26870,6 @@ end;
   names do not.  A type the mangler cannot spell ('?') is not judged. }
 procedure TSemanticAnalyser.CheckImplMatchesDecl(AImpl, ADecl: TMethodDecl;
   const AImplSig: string);
-
-  function ParamList(AM: TMethodDecl): string;
-  var
-    I: Int;
-    P: TMethodParam;
-  begin
-    Result := '';
-    for I := 0 to AM.Params.Count - 1 do
-    begin
-      P := TMethodParam(AM.Params.Items[I]);
-      if Result <> '' then
-        Result := Result + '; ';
-      if P.IsOutParam then
-        Result := Result + 'out '
-      else if P.IsVarParam then
-        Result := Result + 'var '
-      else if P.IsConstParam then
-        Result := Result + 'const ';
-      if P.ResolvedType <> nil then
-        Result := Result + P.ResolvedType.Name
-      else
-        Result := Result + '?';
-    end;
-    Result := '(' + Result + ')';
-  end;
-
-  function ResultText(AM: TMethodDecl): string;
-  begin
-    if AM.ReturnTypeName = '' then
-      Result := ''
-    else
-      Result := ': ' + AM.ReturnTypeName;
-  end;
-
 var
   DeclSig, QualName: string;
   SavedOwner: TRecordTypeDesc;
@@ -31066,9 +31435,8 @@ begin
         AExpr.Name, AExpr.Line, AExpr.Col);
       AExpr.ResolvedClassType := ObjType;
       AExpr.ResolvedMethod    := nil;
-      Result := Self.FindJudgedType(
-        IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AExpr.Name)));
-      if Result = nil then Result := FTable.TypeInteger;
+      Result := Self.IntfCallType(IntfDesc, AExpr.Name,
+        AExpr.Line, AExpr.Col);
       AExpr.ResolvedType := Result;
       Exit;
     end;
@@ -31254,9 +31622,8 @@ begin
           AExpr.Name, AExpr.Line, AExpr.Col);
         AExpr.ResolvedClassType := ObjType;
         AExpr.ResolvedMethod    := nil;
-        Result := Self.FindJudgedType(
-          IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AExpr.Name)));
-        if Result = nil then Result := FTable.TypeInteger;
+        Result := Self.IntfCallType(IntfDesc, AExpr.Name,
+          AExpr.Line, AExpr.Col);
         AExpr.ResolvedType := Result;
         Exit;
       end;
@@ -31551,10 +31918,8 @@ begin
     AExpr.IsGlobal          := ObjSym.IsGlobal;
     AExpr.IsVarParam        := RecvSlotHoldsAddress(ObjSym);
     { Look up return type from interface method descriptor }
-    Result := Self.FindJudgedType(
-      IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AExpr.Name)));
-    if Result = nil then
-      Result := FTable.TypeInteger;  { fallback for void/unknown }
+    Result := Self.IntfCallType(IntfDesc, AExpr.Name,
+      AExpr.Line, AExpr.Col);
     AExpr.ResolvedType := Result;
     Exit;
   end;
@@ -32640,10 +33005,8 @@ begin
       end;
       AAccess.IsInterfaceCall   := True;
       AAccess.ResolvedClassType := IntfDesc;
-      Result := Self.FindJudgedType(
-        IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AAccess.FieldName)));
-      if Result = nil then
-        Result := FTable.TypeInteger;
+      Result := Self.IntfCallType(IntfDesc, AAccess.FieldName,
+        AAccess.Line, AAccess.Col);
       AAccess.ResolvedType := Result;
       Exit;
     end;
@@ -33173,10 +33536,8 @@ begin
     AAccess.ResolvedClassType := IntfDesc;
     AAccess.IsGlobal         := RecSym.IsGlobal;
     AAccess.IsVarParam       := (RecSym.Kind = skVarParameter);
-    Result := Self.FindJudgedType(
-      IntfDesc.MethodReturnTypeName(IntfDesc.MethodIndex(AAccess.FieldName)));
-    if Result = nil then
-      Result := FTable.TypeInteger;
+    Result := Self.IntfCallType(IntfDesc, AAccess.FieldName,
+      AAccess.Line, AAccess.Col);
     AAccess.ResolvedType := Result;
     Exit;
   end;

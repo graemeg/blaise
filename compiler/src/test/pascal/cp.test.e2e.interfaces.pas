@@ -31,6 +31,19 @@ type
       expression and through a chained receiver.  The slots were never
       filled: the callee read whatever the registers held, so a
       StartTimer(Ms, Proc) whose ARepeat defaults to False repeated }
+    { Of overloads, the one with the interface method's parameters implements
+      it, in whichever order they stand. }
+    procedure TestRun_InterfaceMethod_ByOverload;
+    { An ancestor's method may implement it, in plain and generic classes. }
+    procedure TestRun_InterfaceMethod_ByInheritedMethod;
+    { A set written out, a procedural type of the same shape and a descendant
+      as the result are no other signature. }
+    procedure TestRun_SameSignature_OtherwiseWritten;
+    { The only method of its name, marked `overload`, may be an accessor. }
+    procedure TestRun_PropertyAccessor_MarkedOverload;
+    { The types an interface local to a routine names, or an instance over a
+      local type, are the routine's. }
+    procedure TestRun_LocalInterface_HidesOuterType;
     procedure TestRun_IntfCall_DefaultArgsFilled;
     procedure TestRun_NilArgument_EveryCallForm;
     procedure TestRun_IntfResult_EveryArgumentShape;
@@ -358,6 +371,251 @@ const
     var c: TC;
     begin c := TC.Create(); Use(c) end.
     ''';
+
+procedure TE2EInterfaceTests.TestRun_InterfaceMethod_ByOverload;
+const
+  Src1 = '''
+    program q3;
+    type
+      IA = interface procedure P(A: string); function F(): Int; end;
+      TB = class procedure P(A: string); function F(): Int; virtual; end;
+      TK = class(TB, IA)
+        procedure P(A: Int); overload;
+        procedure P(A: string); overload;
+        function F(): Int; override;
+      end;
+    procedure TB.P(A: string); begin WriteLn('B', A) end;
+    function TB.F(): Int; begin Result := 1 end;
+    procedure TK.P(A: Int); begin WriteLn('int') end;
+    procedure TK.P(A: string); begin WriteLn('str ', A) end;
+    function TK.F(): Int; begin Result := 2 end;
+    var X: IA;
+    begin X := TK.Create(); X.P('abc'); WriteLn(X.F()) end.
+    ''';
+  Src2 = '''
+    program q4;
+    type
+      IA = interface procedure P(A: string); function F(): Int; end;
+      TB = class procedure P(A: string); function F(): Int; virtual; end;
+      TK = class(TB, IA)
+        procedure P(A: string); overload;
+        procedure P(A: Int); overload;
+        function F(): Int; override;
+      end;
+    procedure TB.P(A: string); begin WriteLn('B', A) end;
+    function TB.F(): Int; begin Result := 1 end;
+    procedure TK.P(A: Int); begin WriteLn('int') end;
+    procedure TK.P(A: string); begin WriteLn('str ', A) end;
+    function TK.F(): Int; begin Result := 2 end;
+    var X: IA;
+    begin X := TK.Create(); X.P('abc'); WriteLn(X.F()) end.
+    ''';
+  Src3 = '''
+    program q7;
+    type
+      TB = class procedure P(A: string); virtual; overload; procedure P(A: Int); virtual; overload; end;
+      IA = interface procedure P(A: Int); end;
+      TK = class(TB, IA) procedure P(A: Int); override; overload; end;
+    procedure TB.P(A: string); begin WriteLn('B', A) end;
+    procedure TB.P(A: Int); begin WriteLn('Bi', A) end;
+    procedure TK.P(A: Int); begin WriteLn('Ki', A) end;
+    var X: IA;
+    begin X := TK.Create(); X.P(4) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, 'str abc' + LE + '2' + LE, 0);
+  AssertRunsOnAll(Src2, 'str abc' + LE + '2' + LE, 0);
+  AssertRunsOnAll(Src3, 'Ki4' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_InterfaceMethod_ByInheritedMethod;
+const
+  Src1 = '''
+    program b5;
+    type
+      TBase = class function A(): Int; end;
+      IA = interface function A(): Int; end;
+      TC = class(TBase, IA) end;
+    function TBase.A(): Int; begin Result := 1 end;
+    var X: IA;
+    begin X := TC.Create(); WriteLn(X.A()) end.
+    ''';
+  Src2 = '''
+    program b7;
+    type
+      TBase = class function A(): Int; end;
+      IA = interface function A(): Int; end;
+      TG<T> = class(TBase, IA) X: T; end;
+    function TBase.A(): Int; begin Result := 1 end;
+    var X: IA;
+    begin X := TG<Int>.Create(); WriteLn(X.A()) end.
+    ''';
+  Src3 = '''
+    program s1;
+    type
+      TB = class procedure A; end;
+      TK = class(TB, IA) procedure Z; end;
+      IA = interface procedure A; end;
+    procedure TB.A; begin WriteLn('A') end;
+    procedure TK.Z; begin WriteLn('Z') end;
+    var X: IA;
+    begin
+      X := TK.Create(); X.A();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '1' + LE, 0);
+  AssertRunsOnAll(Src2, '1' + LE, 0);
+  AssertRunsOnAll(Src3, 'A' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_SameSignature_OtherwiseWritten;
+const
+  Src1 = '''
+    program B1;
+    type
+      TE = (ea, eb);
+      TSetE = set of TE;
+      IA = interface procedure P(A: TSetE); end;
+      TK = class(TObject, IA) procedure P(A: set of TE); end;
+    procedure TK.P(A: set of TE); begin if eb in A then WriteLn('ok') end;
+    var X: IA;
+    begin X := TK.Create(); X.P([eb]) end.
+    ''';
+  Src2 = '''
+    program B2;
+    type
+      TE = (ea, eb);
+      TSetE = set of TE;
+      TB = class procedure P(A: TSetE); virtual; end;
+      TK = class(TB) procedure P(A: set of TE); override; end;
+    procedure TB.P(A: TSetE); begin end;
+    procedure TK.P(A: set of TE); begin if eb in A then WriteLn('ok') end;
+    var X: TB;
+    begin X := TK.Create(); X.P([eb]) end.
+    ''';
+  Src3 = '''
+    program D_TF1;
+    type
+      TPr = procedure(X: Int); TPs = procedure(Y: Int);
+      TF1 = reference to function(X: Int): Int; TF2 = reference to function(X: Int): Int;
+      TS1 = array[0..2] of Int; TS2 = array[0..2] of Int;
+      TD1 = array of Int; TD2 = array of Int;
+      TC1 = class of TObject; TC2 = class of TObject; TSb = 1..5;
+      IA = interface procedure P(A: TF1); end;
+      TK = class(TObject, IA) procedure P(A: TF2); end;
+    procedure TK.P(A: TF2); begin WriteLn('ok') end;
+    procedure Plain(A: TF2); begin end;
+    var X: IA; V: TF1;
+    begin X := TK.Create(); X.P(V); Plain(V) end.
+    ''';
+  Src4 = '''
+    program D_TPr;
+    type
+      TPr = procedure(X: Int); TPs = procedure(Y: Int);
+      TF1 = reference to function(X: Int): Int; TF2 = reference to function(X: Int): Int;
+      TS1 = array[0..2] of Int; TS2 = array[0..2] of Int;
+      TD1 = array of Int; TD2 = array of Int;
+      TC1 = class of TObject; TC2 = class of TObject; TSb = 1..5;
+      IA = interface procedure P(A: TPr); end;
+      TK = class(TObject, IA) procedure P(A: TPs); end;
+    procedure TK.P(A: TPs); begin WriteLn('ok') end;
+    procedure Plain(A: TPs); begin end;
+    var X: IA; V: TPr;
+    begin X := TK.Create(); X.P(V); Plain(V) end.
+    ''';
+  Src5 = '''
+    program C2;
+    type
+      TA = class end;
+      TBx = class(TA) end;
+      IA = interface function G: TA; end;
+      TK = class(TObject, IA) function G: TBx; end;
+      TL = class function G: TA; virtual; end;
+      TM = class(TL) function G: TBx; override; end;
+    function TK.G: TBx; begin Result := nil; WriteLn('k') end;
+    function TL.G: TA; begin Result := nil end;
+    function TM.G: TBx; begin Result := nil; WriteLn('m') end;
+    var X: IA; L: TL;
+    begin L := TM.Create(); L.G(); X := TK.Create(); X.G() end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, 'ok' + LE, 0);
+  AssertRunsOnAll(Src2, 'ok' + LE, 0);
+  AssertRunsOnAll(Src3, 'ok' + LE, 0);
+  AssertRunsOnAll(Src4, 'ok' + LE, 0);
+  AssertRunsOnAll(Src5, 'm' + LE + 'k' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_PropertyAccessor_MarkedOverload;
+const
+  Src1 = '''
+    program E1;
+    type
+      TA = class public function GI(I: Int): Int; overload; virtual; property It[I: Int]: Int read GI; end;
+    function TA.GI(I: Int): Int; begin Result := 70 end;
+    begin WriteLn(TA.Create().It[1]) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '70' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_LocalInterface_HidesOuterType;
+const
+  Src1 = '''
+    program L4;
+    uses Generics.Collections;
+    type TS = record A, B, C: Int64; end;
+      IG<T> = interface function F(A: T): T; function L: TList<T>; end;
+    procedure Loc;
+    type
+      TS = record X: Byte; end;
+      TE = (ea, eb);
+      IL = interface function R: TS; function E: TE; function LL: TList<TS>; procedure P(const A: array of TS; B: TList<TE>); end;
+      IM = interface(IL) function S: TS; end;
+    var X: IL; Y: IM; G: IG<TS>; H: IG<TE>; S: TS; L: TList<TS>;
+    begin
+      if X <> nil then begin S := X.R(); L := X.LL(); S := L[0]; X.P([S], nil); if X.E() = eb then WriteLn('x') end;
+      if Y <> nil then begin S := Y.R(); S := Y.S(); S := Y.LL()[0] end;
+      if G <> nil then begin S := G.F(S); S := G.L()[0] end;
+      if H <> nil then if H.F(ea) = eb then WriteLn('q');
+      WriteLn('loc ', SizeOf(S))
+    end;
+    procedure Loc2;
+    type IL = interface function R: TS; function LL: TList<TS>; end;
+    var X: IL; S: TS;
+    begin if X <> nil then begin S := X.R(); S := X.LL()[0] end; WriteLn('loc2 ', SizeOf(S)) end;
+    begin Loc(); Loc2() end.
+    ''';
+  Src2 = '''
+    program lgx;
+    uses Generics.Collections;
+    type TS = record A, B, C: Int64; end;
+      IG<T> = interface function F(A: T): T; function L(): TList<T>; end;
+    procedure Loc();
+    type TS = record X: Byte; end;
+    var G: IG<TS>; S: TS;
+    begin
+      S.X := 3;
+      if G <> nil then begin S := G.F(S); S := G.L()[0] end;
+      WriteLn('loc ', SizeOf(S))
+    end;
+    var G: IG<TS>; S: TS;
+    begin
+      Loc();
+      if G <> nil then S := G.L()[0];
+      WriteLn(SizeOf(S))
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, 'loc 1' + LE + 'loc2 24' + LE, 0);
+  AssertRunsOnAll(Src2, 'loc 1' + LE + '24' + LE, 0);
+end;
 
 procedure TE2EInterfaceTests.TestRun_BasicDispatch;
 begin

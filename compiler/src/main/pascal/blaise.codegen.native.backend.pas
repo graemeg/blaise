@@ -134,11 +134,11 @@ type
     function ClaimGenericFuncEmit(ADecl: TMethodDecl): Boolean;
     function ClaimGenericTypeEmit(const AInstName: string): Boolean;
     { What the itab of interface AIntf on class AClassRT holds for interface
-      method AMethName (BUG-20261215-intf-virtual-dispatch).  The method is
+      method AIndex (BUG-20261215-intf-virtual-dispatch).  The method is
       resolved as Delphi resolves it: in the scope of the nearest class at or
       above AClassRT that DECLARES the interface (a descendant that only
-      inherits it shares its ancestor's resolution), as the nearest method
-      of that name at or above that class.  When that method is virtual,
+      inherits it shares its ancestor's resolution), as the method the
+      analyser bound to it, the nearest one of its name and signature.  When that method is virtual,
       AVSlot is its vtable slot and ARetType its result type: the entry must
       dispatch through Self's vtable, because a conversion picks the itab of
       the expression's STATIC class and the object may be a descendant that
@@ -146,7 +146,7 @@ type
       emitted symbol (unmangled), bound statically.  False when the
       descriptors do not name the method; the caller falls back. }
     function ResolveItabEntry(AClassRT: TRecordTypeDesc;
-      AIntf: TInterfaceTypeDesc; const AMethName: string; out AVSlot: Int;
+      AIntf: TInterfaceTypeDesc; AIndex: Int; out AVSlot: Int;
       out ASym: string; out ARetType: TTypeDesc): Boolean;
     { The class, record or method instances of AList (one kind per list)
       that ClaimGenericTypeEmit grants this buffer; not owning. }
@@ -490,7 +490,7 @@ begin
 end;
 
 function TNativeBackend.ResolveItabEntry(AClassRT: TRecordTypeDesc;
-  AIntf: TInterfaceTypeDesc; const AMethName: string; out AVSlot: Int;
+  AIntf: TInterfaceTypeDesc; AIndex: Int; out AVSlot: Int;
   out ASym: string; out ARetType: TTypeDesc): Boolean;
 var
   Scope, Walk: TRecordTypeDesc;
@@ -508,15 +508,17 @@ begin
     Scope := Scope.Parent;
   if Scope = nil then
     Scope := AClassRT;
-  { the nearest declarer, Pascal's resolution order }
   Walk := Scope;
-  while Walk <> nil do
-  begin
-    ASym := Walk.FindMethodSym(AMethName);
-    if ASym <> '' then
-      Break;
-    Walk := Walk.Parent;
-  end;
+  ASym := Scope.IntfMethodSym(AIntf, AIndex);
+  { not bound: the nearest method of that name }
+  if ASym = '' then
+    while Walk <> nil do
+    begin
+      ASym := Walk.FindMethodSym(AIntf.MethodName(AIndex));
+      if ASym <> '' then
+        Break;
+      Walk := Walk.Parent;
+    end;
   if ASym = '' then Exit;
   Result := True;
   { Virtual when a slot of the declarer's vtable holds that very method --

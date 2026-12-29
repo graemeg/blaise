@@ -41,7 +41,8 @@ type
     { The unit and its program give AWant compiled together, and with the
       unit read from its compiled interface, its source gone. }
     procedure AssertFromSourceAndCache(const AUnit, AUnitSrc, AProg, AProgSrc,
-      AWant: string);
+      AWant: string;
+      const AUnit2: string = ''; const AUnit2Src: string = '');
   protected
     procedure SetUp; override;
   private
@@ -123,6 +124,30 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { ... from an instance of a generic of the other }
+    procedure TestInterfaceParentInstance_FromCache;
+    { ... the same with a generic class, record and function type }
+    procedure TestGenericClassMadeByCachedUnit_FromCache;
+    { ... and the result of a call through it }
+    procedure TestInstanceMadeByCachedUnit_ResultType_FromCache;
+    { ... an instance in one of the other's generic interface }
+    procedure TestInstanceMadeByCachedUnit_FromCache;
+    { ... an interface of one deriving from the other's }
+    procedure TestInterfaceParentOtherUnit_FromCache;
+    { two cached units with a type of one name }
+    procedure TestInterfaceTypesTwoUnits_FromCache;
+    { a property accessor marked `overload` and `virtual` }
+    procedure TestVirtualOverloadAsAccessor_FromCache;
+    { overloads that differ in the arguments of a generic only }
+    procedure TestInterfaceMethodByGenericOverload_FromCache;
+    { an instance's own types are those of the unit of its generic }
+    procedure TestInstanceNamesItsGenericsTypes_FromCache;
+    { ... nor those of the class that implements it }
+    procedure TestInterfaceImplementedFromOtherUnit_FromCache;
+    { the types a method names are the interface's unit's, not the caller's }
+    procedure TestInterfaceTypesOfItsUnit_FromCache;
+    { overloads that implement interface methods, inherited in another unit }
+    procedure TestInterfaceMethodByOverload_FromCache;
     { an override of one overload of a virtual method of the unit }
     procedure TestOverrideOfOverload_FromCache;
     { a generic method of the unit }
@@ -1712,9 +1737,10 @@ begin
 end;
 
 procedure TSepCompileTests.AssertFromSourceAndCache(const AUnit, AUnitSrc,
-  AProg, AProgSrc, AWant: string);
+  AProg, AProgSrc, AWant: string;
+  const AUnit2: string; const AUnit2Src: string);
 var
-  UnitPas, UnitObj, ProgPas, ProgBin, Captured, Tag: string;
+  Unit2, UnitPas, UnitObj, ProgPas, ProgBin, Captured, Tag: string;
   Rc, Pass: Int;
 begin
   if not ToolchainAvailable() then
@@ -1729,6 +1755,13 @@ begin
   DeleteFile(UnitObj);
   WriteFile(UnitPas, AUnitSrc);
   WriteFile(ProgPas, AProgSrc);
+  { a second unit, which may use the first }
+  Unit2 := FScratch + '/' + AUnit2;
+  if AUnit2 <> '' then
+  begin
+    DeleteFile(Unit2 + '.o');
+    WriteFile(Unit2 + '.pas', AUnit2Src);
+  end;
   { some units use the stdlib: name it, as a host without a configured one
     needs }
   for Pass := 0 to 1 do
@@ -1739,6 +1772,14 @@ begin
       Rc := RunBlaise(['--source', UnitPas, '--output', UnitObj,
                        '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
       AssertEquals(Tag + ' unit (out: ' + Captured + ')', 0, Rc);
+      if AUnit2 <> '' then
+      begin
+        Rc := RunBlaise(['--source', Unit2 + '.pas', '--output', Unit2 + '.o',
+                         '--unit-path', FScratch,
+                         '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
+        AssertEquals(Tag + ' second unit (out: ' + Captured + ')', 0, Rc);
+        DeleteFile(Unit2 + '.pas');
+      end;
       DeleteFile(UnitPas);
     end;
     Rc := RunBlaise(['--source', ProgPas, '--output', ProgBin,
@@ -1920,6 +1961,559 @@ const
 begin
   AssertFromSourceAndCache('uo1', UnitSrc, 'uo1p', ProgSrc,
     '1 30 20' + #10);
+end;
+
+procedure TSepCompileTests.TestInterfaceMethodByOverload_FromCache;
+const
+  UnitSrc =
+    '''
+    unit ui1;
+    interface
+    type
+      TR = record A, B: Int64; end;
+      IA = interface
+        procedure P(const A: string);
+        function F(V: TR; var N: Int): Int;
+        procedure O(const A: array of Int);
+      end;
+      IG<T> = interface function Get(V: T): T; end;
+      TK = class(TObject, IA)
+        procedure P(const A: string); overload;
+        procedure P(A: Int); overload;
+        function F(V: Int; var N: Int): Int; overload; virtual;
+        function F(V: TR; var N: Int): Int; overload; virtual;
+        procedure O(A: Int); overload;
+        procedure O(const A: array of Int); overload;
+      end;
+      TG<T> = class(TObject, IG<T>)
+        function Get(V: Pointer): T; overload;
+        function Get(V: T): T; overload;
+      end;
+    implementation
+    procedure TK.P(const A: string); begin WriteLn('s', A) end;
+    procedure TK.P(A: Int); begin WriteLn('i', A) end;
+    function TK.F(V: Int; var N: Int): Int; begin Result := -1 end;
+    function TK.F(V: TR; var N: Int): Int; begin Inc(N); Result := V.A + V.B end;
+    procedure TK.O(A: Int); begin WriteLn('no') end;
+    procedure TK.O(const A: array of Int); begin WriteLn('o', Length(A)) end;
+    function TG<T>.Get(V: Pointer): T; begin WriteLn('ptr') end;
+    function TG<T>.Get(V: T): T; begin Result := V end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program ui1p;
+    uses ui1;
+    type
+      TL = class(TK) function F(V: TR; var N: Int): Int; overload; override; end;
+      TM = class(TK, IA) end;
+    function TL.F(V: TR; var N: Int): Int; begin N := N + 10; Result := 100 end;
+    procedure Try1(X: IA);
+    var R: TR; N: Int;
+    begin
+      R.A := 3; R.B := 4; N := 0;
+      X.P('x'); Write(X.F(R, N), ' '); WriteLn(N); X.O([1, 2, 3])
+    end;
+    var G: IG<string>; H: IG<TR>; R: TR; K: TK;
+    begin
+      Try1(TK.Create()); Try1(TL.Create()); Try1(TM.Create());
+      K := TL.Create(); Try1(K);
+      G := TG<string>.Create(); WriteLn(G.Get('q'));
+      R.B := 8; H := TG<TR>.Create(); WriteLn(H.Get(R).B)
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('ui1', UnitSrc, 'ui1p', ProgSrc,
+    'sx' + #10 +
+    '7 1' + #10 +
+    'o3' + #10 +
+    'sx' + #10 +
+    '100 10' + #10 +
+    'o3' + #10 +
+    'sx' + #10 +
+    '7 1' + #10 +
+    'o3' + #10 +
+    'sx' + #10 +
+    '100 10' + #10 +
+    'o3' + #10 +
+    'q' + #10 +
+    '8' + #10);
+end;
+
+procedure TSepCompileTests.TestInterfaceTypesOfItsUnit_FromCache;
+const
+  UnitSrc =
+    '''
+    unit ur1;
+    interface
+    uses Generics.Collections;
+    type
+      TS = record A, B: Int64; end;
+      IGet = interface
+        function Rec(A: Int): TS;
+        function Lst(): TList<TS>;
+        function Sum(const A: array of TS): Int;
+      end;
+      TGet = class(TObject, IGet)
+        function Rec(A: Int): TS;
+        function Lst(): TList<TS>;
+        function Sum(const A: array of TS): Int;
+      end;
+    implementation
+    function TGet.Rec(A: Int): TS; begin Result.A := A; Result.B := A * 2 end;
+    function TGet.Lst(): TList<TS>; begin Result := TList<TS>.Create(); Result.Add(Self.Rec(4)); Result.Add(Self.Rec(5)) end;
+    function TGet.Sum(const A: array of TS): Int; var I: Int; begin Result := 0; for I := 0 to High(A) do Result := Result + A[I].B end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program ur1p;
+    uses ur1;
+    type TS = record Q: Int8; end;
+    var X: IGet; Y: ur1.TS; Z: array[0..1] of ur1.TS;
+    begin
+      X := TGet.Create();
+      WriteLn(X.Rec(3).B, ' ', SizeOf(TS));
+      Y := X.Rec(6); WriteLn(Y.A, ' ', Y.B);
+      WriteLn(X.Lst().Count, ' ', X.Lst()[1].B);
+      Z[0] := X.Rec(1); Z[1] := X.Rec(2); WriteLn(X.Sum(Z))
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('ur1', UnitSrc, 'ur1p', ProgSrc,
+    '6 1' + #10 +
+    '6 12' + #10 +
+    '2 10' + #10 +
+    '6' + #10);
+end;
+
+procedure TSepCompileTests.TestInterfaceImplementedFromOtherUnit_FromCache;
+const
+  UnitSrc =
+    '''
+    unit uB3;
+    interface
+    type
+      TS = record X, Y, Z: Int64; end;
+      IDo = interface
+        function F(A: Int): TS;
+        procedure Go;
+      end;
+    procedure Use(D: IDo);
+    implementation
+    procedure Use(D: IDo); begin D.Go(); WriteLn(D.F(3).Z) end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program B3p;
+    uses uB3;
+    type
+      TS = record Q: Byte; end;
+      TK = class(TObject, IDo)
+        function F(A: Int): uB3.TS;
+        procedure Go;
+      end;
+    function TK.F(A: Int): uB3.TS; begin Result.Z := A end;
+    procedure TK.Go; begin WriteLn('go') end;
+    begin Use(TK.Create()) end.
+    ''';
+begin
+  AssertFromSourceAndCache('uB3', UnitSrc, 'B3p', ProgSrc,
+    'go' + #10 +
+    '3' + #10);
+end;
+
+procedure TSepCompileTests.TestInstanceNamesItsGenericsTypes_FromCache;
+const
+  UnitSrc =
+    '''
+    unit uf2;
+    interface
+    uses Generics.Collections;
+    type
+      TS = record X, Y, Z: Int64; end;
+      IGen<T> = interface
+        function F(A: T; B: TS): T;
+        function L(A: TList<T>): TList<TS>;
+      end;
+    implementation
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program f2p;
+    uses Generics.Collections, uf2;
+    type
+      TS = record Q: Byte; end;
+      US = uf2.TS;
+      TG = class(TObject, IGen<TS>)
+        function F(A: TS; B: US): TS;
+        function L(A: TList<TS>): TList<US>;
+      end;
+    function TG.F(A: TS; B: US): TS; begin Result := A end;
+    function TG.L(A: TList<TS>): TList<US>; begin Result := nil end;
+    begin WriteLn('ok') end.
+    ''';
+begin
+  AssertFromSourceAndCache('uf2', UnitSrc, 'f2p', ProgSrc,
+    'ok' + #10);
+end;
+
+procedure TSepCompileTests.TestInterfaceMethodByGenericOverload_FromCache;
+const
+  UnitSrc =
+    '''
+    unit uT;
+    interface
+    uses Generics.Collections;
+    type
+      TS = record X: Byte; end;
+      IZ = interface procedure Z(A: TList<TS>); end;
+      TRoot = class(TObject, IZ)
+       public
+        procedure Z(A: TList<TS>); overload;
+        procedure Z(A: TList<Int>); overload;
+      end;
+    procedure Go(X: IZ);
+    implementation
+    procedure TRoot.Z(A: TList<Int>); begin WriteLn('Int') end;
+    procedure TRoot.Z(A: TList<TS>); begin WriteLn('TS') end;
+    procedure Go(X: IZ); begin X.Z(nil) end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program S4p;
+    uses uT;
+    type TQ = class(TRoot) end;
+    begin Go(TRoot.Create()); Go(TQ.Create()) end.
+    ''';
+begin
+  AssertFromSourceAndCache('uT', UnitSrc, 'S4p', ProgSrc,
+    'TS' + #10 +
+    'TS' + #10);
+end;
+
+procedure TSepCompileTests.TestVirtualOverloadAsAccessor_FromCache;
+const
+  UnitSrc =
+    '''
+    unit uX;
+    interface
+    type
+      TA = class
+       public
+        function GI(I: Int): Int; overload; virtual;
+        property It[I: Int]: Int read GI;
+      end;
+    implementation
+    function TA.GI(I: Int): Int; begin Result := 70 end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program X1p;
+    uses uX;
+    var A: TA;
+    begin A := TA.Create(); WriteLn(A.It[1]) end.
+    ''';
+begin
+  AssertFromSourceAndCache('uX', UnitSrc, 'X1p', ProgSrc,
+    '70' + #10);
+end;
+
+procedure TSepCompileTests.TestInterfaceTypesTwoUnits_FromCache;
+const
+  UnitSrc =
+    '''
+    unit uK1;
+    interface
+    uses Generics.Collections;
+    type
+      TS = record X, Y, Z: Int64; end;
+      IRoot = interface procedure P(A: TList<TS>); end;
+    procedure Go(X: IRoot);
+    implementation
+    procedure Go(X: IRoot); begin X.P(nil) end;
+    end.
+    ''';
+  Unit2Src =
+    '''
+    unit uK2;
+    interface
+    uses Generics.Collections, uK1;
+    type
+      TS = record B: Byte; end;
+      TImp = class(TObject, IRoot)
+       public
+        procedure P(A: TList<TS>); overload;
+        procedure P(A: TList<uK1.TS>); overload;
+      end;
+    implementation
+    procedure TImp.P(A: TList<TS>); begin WriteLn('wrong') end;
+    procedure TImp.P(A: TList<uK1.TS>); begin WriteLn('right') end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program K1p;
+    uses uK1, uK2;
+    type TQ = class(TImp) end;
+    begin Go(TImp.Create()); Go(TQ.Create()) end.
+    ''';
+begin
+  AssertFromSourceAndCache('uK1', UnitSrc, 'K1p', ProgSrc,
+    'right' + #10 +
+    'right' + #10, 'uK2', Unit2Src);
+end;
+
+procedure TSepCompileTests.TestInterfaceParentOtherUnit_FromCache;
+const
+  UnitSrc =
+    '''
+    unit uj1;
+    interface
+    type
+      TS = record X, Y, Z: Int64; end;
+      IRoot = interface function R: TS; procedure P(A: TS); end;
+    implementation
+    end.
+    ''';
+  Unit2Src =
+    '''
+    unit uj2;
+    interface
+    uses uj1;
+    type
+      TS = record B: Byte; end;
+      IMid = interface(IRoot) function M: TS; end;
+      TImp = class(TObject, IMid)
+       public
+        function R: uj1.TS; procedure P(A: uj1.TS); function M: TS;
+      end;
+    function Mk: IMid;
+    implementation
+    function TImp.R: uj1.TS; begin Result.Z := 1 end;
+    procedure TImp.P(A: uj1.TS); begin WriteLn('p', A.Z) end;
+    function TImp.M: TS; begin Result.B := 2 end;
+    function Mk: IMid; begin Result := TImp.Create() end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program uj5p;
+    uses uj2, uj1;
+    type TQ = class(TObject, IMid) function R: uj1.TS; procedure P(A: uj1.TS); function M: uj2.TS; end;
+    function TQ.R: uj1.TS; begin Result.Z := 7 end;
+    procedure TQ.P(A: uj1.TS); begin WriteLn('q', A.Z) end;
+    function TQ.M: uj2.TS; begin Result.B := 8 end;
+    var X: IMid; S: uj1.TS;
+    begin X := TQ.Create(); S := X.R(); X.P(S); WriteLn(S.Z) end.
+    ''';
+begin
+  AssertFromSourceAndCache('uj1', UnitSrc, 'uj5p', ProgSrc,
+    'q7' + #10 +
+    '7' + #10, 'uj2', Unit2Src);
+end;
+
+procedure TSepCompileTests.TestInstanceMadeByCachedUnit_FromCache;
+const
+  UnitSrc =
+    '''
+    unit wv1;
+    interface
+    type
+      TS = record A, B, C, D: Int64; end;
+      IG<T> = interface
+        function M: TS;
+        procedure P(A: TS);
+        procedure Q(A: T);
+        procedure O(const A: array of TS);
+        procedure OT(const A: array of T);
+      end;
+    implementation
+    end.
+    ''';
+  Unit2Src =
+    '''
+    unit wv2;
+    interface
+    uses wv1;
+    type
+      TS = record X: Byte; end;
+      TK = class(IG<TS>)
+        function M: wv1.TS;
+        procedure P(A: wv1.TS);
+        procedure Q(A: TS);
+        procedure O(const A: array of wv1.TS);
+        procedure OT(const A: array of TS);
+      end;
+    implementation
+    function TK.M: wv1.TS; begin Result.A := -1; Result.B := -1; Result.C := -1; Result.D := -1 end;
+    procedure TK.P(A: wv1.TS); begin WriteLn('P', A.D) end;
+    procedure TK.Q(A: TS); begin WriteLn('Q', A.X) end;
+    procedure TK.O(const A: array of wv1.TS); begin WriteLn('O', A[0].D) end;
+    procedure TK.OT(const A: array of TS); begin WriteLn('OT', A[1].X) end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program wv3p; uses wv1, wv2;
+    var S: wv1.TS; T: wv2.TS; G: IG<TS>;
+    begin S.D := 5; T.X := 6; G := TK.Create(); G.P(S); G.Q(T); G.O([S]); G.OT([T, T]); WriteLn(G.M().D) end.
+    ''';
+begin
+  AssertFromSourceAndCache('wv1', UnitSrc, 'wv3p', ProgSrc,
+    'P5' + #10 +
+    'Q6' + #10 +
+    'O5' + #10 +
+    'OT6' + #10 +
+    '-1' + #10, 'wv2', Unit2Src);
+end;
+
+procedure TSepCompileTests.TestInstanceMadeByCachedUnit_ResultType_FromCache;
+const
+  UnitSrc =
+    '''
+    unit wv1;
+    interface
+    type
+      TS = record A, B, C, D: Int64; end;
+      IG<T> = interface
+        function M: TS;
+        procedure P(A: TS);
+        procedure Q(A: T);
+        procedure O(const A: array of TS);
+        procedure OT(const A: array of T);
+      end;
+    implementation
+    end.
+    ''';
+  Unit2Src =
+    '''
+    unit wv2;
+    interface
+    uses wv1;
+    type
+      TS = record X: Byte; end;
+      TK = class(IG<TS>)
+        function M: wv1.TS;
+        procedure P(A: wv1.TS);
+        procedure Q(A: TS);
+        procedure O(const A: array of wv1.TS);
+        procedure OT(const A: array of TS);
+      end;
+    implementation
+    function TK.M: wv1.TS; begin Result.A := -1; Result.B := -1; Result.C := -1; Result.D := -1 end;
+    procedure TK.P(A: wv1.TS); begin WriteLn('P', A.D) end;
+    procedure TK.Q(A: TS); begin WriteLn('Q', A.X) end;
+    procedure TK.O(const A: array of wv1.TS); begin WriteLn('O', A[0].D) end;
+    procedure TK.OT(const A: array of TS); begin WriteLn('OT', A[1].X) end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program wv4p; uses wv2, wv1;
+    var G: IG<wv2.TS>; S: TS;
+    begin G := TK.Create(); S := G.M(); WriteLn(S.D); end.
+    ''';
+begin
+  AssertFromSourceAndCache('wv1', UnitSrc, 'wv4p', ProgSrc,
+    '-1' + #10, 'wv2', Unit2Src);
+end;
+
+procedure TSepCompileTests.TestGenericClassMadeByCachedUnit_FromCache;
+const
+  UnitSrc =
+    '''
+    unit wv5;
+    interface
+    type
+      TS = record A, B, C, D: Int64; end;
+      TG<T> = class
+       public
+        F: TS; V: T;
+        function M: TS;
+        procedure P(A: TS);
+      end;
+      TR<T> = record F: TS; V: T; end;
+      TFn<T> = function(A: T): TS;
+    implementation
+    function TG<T>.M: TS; begin Result.D := 5; F.D := 6 end;
+    procedure TG<T>.P(A: TS); begin WriteLn('P', A.D) end;
+    end.
+    ''';
+  Unit2Src =
+    '''
+    unit wv6;
+    interface
+    uses wv5;
+    type
+      TS = record X: Byte; end;
+      TU = class public G: TG<TS>; R: TR<TS>; N: TFn<TS>; end;
+    function FF(A: TS): wv5.TS;
+    implementation
+    function FF(A: TS): wv5.TS; begin Result.D := A.X end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program wv7p; uses wv5, wv6;
+    var U: TU; S: wv5.TS; T: wv6.TS;
+    begin U := TU.Create(); U.G := TG<TS>.Create(); S := U.G.M(); S.D := S.D + 1; U.G.P(S); U.R.F.D := 9; T.X := 4; U.N := @FF; WriteLn(S.D, ' ', U.G.F.D, ' ', U.R.F.D, ' ', U.N(T).D, ' ', SizeOf(U.R)) end.
+    ''';
+begin
+  AssertFromSourceAndCache('wv5', UnitSrc, 'wv7p', ProgSrc,
+    'P6' + #10 +
+    '6 6 9 4 40' + #10, 'wv6', Unit2Src);
+end;
+
+procedure TSepCompileTests.TestInterfaceParentInstance_FromCache;
+const
+  UnitSrc =
+    '''
+    unit uip;
+    interface
+    uses Generics.Collections;
+    type
+      TS = record X, Y, Z: Int64; end;
+      IG<T> = interface function L(): TList<T>; function M(): TList<TS>; procedure P(A: TList<T>; B: TList<TS>); end;
+    implementation
+    end.
+    ''';
+  Unit2Src =
+    '''
+    unit uip2;
+    interface
+    uses Generics.Collections, uip;
+    type
+      TS = record B: Byte; end;
+      IP = interface(IG<TS>) procedure Q(); end;
+      TI = class(TObject, IP)
+       public
+        function L(): TList<TS>; function M(): TList<uip.TS>;
+        procedure P(A: TList<TS>; B: TList<uip.TS>); procedure Q();
+      end;
+    implementation
+    function TI.L(): TList<TS>; var S: TS; begin S.B := 4; Result := TList<TS>.Create(); Result.Add(S) end;
+    function TI.M(): TList<uip.TS>; var S: uip.TS; begin S.Z := 9; Result := TList<uip.TS>.Create(); Result.Add(S) end;
+    procedure TI.P(A: TList<TS>; B: TList<uip.TS>); begin WriteLn(A[0].B, ' ', B[0].Z) end;
+    procedure TI.Q(); begin WriteLn('q') end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program uipp;
+    uses uip2;
+    var X: IP;
+    begin X := TI.Create(); WriteLn(X.L()[0].B, ' ', X.M()[0].Z); X.P(X.L(), X.M()); X.Q() end.
+    ''';
+begin
+  AssertFromSourceAndCache('uip', UnitSrc, 'uipp', ProgSrc,
+    '4 9' + #10 +
+    '4 9' + #10 +
+    'q' + #10, 'uip2', Unit2Src);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;

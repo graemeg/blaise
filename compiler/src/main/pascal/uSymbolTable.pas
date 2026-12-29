@@ -387,13 +387,20 @@ type
     { The unit that declared the method, whose uses the default's names
       resolve in; '' for the program. }
     DeclUnit: string;
-    function Clone: TIntfParamInfo;
+    { The interface that declares the method, set by its AddMethod. }
+    [Unretained] Owner: TTypeDesc;
   end;
 
   TInterfaceTypeDesc = class(TTypeDesc)
   private
     FMethods:     TStringList;  { method names, case-insensitive }
     FReturnTypes: TStringList;  { parallel: return type name, '' = procedure }
+    FReturnDescs: TObjectList;  { parallel, not owned: that type once it was
+                                  looked up, else nil }
+    FArgNames:    TStringList;  { an instance's type arguments }
+    FArgTypes:    TObjectList;  { parallel, not owned }
+    FDeclUnits:   TStringList;  { parallel to FMethods: the unit that declared the method,
+                                  '<program>' or '' for the program }
     FParamIsVar:  TStringList;  { parallel: comma-separated '1'/'0' per param; '1' = var param }
     FParamInfos:  TObjectList;  { parallel, owned: a TObjectList of owned
                                   TIntfParamInfo per method, or nil when the
@@ -411,19 +418,33 @@ type
     { AParams (owned TIntfParamInfo list, may be nil) passes to the type. }
     procedure AddMethod(const AName: string; const AReturnTypeName: string;
                         const AParamIsVar: string = '';
-                        AParams: TObjectList = nil);
+                        AParams: TObjectList = nil;
+                        const ADeclUnit: string = '');
+    { Adds the methods of AParent, whose methods come first. }
+    procedure InheritMethods(AParent: TInterfaceTypeDesc);
+    { An instance's type argument, as its name spells it, and what that was
+      where the instance was written. }
+    procedure AddTypeArg(const AName: string; AType: TTypeDesc);
+    function  TypeArgCount(): Int;
+    function  TypeArgName(AIndex: Int): string;
+    function  TypeArg(AIndex: Int): TTypeDesc;
     function  HasMethod(const AName: string): Boolean;
     function  MethodCount: Int;
     function  MethodName(AIndex: Int): string;
     function  MethodReturnTypeName(AIndex: Int): string;
+    { The interface that declares the method: an inherited one has the index
+      it has in the parent, and its types are found there. }
+    function  MethodOwner(AIndex: Int): TInterfaceTypeDesc;
+    { its type, nil for a procedure or until SetMethodReturnType }
+    function  MethodReturnType(AIndex: Int): TTypeDesc;
+    procedure SetMethodReturnType(AIndex: Int; AType: TTypeDesc);
+    { where the names of the method's types mean what they say }
+    function  MethodDeclUnit(AIndex: Int): string;
     function  MethodIndex(const AName: string): Int;
     function  MethodParamIsVar(AMethodIndex: Int; AParamIndex: Int): Boolean;
     function  MethodParamVarFlagsStr(AMethodIndex: Int): string;
     { the declared parameters of a method (TIntfParamInfo), nil if unknown }
     function  MethodParams(AMethodIndex: Int): TObjectList;
-    { a fresh owned copy of MethodParams, for a child interface inheriting
-      the method; nil when unknown }
-    function  CloneMethodParams(AMethodIndex: Int): TObjectList;
     { number of methods registered under AName (an inherited method that is
       redeclared appears twice) }
     function  MethodNameCount(const AName: string): Int;
@@ -436,9 +457,18 @@ type
     property  Parent: TInterfaceTypeDesc read FParent write FParent;
   end;
 
+  { The method of a class that implements one of an interface. }
+  TIntfBinding = class
+  public
+    [Unretained] Intf: TInterfaceTypeDesc;
+    Index: Int;
+    EmitName: string;
+  end;
+
   { Extended type descriptor for record types. }
   TRecordTypeDesc = class(TTypeDesc)
   private
+    FIntfBindings:    TObjectList;  { owned TIntfBinding; nil if none }
     FFields:          TObjectList;  { owned TFieldInfo }
     FKeys:            TStringList;  { sorted, case-insensitive; Objects[] = TFieldInfo (not owned) }
     [Unretained] FParent:          TRecordTypeDesc;   { not owned; nil for root classes }
@@ -534,6 +564,12 @@ type
 
     { Interface implements tracking }
     procedure AddImplements(AIntf: TInterfaceTypeDesc);
+    { Records that the method emitted as AEmitName implements method AIndex of
+      AIntf for this class. }
+    procedure BindIntfMethod(AIntf: TInterfaceTypeDesc; AIndex: Int;
+      const AEmitName: string);
+    { The emitted symbol of that method, '' when none was recorded. }
+    function IntfMethodSym(AIntf: TInterfaceTypeDesc; AIndex: Int): string;
     function  ImplementsCount: Int;
     function  ImplementsIntfAt(AIndex: Int): TInterfaceTypeDesc;
 
@@ -1545,6 +1581,7 @@ begin
   FMembers.Free();
   FGenericMethods.Free();
   FMethodSyms.Free();
+  FIntfBindings.Free();
   FClassAttributes.Free();
   FProperties.Free();
   FImplements.Free();
@@ -1757,6 +1794,37 @@ begin
   FImplements.Add(AIntf);
 end;
 
+procedure TRecordTypeDesc.BindIntfMethod(AIntf: TInterfaceTypeDesc;
+  AIndex: Int; const AEmitName: string);
+var
+  Binding: TIntfBinding;
+begin
+  if FIntfBindings = nil then
+    FIntfBindings := TObjectList.Create(True);
+  Binding := TIntfBinding.Create();
+  Binding.Intf := AIntf;
+  Binding.Index := AIndex;
+  Binding.EmitName := AEmitName;
+  FIntfBindings.Add(Binding);
+end;
+
+function TRecordTypeDesc.IntfMethodSym(AIntf: TInterfaceTypeDesc;
+  AIndex: Int): string;
+var
+  I: Int;
+  Binding: TIntfBinding;
+begin
+  Result := '';
+  if FIntfBindings = nil then
+    Exit;
+  for I := 0 to FIntfBindings.Count - 1 do
+  begin
+    Binding := TIntfBinding(FIntfBindings.Items[I]);
+    if (Binding.Intf = AIntf) and (Binding.Index = AIndex) then
+      Exit(Binding.EmitName);
+  end;
+end;
+
 function TRecordTypeDesc.ImplementsCount: Int;
 begin
   Result := FImplements.Count;
@@ -1958,6 +2026,10 @@ begin
   FMethods     := TStringList.Create();
   FMethods.CaseSensitive := False;
   FReturnTypes := TStringList.Create();
+  FReturnDescs := TObjectList.Create(False);
+  FDeclUnits   := TStringList.Create();
+  FArgNames    := TStringList.Create();
+  FArgTypes    := TObjectList.Create(False);
   FParamIsVar  := TStringList.Create();
   FParamInfos  := TObjectList.Create(True);
   FProperties  := TObjectList.Create(True);
@@ -1970,6 +2042,10 @@ begin
   FParamInfos.Free();
   FParamIsVar.Free();
   FReturnTypes.Free();
+  FReturnDescs.Free();
+  FDeclUnits.Free();
+  FArgNames.Free();
+  FArgTypes.Free();
   FMethods.Free();
   inherited Destroy();
 end;
@@ -2021,47 +2097,88 @@ begin
   Result := nil;
 end;
 
-function TIntfParamInfo.Clone: TIntfParamInfo;
-begin
-  Result := TIntfParamInfo.Create();
-  Result.TypeName := TypeName;
-  Result.IsVar := IsVar;
-  Result.IsConst := IsConst;
-  Result.IsOpenArray := IsOpenArray;
-  Result.TypeDesc := TypeDesc;
-  Result.DefaultParam := DefaultParam;
-  Result.DeclUnit := DeclUnit;
-end;
-
 procedure TInterfaceTypeDesc.AddMethod(const AName: string;
   const AReturnTypeName: string; const AParamIsVar: string;
-  AParams: TObjectList);
+  AParams: TObjectList; const ADeclUnit: string);
+var
+  I: Int;
 begin
+  if AParams <> nil then
+    for I := 0 to AParams.Count - 1 do
+      TIntfParamInfo(AParams.Items[I]).Owner := Self;
   FMethods.Add(AName);
   FReturnTypes.Add(AReturnTypeName);
+  FReturnDescs.Add(nil);
+  FDeclUnits.Add(ADeclUnit);
   FParamIsVar.Add(AParamIsVar);
   FParamInfos.Add(AParams);
 end;
 
+procedure TInterfaceTypeDesc.AddTypeArg(const AName: string;
+  AType: TTypeDesc);
+begin
+  FArgNames.Add(AName);
+  FArgTypes.Add(AType);
+end;
+
+function TInterfaceTypeDesc.TypeArgCount: Int;
+begin
+  Result := FArgNames.Count;
+end;
+
+function TInterfaceTypeDesc.TypeArgName(AIndex: Int): string;
+begin
+  Result := FArgNames.Strings[AIndex];
+end;
+
+function TInterfaceTypeDesc.TypeArg(AIndex: Int): TTypeDesc;
+begin
+  Result := TTypeDesc(FArgTypes.Items[AIndex]);
+end;
+
+procedure TInterfaceTypeDesc.InheritMethods(AParent: TInterfaceTypeDesc);
+var
+  I: Int;
+begin
+  for I := 0 to AParent.MethodCount() - 1 do
+  begin
+    Self.AddMethod(AParent.MethodName(I), AParent.MethodReturnTypeName(I),
+      AParent.MethodParamVarFlagsStr(I), nil, AParent.MethodDeclUnit(I));
+  end;
+end;
+
+function TInterfaceTypeDesc.MethodOwner(AIndex: Int): TInterfaceTypeDesc;
+begin
+  Result := Self;
+  while (Result.Parent <> nil) and (AIndex < Result.Parent.MethodCount()) do
+    Result := Result.Parent;
+end;
+
+function TInterfaceTypeDesc.MethodReturnType(AIndex: Int): TTypeDesc;
+begin
+  if Self.MethodOwner(AIndex) <> Self then
+    Exit(FParent.MethodReturnType(AIndex));
+  Result := TTypeDesc(FReturnDescs.Items[AIndex]);
+end;
+
+procedure TInterfaceTypeDesc.SetMethodReturnType(AIndex: Int;
+  AType: TTypeDesc);
+begin
+  FReturnDescs.Items[AIndex] := AType;
+end;
+
+function TInterfaceTypeDesc.MethodDeclUnit(AIndex: Int): string;
+begin
+  Result := FDeclUnits.Strings[AIndex];
+end;
+
 function TInterfaceTypeDesc.MethodParams(AMethodIndex: Int): TObjectList;
 begin
+  if (AMethodIndex >= 0) and (Self.MethodOwner(AMethodIndex) <> Self) then
+    Exit(FParent.MethodParams(AMethodIndex));
   Result := nil;
   if (AMethodIndex >= 0) and (AMethodIndex < FParamInfos.Count) then
     Result := TObjectList(FParamInfos.Items[AMethodIndex]);
-end;
-
-function TInterfaceTypeDesc.CloneMethodParams(AMethodIndex: Int): TObjectList;
-var
-  Src: TObjectList;
-  I: Int;
-begin
-  Result := nil;
-  Src := Self.MethodParams(AMethodIndex);
-  if Src = nil then
-    Exit;
-  Result := TObjectList.Create(True);
-  for I := 0 to Src.Count - 1 do
-    Result.Add(TIntfParamInfo(Src.Items[I]).Clone());
 end;
 
 function TInterfaceTypeDesc.MethodNameCount(const AName: string): Int;
@@ -2388,6 +2505,11 @@ begin
   if (A.Kind = tyPointer) and (B.Kind = tyPointer) then
     Result := SameType(TPointerTypeDesc(A).BaseType,
       TPointerTypeDesc(B).BaseType)
+  { 'set of TE' written out, beside a name for it }
+  else if (A.Kind = tySet) and (B.Kind = tySet) then
+    Result := (TSetTypeDesc(A).BitCount = TSetTypeDesc(B).BitCount) and
+      (TSetTypeDesc(A).BaseType <> nil) and
+      SameType(TSetTypeDesc(A).BaseType, TSetTypeDesc(B).BaseType)
   else if (A.Kind = tyOpenArray) and (B.Kind = tyOpenArray) then
     Result := ProcParamTypesMatch(TOpenArrayTypeDesc(A).ElementType,
       TOpenArrayTypeDesc(B).ElementType);
