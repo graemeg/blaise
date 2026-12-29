@@ -13,13 +13,14 @@ interface
 uses
   blaise.testing,
   uLexer, uParser, uAST, uSemantic,
-  blaise.codegen.native, blaise.codegen.target, cp.test.harness;
+  blaise.codegen.native, blaise.codegen.target, cp.test.harness, cp.test.bigstack;
 
 type
   TCodeGenTests = class(TTestCase)
   private
     function GenerateNativeAsm(const ASrc: string): string;
     function IRContains(const AIR, AFragment: string): Boolean;
+    function DeepAsmLength(const ASrc, ATarget: string): Int;
   published
     { Data sections }
 
@@ -35,6 +36,16 @@ type
     { @P^ is the pointer value itself on both targets: written out, and as
       the implicit address of a dereferenced Move / FillByte argument }
     procedure TestAddrOfDeref_IsThePointerValue;
+
+    { expressions as deep as the parser allows (MaxExprDepth) are
+      analysed and generated on both targets: every pass recurses on the
+      tree, and the limit is set to keep them within the stack
+      (BUG-20261225-deep-expression-stack) }
+    procedure TestDeepExpressions_AtDepthLimit_Generate;
+    { statements as deep as the parser allows (MaxStmtDepth) likewise,
+      the innermost holding an expression at its own limit
+      (BUG-20261225-deep-statement-stack) }
+    procedure TestDeepStatements_AtDepthLimit_Generate;
 
     { WriteLn }
 
@@ -60,6 +71,9 @@ type
   end;
 
 implementation
+
+uses
+  SysUtils, StrUtils;
 
 function TCodeGenTests.GenerateNativeAsm(const ASrc: string): string;
 var
@@ -169,6 +183,84 @@ begin
   AssertTrue('= branches false on parity first', Pos(#9'jp .L', Br) >= 0);
   AssertTrue('no jb / jbe on a float compare',
     (Pos(#9'jb .L', Br) < 0) and (Pos(#9'jbe .L', Br) < 0));
+end;
+
+{ AOpen N times, AInner, then AClose N times. }
+function Repeated(const AOpen, AInner, AClose: string; N: Int): string;
+var
+  I: Int;
+  B: TStringBuilder;
+begin
+  B := TStringBuilder.Create();
+  for I := 1 to N do
+    B.Append(AOpen);
+  B.Append(AInner);
+  for I := 1 to N do
+    B.Append(AClose);
+  Result := B.ToString()
+end;
+
+{ The length of the assembly generated for ASrc, nested deeply. }
+function TCodeGenTests.DeepAsmLength(const ASrc, ATarget: string): Int;
+var
+  Len: Int;
+begin
+  RunOnBigStack(procedure
+    begin
+      Len := Length(GenAsm(ASrc, ATarget))
+    end);
+  Result := Len
+end;
+
+procedure TCodeGenTests.TestDeepExpressions_AtDepthLimit_Generate;
+const
+  Decls = 'program P; type TN = class N: TN; V: Int; end; ' +
+    'var X: Int; B: Boolean; A: array of Int; Q: TN; ' +
+    'function G(V: Int): Int; begin Result := V end; begin ';
+var
+  Shapes, Targets: array of string;
+  I: Int;
+  Target: string;
+begin
+  { a flat chain, which has no depth but which the passes recurse along;
+    then each at MaxExprDepth: the calls and subscripts with their
+    innermost operand, a bracket and its sign two levels each, the fields
+    with Q and V }
+  Shapes := ['X := X' + Repeated('', '', ' + X', MaxExprDepth - 1),
+    'X := ' + Repeated('G(', 'X', ')', MaxExprDepth - 1),
+    'X := ' + Repeated('A[', '0', ']', MaxExprDepth - 1),
+    'X := ' + Repeated('-(', 'X', ')', MaxExprDepth div 2 - 1),
+    'B := ' + Repeated('not ', 'B', '', MaxExprDepth - 1),
+    'X := Q' + Repeated('.N', '', '', MaxExprDepth - 2) + '.V',
+    'Q' + Repeated('.N', '', '', MaxExprDepth - 3) + '.V := X'];
+  Targets := [TargetX86_64, TargetArm64];
+  for Target in Targets do
+    for I := 0 to High(Shapes) do
+      AssertTrue(Target + ' ' + IntToStr(I),
+        DeepAsmLength(Decls + Shapes[I] + ' end.', Target) > 0)
+end;
+
+procedure TCodeGenTests.TestDeepStatements_AtDepthLimit_Generate;
+const
+  Decls = 'program P; var X: Int; B: Boolean; A: array of Int; begin ';
+var
+  Shapes, Targets: array of string;
+  Deepest: string;
+  I: Int;
+  Target: string;
+begin
+  { the main block's statements are the first level }
+  Deepest := 'X := ' + Repeated('A[', '0', ']', MaxExprDepth - 1);
+  Shapes := [Repeated('begin ', Deepest, ' end', MaxStmtDepth - 1),
+    Repeated('if B then ', Deepest, '', MaxStmtDepth - 1),
+    Repeated('while B do ', Deepest, '', MaxStmtDepth - 1),
+    Repeated('try ', Deepest, ' finally end', MaxStmtDepth - 1),
+    Repeated('case X of 1: ', Deepest, ' end', MaxStmtDepth - 1)];
+  Targets := [TargetX86_64, TargetArm64];
+  for Target in Targets do
+    for I := 0 to High(Shapes) do
+      AssertTrue(Target + ' ' + IntToStr(I),
+        DeepAsmLength(Decls + Shapes[I] + ' end.', Target) > 0)
 end;
 
 procedure TCodeGenTests.TestAddrOfDeref_IsThePointerValue;

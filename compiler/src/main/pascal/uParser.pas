@@ -41,6 +41,21 @@ interface
 uses
   SysUtils, Classes, contnrs, uLexer, uAST, uSymbolTable, uStrCompat;
 
+const
+  { The deepest an expression may nest, counting each bracket, call,
+    subscript, field, dereference and unary operator as a level.  The
+    operators of a chain are no nesting: a chain of any length is one
+    level above its deepest operand.  The parser and the passes after it
+    recurse on nesting, about 6 KiB of stack a level in the costliest
+    shape, nested subscripts: the limit takes an eighth of the 256 MiB
+    the compiler runs on (CompilerStackSize), and is far beyond what
+    source text needs; the compiler's own nests less than 64. }
+  MaxExprDepth = 5000;
+  { The deepest statements may nest: each block, branch, loop, try and
+    case arm a level; the ifs of an else-if chain are one.  The parser
+    takes about 10 KiB of stack a level. }
+  MaxStmtDepth = 1000;
+
 type
   EParseError = class(Exception);
 
@@ -79,6 +94,16 @@ type
                                   need per-instantiation FMethodGroups keying and
                                   a generic-template .bif round-trip, neither of
                                   which is designed yet. }
+    { The depth of expressions, held to MaxExprDepth.  FExprNest counts the
+      factors being parsed, one inside the other; FDeepest is the deepest
+      subexpression finished inside the factor being parsed; FResultDepth
+      is the depth of the expression the last parse function returned. }
+    FExprNest: Int;
+    FDeepest: Int;
+    FResultDepth: Int;
+    { The statements being parsed, one inside the other, held to
+      MaxStmtDepth. }
+    FStmtNest: Int;
 
     { Record a 'link library X' dependency on the unit/program being parsed. }
     procedure AddLinkLib(const ALibName: string; ALine, ACol: Int);
@@ -249,6 +274,10 @@ type
     procedure ParseVarDecl(ABlock: TBlock; AIsThreadVar: Boolean = False);
     procedure ParseStmtList(ABlock: TBlock);
     function  ParseStmt: TASTStmt;
+    function  ParseStmtBody: TASTStmt;
+    { Refuses a statement whose target or receiver chains deeper than
+      MaxExprDepth: the statement parsers build those chains in loops. }
+    procedure CheckStmtChain(AStmt: TASTStmt);
     function  ParseIfStmt: TIfStmt;
     function  ParseWhileStmt: TWhileStmt;
     function  ParseRepeatStmt: TRepeatStmt;
@@ -277,7 +306,22 @@ type
     function  ParseAddSub: TASTExpr;
     function  ParseTerm: TASTExpr;
     function  ParseFactor: TASTExpr;
-    function  ParsePostfixChain(ABase: TASTExpr): TASTExpr;
+    function  ParseFactorBody: TASTExpr;
+    { Refuses ADepth beyond MaxExprDepth, at ALine and ACol. }
+    procedure CheckExprDepth(ADepth, ALine, ACol: Int);
+    { The depth of a binary operation whose left operand is ALeft deep
+      and whose right operand was the last parsed: an operator of a chain
+      adds no level.  ALine and ACol are the operator's. }
+    function  ChainDepth(ALeft: Int): Int;
+    { Ends a chain ADepth deep: the result of the parse function, and a
+      part of the factor being parsed. }
+    procedure EndChain(ADepth: Int);
+    { One more link of a chain parsed in a loop (A.B.C, a statement's
+      target): ADepth, the depth below the link, grows by one, and the
+      link above it is refused beyond MaxExprDepth. }
+    procedure ChainLink(var ADepth: Int; ALine, ACol: Int);
+    { ABaseDepth is the depth of ABase. }
+    function  ParsePostfixChain(ABase: TASTExpr; ABaseDepth: Int): TASTExpr;
     procedure ParseArgList(ACall: TProcCall);
     { One call argument.  Inside Write / WriteLn an argument may carry a
       field width and, for a real, a decimal count -- X:W or X:W:D -- which
@@ -4552,7 +4596,7 @@ var
   SubAssign: TStaticSubscriptAssign;
   PtrWrite:  TPointerWriteStmt;
 begin
-  Chain := Self.ParsePostfixChain(ABase);
+  Chain := Self.ParsePostfixChain(ABase, 1);
   if not Check(tkAssign) then
     Exit(Self.CallChainStmt(Chain, ALine, ACol));
   Advance();  { consume ':=' }
@@ -4674,10 +4718,21 @@ function TParser.ParseIndexTail(ABase: TASTExpr): TASTExpr;
   consumed.  Takes ownership of ABase. }
 var
   Sub: TStringSubscriptExpr;
+  Depth: Int;
 begin
   Result := ABase;
+  { inside a factor, the subscripts so far are the deepest part of it;
+    a statement's chain starts here }
+  Depth := 1;
+  if FExprNest > 0 then
+    Depth := FDeepest + 1;
   while Check(tkComma) do
   begin
+    { each further index nests the subscripts one level deeper }
+    Depth := Depth + 1;
+    Self.CheckExprDepth(Depth, FCurrent.Line, FCurrent.Col);
+    if FExprNest > 0 then
+      FDeepest := Depth;
     Advance();  { consume ',' }
     Sub := TStringSubscriptExpr.Create();
     Sub.Line := FCurrent.Line;
@@ -4776,7 +4831,68 @@ begin
     [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
 end;
 
+{ The links from AExpr down a chain of fields, subscripts, calls on a
+  receiver and dereferences, counted without recursion. }
+function ChainLength(AExpr: TASTExpr): Int;
+var
+  E: TASTExpr;
+begin
+  Result := 0;
+  E := AExpr;
+  while E <> nil do
+  begin
+    Result := Result + 1;
+    if E is TFieldAccessExpr then
+      E := TFieldAccessExpr(E).Base
+    else if E is TStringSubscriptExpr then
+      E := TStringSubscriptExpr(E).StrExpr
+    else if E is TMethodCallExpr then
+      E := TMethodCallExpr(E).ObjExpr
+    else if E is TDerefExpr then
+      E := TDerefExpr(E).Expr
+    else if E is TIndirectFuncCallExpr then
+      E := TIndirectFuncCallExpr(E).CalleeExpr
+    else
+      E := nil;
+  end;
+end;
+
+procedure TParser.CheckStmtChain(AStmt: TASTStmt);
+var
+  Target: TASTExpr;
+begin
+  Target := nil;
+  if AStmt is TFieldAssignment then
+    Target := TFieldAssignment(AStmt).ObjExpr
+  else if AStmt is TStaticSubscriptAssign then
+    Target := TStaticSubscriptAssign(AStmt).BaseExpr
+  else if AStmt is TPointerWriteStmt then
+    Target := TPointerWriteStmt(AStmt).PtrExpr
+  else if AStmt is TExprCallStmt then
+    Target := TExprCallStmt(AStmt).Call
+  else if AStmt is TMethodCallStmt then
+    Target := TMethodCallStmt(AStmt).ObjExpr;
+  { the statement is one level above its target }
+  Self.CheckExprDepth(ChainLength(Target) + 1, AStmt.Line, AStmt.Col);
+end;
+
 function TParser.ParseStmt: TASTStmt;
+begin
+  Inc(FStmtNest);
+  try
+    if FStmtNest > MaxStmtDepth then
+      raise EParseError.Create(Format(
+        'Statements too deep: more than %d nested statements at line %d col %d in %s',
+        [MaxStmtDepth, FCurrent.Line, FCurrent.Col, FLexer.Filename]));
+    Result := Self.ParseStmtBody();
+  finally
+    Dec(FStmtNest);
+  end;
+  if Result <> nil then
+    Self.CheckStmtChain(Result);
+end;
+
+function TParser.ParseStmtBody: TASTStmt;
 var
   Name:        string;
   QualUnit:    string;  { matched unit from a 'Unit.Symbol' target; unused here }
@@ -6146,7 +6262,18 @@ begin
     if Check(tkElse) then
     begin
       Advance();
-      Result.ElseStmt := ParseStmt();
+      { 'else if' continues the chain at the depth of this if }
+      if Check(tkIf) then
+      begin
+        Dec(FStmtNest);
+        try
+          Result.ElseStmt := ParseStmt();
+        finally
+          Inc(FStmtNest);
+        end;
+      end
+      else
+        Result.ElseStmt := ParseStmt();
     end;
   except
     Result.Free();
@@ -6974,8 +7101,10 @@ var
   AsNode:   TAsExpr;
   OpLine:   Int;
   OpCol:    Int;
+  Depth:    Int;
 begin
   Result := ParseAddSub();
+  Depth := FResultDepth;
 
   { Comparison — non-associative, one level only }
   if Check(tkEquals) or Check(tkNotEquals) or
@@ -6992,6 +7121,7 @@ begin
     OpCol   := FCurrent.Col;
     Advance();
     Right       := ParseAddSub();
+    Depth := Self.ChainDepth(Depth);
     Node        := TBinaryExpr.Create();
     Node.Line   := OpLine;
     Node.Col    := OpCol;
@@ -7006,6 +7136,7 @@ begin
     OpCol   := FCurrent.Col;
     Advance();
     Right       := ParseAddSub();
+    Depth := Self.ChainDepth(Depth);
     Node        := TBinaryExpr.Create();
     Node.Line   := OpLine;
     Node.Col    := OpCol;
@@ -7023,6 +7154,8 @@ begin
     IsNode.Obj      := Result;
     IsNode.TypeName := Self.ParseQualifiedIdent();
     Result := IsNode;
+    Depth := Depth + 1;
+    Self.CheckExprDepth(Depth, IsNode.Line, IsNode.Col);
   end
   else if Check(tkAs) then
   begin
@@ -7033,7 +7166,10 @@ begin
     AsNode.Obj      := Result;
     AsNode.TypeName := Self.ParseQualifiedIdent();
     Result := AsNode;
+    Depth := Depth + 1;
+    Self.CheckExprDepth(Depth, AsNode.Line, AsNode.Col);
   end;
+  Self.EndChain(Depth);
 end;
 
 function TParser.ParseAddSub: TASTExpr;
@@ -7043,8 +7179,10 @@ var
   Node:   TBinaryExpr;
   OpLine: Int;
   OpCol:  Int;
+  Depth:  Int;
 begin
   Result := ParseTerm();
+  Depth := FResultDepth;
   while Check(tkPlus) or Check(tkMinus) or Check(tkOr) do
   begin
     if      Check(tkPlus)  then Op := boAdd
@@ -7054,6 +7192,7 @@ begin
     OpCol  := FCurrent.Col;
     Advance();
     Right      := ParseTerm();
+    Depth := Self.ChainDepth(Depth);
     Node       := TBinaryExpr.Create();
     Node.Line  := OpLine;
     Node.Col   := OpCol;
@@ -7062,6 +7201,7 @@ begin
     Node.Right := Right;
     Result     := Node;
   end;
+  Self.EndChain(Depth);
 end;
 
 function TParser.ParseTerm: TASTExpr;
@@ -7071,8 +7211,10 @@ var
   Node:   TBinaryExpr;
   OpLine: Int;
   OpCol:  Int;
+  Depth:  Int;
 begin
   Result := ParseFactor();
+  Depth := FResultDepth;
   while Check(tkStar) or Check(tkSlash) or Check(tkDiv) or Check(tkMod)
         or Check(tkAnd) or Check(tkXor) or Check(tkShl) or Check(tkShr)
         or Check(tkSar) do
@@ -7090,6 +7232,7 @@ begin
     OpCol      := FCurrent.Col;
     Advance();
     Right      := ParseFactor();
+    Depth := Self.ChainDepth(Depth);
     Node       := TBinaryExpr.Create();
     Node.Line  := OpLine;
     Node.Col   := OpCol;
@@ -7098,6 +7241,7 @@ begin
     Node.Right := Right;
     Result     := Node;
   end;
+  Self.EndChain(Depth);
 end;
 
 function TParser.ParseAnonMethodLiteral: TAnonMethodExpr;
@@ -7115,6 +7259,7 @@ var
   IsFunc: Boolean;
   MD:     TMethodDecl;
   Mark:   Int;
+  Nest, Deepest: Int;
 begin
   Result := TAnonMethodExpr.Create();
   try
@@ -7177,7 +7322,17 @@ begin
         [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
     Mark := FScopeNames.Count;
     Self.DeclareParams(MD.Params);
-    MD.Body := ParseBlock();
+    { the body's statements are not part of the expression around it }
+    Nest := FExprNest;
+    Deepest := FDeepest;
+    FExprNest := 0;
+    FDeepest := 0;
+    try
+      MD.Body := ParseBlock();
+    finally
+      FExprNest := Nest;
+      FDeepest := Deepest;
+    end;
     Self.PopScopeNames(Mark);
   except
     Result.Free();
@@ -7305,7 +7460,64 @@ begin
   end;
 end;
 
+procedure TParser.CheckExprDepth(ADepth, ALine, ACol: Int);
+begin
+  if ADepth > MaxExprDepth then
+    raise EParseError.Create(Format(
+      'Expression too deep: more than %d nested levels at line %d col %d in %s',
+      [MaxExprDepth, ALine, ACol, FLexer.Filename]));
+end;
+
+function TParser.ChainDepth(ALeft: Int): Int;
+begin
+  { an operator of a chain is no nesting: the chain is as deep as its
+    deepest operand }
+  Result := ALeft;
+  if FResultDepth > Result then
+    Result := FResultDepth;
+end;
+
+procedure TParser.ChainLink(var ADepth: Int; ALine, ACol: Int);
+begin
+  ADepth := ADepth + 1;
+  Self.CheckExprDepth(ADepth + 1, ALine, ACol);
+end;
+
+procedure TParser.EndChain(ADepth: Int);
+begin
+  FResultDepth := ADepth;
+  if ADepth > FDeepest then
+    FDeepest := ADepth;
+end;
+
+{ A factor is one level deeper than the deepest expression inside it: its
+  operands, arguments, subscripts and the links of its postfix chain. }
 function TParser.ParseFactor: TASTExpr;
+var
+  SavedDeepest: Int;
+  Depth: Int;
+  Line, Col: Int;
+begin
+  Inc(FExprNest);
+  SavedDeepest := FDeepest;
+  FDeepest := 0;
+  Line := FCurrent.Line;
+  Col := FCurrent.Col;
+  try
+    Self.CheckExprDepth(FExprNest, Line, Col);
+    Result := Self.ParseFactorBody();
+    Depth := FDeepest + 1;
+    Self.CheckExprDepth(Depth, Line, Col);
+  finally
+    Dec(FExprNest);
+    FDeepest := SavedDeepest;
+  end;
+  FResultDepth := Depth;
+  if Depth > FDeepest then
+    FDeepest := Depth;
+end;
+
+function TParser.ParseFactorBody: TASTExpr;
 var
   IntNode:    TIntLiteral;
   FloatNode:  TFloatLiteral;
@@ -7590,6 +7802,7 @@ begin
             { Chained access: A.B.C.D ... — wrap each subsequent '.IDENT' }
             while Check(tkDot) and (PeekKind() = tkIdent) do
             begin
+              Self.ChainLink(FDeepest, FCurrent.Line, FCurrent.Col);
               Advance();  { consume '.' }
               SecondName := FCurrent.Value;
               SecondLine := FCurrent.Line;
@@ -7663,6 +7876,7 @@ begin
           { Postfix chained field/method access: FuncOrCast(...).Member ... }
           while Check(tkDot) and (PeekKind() = tkIdent) do
           begin
+            Self.ChainLink(FDeepest, FCurrent.Line, FCurrent.Col);
             Advance();  { consume '.' }
             SecondName := FCurrent.Value;
             SecondLine := FCurrent.Line;
@@ -7794,10 +8008,11 @@ begin
       'Expected expression at line %d col %d in %s',
       [FCurrent.Line, FCurrent.Col, FLexer.Filename]));
   end;
-  Result := Self.ParsePostfixChain(Result);
+  Result := Self.ParsePostfixChain(Result, FDeepest + 1);
 end;
 
-function TParser.ParsePostfixChain(ABase: TASTExpr): TASTExpr;
+function TParser.ParsePostfixChain(ABase: TASTExpr;
+  ABaseDepth: Int): TASTExpr;
 { The postfix suffixes that may follow a primary expression -- shared by
   ParseFactor and by statements that begin with a call whose result is
   used further (GetFn()(X);).  Takes ownership of ABase. }
@@ -7809,11 +8024,23 @@ var
   SecondLine, SecondCol: Int;
   SubNode:     TStringSubscriptExpr;
   IndCallNode: TIndirectFuncCallExpr;
+  Depth:       Int;
+  Links:       Int;
+  Saved:       Int;
+  LinkLine, LinkCol: Int;
 begin
   Result := ABase;
-  { Postfix chaining loop: Expr.Field, Expr.Method(...), Expr[i], Expr^, Expr(...) }
+  Depth := ABaseDepth;
+  { Postfix chaining loop: Expr.Field, Expr.Method(...), Expr[i], Expr^, Expr(...)
+    Each link is a level deeper than the chain before it and than its own
+    arguments; a comma index list adds a level per index. }
   while Check(tkDot) or Check(tkLBracket) or Check(tkCaret) or Check(tkLParen) do
   begin
+    LinkLine := FCurrent.Line;
+    LinkCol := FCurrent.Col;
+    Saved := FDeepest;
+    FDeepest := 0;
+    Links := 1;
     if Check(tkLParen) then
     begin
       { Indirect call through a non-identifier expression: Expr(args).
@@ -7910,6 +8137,7 @@ begin
           if not Check(tkComma) then
             Break;
           Advance();  { consume ',' — next dimension }
+          Inc(Links);
         until False;
         Expect(tkRBracket);
       except
@@ -7927,6 +8155,15 @@ begin
       DerefNode.Expr := Result;
       Result         := DerefNode;
     end;
+    if FDeepest > Depth then
+      Depth := FDeepest;
+    Depth := Depth + Links;
+    Self.CheckExprDepth(Depth, LinkLine, LinkCol);
+    { the chain is the factor that ParseFactor counts one level above its
+      deepest part }
+    FDeepest := Saved;
+    if Depth - 1 > FDeepest then
+      FDeepest := Depth - 1;
   end;
 end;
 

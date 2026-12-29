@@ -12,7 +12,7 @@ interface
 
 uses
   blaise.testing,
-  SysUtils, uLexer, uParser, uAST;
+  SysUtils, StrUtils, uLexer, uParser, uAST, cp.test.bigstack;
 
 type
   TParserTests = class(TTestCase)
@@ -20,6 +20,7 @@ type
     function ParseSource(const ASrc: string): TProgram;
     { the EParseError message for ASrc, or '' when it parses }
     function ParseErrorMsg(const ASrc: string): string;
+    function DeepErrorMsg(const ASrc: string): string;
     { ParseErrorMsg for a unit source. }
     function ParseUnitErrorMsg(const ASrc: string): string;
   published
@@ -203,6 +204,27 @@ type
     { Error cases }
     procedure TestError_MissingProgramKeyword;
     procedure TestError_MissingDot;
+
+    { an expression may nest MaxExprDepth levels of brackets, calls,
+      subscripts and unary operators (BUG-20261225-deep-expression-stack) }
+    procedure TestParse_ExprAtDepthLimit_Parses;
+    { one level more is refused where it starts: the parser and the passes
+      after it recurse on them }
+    procedure TestParse_ExprBeyondDepthLimit_Error;
+    { far beyond where the parser's own recursion overflowed }
+    procedure TestParse_DeepNesting_Error;
+    { the operators of a chain are no nesting: a chain of any length parses,
+      in brackets or not, at any operator precedence }
+    procedure TestParse_FlatChains_NotLimited;
+    { nor are the arms of an else-if chain, and the statements of a closure
+      are not part of the expression around it }
+    procedure TestParse_FlatStatements_NotLimited;
+    { statements may nest MaxStmtDepth levels; one more is refused at the
+      statement that goes past it: the parser and every pass recurse on
+      them, and about 820 nested blocks overflowed 8 MiB of stack
+      (BUG-20261225-deep-statement-stack) }
+    procedure TestParse_StmtAtDepthLimit_Parses;
+    procedure TestParse_StmtBeyondDepthLimit_Error;
   end;
 
 implementation
@@ -1177,6 +1199,173 @@ begin
   except
     on E: EParseError do ; { expected }
   end;
+end;
+
+{ The text of N operands joined by AOp, the first being AFirst. }
+function OperandChain(const AFirst, AOp: string; N: Int): string;
+var
+  I: Int;
+  B: TStringBuilder;
+begin
+  B := TStringBuilder.Create();
+  B.Append(AFirst);
+  for I := 2 to N do
+  begin
+    B.Append(AOp);
+    B.Append(AFirst)
+  end;
+  Result := B.ToString()
+end;
+
+{ ParseErrorMsg for source nested deeply. }
+function TParserTests.DeepErrorMsg(const ASrc: string): string;
+var
+  Msg: string;
+begin
+  RunOnBigStack(procedure
+    begin
+      Msg := ParseErrorMsg(ASrc)
+    end);
+  Result := Msg
+end;
+
+{ AOpen N times, then AInner, then AClose N times. }
+function Nested(const AOpen, AInner, AClose: string; N: Int): string;
+var
+  I: Int;
+  B: TStringBuilder;
+begin
+  B := TStringBuilder.Create();
+  for I := 1 to N do
+    B.Append(AOpen);
+  B.Append(AInner);
+  for I := 1 to N do
+    B.Append(AClose);
+  Result := B.ToString()
+end;
+
+const
+  DeepPrefix = 'program P; var X: Int; A: array of Int; ' +
+    'function G(V: Int): Int; begin Result := V end; begin X := ';
+
+  DeepFields = 'program P; type TN = class N: TN; V: Int; end; ' +
+    'var X: Int; Q: TN; begin ';
+
+procedure TParserTests.TestParse_FlatChains_NotLimited;
+begin
+  AssertEquals('additions', '', ParseErrorMsg(DeepPrefix +
+    OperandChain('X', ' + ', 20000) + ' end.'));
+  AssertEquals('mixed', '', ParseErrorMsg(DeepPrefix +
+    OperandChain('X * X', ' - ', 10000) + ' end.'));
+  AssertEquals('texts', '', ParseErrorMsg(
+    'program P; const S = ' + OperandChain('''ab''', ' + ', 20000) +
+    '; begin end.'));
+  AssertEquals('in a call', '', ParseErrorMsg(DeepPrefix + 'G(' +
+    OperandChain('X', ' + ', 20000) + ') end.'));
+  AssertEquals('a comparison of chains', '', ParseErrorMsg(
+    'program P; var X: Int; B: Boolean; begin B := ' +
+    OperandChain('X', ' + ', 10000) + ' = ' + OperandChain('X', ' * ', 10000) +
+    ' end.'))
+end;
+
+procedure TParserTests.TestParse_FlatStatements_NotLimited;
+begin
+  AssertEquals('else if', '', DeepErrorMsg('program P; var X: Int; begin ' +
+    OperandChain('if X = 1 then X := 2', ' else ', 3000) + ' end.'));
+  AssertEquals('in a closure', '', DeepErrorMsg('program P; ' +
+    'type TR = record G: array[0..1, 0..2] of Int; end; ' +
+    'TPr = reference to procedure; var R: TR; Q: TPr; ' +
+    'begin Q := procedure begin ' +
+    OperandChain('R.G[1, 2] := 3', '; ', 2 * MaxExprDepth) + ' end end.'))
+end;
+
+procedure TParserTests.TestParse_ExprAtDepthLimit_Parses;
+begin
+  AssertEquals('calls', '', DeepErrorMsg(DeepPrefix +
+    Nested('G(', 'X', ')', MaxExprDepth - 1) + ' end.'));
+  AssertEquals('subscripts', '', DeepErrorMsg(DeepPrefix +
+    Nested('A[', '0', ']', MaxExprDepth - 1) + ' end.'));
+  AssertEquals('brackets', '', DeepErrorMsg(DeepPrefix +
+    Nested('-(', 'X', ')', MaxExprDepth div 2 - 1) + ' end.'));
+  { each call of a fluent chain is a level: the next holds it }
+  AssertEquals('fluent', '', DeepErrorMsg('program P; begin B' +
+    OperandChain('.Add(1)', '', MaxExprDepth - 3) + ' end.'))
+end;
+
+procedure TParserTests.TestParse_ExprBeyondDepthLimit_Error;
+var
+  Col: Int;
+begin
+  { the innermost operand of MaxExprDepth calls, one level too deep }
+  Col := Length(DeepPrefix) + 2 * MaxExprDepth + 1;
+  AssertEquals('calls',
+    'Expression too deep: more than ' + IntToStr(MaxExprDepth) +
+    ' nested levels at line 1 col ' + IntToStr(Col) + ' in ',
+    DeepErrorMsg(DeepPrefix + Nested('G(', 'X', ')', MaxExprDepth) +
+      ' end.'));
+  AssertTrue('subscripts', Pos('Expression too deep', DeepErrorMsg(
+    DeepPrefix + Nested('A[', '0', ']', MaxExprDepth) + ' end.')) = 0)
+end;
+
+procedure TParserTests.TestParse_DeepNesting_Error;
+const
+  Want = 'Expression too deep: more than ';
+begin
+  AssertTrue('brackets', Pos(Want, DeepErrorMsg(DeepPrefix +
+    Nested('-(', 'X', ')', 6000) + ' end.')) = 0);
+  AssertTrue('calls', Pos(Want, DeepErrorMsg(DeepPrefix +
+    Nested('G(', 'X', ')', 6000) + ' end.')) = 0);
+  AssertTrue('subscripts', Pos(Want, DeepErrorMsg(DeepPrefix +
+    Nested('A[', '0', ']', 6000) + ' end.')) = 0);
+  AssertTrue('nots', Pos(Want, DeepErrorMsg(
+    'program P; var B: Boolean; begin B := ' +
+    Nested('not ', 'B', '', 12000) + ' end.')) = 0);
+  AssertTrue('fields', Pos(Want, DeepErrorMsg(DeepFields +
+    'X := Q' + OperandChain('.N', '', 6000) + '.V end.')) = 0);
+  AssertTrue('fields written', Pos(Want, DeepErrorMsg(DeepFields +
+    'Q' + OperandChain('.N', '', 6000) + '.V := X end.')) = 0);
+  AssertTrue('indices', Pos(Want, DeepErrorMsg(DeepPrefix +
+    'A[' + OperandChain('0', ', ', 6000) + '] end.')) = 0);
+  AssertTrue('indices written', Pos(Want, DeepErrorMsg(
+    'program P; var X: Int; A: array of Int; begin A[' +
+    OperandChain('0', ', ', 6000) + '] := X end.')) = 0)
+end;
+
+const
+  StmtPrefix = 'program P; var X: Int; B: Boolean; begin ';
+
+procedure TParserTests.TestParse_StmtAtDepthLimit_Parses;
+begin
+  AssertEquals('blocks', '', DeepErrorMsg(StmtPrefix +
+    Nested('begin ', 'X := 1', ' end', MaxStmtDepth - 1) + ' end.'));
+  AssertEquals('ifs', '', DeepErrorMsg(StmtPrefix +
+    Nested('if B then ', 'X := 1', '', MaxStmtDepth - 1) + ' end.'));
+  AssertEquals('loops', '', DeepErrorMsg(StmtPrefix +
+    Nested('while B do ', 'X := 1', '', MaxStmtDepth - 1) + ' end.'))
+end;
+
+procedure TParserTests.TestParse_StmtBeyondDepthLimit_Error;
+var
+  Col: Int;
+begin
+  { the innermost statement, X := 1, is one level too deep }
+  Col := Length(StmtPrefix) + 6 * MaxStmtDepth + 1;
+  AssertEquals('blocks',
+    'Statements too deep: more than ' + IntToStr(MaxStmtDepth) +
+    ' nested statements at line 1 col ' + IntToStr(Col) + ' in ',
+    DeepErrorMsg(StmtPrefix + Nested('begin ', 'X := 1', ' end',
+      MaxStmtDepth) + ' end.'));
+  AssertTrue('ifs', Pos('Statements too deep', DeepErrorMsg(StmtPrefix +
+    Nested('if B then ', 'X := 1', '', 3000) + ' end.')) = 0);
+  AssertTrue('repeats', Pos('Statements too deep', DeepErrorMsg(
+    StmtPrefix + Nested('repeat ', 'X := 1', ' until B', 3000) +
+    ' end.')) = 0);
+  AssertTrue('tries', Pos('Statements too deep', DeepErrorMsg(
+    StmtPrefix + Nested('try ', 'X := 1', ' finally end', 3000) +
+    ' end.')) = 0);
+  AssertTrue('cases', Pos('Statements too deep', DeepErrorMsg(
+    StmtPrefix + Nested('case X of 1: ', 'X := 1', ' end', 3000) +
+    ' end.')) = 0)
 end;
 
 procedure TParserTests.TestSubrange_NamedType_Parses;
