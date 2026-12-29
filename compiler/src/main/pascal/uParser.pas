@@ -6023,20 +6023,13 @@ begin
           FldAssign.Expr := ParseExpr();
           Exit(FldAssign);
         end;
-        { No-arg method call: Func(...).Field treated as Func(...).Method }
+        { F(...).M; with no () -- a call needs its parentheses here too }
         if CastRcv is TFieldAccessExpr then
         begin
-          MCall            := TMethodCallStmt.Create();
-          MCall.Line       := Line;
-          MCall.Col        := Col;
-          MCall.ObjectName := '';
-          MCall.Name       := TFieldAccessExpr(CastRcv).FieldName;
-          MCall.MemberLine := TFieldAccessExpr(CastRcv).MemberLine;
-          MCall.MemberCol := TFieldAccessExpr(CastRcv).MemberCol;
-          MCall.ObjExpr    := TFieldAccessExpr(CastRcv).Base;
-          TFieldAccessExpr(CastRcv).Base := nil;
           CastRcv.Free();
-          Exit(MCall);
+          raise EParseError.Create(Format(
+            'Bare reference to ''%s'' requires () for a call at line %d col %d in %s',
+            [SecondIdent, SecondLine, SecondCol, FLexer.Filename]));
         end;
         raise EParseError.Create(Format(
           'Expected method call after typecast at line %d col %d in %s',

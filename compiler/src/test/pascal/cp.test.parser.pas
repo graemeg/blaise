@@ -1414,7 +1414,7 @@ const
 
 procedure TParserTests.TestParse_ChainedBareCallStatement_Rejected;
 var
-  Stmts: array[0..4] of string;
+  Stmts: array[0..7] of string;
   Msg: string;
   I: Int;
 begin
@@ -1423,7 +1423,11 @@ begin
   Stmts[2] := 'A[0].S.Hit;';
   Stmts[3] := 'P^.Hit;';
   Stmts[4] := 'P^.S.Hit;';
-  for I := 0 to 4 do
+  { on a cast and on a call's result }
+  Stmts[5] := 'TC(C).Hit;';
+  Stmts[6] := 'TC(C).S.Hit;';
+  Stmts[7] := 'Get(1).Hit;';
+  for I := 0 to 7 do
   begin
     Msg := ParseErrorMsg(ChainedCallDecls + '  ' + Stmts[I] + #10 + 'end.');
     AssertTrue(Stmts[I] + ' rejected, got: ' + Msg,
@@ -1435,6 +1439,7 @@ procedure TParserTests.TestParse_ChainedCallStatementWithParens_Parses;
 begin
   AssertEquals('() forms parse', '', ParseErrorMsg(ChainedCallDecls +
     '  C.S.Hit(); A[0].Hit(); A[0].S.Hit(); P^.Hit(); P^.S.Hit();' + #10 +
+    '  TC(C).Hit(); TC(C).S.Hit(); TC(C).S := C;' + #10 +
     '  C.S.S := C; A[0].S := C; P^.S := C' + #10 +
     'end.'));
 end;

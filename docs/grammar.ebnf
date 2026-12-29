@@ -1516,12 +1516,13 @@ DerefStmt
     ;
 
 (* A statement through a call's result: F(args).A.B := Expr,
- * F(args).Arr[I] := Expr, F(args).M(...). *)
+ * F(args).Arr[I] := Expr, F(args).M(...).  Without ':=', the chain must END in
+ * a call with its parentheses: F(args).M; is an error, as X.M; is. *)
 CallChainStmt
     = IDENT LPAREN [ ArgList ] RPAREN DOT IDENT { DOT IDENT }
       ( ASSIGN Expr
       | LBRACKET Expr RBRACKET ASSIGN Expr
-      | [ LPAREN [ ArgList ] RPAREN ] )
+      | LPAREN [ ArgList ] RPAREN )
     ;
 
 (* A call through the procedural VALUE an element or a dereference holds,
