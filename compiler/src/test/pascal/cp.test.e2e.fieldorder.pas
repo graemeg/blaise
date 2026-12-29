@@ -43,9 +43,41 @@ type
     { a statement whose designator goes on past an element of a field of a
       call's result: Get().Arr[I].F := V, Get().Arr[I].M() }
     procedure TestDebug_ChainPastElementOfCallResult;
+    { a getter on the way to the place -- of a property, an indexed or a
+      default one, one that returns an array, one of an interface -- runs
+      once, in its turn }
+    procedure TestDebug_GetterInReceiver_RunsOnce;
+    { other values on the way: a [Weak] reference whose object the value
+      drops, a getter or a function that returns a record, a static array
+      of records }
+    procedure TestDebug_ValuesOnThePath_ReadOnce;
+    { P[J]^ := V where locating the pointer raises, before the value or
+      because of it: the value is released }
+    procedure TestDebug_PointerInArray_RaisesNoLeak;
+    { a receiver or a pointer without a call is read after the value, which
+      may make or replace what it names; a cast is not a call, an 'as' is
+      evaluated in its turn }
+    procedure TestDebug_ReceiverWithoutCall_ReadAfterValue;
+    { an element of an array inside an array that the value resizes or drops }
+    procedure TestDebug_NestedElement_FollowsTheValue;
+    { an interface, or a record a call returns, stored in a static array of
+      static arrays: x86-64 wrote it elsewhere }
+    procedure TestDebug_NestedStaticArray_InterfaceAndRecordCall;
+    { and past a dereference: Get().P^.F := V, GetArr()^[I] := V, and an
+      element of a grid, D[I].M[J, K] := V }
+    procedure TestDebug_ChainPastDereference;
     { a statement chain past a dereference, whatever it starts with: A.B.P^,
       A[I].P^, P^^, P^.Fn(X)^, O.GetFn()(X)^ }
     procedure TestDebug_ChainPastDereference_EveryRoot;
+    { an index that moves the arrays on the way, with a value that runs
+      nothing; and each level of a write is checked as it is reached }
+    procedure TestDebug_IndexMovesTheArrays;
+    { an element reached through a pointer or a cast that calls nothing: both
+      are read after the value.  An inner dynamic array is the one the
+      statement found (ADR-0134) }
+    procedure TestDebug_ElementThroughPointer_ReadAfterValue;
+    { a read whose index moves the array its receiver lies in }
+    procedure TestDebug_ReadPastMovingIndex;
   end;
 
 implementation
@@ -240,14 +272,14 @@ end;
 procedure TE2EFieldOrderTests.TestDebug_ValueMovesTheTarget_EveryType;
 begin
   AssertLeakFreeOnAll('program FieldMoves;' + LE + TypeDecls +
-    EachType('  P$N = ^$T;' + LE) +
+    EachType('  P$N = ^$T; TW$N = array of $T;' + LE) +
     '  TRec = record' + LE + EachType('    F$N: $T;' + LE) + '  end;' + LE +
     '  TC = class' + LE + EachType('    F$N: $T;' + LE) +
     '    [Weak] FWo: TOb;' + LE + '    [Weak] FWi: II;' + LE +
     '    [Unretained] FUo: TOb;' + LE +
     '    Rec: TRec; Inner: TC;' + LE + '  end;' + LE +
     'var G, N: TC; D: array of TRec; M: array of array of TRec;' + LE +
-    EachType('  Z$N: array of $T;' + LE + '  W$N: array of array of $T;' + LE) +
+    EachType('  Z$N: array of $T;' + LE + '  W$N: array of TW$N; H$N: TW$N;' + LE) +
     Helpers + '''
     procedure Reset();
     begin
@@ -340,6 +372,13 @@ begin
       Reset$N();
       try Z$N[I(1)] := V$N(); R := $C[Z$N[1]]$ except on E: Exception do R := E.Message end;
       Check('Z[I(1)] $N', R, Want('$X', True));
+      { an inner dynamic array is the one the statement found (ADR-0134) }
+      Reset$N(); H$N := W$N[1];
+      try W$N[I(1)][I(1)] := V$N(); R := $C[H$N[1]]$ except on E: Exception do R := E.Message end;
+      Check('W[I(1)][I(1)] $N', R, Want('$X', False));
+      H$N := nil;
+      Reset$N();
+      try W$N[I(1)][I(1)] := V$N(); except on E: Exception do R := E.Message end;
       Reset$N();
       try G.F$N := V$N(); R := $C[G.F$N]$ except on E: Exception do R := E.Message end;
       Check('G.F $N', R, Want('$X', False));
@@ -379,7 +418,7 @@ begin
       WriteLn('alive ', Alive, ' checked ', Checked, ' end');
     end.
     ''',
-    'alive 0 checked ' + IntToStr(5 * (11 * Length(FieldTypes) + 6)) + ' end');
+    'alive 0 checked ' + IntToStr(5 * (12 * Length(FieldTypes) + 6)) + ' end');
 end;
 
 procedure TE2EFieldOrderTests.TestDebug_ValueMovesTheTarget_Trace;
@@ -633,6 +672,362 @@ begin
     'g 8' + LE + 'g ab' + LE + 'g show 9' + LE + '10' + LE);
 end;
 
+procedure TE2EFieldOrderTests.TestDebug_GetterInReceiver_RunsOnce;
+begin
+  AssertLeakFreeOnAll('''
+    program b5;
+    type
+      TR = record F: Int; S: string; A: array[2..3] of Int; D: array of Int; DS: array of string; end;
+      TDR = array of TR;
+      TB = class N: Int; Rec: TR; end;
+      II = interface function GetB(): TB; function GetIx(I: Int): TB; property B: TB read GetB; property Ix[I: Int]: TB read GetIx; default; end;
+      TC = class(TObject, II)
+        Inner: TB; Ds: TDR; O: array of TB;
+        function GetB(): TB;
+        function GetDs(): TDR;
+        function GetIx(I: Int): TB;
+        property B: TB read GetB;
+        property PDs: TDR read GetDs;
+        property Idx[I: Int]: TB read GetIx; default;
+      end;
+    var G: TC; J: II;
+    function TC.GetB(): TB; begin Write('get '); Result := Inner; end;
+    function TC.GetIx(I: Int): TB; begin Write('idx '); Result := Inner; end;
+    function TC.GetDs(): TDR; begin Write('ds '); Result := Ds; end;
+    function V(): Int; begin Write('v '); Result := 5; end;
+    function I(N: Int): Int; begin Write('i '); Result := N; end;
+    function GetJ(): II; begin Write('j '); Result := G; end;
+    begin
+      G := TC.Create(); G.Inner := TB.Create(); SetLength(G.Ds, 2); J := G;
+      SetLength(G.Inner.Rec.D, 2); SetLength(G.Inner.Rec.DS, 2); SetLength(G.Ds[1].D, 2);
+      G.B.Rec.A[I(2)] := V(); WriteLn('A static');
+      G.B.Rec.D[I(1)] := V(); WriteLn('B dyn');
+      G.B.Rec.DS[I(1)] := 's' + IntToStr(V()); WriteLn('C dyn str');
+      G.PDs[I(1)].F := V(); WriteLn('D arrprop ', G.Ds[1].F);
+      G.PDs[1].S := 's' + IntToStr(V()); WriteLn('E arrprop str ', G.Ds[1].S);
+      G[I(1)].Rec.F := V(); WriteLn('F default');
+      G[I(1)].N := V(); WriteLn('G default class');
+      J.B.Rec.F := V(); WriteLn('H intf prop');
+      J.B.N := V(); WriteLn('I intf prop class');
+      GetJ().B.Rec.F := V(); WriteLn('J intf call');
+      J[I(1)].Rec.F := V(); WriteLn('K intf default');
+      GetJ().GetB().Rec.F := V(); WriteLn('L');
+      G.PDs[I(1)].D[I(0)] := V(); WriteLn('M');
+      G.Inner.Rec.S := 'abc';
+      G.B.Rec.S[I(1)] := Byte(60 + V()); WriteLn('N ', G.Inner.Rec.S);
+      G := nil; J := nil;
+    end.
+    ''',
+    'get i v A static' + LE +
+    'get i v B dyn' + LE +
+    'get i v C dyn str' + LE +
+    'ds i v D arrprop 5' + LE +
+    'ds v E arrprop str s5' + LE +
+    'i idx v F default' + LE +
+    'i idx v G default class' + LE +
+    'get v H intf prop' + LE +
+    'get v I intf prop class' + LE +
+    'j get v J intf call' + LE +
+    'i idx v K intf default' + LE +
+    'j get v L' + LE +
+    'ds i i v M' + LE +
+    'get i v N aAc' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_ValuesOnThePath_ReadOnce;
+begin
+  AssertLeakFreeOnAll('''
+    program wk;
+    uses SysUtils;
+    type
+      TR = record S: string; N: Int; D: array of Int; end;
+      TB = class R: TR; N: Int; destructor Destroy; override; end;
+      TC = class
+        [Weak] W: TB;
+        B: TB;
+        function GetR(): TR;
+        property PR: TR read GetR;
+        static var SA: array[0..1] of TR;
+      end;
+    var G: TC; Own: TB; Cnt: Int;
+    destructor TB.Destroy; begin Write('~b '); inherited Destroy(); end;
+    function TC.GetR(): TR; begin Write('getr '); Result := B.R; end;
+    function GetG(): TC; begin Write('g '); Result := G; end;
+    function I(N: Int): Int; begin Write('i '); Result := N; end;
+    function V(): Int; begin Write('v '); Own := nil; Result := 5; end;
+    function MkR(): TR; begin Write('mkr '); Result := G.B.R; end;
+    function P(): Int; begin Write('v '); Result := 6; end;
+    procedure Fresh(); begin Own := TB.Create(); G.W := Own; SetLength(Own.R.D, 2); end;
+    begin
+      G := TC.Create(); G.B := TB.Create(); SetLength(G.B.R.D, 3);
+      Fresh(); GetG().W.R.S := 's' + IntToStr(V()); WriteLn('1');
+      Fresh(); G.W.R.S := 's' + IntToStr(V()); WriteLn('2');
+      Fresh(); GetG().W.R.D[I(1)] := V(); WriteLn('3');
+      Fresh(); G.W.N := V(); WriteLn('4');
+      G.PR.D[I(1)] := P(); WriteLn('5 ', G.B.R.D[1]);
+      MkR().D[I(2)] := P(); WriteLn('6 ', G.B.R.D[2]);
+      TC.SA[I(1)].N := P(); WriteLn('7 ', TC.SA[1].N);
+      G := nil; Own := nil;
+    end.
+    ''',
+    'g v ~b 1' + LE +
+    'v ~b 2' + LE +
+    'g i v ~b 3' + LE +
+    'v ~b 4' + LE +
+    'getr i v 5 6' + LE +
+    'mkr i v 6 6' + LE +
+    'i v 7 6' + LE +
+    '~b ');
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_PointerInArray_RaisesNoLeak;
+begin
+  AssertLeakFreeOnAll('''
+    program b3;
+    uses SysUtils;
+    type
+      II = interface function Id(): Int; end;
+      TOb = class(TObject, II) N: Int; function Id(): Int; destructor Destroy; override; end;
+      TRs = record S: string; N: Int; end;
+      TAs = array[0..1] of string;
+      TDy = array of string;
+      TRf = reference to function(): Int;
+      PS = ^string; PO = ^TOb; PI = ^II; PR = ^TRs; PA = ^TAs; PD = ^TDy; PF = ^TRf;
+    var
+      Alive: Int; Mode: Int;
+      AS_: array of PS; AO: array of PO; AI: array of PI; AR: array of PR; AA: array of PA; AD: array of PD; AF: array of PF;
+      S: string; O: TOb; I: II; R: TRs; A: TAs; D: TDy; F: TRf;
+    function TOb.Id(): Int; begin Result := N; end;
+    destructor TOb.Destroy; begin Dec(Alive); inherited Destroy(); end;
+    procedure Sh(); begin if Mode = 1 then begin AS_ := nil; AO := nil; AI := nil; AR := nil; AA := nil; AD := nil; AF := nil; end; end;
+    function VS(): string; begin Result := 's' + IntToStr(Mode); Sh(); end;
+    function VO(): TOb; begin Result := TOb.Create(); Inc(Alive); Sh(); end;
+    function VI(): II; begin Result := TOb.Create(); Inc(Alive); Sh(); end;
+    function VR(): TRs; begin Result.S := 'r' + IntToStr(Mode); Sh(); end;
+    function VA(): TAs; begin Result[0] := 'a' + IntToStr(Mode); Result[1] := 'b' + IntToStr(Mode); Sh(); end;
+    function VD(): TDy; begin SetLength(Result, 1); Result[0] := 'd' + IntToStr(Mode); Sh(); end;
+    function VF(): TRf; var X: string; begin X := 'c' + IntToStr(Mode); Sh(); Result := function(): Int begin Result := Length(X); end; end;
+    procedure Setup();
+    begin
+      SetLength(AS_, 2); SetLength(AO, 2); SetLength(AI, 2); SetLength(AR, 2); SetLength(AA, 2); SetLength(AD, 2); SetLength(AF, 2);
+      AS_[1] := @S; AO[1] := @O; AI[1] := @I; AR[1] := @R; AA[1] := @A; AD[1] := @D; AF[1] := @F;
+    end;
+    procedure T(J: Int);
+    begin
+      Setup();
+      try AS_[J]^ := VS(); WriteLn('S ok') except on E: Exception do WriteLn('S ', E.Message) end; Setup();
+      try AO[J]^ := VO(); WriteLn('O ok') except on E: Exception do WriteLn('O ', E.Message) end; Setup();
+      try AI[J]^ := VI(); WriteLn('I ok') except on E: Exception do WriteLn('I ', E.Message) end; Setup();
+      try AR[J]^ := VR(); WriteLn('R ok') except on E: Exception do WriteLn('R ', E.Message) end; Setup();
+      try AA[J]^ := VA(); WriteLn('A ok') except on E: Exception do WriteLn('A ', E.Message) end; Setup();
+      try AD[J]^ := VD(); WriteLn('D ok') except on E: Exception do WriteLn('D ', E.Message) end; Setup();
+      try AF[J]^ := VF(); WriteLn('F ok') except on E: Exception do WriteLn('F ', E.Message) end;
+    end;
+    begin
+      Mode := 0; T(1);
+      WriteLn('out of range before'); T(5);
+      WriteLn('shrunk by value'); Mode := 1; T(1);
+      AS_ := nil; AO := nil; AI := nil; AR := nil; AA := nil; AD := nil; AF := nil;
+      O := nil; I := nil;
+      WriteLn('alive ', Alive);
+    end.
+    ''',
+    'S ok' + LE +
+    'O ok' + LE +
+    'I ok' + LE +
+    'R ok' + LE +
+    'A ok' + LE +
+    'D ok' + LE +
+    'F ok' + LE +
+    'out of range before' + LE +
+    'S Range check error' + LE +
+    'O Range check error' + LE +
+    'I Range check error' + LE +
+    'R Range check error' + LE +
+    'A Range check error' + LE +
+    'D Range check error' + LE +
+    'F Range check error' + LE +
+    'shrunk by value' + LE +
+    'S Range check error' + LE +
+    'O Range check error' + LE +
+    'I Range check error' + LE +
+    'R Range check error' + LE +
+    'A Range check error' + LE +
+    'D Range check error' + LE +
+    'F Range check error' + LE +
+    'alive 0' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_ReceiverWithoutCall_ReadAfterValue;
+begin
+  AssertLeakFreeOnAll('''
+    program nc;
+    uses SysUtils;
+    type
+      PInt = ^Int;
+      TB = class N: Int; S: string; Inner: TB; end;
+      TQ = record F: Int; end; PQ = ^TQ;
+      TR = record Q: PQ; end;
+      TD = class D: array of TR; end;
+      TC = class(TB) M: Int; end;
+    var H: TD; G: TB; P: PInt; A, B: Int; K: TB; Q: Pointer;
+    function Swap(): Int; begin P := @B; Q := @B; Result := 7; end;
+    function Repl(): Int; begin G := TC.Create(); Result := 9; end;
+    function Init(): Int;
+    begin Write('init '); G := TB.Create(); G.Inner := TB.Create(); Result := 9; end;
+    begin
+      P := @A; P^ := Swap(); WriteLn('P^          ', A, ' ', B);
+      A := 0; B := 0; P := @A; PInt(P)^ := Swap(); WriteLn('PInt(P)^    ', A, ' ', B);
+      A := 0; B := 0; Q := @A; PInt(Q)^ := Swap(); WriteLn('PInt(Q)^    ', A, ' ', B);
+      G := TC.Create(); K := G; G.N := Repl(); WriteLn('G.N         ', K.N, ' ', G.N);
+      G := TC.Create(); K := G; TB(G).N := Repl(); WriteLn('TB(G).N     ', K.N, ' ', G.N);
+      G := TC.Create(); K := G; TC(G).M := Repl(); WriteLn('TC(G).M     ', TC(K).M, ' ', TC(G).M);
+      G := TC.Create(); K := G; (G as TC).M := Repl(); WriteLn('(G as TC).M ', TC(K).M, ' ', TC(G).M);
+      G := nil; G.Inner.N := Init(); WriteLn(G.Inner.N);
+      G := nil; G.Inner.S := 'a' + IntToStr(Init()); WriteLn(G.Inner.S);
+      H := TD.Create();
+      try H.D[7].Q^.F := Init(); except on E: Exception do WriteLn(E.Message) end;
+      G := nil; K := nil; H := nil;
+    end.
+    ''',
+    'P^          0 7' + LE +
+    'PInt(P)^    0 7' + LE +
+    'PInt(Q)^    0 7' + LE +
+    'G.N         0 9' + LE +
+    'TB(G).N     0 9' + LE +
+    'TC(G).M     0 9' + LE +
+    '(G as TC).M 9 0' + LE +
+    'init 9' + LE +
+    'init a9' + LE +
+    'Range check error' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_NestedElement_FollowsTheValue;
+begin
+  AssertLeakFreeOnAll('''
+    program b6;
+    uses SysUtils;
+    type
+      TR = record X: Int; M: array[-1..0, 2..3] of Int; MS: array[0..1, 0..1] of string; end;
+      TC = class Ds: array of TR; end;
+    var G: TC; D: array of TR; Mode: Int;
+    function V(): Int;
+    begin
+      if Mode = 0 then begin SetLength(D, 5000); SetLength(G.Ds, 5000); end
+      else begin D := nil; G.Ds := nil; end;
+      Result := 5;
+    end;
+    function GetG(): TC; begin Result := G; end;
+    function I(N: Int): Int; begin Result := N; end;
+    procedure Rs(); begin D := nil; SetLength(D, 2); G := TC.Create(); SetLength(G.Ds, 2); end;
+    begin
+      Rs(); D[1].M[-1][I(3)] := V(); WriteLn('1 ', D[1].M[-1][3]);
+      Rs(); D[1].M[-1][3] := V(); WriteLn('2 ', D[1].M[-1][3]);
+      Rs(); D[I(1)].M[-1][3] := V(); WriteLn('3 ', D[1].M[-1][3]);
+      Rs(); G.Ds[1].M[-1][3] := V(); WriteLn('4 ', G.Ds[1].M[-1][3]);
+      Rs(); GetG().Ds[1].M[-1][3] := V(); WriteLn('5 ', G.Ds[1].M[-1][3]);
+      Rs(); D[1].MS[1][1] := 's' + IntToStr(V()); WriteLn('6 ', D[1].MS[1][1]);
+      Rs(); GetG().Ds[1].MS[1][1] := 's' + IntToStr(V()); WriteLn('7 ', G.Ds[1].MS[1][1]);
+      Mode := 1;
+      Rs(); try D[1].M[-1][3] := V(); WriteLn('8 no error') except on E: Exception do WriteLn('8 ', E.Message) end;
+      Rs(); try GetG().Ds[1].MS[1][1] := 's' + IntToStr(V()); WriteLn('9 no error') except on E: Exception do WriteLn('9 ', E.Message) end;
+      G := nil;
+    end.
+    ''',
+    '1 5' + LE +
+    '2 5' + LE +
+    '3 5' + LE +
+    '4 5' + LE +
+    '5 5' + LE +
+    '6 s5' + LE +
+    '7 s5' + LE +
+    '8 Range check error' + LE +
+    '9 Range check error' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_NestedStaticArray_InterfaceAndRecordCall;
+begin
+  AssertLeakFreeOnAll('''
+    program md;
+    type II = interface function Id(): Int; end;
+      T = class(TObject, II) N: Int; function Id(): Int; end;
+      TRs = record S: string; N: Int; end;
+    var A: array[0..1] of array[0..1] of II; B: array[0..1, 0..1] of TRs; D: array of array[2..3] of II; E: array of array[2..3] of TRs;
+    function T.Id(): Int; begin Result := N; end;
+    function Mk(N: Int): II; var O: T; begin O := T.Create(); O.N := N; Result := O; end;
+    function R(N: Int): TRs; begin Result.S := 's' + 'x'; Result.N := N; end;
+    var K: II;
+    begin
+      SetLength(D, 2); SetLength(E, 2);
+      A[1][1] := Mk(5); K := Mk(6); A[1][0] := K; A[0][1] := K;
+      WriteLn(A[1][1].Id(), A[1][0].Id(), A[0][0] = nil);
+      B[1][1] := R(7); B[1, 0] := R(8);
+      WriteLn(B[1][1].S, B[1][1].N, B[1][0].N, B[0][0].N);
+      D[1][3] := Mk(9); E[1][3] := R(10);
+      WriteLn(D[1][3].Id(), E[1][3].S, E[1][3].N);
+    end.
+    ''',
+    '56True' + LE +
+    'sx780' + LE +
+    '9sx10' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_ChainPastDereference;
+begin
+  AssertLeakFreeOnAll('''
+    program pc;
+    type
+      TR = record F, N: Int; end;
+      PR = ^TR; PPR = ^PR;
+      TA = array[0..2] of Int;
+      PA = ^TA;
+      TG = record M: array[-1..0, 2..3] of Int; end;
+      TFn = function(I: Int): PR;
+      TC = class
+        P: PR; A: PA; Inner: TC; Q: array of PPR; N: Int;
+        function GetP(): PR;
+        property PP: PR read GetP;
+        procedure Go();
+      end;
+    var G: TC; R, R2: TR; A: TA; D: array of TG; PRv: PR;
+    function TC.GetP(): PR; begin Write('getp '); Result := P; end;
+    procedure TC.Go(); begin Write('go '); end;
+    function GetG(): TC; begin Write('g '); Result := G; end;
+    function GA(): PA; begin Write('ga '); Result := @A; end;
+    function GP(): PPR; begin Write('gp '); Result := @PRv; end;
+    function Pick(I: Int): PR; begin Write('pick', I, ' '); Result := @R; end;
+    function Fn(): TFn; begin Result := @Pick; end;
+    function I(N: Int): Int; begin Write('i '); Result := N; end;
+    function V(N: Int): Int; begin Write('v '); Result := N; end;
+    begin
+      G := TC.Create(); G.Inner := G; G.P := @R; G.A := @A; PRv := @R; SetLength(D, 2); SetLength(G.Q, 2); G.Q[1] := @PRv;
+      GetG().P^.F := V(1); WriteLn(R.F);
+      R2.F := 2; GetG().P^ := R2; WriteLn(R.F);
+      GetG().Inner.P^.F := V(3); WriteLn(R.F);
+      TC(G).P^.F := V(4); WriteLn(R.F);
+      GetG().PP^.F := V(5); WriteLn(R.F);
+      GA()^[I(1)] := V(6); WriteLn(A[1]);
+      GetG().A^[I(2)] := V(7); WriteLn(A[2]);
+      GP()^^.F := V(8); WriteLn(R.F);
+      D[I(1)].M[I(-1), I(3)] := V(9); WriteLn(D[1].M[-1, 3]);
+      GetG().Q[1]^^.F := V(10); WriteLn(R.F);
+      Fn()(1)^.F := V(11); WriteLn(R.F);
+      G.Inner := nil;
+    end.
+    ''',
+    'g v 1' + LE +
+    'g 2' + LE +
+    'g v 3' + LE +
+    'v 4' + LE +
+    'g getp v 5' + LE +
+    'ga i v 6' + LE +
+    'g i v 7' + LE +
+    'gp v 8' + LE +
+    'i i i v 9' + LE +
+    'g v 10' + LE +
+    'pick1 v 11' + LE);
+end;
+
 procedure TE2EFieldOrderTests.TestDebug_ChainPastDereference_EveryRoot;
 begin
   AssertLeakFreeOnAll('''
@@ -670,6 +1065,212 @@ begin
     ''',
     '1 2 3 4 5 6 7 8 9 10 11 12 13' + LE +
     'say1 say2 ' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_IndexMovesTheArrays;
+begin
+  AssertLeakFreeOnAll('''
+    program iw;
+    uses SysUtils;
+    type
+      TI = array[-1..1] of Int; TS = array[0..1] of string; TD = array of Int;
+      TR = record G: array[2..3] of TI; A: TI; E: TD; end;
+      TC = class D: array of TI; A: TI; end;
+    var Os: array of TC; D: array of TI; Q: array of TR; O: TC; DS: array of TS; DD: array of TD; Y: Int; L: string;
+    procedure Fill();
+    begin
+      D := nil; SetLength(D, 2); Q := nil; SetLength(Q, 2); DS := nil; SetLength(DS, 2);
+      DD := nil; SetLength(DD, 2); SetLength(DD[1], 2); O := TC.Create(); SetLength(O.D, 2);
+      SetLength(Os, 2); Os[1] := O;
+    end;
+    { moves every array }
+    function I(A: Int): Int;
+    begin
+      SetLength(D, 5000); SetLength(Q, 5000); SetLength(DS, 5000); SetLength(DD, 5000);
+      SetLength(DD[1], 5000); SetLength(O.D, 5000); Result := A;
+    end;
+    function K(A: Int): Int; begin L := L + 'k' + IntToStr(A) + ' '; Result := A; end;
+    function V(): Int; begin L := L + 'v '; Result := 7; end;
+    { replaces the object it is stored in }
+    function New(A: Int): Int;
+    begin
+      Os[1] := TC.Create(); Result := A;
+    end;
+    procedure Late(N: Int);
+    begin
+      L := ''; Fill();
+      try
+        case N of
+          0: D[K(7)][K(1)] := V();
+          1: D[K(1)][K(7)] := V();
+          2: DD[K(7)][K(1)] := V();
+          3: Q[K(7)].G[K(2)][K(1)] := V();
+          4: Q[K(7)].A[K(1)] := V();
+          5: Q[7].A[1] := V();
+          6: Q[7].G[2][1] := V();
+          7: Q[K(7)].E[K(1)] := V();
+          8: Q[7].E[1] := V();
+          9: O.D[K(7)][1] := V();
+          10: Os[7].A[1] := V();
+          11: Os[1].A[1] := New(1);
+        end;
+      except
+        on E: Exception do L := L + E.Message;
+      end;
+      if N = 11 then L := IntToStr(Os[1].A[1]);
+      WriteLn(N, ' ', L);
+    end;
+    var N: Int;
+    begin
+      Fill(); D[K(1)][I(1)] := 5; Write(D[1][1], ' ');
+      Fill(); D[1][I(1)] := 5; Write(D[1][1], ' ');
+      Fill(); D[I(1)][I(1)] := Y + 5; Write(D[1][1], ' ');
+      Fill(); O.D[K(1)][I(1)] := 5; Write(O.D[1][1], ' ');
+      Fill(); DS[K(1)][I(1)] := 'abc'; Write(DS[1][1], ' ');
+      Fill(); DS[1][I(1)] := 'def'; Write(DS[1][1], ' ');
+      Fill(); DD[1][I(1)] := 5; Write(DD[1][1], ' ');
+      Fill(); Q[K(1)].G[K(3)][I(1)] := 5; Write(Q[1].G[3][1], ' ');
+      Fill(); Q[1].G[3][I(1)] := 5; Write(Q[1].G[3][1], ' ');
+      Fill(); Q[K(1)].G[I(3)][1] := 5; WriteLn(Q[1].G[3][1]);
+      for N := 0 to 11 do Late(N);
+      O := nil;
+    end.
+    ''',
+    '5 5 5 5 abc def 5 5 5 5' + LE +
+    '0 k7 Range check error' + LE +
+    '1 k1 k7 Range check error' + LE +
+    '2 k7 Range check error' + LE +
+    '3 k7 Range check error' + LE +
+    '4 k7 Range check error' + LE +
+    '5 Range check error' + LE +
+    '6 Range check error' + LE +
+    '7 k7 Range check error' + LE +
+    '8 Range check error' + LE +
+    '9 k7 Range check error' + LE +
+    '10 Range check error' + LE +
+    '11 1' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_ElementThroughPointer_ReadAfterValue;
+begin
+  AssertLeakFreeOnAll('''
+    program a1;
+    uses SysUtils;
+    type
+      TA = array[2..4] of Int; PA = ^TA;
+      TDD = array of array of Int; PDD = ^TDD;
+      TG = array[0..1] of TA; PG = ^TG;
+      TR = record A: TA; G: TG; N: Int; D: TDD; end; PR = ^TR;
+      TC = class A: TA; G: TG; D: TDD; R: TR; P: PR; N: Int; Next: TC;
+        procedure Go(); function Mv(): Int; end;
+    var P: PA; X, Y: TA; PP: PG; GX, GY: TG; O, K: TC; Q: PR; RX, RY: TR; DP: PDD; D1, D2: TDD; H: TObject;
+    function Sw(): Int; begin P := @Y; PP := @GY; Q := @RY; DP := @D2; O := TC.Create(); SetLength(O.D, 2); SetLength(O.D[1], 2); H := O; Result := 7; end;
+    procedure Rs(); begin P := @X; PP := @GX; Q := @RX; DP := @D1; O := TC.Create(); K := O; H := O; SetLength(O.D, 2); SetLength(O.D[1], 2);
+     SetLength(D1,2); SetLength(D1[1],2); SetLength(D2,2); SetLength(D2[1],2); D1[1][1]:=0; D2[1][1]:=0;
+     X[3] := 0; Y[3] := 0; GX[1][3] := 0; GY[1][3] := 0; RX.A[3] := 0; RY.A[3] := 0; RX.G[1][3] := 0; RY.G[1][3] := 0; RX.N := 0; RY.N := 0; end;
+    procedure TC.Go(); begin G[1][3] := Mv(); WriteLn('self G ', G[1][3]); D[1][1] := Mv(); WriteLn('self D ', D[1][1]); Self.G[1][3] := Mv(); end;
+    function TC.Mv(): Int; begin SetLength(D, 9); SetLength(D[1], 9); Result := 4; end;
+    begin
+      Rs(); P^[3] := Sw(); WriteLn('P^[3]        ', X[3], ' ', Y[3]);
+      Rs(); PP^[1][3] := Sw(); WriteLn('PP^[1][3]    ', GX[1][3], ' ', GY[1][3]);
+      Rs(); Q^.N := Sw(); WriteLn('Q^.N         ', RX.N, ' ', RY.N);
+      Rs(); Q^.A[3] := Sw(); WriteLn('Q^.A[3]      ', RX.A[3], ' ', RY.A[3]);
+      Rs(); Q^.G[1][3] := Sw(); WriteLn('Q^.G[1][3]   ', RX.G[1][3], ' ', RY.G[1][3]);
+      Rs(); O.G[1][3] := Sw(); WriteLn('O.G[1][3]    ', K.G[1][3], ' ', O.G[1][3]);
+      Rs(); O.A[3] := Sw(); WriteLn('O.A[3]       ', K.A[3], ' ', O.A[3]);
+      Rs(); O.D[1][1] := Sw(); WriteLn('O.D[1][1]    ', K.D[1][1], ' ', O.D[1][1]);
+      Rs(); TC(O).N := Sw(); WriteLn('TC(O).N      ', K.N, ' ', O.N);
+      Rs(); TC(H).N := Sw(); WriteLn('TC(H).N      ', K.N, ' ', O.N);
+      Rs(); TC(H).A[3] := Sw(); WriteLn('TC(H).A[3]   ', K.A[3], ' ', O.A[3]);
+      Rs(); TC(H).G[1][3] := Sw(); WriteLn('TC(H).G[1][3] ', K.G[1][3], ' ', O.G[1][3]);
+      Rs(); TC(H).D[1][1] := Sw(); WriteLn('TC(H).D[1][1] ', K.D[1][1], ' ', O.D[1][1]);
+      Rs(); TC(H).R.N := Sw(); WriteLn('TC(H).R.N    ', K.R.N, ' ', O.R.N);
+      Rs(); TC(H).R.A[3] := Sw(); WriteLn('TC(H).R.A[3] ', K.R.A[3], ' ', O.R.A[3]);
+      Rs(); PA(P)^[3] := Sw(); WriteLn('PA(P)^[3]    ', X[3], ' ', Y[3]);
+      Rs(); PR(Q)^.G[1][3] := Sw(); WriteLn('PR(Q)^.G[1][3] ', RX.G[1][3], ' ', RY.G[1][3]);
+      Rs(); O.Go();
+      O := nil; K := nil; H := nil;
+    end.
+    ''',
+    'P^[3]        0 7' + LE +
+    'PP^[1][3]    0 7' + LE +
+    'Q^.N         0 7' + LE +
+    'Q^.A[3]      0 7' + LE +
+    'Q^.G[1][3]   0 7' + LE +
+    'O.G[1][3]    0 7' + LE +
+    'O.A[3]       0 7' + LE +
+    'O.D[1][1]    7 0' + LE +
+    'TC(O).N      0 7' + LE +
+    'TC(H).N      0 7' + LE +
+    'TC(H).A[3]   0 7' + LE +
+    'TC(H).G[1][3] 0 7' + LE +
+    'TC(H).D[1][1] 7 0' + LE +
+    'TC(H).R.N    0 7' + LE +
+    'TC(H).R.A[3] 0 7' + LE +
+    'PA(P)^[3]    0 7' + LE +
+    'PR(Q)^.G[1][3] 0 7' + LE +
+    'self G 4' + LE +
+    'self D 0' + LE);
+end;
+
+procedure TE2EFieldOrderTests.TestDebug_ReadPastMovingIndex;
+begin
+  AssertLeakFreeOnAll('''
+    program rd;
+    type PInt = ^Int; TR = record A: array[0..1] of Int; S: array[0..1] of string; P: array[0..1] of PInt; D: array of Int; F: Int; T: string; G: array[0..1] of array[0..1] of Int; end;
+      TC = class A: array[0..1] of Int; T: string; end;
+    var Q: array of TR; X: Int; O: TC;
+    function K(A: Int): Int; begin Result := A; end;
+    procedure Fill(); begin SetLength(Q, 2); Q[1].A[1] := 11; Q[1].S[1] := 's' + IntToStr(12); Q[1].P[1] := @X; SetLength(Q[1].D, 2); Q[1].D[1] := 14; Q[1].G[1][1] := 15; X := 13; Q[1].T := 'ab' + IntToStr(1); end;
+    { moves Q, leaving other values in the block it had }
+    function I(A: Int): Int;
+    var B, C: array of TR; N: Int;
+    begin
+      SetLength(B, Length(Q));
+      for N := 0 to High(Q) do B[N] := Q[N];
+      for N := 0 to High(Q) do begin Q[N].A[1] := 99; Q[N].S[1] := 'old'; Q[N].P[1] := nil; Q[N].D := nil; Q[N].T := 'zz'; Q[N].G[1][1] := 98; end;
+      Q := nil; SetLength(C, 2); Q := B; Result := A;
+    end;
+    function GetO(): TC; begin Result := O; end;
+    function MkO(): TC; begin Write('m '); Result := TC.Create(); Result.T := 'xy' + IntToStr(1); Result.A[1] := 8; end;
+    function W(A: Int): Int; begin Write('w '); Result := A; end;
+    function OI(A: Int): Int; begin O := TC.Create(); O.A[1] := 5; Result := A; end;
+    begin
+      Fill(); WriteLn('A const base ', Q[1].A[I(1)]);
+      Fill(); WriteLn('A call base  ', Q[K(1)].A[I(1)]);
+      Fill(); WriteLn('S const base ', Q[1].S[I(1)]);
+      Fill(); WriteLn('S call base  ', Q[K(1)].S[I(1)]);
+      Fill(); WriteLn('P const base ', Q[1].P[I(1)]^);
+      Fill(); WriteLn('P call base  ', Q[K(1)].P[I(1)]^);
+      Fill(); WriteLn('D const base ', Q[1].D[I(1)]);
+      Fill(); WriteLn('D call base  ', Q[K(1)].D[I(1)]);
+      Fill(); WriteLn('G const base ', Q[1].G[I(1)][1], ' ', Q[1].G[1][I(1)]);
+      Fill(); WriteLn('G call base  ', Q[K(1)].G[I(1)][1], ' ', Q[K(1)].G[1][I(1)], ' ', Q[1].G[K(1)][I(1)]);
+      Fill(); Q[K(1)].P[I(1)]^ := 5; WriteLn('write ', X);
+      O := TC.Create(); O.A[1] := 4; WriteLn('object ', GetO().A[OI(1)]);
+      Fill(); WriteLn('T const base ', Q[1].T[I(1)]);
+      Fill(); WriteLn('T call base  ', Q[K(1)].T[I(1)]);
+      WriteLn('owned ', MkO().T[W(1)], ' ', MkO().A[W(1)], ' ', MkO().T[0]);
+      Fill(); WriteLn('nested ', Q[K(1)].G[I(1)][W(1)], ' ', Q[W(1)].G[W(1)][I(1)]);
+      O := nil;
+    end.
+    ''',
+    'A const base 11' + LE +
+    'A call base  11' + LE +
+    'S const base s12' + LE +
+    'S call base  s12' + LE +
+    'P const base 13' + LE +
+    'P call base  13' + LE +
+    'D const base 14' + LE +
+    'D call base  14' + LE +
+    'G const base 15 15' + LE +
+    'G call base  15 15 15' + LE +
+    'write 5' + LE +
+    'object 4' + LE +
+    'T const base 98' + LE +
+    'T call base  98' + LE +
+    'owned m w 121 m w 8 m 120' + LE +
+    'nested w 15 w w 15' + LE);
 end;
 
 initialization

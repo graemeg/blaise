@@ -63,20 +63,26 @@ Consequences visible to a program:
   (indexes, call results, pointers), but its address is formed after the
   last argument: `P(DA[I(1)], Grow())` calls `I` before `Grow` and writes
   into the array `Grow` left.
-* A write to a field follows the same rule.  `Recv.F := V` evaluates a
-  receiver that contains a call first, then `V`, and forms the address of
-  the field last:
+* A write follows the same rule: `Place := V` evaluates the calls in `Place`
+  first, then `V`, and forms the address it writes to last.
 ** An object that a call returns (`Get().F := V`) is held until the
    statement ends, so the write lands in that object even when `V` replaces
    or frees it elsewhere.
-** A receiver that is a place (`D[I()].F := V`, `P()^.F := V`) has its
-   calls, indexes and range checks run first.  It is located again after
-   `V`: the write lands in the array `V` left, and raises when `V` made it
-   too short.
-** A receiver without a call (`G.F := V`) is read after `V`, as the
-   variable of `X := V` is.
-* So does a write through a pointer: `P()^ := V` calls `P` first, and `P^ :=
-  V` reads the pointer after `V`.
+** A place that a call leads to (`D[I()].F := V`, `P()^ := V`,
+   `Obj.Prop.Rec.F := V` with a getter) has its calls, indexes and range
+   checks run first, each of them once and each level checked before the
+   next index runs.  It is located again after `V`: the write lands in the
+   array `V` left, and raises when `V` made it too short.
+   The exception is `M[I][J] := V` with `M[I]` a dynamic array: `M[I]` is
+   read once, before `V`, and held, so the write lands in the array the
+   statement started with
+   (xref:0134-dynamic-array-indices-are-always-bounds-checked.adoc#adr-0134[ADR-0134]).
+** A receiver or a pointer without a call (`G.F := V`, `P^ := V`,
+   `P^[I] := V`) is read after `V`, as the variable of `X := V` is; the
+   indexes on the way to it are checked before `V` too.  A cast `TFoo(G)` is
+   no call; `G as TFoo`, which may raise, is evaluated in its turn.
+* A read whose index may call follows it too: `X := D[I()].A[J()]` calls `I`,
+  then `J`, and locates the element after `J`.
 
 == Rationale
 
@@ -113,5 +119,5 @@ argument raised) is outside the class author's control.
 * `docs/exception-unwind-cleanup-design.adoc`, decision D2.
 * Tests: `TUnwindE2ETests.TestRun_RaisingCtorArgument_BuildsNoInstance`,
   `TestRun_CtorForms_WideAndTypedArguments` and
-  `TUnwindAsmTests.TestCtorCall_ArgsBeforeAlloc`; for field and
-  pointer writes, `TE2EFieldOrderTests`.
+  `TUnwindAsmTests.TestCtorCall_ArgsBeforeAlloc`; for writes,
+  `TE2EFieldOrderTests`.

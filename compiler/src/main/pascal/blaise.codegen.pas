@@ -288,8 +288,34 @@ function PointerFirst(AStmt: TPointerWriteStmt): Boolean;
   before the index and the value; a value that nothing can change may be
   loaded before it. }
 function FieldRecvFirst(AStmt: TFieldAssignment): Boolean;
+{ True when AExpr, a step on the way to a place, is a value that evaluating
+  makes: a call, a property read by a getter, a [Weak] reference.  It is
+  evaluated once and kept, not run again when the place is located. }
+function PathStepIsValue(AExpr: TASTExpr): Boolean;
+{ True for a pointer or an object AExpr, on the way to a place that is
+  written, that nothing in it calls to make: it is read after the value.  The
+  address of a place and a cast are what they are made of. }
+function PathStepWaits(AExpr: TASTExpr): Boolean;
+{ The place or the operand inside the address or the cast AExpr, or nil. }
+function PathStepInner(AExpr: TASTExpr): TASTExpr;
+{ What the semantic pass lowered the step AExpr of a path to, or nil. }
+function LoweredPathStep(AExpr: TASTExpr): TASTExpr;
+{ True for Base[I] := V, Base an expression that yields an array, whose
+  address must be formed after V: V, or an index, may call, and that may resize
+  or replace the arrays the address leads through (D[I].Grid[J][K] := Grow()).
+  An interface element goes the same way.  False when Base is an element of an
+  outer array and a dynamic array itself (M[I][J] := V): that inner array is
+  read once, before V, and held for the store (ADR-0134). }
+function ElemWriteByAddress(AStmt: TStaticSubscriptAssign): Boolean;
+{ The write '(@Base[I])^ := V' for AStmt, on AStmt's own expressions:
+  DropElemPointerWrite takes them out again. }
+function NewElemPointerWrite(AStmt: TStaticSubscriptAssign): TPointerWriteStmt;
+procedure DropElemPointerWrite(AWrite: TPointerWriteStmt);
 { True when forming the address of the place AExpr checks an index. }
 function PlaceHasIndex(AExpr: TASTExpr): Boolean;
+{ True when one of those indexes is checked against a length that only the
+  array itself knows: a dynamic array's, a string's. }
+function PlaceHasDynIndex(AExpr: TASTExpr): Boolean;
 { True when the left operand of an operator on large sets (their value is an
   address) must be copied before ARight is evaluated: it is a variable, a
   field or an element, and ARight may make a call, which may change it. }
@@ -1121,6 +1147,13 @@ begin
          (AExpr.ResolvedType.Kind = tyDynArray));
 end;
 
+function IsWordValue(AExpr: TASTExpr): Boolean;
+begin
+  Result := (AExpr.ResolvedType <> nil) and
+    (AExpr.ResolvedType.Kind in [tyClass, tyPointer, tyPChar, tyMetaClass,
+       tyInteger, tyInt64, tyUInt32, tyUInt64]);
+end;
+
 function ExprMayCall(AExpr: TASTExpr): Boolean;
 var
   FA: TFieldAccessExpr;
@@ -1168,7 +1201,144 @@ begin
   { an index check is inline code around its index (ADR-0144) }
   if IsIndexCheck(AExpr) then
     Exit(ExprMayCall(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])));
+  { a cast between values of one word is its operand }
+  if (AExpr is TFuncCallExpr) and TFuncCallExpr(AExpr).IsTypeCast and
+     (TFuncCallExpr(AExpr).Args.Count = 1) and
+     IsWordValue(AExpr) and
+     IsWordValue(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])) then
+    Exit(ExprMayCall(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0])));
   Result := True;
+end;
+
+{ True for a value that runs no code of the program although ExprMayCall
+  has to say it may call: a set of such values, the address of a place or a
+  method. }
+function ValueRunsNoCode(AExpr: TASTExpr): Boolean;
+begin
+  if AExpr is TAddrOfExpr then
+    Exit((TAddrOfExpr(AExpr).Expr is TIdentExpr) or
+         not ExprMayCall(TAddrOfExpr(AExpr).Expr));
+  if (AExpr is TArrayLiteralExpr) and (AExpr.ResolvedType <> nil) and
+     (AExpr.ResolvedType.Kind = tySet) then
+    Exit(not SetOperandMayCall(AExpr));
+  Result := not ExprMayCall(AExpr);
+end;
+
+function PathStepIsValue(AExpr: TASTExpr): Boolean;
+var
+  FA: TFieldAccessExpr;
+begin
+  if (AExpr.ResolvedType <> nil) and
+     (AExpr.ResolvedType.Kind = tyInterface) then
+    Exit(False);
+  if IsAggCallValue(AExpr) or IsWeakSlotRead(AExpr) then
+    Exit(True);
+  if not (AExpr is TFieldAccessExpr) then
+    Exit(False);
+  FA := TFieldAccessExpr(AExpr);
+  Result := FA.IsInterfaceCall or FA.IsStaticPropGet or FA.IsConstructorCall;
+end;
+
+function PathStepInner(AExpr: TASTExpr): TASTExpr;
+begin
+  Result := nil;
+  if (AExpr is TFuncCallExpr) and TFuncCallExpr(AExpr).IsTypeCast and
+     (TFuncCallExpr(AExpr).Args.Count = 1) then
+  begin
+    Result := TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]);
+    if not (IsWordValue(AExpr) and IsWordValue(Result)) then
+      Result := nil;
+  end
+  else if AExpr is TAddrOfExpr then
+    Result := TAddrOfExpr(AExpr).Expr;
+end;
+
+function PathStepWaits(AExpr: TASTExpr): Boolean;
+var
+  E: TASTExpr;
+begin
+  E := AExpr;
+  while PathStepInner(E) <> nil do
+    E := PathStepInner(E);
+  Result := not ExprMayCall(E);
+end;
+
+function LoweredPathStep(AExpr: TASTExpr): TASTExpr;
+begin
+  Result := nil;
+  if AExpr is TIdentExpr then
+    Result := TIdentExpr(AExpr).LoweredExpr
+  else if AExpr is TFieldAccessExpr then
+    Result := TFieldAccessExpr(AExpr).LoweredSubscript;
+end;
+
+{ True when AExpr reads an element of an array, however it is written. }
+function IsArrayElementRead(AExpr: TASTExpr): Boolean;
+var
+  E: TASTExpr;
+begin
+  E := AExpr;
+  while LoweredPathStep(E) <> nil do
+    E := LoweredPathStep(E);
+  Result := (E is TStringSubscriptExpr) or
+    ((E is TFieldAccessExpr) and (TFieldAccessExpr(E).PropIndexExpr <> nil));
+end;
+
+function ElemWriteByAddress(AStmt: TStaticSubscriptAssign): Boolean;
+var
+  Elem: TTypeDesc;
+begin
+  if (AStmt.BaseExpr = nil) or (AStmt.ResolvedArrayType = nil) then
+    Exit(False);
+  if (AStmt.ResolvedArrayType.Kind = tyDynArray) and
+     IsArrayElementRead(AStmt.BaseExpr) then
+    Exit(False);
+  if AStmt.ResolvedArrayType.Kind = tyDynArray then
+    Elem := TDynArrayTypeDesc(AStmt.ResolvedArrayType).ElementType
+  else if AStmt.ResolvedArrayType.Kind = tyStaticArray then
+    Elem := TStaticArrayTypeDesc(AStmt.ResolvedArrayType).ElementType
+  else
+    Exit(False);
+  Result := (Elem.Kind = tyInterface) or
+    not ValueRunsNoCode(AStmt.ValueExpr) or ExprMayCall(AStmt.IndexExpr) or
+    ExprMayCall(AStmt.BaseExpr);
+end;
+
+function NewElemPointerWrite(AStmt: TStaticSubscriptAssign): TPointerWriteStmt;
+var
+  Sub: TStringSubscriptExpr;
+  Addr: TAddrOfExpr;
+begin
+  Sub := TStringSubscriptExpr.Create();
+  Sub.Line := AStmt.Line;
+  Sub.Col := AStmt.Col;
+  Sub.StrExpr := AStmt.BaseExpr;
+  Sub.IndexExpr := AStmt.IndexExpr;
+  if AStmt.ResolvedArrayType.Kind = tyDynArray then
+    Sub.ResolvedType := TDynArrayTypeDesc(AStmt.ResolvedArrayType).ElementType
+  else
+    Sub.ResolvedType := TStaticArrayTypeDesc(AStmt.ResolvedArrayType).ElementType;
+  Addr := TAddrOfExpr.Create();
+  Addr.Line := AStmt.Line;
+  Addr.Col := AStmt.Col;
+  Addr.Expr := Sub;
+  Result := TPointerWriteStmt.Create();
+  Result.Line := AStmt.Line;
+  Result.Col := AStmt.Col;
+  Result.PtrExpr := Addr;
+  Result.ValExpr := AStmt.ValueExpr;
+  Result.BaseTy := Sub.ResolvedType;
+end;
+
+procedure DropElemPointerWrite(AWrite: TPointerWriteStmt);
+var
+  Sub: TStringSubscriptExpr;
+begin
+  Sub := TStringSubscriptExpr(TAddrOfExpr(AWrite.PtrExpr).Expr);
+  Sub.StrExpr := nil;
+  Sub.IndexExpr := nil;
+  AWrite.ValExpr := nil;
+  AWrite.Free();
 end;
 
 function FieldRecvIsClass(AStmt: TFieldAssignment): Boolean;
@@ -1180,7 +1350,7 @@ end;
 function FieldAddrAfterValue(AStmt: TFieldAssignment): Boolean;
 begin
   Result := (AStmt.ObjExpr <> nil) and (AStmt.FieldInfo <> nil) and
-    not AStmt.IsElemWrite and ExprMayCall(AStmt.Expr) and
+    not AStmt.IsElemWrite and not ValueRunsNoCode(AStmt.Expr) and
     not (FieldRecvIsClass(AStmt) and ExprMayCall(AStmt.ObjExpr));
 end;
 
@@ -1188,7 +1358,7 @@ function FieldRecvMayMove(AStmt: TFieldAssignment): Boolean;
 begin
   Result := (AStmt.ObjExpr = nil) and AStmt.IsClassAccess and
     (AStmt.FieldInfo <> nil) and not AStmt.IsElemWrite and
-    ExprMayCall(AStmt.Expr);
+    not ValueRunsNoCode(AStmt.Expr);
 end;
 
 function FieldRecvFirst(AStmt: TFieldAssignment): Boolean;
@@ -1196,6 +1366,12 @@ var
   V: TASTExpr;
 begin
   V := AStmt.Expr;
+  { an element of an array field: the indexes on the way to it are checked
+    before a value that may run code }
+  if (AStmt.ObjExpr <> nil) and (AStmt.FieldInfo <> nil) and
+     AStmt.IsElemWrite and not ValueRunsNoCode(V) and
+     PlaceHasDynIndex(AStmt.ObjExpr) then
+    Exit(True);
   Result := (AStmt.ObjExpr <> nil) and (AStmt.FieldInfo <> nil) and
     ExprMayCall(AStmt.ObjExpr) and
     (AStmt.IsElemWrite or
@@ -1208,7 +1384,7 @@ var
   V: TASTExpr;
 begin
   V := AStmt.ValExpr;
-  Result := ExprMayCall(AStmt.PtrExpr) and
+  Result := not PathStepWaits(AStmt.PtrExpr) and
     not ((V is TIntLiteral) or (V is TFloatLiteral) or
          (V is TStringLiteral) or (V is TNilLiteral));
 end;
@@ -1219,10 +1395,40 @@ var
 begin
   if AExpr is TStringSubscriptExpr then
     Exit(True);
+  if AExpr is TDerefExpr then
+    Exit(PlaceHasIndex(TDerefExpr(AExpr).Expr));
+  if PathStepInner(AExpr) <> nil then
+    Exit(PlaceHasIndex(PathStepInner(AExpr)));
   if not (AExpr is TFieldAccessExpr) then
     Exit(False);
   FA := TFieldAccessExpr(AExpr);
   Result := (FA.PropIndexExpr <> nil) or PlaceHasIndex(FA.Base);
+end;
+
+function PlaceHasDynIndex(AExpr: TASTExpr): Boolean;
+var
+  FA: TFieldAccessExpr;
+  Base: TASTExpr;
+begin
+  if LoweredPathStep(AExpr) <> nil then
+    Exit(PlaceHasDynIndex(LoweredPathStep(AExpr)));
+  if AExpr is TStringSubscriptExpr then
+  begin
+    Base := TStringSubscriptExpr(AExpr).StrExpr;
+    Exit((Base.ResolvedType = nil) or
+      (Base.ResolvedType.Kind <> tyStaticArray) or PlaceHasDynIndex(Base));
+  end;
+  if AExpr is TDerefExpr then
+    Exit(PlaceHasDynIndex(TDerefExpr(AExpr).Expr));
+  if PathStepInner(AExpr) <> nil then
+    Exit(PlaceHasDynIndex(PathStepInner(AExpr)));
+  if not (AExpr is TFieldAccessExpr) then
+    Exit(False);
+  FA := TFieldAccessExpr(AExpr);
+  if (FA.PropIndexExpr <> nil) and ((FA.FieldInfo = nil) or
+     (FA.FieldInfo.TypeDesc.Kind <> tyStaticArray)) then
+    Exit(True);
+  Result := PlaceHasDynIndex(FA.Base);
 end;
 
 function SetOperandMayCall(AExpr: TASTExpr): Boolean;

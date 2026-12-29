@@ -309,6 +309,8 @@ type
     [Unretained] FFieldRecvStmt: TFieldAssignment;
     FFieldRecvSlot: string;
     { the field write whose receiver EmitFieldRecvFirst has evaluated }
+    [Unretained] FPtrReady: TPointerWriteStmt; { the pointer write whose pointer is
+                              prepared (EmitElemWriteByAddress) }
     [Unretained] FFieldReadyStmt: TFieldAssignment;
     { what the NEXT dynamic-array index check releases before it raises:
       an owned value parked for a store (A[I] := V where V shrank A).
@@ -441,7 +443,16 @@ type
       forms its address after the last argument, so that it points into
       what the later arguments left (P(DA[I(1)], Grow()) wrote into a
       freed block) }
-    procedure PreEvalVarParts(AExpr: TASTExpr);
+    procedure PreEvalVarParts(AExpr: TASTExpr; AWrite: Boolean);
+    { The checks of the indexes in APlace, whose parts are evaluated, ahead of
+      the index AIndex that follows it and may call (ADR-0134: a multi-level
+      write checks each level as it is reached). }
+    procedure CheckPlaceBefore(APlace, AIndex: TASTExpr);
+    procedure CheckPlace(APlace: TASTExpr);
+    { ... for a pointer or an object on the way.  With AWrite, the place is one
+      an assignment writes: what makes no call is read after the value, and
+      only its indexes are evaluated now. }
+    procedure PreEvalPathValue(AExpr: TASTExpr; AWrite: Boolean);
     procedure PreEvalNode(AExpr: TASTExpr);
     { Drops the parts evaluated since FPreNodes held AMark entries. }
     procedure DropPreNodes(AMark: Int);
@@ -827,6 +838,9 @@ type
       loop variable; AOwned = the value's references transfer (no retain) }
     procedure EmitForInAssignAddr(AStmt: TForInStmt; AOwned: Boolean);
     procedure EmitPointerWrite(AStmt: TPointerWriteStmt);
+    { Base[I] := V as a write through the element's address, which is formed
+      after V (ElemWriteByAddress) }
+    procedure EmitElemWriteByAddress(AStmt: TStaticSubscriptAssign);
     procedure EmitNarrowX0(AType: TTypeDesc);
     { EmitNarrowX0 on the register AReg (x form). }
     procedure EmitNarrowReg(const AReg: string; AType: TTypeDesc);
@@ -2026,7 +2040,10 @@ begin
      ((AExpr is TIdentExpr) and TIdentExpr(AExpr).IsConstant) or
      ((AExpr is TFieldAccessExpr) and TFieldAccessExpr(AExpr).IsConstant) then
     Exit;
-  Self.EmitExprToX0(AExpr);
+  if (AExpr.ResolvedType <> nil) and (AExpr.ResolvedType.Kind = tyRecord) then
+    EmitRecAddrToX0(AExpr)
+  else
+    Self.EmitExprToX0(AExpr);
   { an object or an array is held to the end of the statement: what comes
     later may drop the last other reference to it.  Each read of a call
     result adds the reference that its reader releases (EmitExprToX0). }
@@ -2051,37 +2068,87 @@ begin
   FPreNodeSlots.Add(Slot);
 end;
 
-procedure TArm64Backend.PreEvalVarParts(AExpr: TASTExpr);
+procedure TArm64Backend.CheckPlaceBefore(APlace, AIndex: TASTExpr);
+begin
+  if (APlace <> nil) and ExprMayCall(AIndex) and ExprMayCall(APlace) then
+    Self.CheckPlace(APlace);
+end;
+
+procedure TArm64Backend.CheckPlace(APlace: TASTExpr);
+var
+  Addr: TAddrOfExpr;
+begin
+  if not PlaceHasDynIndex(APlace) then
+    Exit;
+  Addr := TAddrOfExpr.Create();
+  Addr.Line := APlace.Line;
+  Addr.Col := APlace.Col;
+  Addr.Expr := APlace;
+  Self.EmitExprToX0(Addr);
+  Addr.Expr := nil;
+  Addr.Free();
+end;
+
+procedure TArm64Backend.PreEvalPathValue(AExpr: TASTExpr; AWrite: Boolean);
+begin
+  if AWrite and PathStepWaits(AExpr) then
+    Self.PreEvalVarParts(AExpr, True)
+  else
+    Self.PreEvalNode(AExpr);
+end;
+
+procedure TArm64Backend.PreEvalVarParts(AExpr: TASTExpr; AWrite: Boolean);
 var
   FAE: TFieldAccessExpr;
 begin
+  if AExpr = nil then
+    Exit;
+  if LoweredPathStep(AExpr) <> nil then
+  begin
+    Self.PreEvalVarParts(LoweredPathStep(AExpr), AWrite);
+    Exit;
+  end;
+  if AWrite and (PathStepInner(AExpr) <> nil) and PathStepWaits(AExpr) then
+  begin
+    Self.PreEvalVarParts(PathStepInner(AExpr), True);
+    Exit;
+  end;
+  if PathStepIsValue(AExpr) then
+  begin
+    Self.PreEvalNode(AExpr);
+    Exit;
+  end;
   if AExpr is TIdentExpr then
     Exit;
   if AExpr is TStringSubscriptExpr then
   begin
-    Self.PreEvalVarParts(TStringSubscriptExpr(AExpr).StrExpr);
+    Self.PreEvalVarParts(TStringSubscriptExpr(AExpr).StrExpr, AWrite);
+    Self.CheckPlaceBefore(TStringSubscriptExpr(AExpr).StrExpr,
+      TStringSubscriptExpr(AExpr).IndexExpr);
     Self.PreEvalNode(TStringSubscriptExpr(AExpr).IndexExpr);
   end
   else if AExpr is TFieldAccessExpr then
   begin
     FAE := TFieldAccessExpr(AExpr);
-    if FAE.IsClassVarRead or (FAE.Base = nil) then
-      Exit;
     { a record is a place, so is a variable; a call result or a pointer is
       a value, read now }
-    if ((FAE.Base.ResolvedType <> nil) and
+    if FAE.IsClassVarRead or (FAE.Base = nil) then
+    else if ((FAE.Base.ResolvedType <> nil) and
         (FAE.Base.ResolvedType.Kind = tyRecord)) or
        (FAE.Base is TIdentExpr) or (FAE.Base is TStringSubscriptExpr) or
        (FAE.Base is TFieldAccessExpr) then
-      Self.PreEvalVarParts(FAE.Base)
+      Self.PreEvalVarParts(FAE.Base, AWrite)
     else
-      Self.PreEvalNode(FAE.Base);
+      Self.PreEvalPathValue(FAE.Base, AWrite);
     { an element of an array field, Hd().Arr[I(1)] }
     if FAE.PropIndexExpr <> nil then
+    begin
+      Self.CheckPlaceBefore(FAE.Base, FAE.PropIndexExpr);
       Self.PreEvalNode(FAE.PropIndexExpr);
+    end;
   end
   else if AExpr is TDerefExpr then
-    Self.PreEvalNode(TDerefExpr(AExpr).Expr)
+    Self.PreEvalPathValue(TDerefExpr(AExpr).Expr, AWrite)
   else
     Self.PreEvalNode(AExpr);
 end;
@@ -3731,6 +3798,12 @@ begin
   { x0 := address of a record VALUE — every lvalue-ish record shape the
     copy paths accept: plain/var-param/implicit-Self idents, subscripted
     elements, and record-typed field accesses }
+  if (FPreNodes.Count > 0) and (FPreNodes.IndexOf(AExpr) >= 0) then
+  begin
+    { a call's record on the way to a place, evaluated in its turn }
+    EmitLoadSlot('x0', FPreNodeSlots.Strings[FPreNodes.IndexOf(AExpr)]);
+    Exit;
+  end;
   if (AExpr.ResolvedType <> nil) and
      (AExpr.ResolvedType.Kind = tyStaticArray) and IsAggCallValue(AExpr) then
   begin
@@ -5936,7 +6009,10 @@ begin
   begin
     { stored like an array element, at the field's own address, which is
       formed (and its indexes checked) before the value and again after }
-    EmitFieldAssignSlotAddrToX0(AStmt);
+    { (only where there is an index to check: without one the address waits
+      for the value, which may make the object it leads through) }
+    if PlaceHasIndex(AStmt.ObjExpr) then
+      EmitFieldAssignSlotAddrToX0(AStmt);
     EmitPushX0();
     SavedRef := FElemRefresh;
     SavedRefIdx := FElemRefreshIdx;
@@ -6179,9 +6255,14 @@ end;
 procedure TArm64Backend.EmitFieldRecvFirst(AStmt: TFieldAssignment);
 begin
   if (AStmt.ObjExpr.ResolvedType = nil) or
-     (AStmt.ObjExpr.ResolvedType.Kind <> tyClass) then
+     (AStmt.ObjExpr.ResolvedType.Kind <> tyClass) or
+     not ExprMayCall(AStmt.ObjExpr) then
   begin
-    Self.PreEvalVarParts(AStmt.ObjExpr);
+    Self.PreEvalVarParts(AStmt.ObjExpr, True);
+    { an element of an array field: the receiver is checked ahead of the
+      element's index and the value }
+    if AStmt.PropIndexExpr <> nil then
+      Self.CheckPlace(AStmt.ObjExpr);
     Exit;
   end;
   Self.EmitExprToX0(AStmt.ObjExpr);
@@ -7149,7 +7230,7 @@ var
   ShadowTop, ShadowH, ShadowH2: Int;
   Dest, LReg, RReg, Dst: string;
   DestW, Wide: Boolean;
-  PreIdx: Int;
+  PreIdx, PreMark: Int;
 
   { the operands in x0 and x1, for an operator that works on them in place }
   procedure OperandsToX0X1;
@@ -9128,9 +9209,19 @@ begin
   begin
     if TFieldAccessExpr(AExpr).PropIndexExpr = nil then
       InternalError('string-field char access without an index', AExpr);
+    PreMark := FPreNodes.Count;
+    if ExprMayCall(TFieldAccessExpr(AExpr).PropIndexExpr) and
+       ExprMayCall(TFieldAccessExpr(AExpr).Base) then
+    begin
+      { left to right }
+      Self.PreEvalVarParts(TFieldAccessExpr(AExpr).Base, False);
+      Self.CheckPlaceBefore(TFieldAccessExpr(AExpr).Base,
+        TFieldAccessExpr(AExpr).PropIndexExpr);
+    end;
     Self.EmitExprToX0(TFieldAccessExpr(AExpr).PropIndexExpr);
     EmitPushX0();
     EmitRecFieldAddrToX0(TFieldAccessExpr(AExpr));
+    DropPreNodes(PreMark);
     Self.Emit(#9'ldr x0, [x0]');
     EmitPopTo('x1');
     EmitDynIndexCheck('x0', 'x1');               { ADR-0145 }
@@ -13597,6 +13688,11 @@ begin
      not (AStmt.ResolvedArrayType.Kind in [tyStaticArray, tyDynArray,
                                            tyOpenArray]) then
     InternalError('subscript write on a non-array base', AStmt);
+  if ElemWriteByAddress(AStmt) then
+  begin
+    EmitElemWriteByAddress(AStmt);
+    Exit;
+  end;
   if AStmt.ResolvedArrayType.Kind = tyDynArray then
     Elem := TDynArrayTypeDesc(AStmt.ResolvedArrayType).ElementType
   else if AStmt.ResolvedArrayType.Kind = tyOpenArray then
@@ -15622,6 +15718,27 @@ begin
   end;
 end;
 
+procedure TArm64Backend.EmitElemWriteByAddress(AStmt: TStaticSubscriptAssign);
+var
+  Write: TPointerWriteStmt;
+  SavedReady: TPointerWriteStmt;
+  PreMark: Int;
+begin
+  Write := NewElemPointerWrite(AStmt);
+  SavedReady := FPtrReady;
+  PreMark := FPreNodes.Count;
+  { the calls and the indexes, left to right, with their checks; then the
+    value; then the element as the value left it }
+  Self.PreEvalVarParts(TAddrOfExpr(Write.PtrExpr).Expr, True);
+  if PlaceHasDynIndex(TAddrOfExpr(Write.PtrExpr).Expr) then
+    Self.EmitExprToX0(Write.PtrExpr);
+  FPtrReady := Write;
+  EmitPointerWrite(Write);
+  FPtrReady := SavedReady;
+  DropPreNodes(PreMark);
+  DropElemPointerWrite(Write);
+end;
+
 procedure TArm64Backend.EmitPointerWrite(AStmt: TPointerWriteStmt);
 var
   Owned: Boolean;
@@ -15631,7 +15748,12 @@ begin
     other is read after the value, which may change it.  An ARC release of
     the old pointee happens only after the new value holds its own reference
     (a self-assign through the pointer stays safe). }
-  if (FPreNodes.IndexOf(AStmt.PtrExpr) < 0) and PointerFirst(AStmt) then
+  if (AStmt <> FPtrReady) and not PointerFirst(AStmt) and
+     PlaceHasIndex(AStmt.PtrExpr) and ExprMayCall(AStmt.ValExpr) then
+    { the indexes it is read through are checked before the value }
+    Self.EmitExprToX0(AStmt.PtrExpr);
+  if (AStmt <> FPtrReady) and (FPreNodes.IndexOf(AStmt.PtrExpr) < 0) and
+     PointerFirst(AStmt) then
   begin
     PreMark := FPreNodes.Count;
     Self.PreEvalNode(AStmt.PtrExpr);
@@ -15660,7 +15782,11 @@ begin
       EmitPopTo('x0');
     end;
     EmitPushX0();                          { [val] }
+    { locating the target checks its indexes again: the value may have
+      shrunk an array, and is released if that raises }
+    ArmRngFailReleaseSticky(AStmt.BaseTy, 0, False);
     Self.EmitExprToX0(AStmt.PtrExpr);
+    DisarmRngFailRelease();
     Self.Emit(#9'mov x9, x0');
     if AStmt.BaseTy.IsString() then
       EmitArcSwapAt('x9', '_StringRelease')
@@ -15681,7 +15807,9 @@ begin
       Self.Emit(#9'ldp x0, x1, [sp], #16');
     end;
     Self.Emit(#9'stp x0, x1, [sp, #-16]!');        { [pair] }
+    ArmRngFailReleaseSticky(AStmt.BaseTy, 0, False);
     Self.EmitExprToX0(AStmt.PtrExpr);
+    DisarmRngFailRelease();
     Self.Emit(#9'mov x9, x0');
     EmitPairSwapAt('x9', 0, 0);
     Exit;
@@ -15695,7 +15823,9 @@ begin
       so P^ := P^ stays safe.  It reached the closure-call refusal. }
     EmitFatPairToX0X1(AStmt.ValExpr, AStmt.BaseTy);
     Self.Emit(#9'stp x0, x1, [sp, #-16]!');        { [pair] }
+    ArmRngFailReleaseSticky(AStmt.BaseTy, 0, False);
     Self.EmitExprToX0(AStmt.PtrExpr);
+    DisarmRngFailRelease();
     Self.Emit(#9'mov x9, x0');
     if TProceduralTypeDesc(AStmt.BaseTy).IsReference then
     begin
@@ -15748,7 +15878,14 @@ begin
     else
       EmitRecAddrToX0(AStmt.ValExpr);
     Self.Emit(#9'mov x19, x0');
+    if Owned then
+    begin
+      EmitPushX0();
+      ArmRngFailReleaseSticky(AStmt.BaseTy, 0, True);
+      Self.Emit(#9'add sp, sp, #16');
+    end;
     Self.EmitExprToX0(AStmt.PtrExpr);
+    DisarmRngFailRelease();
     Self.Emit(#9'mov x22, x0');
     if (AStmt.BaseTy.Kind = tyRecord) and AggHasManaged(AStmt.BaseTy) then
     begin
@@ -16378,7 +16515,20 @@ end;
 procedure TArm64Backend.EmitStaticElemAddr(ASub: TStringSubscriptExpr);
 var
   ESz: Int;
+  Mark: Int;
 begin
+  if ExprMayCall(ASub.IndexExpr) and ExprMayCall(ASub.StrExpr) and
+     (FPreNodes.IndexOf(ASub.IndexExpr) < 0) then
+  begin
+    { left to right, and never through a stale address: what the array's
+      storage expression runs, the index, then the storage, which the index
+      may have moved }
+    Mark := FPreNodes.Count;
+    Self.PreEvalVarParts(ASub, False);
+    EmitStaticElemAddr(ASub);
+    DropPreNodes(Mark);
+    Exit;
+  end;
   { x0 := &base[index].  The base must be a plain local/global array
     identifier or an array CONST (semantic hands us its data label);
     chained/field bases stay NotYet. }
@@ -16630,7 +16780,22 @@ procedure TArm64Backend.EmitFieldElemAddr(AFAE: TFieldAccessExpr);
 var
   ESz, LowB: Int;
   IdxFirst, Derefed: Boolean;
+  Mark: Int;
 begin
+  if (AFAE.FieldInfo <> nil) and ExprMayCall(AFAE.PropIndexExpr) and
+     ExprMayCall(AFAE.Base) and
+     (FPreNodes.IndexOf(AFAE.PropIndexExpr) < 0) then
+  begin
+    { what the receiver runs, the index, then the receiver's place, which the
+      index may have moved }
+    Mark := FPreNodes.Count;
+    Self.PreEvalVarParts(AFAE.Base, False);
+    Self.CheckPlaceBefore(AFAE.Base, AFAE.PropIndexExpr);
+    Self.PreEvalNode(AFAE.PropIndexExpr);
+    EmitFieldElemAddr(AFAE);
+    DropPreNodes(Mark);
+    Exit;
+  end;
   { x0 := address of AFAE (an array-typed field element: Obj.Arr[I]).
     Mirrors x86-64 @Rec.Arr[I] (:9765-9827).  First materialise the record/
     instance BASE into x0, then add the field offset, then add the scaled
@@ -19278,7 +19443,7 @@ begin
           address formed after the last argument (PreEvalVarParts). }
         if (I < LastMayCall) and not (Arg is TIdentExpr) then
         begin
-          Self.PreEvalVarParts(Arg);
+          Self.PreEvalVarParts(Arg, False);
           LateArgs.Add(Arg);
           LatePos.Add(PopRegs.Count);
           Self.Emit(#9'mov x0, xzr');
