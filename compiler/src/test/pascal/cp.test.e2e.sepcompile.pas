@@ -123,6 +123,12 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { a generic method of the unit }
+    procedure TestNestedTypeInGenericMethod_FromCache;
+    { the parameter of an anonymous method in a method of the unit }
+    procedure TestNestedTypeInClosure_FromCache;
+    { a nested type before the unit's of its name, in each member }
+    procedure TestNestedTypeHidesUnitType_FromCache;
     { a property of a generic type nothing else in the unit has made: its type
       was lost, and the compiler crashed }
     procedure TestPropertyOfGenericType_FromCache;
@@ -1740,6 +1746,144 @@ begin
     Rc := RunBinary(ProgBin, Captured);
     AssertEquals(Tag, AWant, Captured);
   end;
+end;
+
+procedure TSepCompileTests.TestNestedTypeHidesUnitType_FromCache;
+const
+  UnitSrc =
+    '''
+    unit ue1;
+    interface
+    type
+      TS = record A: Int8; end;
+      TB = Int8;
+      TC = class
+       public
+        type TS = record A, B: Int64; end;
+        type TB = 0..300;
+        const Z = SizeOf(TS); H = High(TB);
+        var F: TS; G: array[0..1] of TS; D: array of TB; E: ^TS; B: TB;
+        static var V: TS;
+        function P(const X: TS; Y: TB = 5): TS;
+        property Q: TS read F write F;
+      end;
+      TR = record
+        type TS = record A, B, C: Int64; end;
+        var F: TS;
+        function M(X: TS): Int;
+      end;
+      TD = class(TC)
+       public
+        var K: TS; L: TB;
+        procedure R(out X: TS);
+      end;
+      TZ = record F: TS; end;
+    function Free1(X: TS): Int;
+    implementation
+    function TC.P(const X: TS; Y: TB): TS; begin Result.A := X.B + Y; Result.B := Z end;
+    function TR.M(X: TS): Int; begin Result := SizeOf(X) end;
+    procedure TD.R(out X: TS); begin X.A := 1; X.B := 2 end;
+    function Free1(X: TS): Int; begin Result := SizeOf(X) end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program ue1p;
+    uses ue1;
+    type
+      TX = class(TD)
+        function Go(): Int;
+      end;
+    function TX.Go(): Int; var V: TS; W: TB; begin P(F); R(V); W := 300; Result := SizeOf(V) * 1000 + V.B + W end;
+    var C: TD; S: TC.TS; T: ue1.TS; R: TR; U: TR.TS; Y: TZ;
+    begin
+      C := TD.Create();
+      C.F.B := 4; SetLength(C.D, 1); C.D[0] := 299; C.B := 298;
+      S := C.P(C.F); TC.V := S;
+      WriteLn(S.A, ' ', S.B, ' ', SizeOf(C.F), ' ', SizeOf(C.G), ' ', SizeOf(C.D[0]), ' ', SizeOf(C.K), ' ', SizeOf(C.L), ' ', SizeOf(TC.V), ' ', TC.Z, ' ', TC.H);
+      C.R(S); C.Q := S; WriteLn(C.Q.B, C.F.B, ' ', SizeOf(T), ' ', Free1(T), ' ', SizeOf(R.F), ' ', R.M(U), ' ', SizeOf(Y));
+      WriteLn(TX.Create().Go(), ' ', C.D[0], ' ', C.B)
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('ue1', UnitSrc, 'ue1p', ProgSrc,
+    '9 16 16 32 2 16 2 16 16 300' + #10 + '22 1 1 24 24 1' + #10 +
+    '16302 299 298' + #10);
+end;
+
+procedure TSepCompileTests.TestNestedTypeInClosure_FromCache;
+const
+  UnitSrc =
+    '''
+    unit k7;
+    interface
+    type
+      TS = record X, Y, Z: Int64; end;
+      TBar = class
+       public
+        type TS = record X: Int64; end;
+        procedure Go;
+      end;
+    implementation
+    procedure TBar.Go;
+    var P: reference to procedure(A: TS); V: TS;
+    begin
+      P := procedure(A: TS) begin WriteLn('p ', SizeOf(A)) end;
+      P(V);
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program k7p;
+    uses k7;
+    begin
+      TBar.Create().Go();
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('k7', UnitSrc, 'k7p', ProgSrc,
+    'p 8' + #10);
+end;
+
+procedure TSepCompileTests.TestNestedTypeInGenericMethod_FromCache;
+const
+  UnitSrc =
+    '''
+    unit k6u;
+    interface
+    type
+      TS = record X, Y, Z: Int64; end;
+      TFoo = class
+        type TS = record X: Int64; end;
+       public
+        F: TS;
+        procedure Put<T>(V: T);
+        procedure Go;
+      end;
+    implementation
+    procedure TFoo.Put<T>(V: T);
+    var L: TS;
+    begin
+      L.X := 7; F := L;
+    end;
+    procedure TFoo.Go;
+    begin
+      Put<Int>(1); WriteLn(F.X);
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program k6p;
+    uses k6u;
+    begin
+      TFoo.Create().Go();
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('k6u', UnitSrc, 'k6p', ProgSrc,
+    '7' + #10);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;

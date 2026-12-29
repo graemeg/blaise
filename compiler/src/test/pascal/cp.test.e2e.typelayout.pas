@@ -28,6 +28,23 @@ type
   published
     { a record holding a record declared later in the block got offsets
       worked out from a size of 0: its fields overlapped }
+    { A type nested in a class or record comes before the unit's type of its
+      name in the whole of that class, and stands outside its heritage list. }
+    { The signature and the body of an anonymous method, a generic method and
+      a generic descendant name a class's nested type like its other methods. }
+    procedure TestRun_NestedType_InClosuresAndGenerics;
+    { ... whoever instantiates the generic method first. }
+    procedure TestRun_NestedType_GenericMethodFromAnywhere;
+    { ... also when nothing else in the unit has the name. }
+    procedure TestRun_NestedType_InGenericHeadings;
+    procedure TestRun_NestedType_HidesUnitType;
+    { A member constant over a nested type declared after it waits for it. }
+    procedure TestRun_NestedType_ConstOfHidingType;
+    { A generic body does not see the nested types of the class that names
+      its instance. }
+    procedure TestRun_NestedType_NotInGenericBody;
+    { A record local to a method names its own nested type bare. }
+    procedure TestRun_NestedType_OfLocalRecordInMethod;
     procedure TestRun_FieldOfLaterRecord;
     { the same through a generic record instantiated before the block's
       records have their fields }
@@ -136,6 +153,398 @@ begin
     Prog.Free();
   end;
   AssertTrue(AWhat + ': ' + Msg, Pos(AMessage, Msg) >= 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_NestedType_InClosuresAndGenerics;
+const
+  Src1 = '''
+    program q1;
+    type
+      TS = record X, Y, Z: Int64; end;
+      TK = class
+       public
+        type TS = record X: Int64; end;
+        procedure Go();
+        function Gen<T>(V: T): Int;
+      end;
+      TG<T> = class(TK)
+       public
+        const C = SizeOf(TS);
+        var F: TS; V: T;
+        function M(A: TS): Int;
+        property P: TS read F;
+      end;
+    procedure TK.Go();
+    type TPr = reference to function(A: TS): TS;
+    var P: TPr; V, W: TS; N: Int;
+    begin
+      N := 3;
+      P := function(A: TS): TS
+        var L: TS; Q: reference to function(B: TS): Int;
+        const D = SizeOf(TS);
+        begin
+          L := A; L.X := L.X + N + SizeOf(TS) + SizeOf(L) * 100 + D * 10000;
+          Q := function(B: TS): Int var Z: TS; begin Z := B; Result := SizeOf(Z) + SizeOf(TS) end;
+          L.X := L.X + Q(L) * 1000000;
+          Result := L
+        end;
+      V.X := 1; W := P(V); WriteLn(W.X)
+    end;
+    function TK.Gen<T>(V: T): Int;
+    var L: TS; P: reference to function(A: TS): Int;
+    begin
+      P := function(A: TS): Int var Z: TS; begin Z := A; Result := SizeOf(Z) end;
+      Result := SizeOf(L) + SizeOf(TS) * 100 + P(L) * 10000 + SizeOf(V) * 1000000
+    end;
+    function TG<T>.M(A: TS): Int;
+    var L: TS; P: reference to function(A: TS): Int;
+    begin
+      P := function(A: TS): Int var Z: TS; begin Z := A; Result := SizeOf(Z) + SizeOf(TS) end;
+      L := A; F := A; Result := SizeOf(L) + P(L) * 100 + SizeOf(Self.P) * 10000 + C * 100000 + SizeOf(V) * 10000000
+    end;
+    var K: TK; G: TG<TS>; H: TG<Int8>; S: TK.TS; U: TS;
+    begin
+      K := TK.Create(); K.Go(); WriteLn(K.Gen<Int8>(1), ' ', K.Gen<TS>(U));
+      G := TG<TS>.Create(); H := TG<Int8>.Create();
+      WriteLn(G.M(S), ' ', H.M(S))
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '16080812' + LE + '1080808 24080808' + LE + '240881608 10881608' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_NestedType_GenericMethodFromAnywhere;
+const
+  Src1 = '''
+    program k4;
+    type
+      TS = record X, Y, Z: Int64; end;
+      TFoo = class
+        type TS = record X: Int64; end;
+        function Get<T>(V: T): Int64;
+        function Conv<T>(A: TS; V: T): Int;
+        procedure Go;
+      end;
+    function TFoo.Get<T>(V: T): Int64;
+    var L: TS;
+    begin
+      Result := SizeOf(L);
+    end;
+    function TFoo.Conv<T>(A: TS; V: T): Int;
+    var L: TS;
+    begin
+      L := A;
+      Result := SizeOf(L);
+    end;
+    procedure TFoo.Go;
+    begin
+      WriteLn('inside ', Get<Int8>(1));
+    end;
+    var F: TFoo; S: TS;
+    begin
+      F := TFoo.Create();
+      F.Go();
+      WriteLn('outside ', F.Get<Int>(1));
+    end.
+    ''';
+  Src2 = '''
+    program k5;
+    type
+      TS = record X, Y, Z: Int64; end;
+      TFoo = class
+        type TS = record X: Int64; end;
+        function Get<T>(V: T): Int64;
+        function Conv<T>(A: TS; V: T): Int;
+        procedure Go;
+      end;
+    function TFoo.Get<T>(V: T): Int64;
+    var L: TS;
+    begin
+      Result := SizeOf(L);
+    end;
+    function TFoo.Conv<T>(A: TS; V: T): Int;
+    var L: TS;
+    begin
+      L := A;
+      Result := SizeOf(L);
+    end;
+    procedure TFoo.Go;
+    begin
+      WriteLn('inside ', Get<Int>(1));
+    end;
+    var F: TFoo; S: TS;
+    begin
+      F := TFoo.Create();
+
+      WriteLn('outside ', F.Get<Int>(1));  F.Go();
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, 'inside 8' + LE + 'outside 8' + LE, 0);
+  AssertRunsOnAll(Src2, 'outside 8' + LE + 'inside 8' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_NestedType_InGenericHeadings;
+const
+  Src1 = '''
+    program g1;
+    type
+      TFoo = class
+        type TS = record X: Byte; end;
+        function Q<T>(V: T): Int;
+        function P<T>(V: T; const S: TS): TS;
+        function R: Int;
+      end;
+    function TFoo.Q<T>(V: T): Int;
+    var L: TS;
+    begin
+      L.X := 3;
+      Result := SizeOf(L) + SizeOf(TS) * 10 + Self.P<T>(V, L).X * 100;
+    end;
+    function TFoo.P<T>(V: T; const S: TS): TS;
+    begin
+      Result := S;
+    end;
+    function TFoo.R: Int;
+    begin
+      Result := Self.Q<Int>(3);
+    end;
+    var F: TFoo;
+    begin
+      F := TFoo.Create();
+      WriteLn(F.R());
+      WriteLn(F.Q<Int>(1));
+    end.
+    ''';
+  Src2 = '''
+    program q8;
+    type
+      TBase = class public type TKey = record A, B: Int64; end; end;
+      TMid<T> = class(TBase) public K: TKey; V: T; function KK(X: TKey): TKey; end;
+      TGen<T> = class(TMid<T>) public L: TKey; function Z(X: TKey): Int; property P: TKey read L; end;
+    function TMid<T>.KK(X: TKey): TKey; begin Result := X; Result.A := Result.A + SizeOf(TKey) end;
+    function TGen<T>.Z(X: TKey): Int; begin Result := KK(X).A + SizeOf(L) end;
+    var G: TGen<Int8>; K: TBase.TKey;
+    begin G := TGen<Int8>.Create(); K.A := 1; WriteLn(G.Z(K)); G.L := G.KK(K); WriteLn(G.P.A) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '311' + LE + '311' + LE, 0);
+  AssertRunsOnAll(Src2, '33' + LE + '17' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_NestedType_HidesUnitType;
+const
+  Src1 = '''
+    program n1;
+    type
+      TS = record A: Int8; end;
+      TV = Int64; TBef = 0..3;
+      TC = class
+       public
+        type TS = record A, B: Int64; end;
+        const Z = SizeOf(TS);
+        const H = High(TV); type TV = Int8;
+        const L = High(TA);
+        type TA = array[0..6] of Int8;
+        var F: TS;
+        function M(): Int;
+        function P(const X: TS; var Y: TA): Int;
+        function R(): TS;
+      end;
+      TA = array[0..2] of Int8;
+      TR = record
+        type TS = record A, B, C: Int64; end;
+        const Z = SizeOf(TS);
+        var F: TS;
+      end;
+      TD = class(TC)
+       public
+        const ZD = SizeOf(TS);
+        var G: TS;
+      end;
+    function TC.M(): Int; const Q = SizeOf(TS); begin Result := Q end;
+    function TC.P(const X: TS; var Y: TA): Int; var V: TS; W: array of TS; I: Int; Q: ^TS; begin I := SizeOf(Y); Result := SizeOf(X) * 100000 + SizeOf(V) * 1000 + I * 100 + SizeOf(W[0]) + SizeOf(Q^) end;
+    function TC.R(): TS; begin Result.B := 5 end;
+    var YY: TC.TA;
+    begin
+      WriteLn(TC.Create().P(TC.Create().F, YY), ' ', TC.Create().R().B);
+      WriteLn(TC.Z, ' ', SizeOf(TC.Create().F), ' ', TC.H, ' ', TC.L);
+      WriteLn(TR.Z, ' ', TD.ZD, ' ', SizeOf(TD.Create().G), ' ', TC.Create().M(), ' ', SizeOf(TS))
+    end.
+    ''';
+  Src2 = '''
+    program n2;
+    type
+      TS = record A: Int8; end;
+      TC = class
+       public
+        type TS = record A, B: Int64; end;
+        var F: TS;
+        function P(const X: TS): Int;
+        function R(): TS;
+        static function St(): Int;
+      end;
+      TD = class(TC)
+       public
+        var G: TS; H: array of TS; I: array[0..1] of TS; J: ^TS;
+        function P2(const X: TS): Int;
+      end;
+      TX = class
+        procedure Q(A: TS);
+      end;
+    function TC.P(const X: TS): Int; var V: TS; W: array of TS; I: Int; Q: ^TS; begin Result := SizeOf(X) * 1000000 + SizeOf(V) * 10000 + SizeOf(W[0]) * 100 + SizeOf(Q^) end;
+    function TC.R(): TS; begin Result.B := 5 end;
+    static function TC.St(): Int; var V: TS; begin Result := SizeOf(V) * 100 + SizeOf(TS) end;
+    function TD.P2(const X: TS): Int; var V: TS; begin Result := SizeOf(X) * 100 + SizeOf(V) end;
+    procedure TX.Q(A: TS); begin WriteLn(SizeOf(A)) end;
+    var S: TS; D: TD;
+    begin
+      D := TD.Create();
+      WriteLn(TC.Create().P(D.F), ' ', TC.Create().R().B, ' ', TC.St(), ' ', D.P2(D.G));
+      WriteLn(SizeOf(D.G), ' ', SizeOf(D.H[0]), ' ', SizeOf(D.I), ' ', SizeOf(D.J^));
+      TX.Create().Q(S)
+    end.
+    ''';
+  Src3 = '''
+    program n8;
+    type
+      TS = class public X: Int; end;
+      IS1 = interface function G(): Int; end;
+      TC = class(TS, IS1)
+       public
+        type TS = record A, B: Int64; end;
+        type IS1 = Int8;
+        var F: TS; H: IS1;
+        function G(): Int;
+      end;
+    function TC.G(): Int; begin Result := SizeOf(F) * 10 + SizeOf(H) + X end;
+    var I: IS1; C: TC;
+    begin C := TC.Create(); C.X := 2; I := C; WriteLn(I.G()) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '1616732 5' + LE + '16 16 127 6' + LE + '24 16 16 16 1' + LE, 0);
+  AssertRunsOnAll(Src2, '16161616 5 1616 1616' + LE + '16 16 32 16' + LE + '1' + LE, 0);
+  AssertRunsOnAll(Src3, '163' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_NestedType_ConstOfHidingType;
+const
+  Src1 = '''
+    program n3b;
+    type
+      TC = class
+       public
+        const Z = SizeOf(TN);
+        type TN = record A, B: Int64; end;
+      end;
+      TA = array[0..TC.Z] of Int8;
+      TR = record F: array[0..TC.Z] of Int8; end;
+    begin WriteLn(TC.Z, ' ', SizeOf(TA), ' ', SizeOf(TR)) end.
+    ''';
+  Src2 = '''
+    program n4;
+    type
+      TN = Int8;
+      TC = class
+       public
+        const Z = SizeOf(TN);
+        type TN = record A, B: Int64; end;
+      end;
+      TA = array[0..TC.Z] of Int8;
+    begin WriteLn(TC.Z, ' ', SizeOf(TA)) end.
+    ''';
+  Src3 = '''
+    program n9b;
+    type
+      TS = Int8;
+      TE = class(TD) public const ZE = SizeOf(TS) + 1; end;
+      TD = class(TC) public const ZD = SizeOf(TS); end;
+      TC = class public type TS = record A, B: Int64; end; end;
+      TB = array[0..TD.ZD] of Int8;
+    begin WriteLn(TE.ZE, ' ', TD.ZD, ' ', SizeOf(TB)) end.
+    ''';
+  Src4 = '''
+    program n10;
+    type
+      TS = Int8;
+      TC = class public type TS = record A, B: Int64; end; end;
+      TD = class(TC) public const ZD = SizeOf(TS); end;
+      TB = array[0..TD.ZD] of Int8;
+    begin WriteLn(TD.ZD, ' ', SizeOf(TB)) end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '16 17 17' + LE, 0);
+  AssertRunsOnAll(Src2, '16 17' + LE, 0);
+  AssertRunsOnAll(Src3, '17 16 17' + LE, 0);
+  AssertRunsOnAll(Src4, '16 17' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_NestedType_NotInGenericBody;
+const
+  Src1 = '''
+    program n5t;
+    type
+      TItem = record A: Int8; end;
+      TBox<T> = class public F: TItem; V: T; function S(): Int; end;
+      TC = class
+       public
+        type TItem = record A, B: Int64; end;
+        var F: TBox<TItem>;
+        procedure Go();
+      end;
+      TD = class(TC)
+       public
+        procedure Go2();
+      end;
+    function TBox<T>.S(): Int; var X: TItem; begin Result := SizeOf(X) * 10000 + SizeOf(F) * 100 + SizeOf(V) end;
+    procedure TC.Go();
+    var B: TBox<Int32>; C: TBox<TItem>; D: TBox<TC.TItem>;
+    begin
+      B := TBox<Int32>.Create(); C := TBox<TItem>.Create(); D := C; F := C;
+      WriteLn(B.S(), ' ', C.S(), ' ', D.S(), ' ', F.S())
+    end;
+    procedure TD.Go2();
+    var B: TBox<Int8>; C: TBox<TItem>;
+    begin
+      B := TBox<Int8>.Create(); C := TBox<TItem>.Create();
+      WriteLn(B.S(), ' ', C.S())
+    end;
+    var U: TBox<TItem>;
+    begin
+      U := TBox<TItem>.Create(); WriteLn(U.S());
+      TC.Create().Go(); TD.Create().Go2()
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '10101' + LE + '10104 10116 10116 10116' + LE + '10101 10116' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_NestedType_OfLocalRecordInMethod;
+const
+  Src1 = '''
+    program n6;
+    type
+      TZ = Int8;
+      TK = class
+       public
+        type TZ = Int16;
+        procedure M();
+      end;
+    procedure TK.M();
+    type TQ = record type TZ = record P, R: Int64; end; public A: TZ; const S = SizeOf(TZ); end;
+    var Q: TQ; Z: TZ;
+    begin Q.A.P := 3; WriteLn(SizeOf(Q), ' ', SizeOf(Z), ' ', Q.A.P) end;
+    begin TK.Create().M() end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '16 2 3' + LE, 0);
 end;
 
 procedure TE2ETypeLayoutTests.TestRun_FieldOfLaterRecord;

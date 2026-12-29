@@ -38,6 +38,16 @@ body (its fields and its method signatures), its own method bodies, and a
 descendant's method bodies.  Everywhere else the name is invisible and only
 the qualified form resolves.
 
+In those places the nested type comes before a type of the same name in the
+unit, as every member comes before what surrounds its class: in fields,
+constants, parameters, results and local declarations alike, also in the
+anonymous methods and the generic methods written there and in a generic
+descendant of the class.  A nested type
+that may not be named there (a private one of another unit's class) hides
+nothing.  The heritage list stands outside the body: `class(TEntry)` means the
+unit's `TEntry`.  A generic's body does not see the nested types of a class
+whose code names an instance of it.
+
 Classes and records only.  *Interfaces are deliberately excluded* — neither
 FPC nor Delphi allows a nested type in an interface body, and
 `TInterfaceTypeDef` carries no const or visibility machinery to extend.

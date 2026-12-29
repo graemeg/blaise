@@ -479,6 +479,8 @@ type
     { True while a class of the block being analysed, or a generic instance,
       lacks members: nothing may be built on it yet. }
     MembersPending: Boolean;
+    { Whether it declares types of its own. }
+    HasNestedTypes: Boolean;
     { Its record of an unfinished generic instance (uSemantic), or nil. }
     [Unretained] OpenInstance: TObject;
     { Set once the class has its turn among those of its block. }
@@ -741,6 +743,12 @@ type
     { What AUnit itself declares as AName, in either section, also when a later
       module's declaration took the name in the global scope; nil if nothing. }
     function FindUnitSymbol(const AUnit, AName: string): TSymbol; virtual;
+    { The nested type AName of the class or record whose body is being
+      analysed; nil if it has none or none is. }
+    function FindBodyType(const AName: string): TSymbol; virtual;
+    { The nested type AName of the class or record whose method is being
+      analysed, or of an ancestor of it. }
+    function FindMethodOwnerType(const AName: string): TSymbol; virtual;
     { A lookup returned a generic instance's type (AInst is its
       TGenericInstance).  The analyser makes the instance part of the unit
       being analysed, so each unit that uses an instance emits its own weak
@@ -889,6 +897,7 @@ type
       program's own routine may shadow (ADR-0147) }
     FBuiltinRoutines: TStringList;
 
+    FHasNestedTypes: Boolean;    { any class or record declares a type }
     FInCodegen: Boolean;             { True while a backend is emitting code.
                                        Disables the Layer-6 impl-private
                                        suppression in Lookup: that guard exists
@@ -1341,6 +1350,16 @@ begin
 end;
 
 function TUsesChainProvider.LookupViaOuterChains(const AName: string): TSymbol;
+begin
+  Result := nil;
+end;
+
+function TUsesChainProvider.FindBodyType(const AName: string): TSymbol;
+begin
+  Result := nil;
+end;
+
+function TUsesChainProvider.FindMethodOwnerType(const AName: string): TSymbol;
 begin
   Result := nil;
 end;
@@ -3592,8 +3611,14 @@ begin
     FDisplacedMembers.Add(Prev);
   end;
   Result := Self.Define(ASym);
-  if Result then
-    AOwner.AddMember(AName, ASym);
+  if not Result then
+    Exit;
+  AOwner.AddMember(AName, ASym);
+  if ASym.Kind = skType then
+  begin
+    AOwner.HasNestedTypes := True;
+    FHasNestedTypes := True;
+  end;
 end;
 
 function ShadowsBuiltin(ASym: TSymbol): Boolean;
@@ -3661,14 +3686,16 @@ var
   DOU: string;
   Bypass: Boolean;
   ViewOn: Boolean;
+  Members: Boolean;
 begin
   { Resolution layers, highest to lowest priority:
 
       1. Pushed scopes (locals, params, nested-routine outer locals)
       2. Class context — class members, walked via the parent chain.
-         Currently handled at caller sites (FCurrentClass.FindField
-         fallback) because TFieldInfo isn't a TSymbol; promotion into
-         this function lands with the step-9 refactor.
+         Nested types are found here; the other members at caller sites
+         (FCurrentClass.FindField fallback) because TFieldInfo isn't a
+         TSymbol; promotion into this function lands with the step-9
+         refactor.
       3. Current compilation unit's own symbols
       4. Uses chain, right-to-left (last in `uses` wins)
       5. System — implicitly prepended to the chain at index 0, so
@@ -3678,6 +3705,16 @@ begin
          or 4.  The flat residue goes away in step 9. }
 
   Bypass := Self.GetBypassUsesChain();
+  Members := FHasNestedTypes and not Bypass and not FInCodegen and
+    (FUsesChainProvider <> nil) and (Self.ThreadView() = nil) and
+    IsPlainTypeIdent(AName);
+  { The nested types of a body stand inside every scope around it. }
+  if Members then
+  begin
+    Result := FUsesChainProvider.FindBodyType(AName);
+    if Result <> nil then
+      Exit;
+  end;
   DOU := Self.GetDefineOwningUnit();
   ViewOn := (FGenericViewFloor > 0) and (FUsesChainProvider <> nil)
             and not FInCodegen and (Self.ThreadView() = nil);
@@ -3711,6 +3748,12 @@ begin
         Result := TSymbol(FGenericViewPins.Objects[I]);
         Exit;
       end;
+    end;
+    if Members then
+    begin
+      Result := FUsesChainProvider.FindMethodOwnerType(AName);
+      if Result <> nil then
+        Exit;
     end;
     Top := FGenericViewFloor - 1;
     Sym := TScope(FScopeStack.Items[0]).LookupLocal(AName);
@@ -3755,6 +3798,14 @@ begin
         Result := nil;
       Exit;
     end;
+  end;
+
+  { Layer 2. }
+  if Members then
+  begin
+    Result := FUsesChainProvider.FindMethodOwnerType(AName);
+    if Result <> nil then
+      Exit;
   end;
 
   { Layer 3 — probe the global scope but only return a hit when the

@@ -103,6 +103,7 @@ type
     ViewUnit: string;
     ViewFloor: Int;
     ViewPins: TStringList;
+    [Unretained] InClass, MethodOwner, Body: TRecordTypeDesc;
   end;
 
   TSemanticAnalyser = class(TUsesChainProvider)
@@ -288,6 +289,15 @@ type
     FWaitingInstances:     TObjectList;  { owned TWaitingInstance }
     FOpenInstances:        TObjectList;  { owned TOpenInstance }
     FOpenInterfaces:       TObjectList;  { owned TOpenInterface }
+    FInstanceOwners:       TObjectList;  { for each instance being made, the
+                                           class whose method names it, or nil;
+                                           not owned }
+    FInstanceBodies:       TObjectList;  { and the one whose body does }
+    FPinning:              Int;          { how many instances are being made
+                                           when the type arguments of the last
+                                           are looked up where it is written }
+    FNestedDecl:           TTypeDecl;    { not owned: whose nested types are
+                                           being registered, or nil }
     FImporting:            Boolean;      { FDeclaring for a cached unit }
     FDeclaring:            Boolean;      { the types of a block are being
                                            declared: none has members yet }
@@ -755,6 +765,13 @@ type
     { The declaration of ADesc in the block being analysed, or nil. }
     function BlockDeclOf(ADesc: TTypeDesc): TTypeDecl;
     function  ConstAwaitsTypes(CD: TConstDecl): Boolean;
+    { The declaration in the block being analysed of the parent of the class
+      ADecl, or nil. }
+    function AncestorDecl(ADecl: TTypeDecl): TTypeDecl;
+    { Whether AName is a type nested in the class or record whose nested
+      types are being registered, or in an ancestor of it, and has not had
+      its turn. }
+    function AwaitsNestedType(const AName: string): Boolean;
     { The block being analysed declares AName as a type, an enumeration member
       or a constant that waits for one: a used unit's is hidden by it, though
       it is not known yet.  ASym is what a lookup of AName finds now. }
@@ -1829,6 +1846,9 @@ type
       The methods of the block's interfaces, generic or not, too: nothing else
       looks at them before a call. }
     procedure CheckGenericHeadings(ABlock: TBlock);
+    { The class or record AName, whose nested types a heading may name bare;
+      the nearest ancestor that is no generic for the instance of one. }
+    function HeadingBody(const AName: string): TRecordTypeDesc;
     procedure CheckHeadingsOf(ADecls: TObjectList; AParams: TStringList;
       const AOwner: string);
     procedure CheckFieldTypes(AFields: TObjectList; AParams: TStringList;
@@ -2070,6 +2090,11 @@ type
       fields; FinishImportedInstances builds the instances whose parent is
       complete. }
     procedure BeginImportedTypes;
+    { The class or record whose members are resolved from here on may name its
+      nested types bare; returns the one before. }
+    function SetBody(AType: TRecordTypeDesc): TRecordTypeDesc;
+    { The type AName nested in it, as the cached unit AUnit names it. }
+    function FindImportedBodyType(const AName, AUnit: string): TSymbol;
     { Gives AIntf, an instance of a generic interface that waits, the methods
       of its ancestors and its own. }
     procedure FillImportedInterface(AIntf: TInterfaceTypeDesc);
@@ -2099,6 +2124,8 @@ type
       nil when not registered.  Used by LookupViaUsesChain to walk
       the chain without going through the flat global. }
     function FindUnitSymbol(const AUnitName, ASymName: string): TSymbol; override;
+    function FindBodyType(const AName: string): TSymbol; override;
+    function FindMethodOwnerType(const AName: string): TSymbol; override;
 
     { Directed lookup — "look in unit AUnit for the symbol AName".
       This is THE single entry point for every unit-qualified reference
@@ -2366,6 +2393,13 @@ type
       unit-qualified or not, or a nested type written TOwner.TInner; nil for
       any other expression. }
     function IntrinsicArgSym(AArg: TASTExpr): TSymbol;
+    { The type AName in the heritage list of the class whose body is being
+      analysed, which stands outside that body. }
+    function FindHeritageType(const AName: string): TTypeDesc;
+    { The type AName that AType or an ancestor of it declares and that may be
+      named here, or nil. }
+    function NestedTypeIn(AType: TRecordTypeDesc;
+      const AName: string): TSymbol;
 
     { Register a type's nested `type` section under QUALIFIED names
       (TOuter.TInner), so the enclosing type acts as a namespace.  Runs
@@ -2838,6 +2872,8 @@ begin
   FWaitingInstances := TObjectList.Create(True);
   FOpenInstances := TObjectList.Create(True);
   FOpenInterfaces := TObjectList.Create(True);
+  FInstanceOwners := TObjectList.Create(False);
+  FInstanceBodies := TObjectList.Create(False);
   FEnumMemberRefs       := TObjectList.Create(True);  { owns the holders }
   FEnumOrderCounter     := 0;
   FGenericFuncTemplates := TStringList.Create();
@@ -2945,6 +2981,8 @@ begin
   FWaitingInstances.Free();
   FOpenInstances.Free();
   FOpenInterfaces.Free();
+  FInstanceOwners.Free();
+  FInstanceBodies.Free();
   FGenericViews.Free();
   FBoundStatics.Free();
   FUnitChainLists.Free();
@@ -6535,6 +6573,72 @@ begin
     FUnitSymbols.AddObject(Key, ASym);
 end;
 
+function TSemanticAnalyser.NestedTypeIn(AType: TRecordTypeDesc;
+  const AName: string): TSymbol;
+begin
+  while AType <> nil do
+  begin
+    if AType.HasNestedTypes then
+    begin
+      Result := AType.FindMember(AName);
+      { one that may not be named here hides nothing }
+      if (Result <> nil) and (Result.Kind = skType) and
+         Self.NestedTypeVisible(Result) then
+        Exit;
+    end;
+    AType := AType.Parent;
+  end;
+  Result := nil;
+end;
+
+function TSemanticAnalyser.FindBodyType(const AName: string): TSymbol;
+begin
+  if (FPinning > 0) and (FPinning = FInstanceBodies.Count) then
+    Result := Self.NestedTypeIn(TRecordTypeDesc(
+      FInstanceBodies.Items[FPinning - 1]), AName)
+  else
+    Result := Self.NestedTypeIn(FNestedTypeOwner, AName);
+end;
+
+function TSemanticAnalyser.FindImportedBodyType(const AName,
+  AUnit: string): TSymbol;
+var
+  Up: TRecordTypeDesc;
+begin
+  { what a cached unit names was judged with its source; only a private type
+    of another unit's class was not seen there }
+  Up := FNestedTypeOwner;
+  while Up <> nil do
+  begin
+    if Up.HasNestedTypes then
+    begin
+      Result := Up.FindMember(AName);
+      if (Result <> nil) and (Result.Kind = skType) and
+         (not (Result.Visibility in [mvPrivate, mvStrictPrivate]) or
+          SameText(Result.OwningUnit, AUnit)) then
+        Exit;
+    end;
+    Up := Up.Parent;
+  end;
+  Result := nil;
+end;
+
+function TSemanticAnalyser.FindMethodOwnerType(const AName: string): TSymbol;
+var
+  Owner: TRecordTypeDesc;
+begin
+  Owner := FCurrentClass;
+  if Owner = nil then
+    Owner := FCurrentMethodOwner;
+  { a generic is not written in the class whose method names an instance }
+  if (FInstanceOwners.Count > 0) and
+     (FPinning <> FInstanceOwners.Count) and
+     (Owner = TRecordTypeDesc(FInstanceOwners.Items[
+       FInstanceOwners.Count - 1])) then
+    Exit(nil);
+  Result := Self.NestedTypeIn(Owner, AName);
+end;
+
 function TSemanticAnalyser.FindUnitSymbol(const AUnitName,
                                           ASymName: string): TSymbol;
 var
@@ -6780,7 +6884,9 @@ var
   Inst: TOpenInstance;
   Known: TObjectList;
   InstSym: TSymbol;
+  SavedPinning: Int;
 begin
+  SavedPinning := FPinning;
   Result := False;
   AHidden := False;
   if (ADeclUnit = '') or (ADeclUnit = '<program>') or (FTable = nil) then Exit;
@@ -6823,10 +6929,12 @@ begin
           SavedHiddenName := FTable.LastHiddenName;
           SavedHiddenUnit := FTable.LastHiddenUnit;
           FTable.ClearLastHidden();
+          FPinning := FInstanceOwners.Count;
           if Known <> nil then
             ArgType := TTypeDesc(Known.Items[I])
           else
             ArgType := FindTypeOrInstantiate(Args.Strings[I]);
+          FPinning := SavedPinning;
           if (ArgType <> nil) or (FTable.LastHiddenName = '') then
             FTable.NoteHidden(SavedHiddenName, SavedHiddenUnit);
           if ArgType <> nil then
@@ -6840,6 +6948,7 @@ begin
             AHidden := True;
         end;
       finally
+        FPinning := SavedPinning;
         if not AStrict then
           FTable.SuppressVisibility := FTable.SuppressVisibility - 1;
       end;
@@ -7217,8 +7326,29 @@ end;
 function TSemanticAnalyser.LookupIntrinsicArgName(const AName: string): TSymbol;
 begin
   Result := FTable.Lookup(AName);
-  if Result = nil then
-    Result := LookupMemberType(FCurrentClass, AName);
+  if Result <> nil then
+    Exit;
+  Result := LookupMemberType(FCurrentClass, AName);
+  if Result <> nil then
+    Self.AssertNestedTypeVisible(Result);
+end;
+
+function TSemanticAnalyser.FindHeritageType(const AName: string): TTypeDesc;
+var
+  Body: TRecordTypeDesc;
+begin
+  Body := Self.SetBody(nil);
+  try
+    Result := Self.FindTypeOrInstantiate(AName);
+  finally
+    Self.SetBody(Body);
+  end;
+end;
+
+function TSemanticAnalyser.SetBody(AType: TRecordTypeDesc): TRecordTypeDesc;
+begin
+  Result := FNestedTypeOwner;
+  FNestedTypeOwner := AType;
 end;
 
 function TSemanticAnalyser.IntrinsicArgSym(AArg: TASTExpr): TSymbol;
@@ -9257,6 +9387,9 @@ begin
     if Hidden then
       Exit(nil);
     try
+      { the method is written in its own class, whoever names the instance }
+      FInstanceOwners.Items[FInstanceOwners.Count - 1] := nil;
+      Self.SetBody(AOwner);
       Result := InstantiateGenericMethodCore(AOwner, AInstName);
     finally
       if Viewed then
@@ -9568,6 +9701,9 @@ begin
       end;
     end;
 
+    { from here on the members name what an ancestor nests; EndInstance puts
+      back the body around this one }
+    Self.SetBody(RT);
     if not Resumed then
       Self.RegisterGenericInstanceMembers(ATypeName, Templ.DefUnitName,
         Templ.ClassDef.ConstDecls, Templ.ParamNames, Args, nil);
@@ -9773,6 +9909,7 @@ begin
     { complete but for its method bodies, which may use the instances that
       waited for it }
     RT.MembersPending := False;
+    Self.SetBody(nil);
     Self.FinishParked(nil);
     HiddenStatics := Self.HideBoundStatics();
     FTable.PushScope();
@@ -12060,6 +12197,12 @@ procedure TSemanticAnalyser.BeginInstance(const AInstName: string;
   AIsType: Boolean);
 begin
   FInstances.Add(AInstName);
+  if FCurrentClass <> nil then
+    FInstanceOwners.Add(FCurrentClass)
+  else
+    FInstanceOwners.Add(FCurrentMethodOwner);
+  FInstanceBodies.Add(FNestedTypeOwner);
+  FNestedTypeOwner := nil;
   if AIsType then
     Self.PushConstContext(AInstName)
   else
@@ -12070,6 +12213,10 @@ procedure TSemanticAnalyser.EndInstance;
 begin
   Self.PopConstContext();
   FInstances.Delete(FInstances.Count - 1);
+  FNestedTypeOwner := TRecordTypeDesc(
+    FInstanceBodies.Items[FInstanceBodies.Count - 1]);
+  FInstanceBodies.Delete(FInstanceBodies.Count - 1);
+  FInstanceOwners.Delete(FInstanceOwners.Count - 1);
 end;
 
 procedure TSemanticAnalyser.CheckMemberKnown(const AName: string);
@@ -12082,9 +12229,11 @@ begin
   if (I < 0) or not SameText(FConstOwner, FWaitingDecl.Name) then
     Exit;
   CD := TConstDecl(FWaitingMembers.Objects[I]);
-  if CD.IsArrayConst or ((FPendingNames.Count > 0) and
+  if CD.IsArrayConst or
+     (((FPendingNames.Count > 0) or (FNestedDecl <> nil)) and
      Self.ConstAwaitsTypes(CD)) then
-    raise ESemanticError.Create(Format('''%s'' is not known yet', [AName]));
+    SemanticError(Format('The constant ''%s'' is not known here: it names ' +
+      'a type that is declared later', [AName]), CD.Line, CD.Col);
   { asked for: what it waited for may be there now, or it fails with the
     error of its own.  Off the list meanwhile, as it may name itself. }
   FWaitingMembers.Delete(I);
@@ -12238,10 +12387,19 @@ begin
         FGenericViews.Items[FGenericViews.Count - 1]));
   end;
   Result.Scopes := FTable.TakeScopes(ADepth);
+  Result.InClass := FCurrentClass;
+  Result.MethodOwner := FCurrentMethodOwner;
+  Result.Body := FNestedTypeOwner;
+  FCurrentClass := nil;
+  FCurrentMethodOwner := nil;
+  FNestedTypeOwner := nil;
 end;
 
 procedure TSemanticAnalyser.StepBack(ASide: TSetAside);
 begin
+  FCurrentClass := ASide.InClass;
+  FCurrentMethodOwner := ASide.MethodOwner;
+  FNestedTypeOwner := ASide.Body;
   FTable.PutBackScopes(ASide.Scopes);
   while ASide.Views.Count > 0 do
     FGenericViews.Add(ASide.Views.Extract(
@@ -12487,11 +12645,64 @@ begin
             Self.ConstExprAwaitsTypes(CD.IntValueExpr);
 end;
 
+function TSemanticAnalyser.AncestorDecl(ADecl: TTypeDecl): TTypeDecl;
+var
+  I: Int;
+  Parent: string;
+begin
+  if (FTypeBlock <> nil) and (ADecl.Def is TClassTypeDef) then
+  begin
+    Parent := TClassTypeDef(ADecl.Def).ParentName;
+    for I := 0 to FTypeBlock.TypeDecls.Count - 1 do
+    begin
+      Result := TTypeDecl(FTypeBlock.TypeDecls.Items[I]);
+      if (Result.Def is TClassTypeDef) and
+         not TClassTypeDef(Result.Def).IsForward and
+         SameText(Result.Name, Parent) then
+        Exit;
+    end;
+  end;
+  Result := nil;
+end;
+
+function TSemanticAnalyser.AwaitsNestedType(const AName: string): Boolean;
+var
+  Nested: TObjectList;
+  Decl, Inner: TTypeDecl;
+  I, Steps: Int;
+begin
+  Result := False;
+  if (FNestedDecl = nil) or (FNestedTypeOwner = nil) or
+     (TObject(FNestedDecl.ResolvedDesc) <> TObject(FNestedTypeOwner)) then
+    Exit;
+  Decl := FNestedDecl;
+  Steps := 0;
+  { a class among its own ancestors is refused later }
+  while (Decl <> nil) and (Steps <= FTypeBlock.TypeDecls.Count) do
+  begin
+    if Decl.Def is TClassTypeDef then
+      Nested := TClassTypeDef(Decl.Def).NestedTypeDecls
+    else
+      Nested := TRecordTypeDef(Decl.Def).NestedTypeDecls;
+    for I := 0 to Nested.Count - 1 do
+    begin
+      Inner := TTypeDecl(Nested.Items[I]);
+      if SameText(Inner.Name, AName) then
+        Exit((Inner.ResolvedDesc = nil) or
+          (Self.NestedTypeIn(FNestedTypeOwner, AName) = nil));
+    end;
+    Decl := Self.AncestorDecl(Decl);
+    Steps := Steps + 1;
+  end;
+end;
+
 function TSemanticAnalyser.AwaitsOwnDecl(const AName: string;
   ASym: TSymbol): Boolean;
 var
   Depth: Int;
 begin
+  if Self.AwaitsNestedType(AName) then
+    Exit(True);
   Result := False;
   if FPendingNames.IndexOf(AName) < 0 then Exit;
   if ASym = nil then Exit(True);
@@ -15744,24 +15955,33 @@ end;
 procedure TSemanticAnalyser.RegisterNestedOf(TD: TTypeDecl;
   ART: TRecordTypeDesc; AEarly: Boolean);
 var
+  SavedNestedDecl, Up: TTypeDecl;
   SavedNestedOwner: TRecordTypeDesc;
 begin
   SavedNestedOwner := FNestedTypeOwner;
+  SavedNestedDecl := FNestedDecl;
   FNestedTypeOwner := ART;
+  FNestedDecl := TD;
   { a bare constant in a nested type's bounds is the type's own; one that
     waits is known to until its nested types are done }
   Self.PushConstContext(TD.Name);
   try
     { the parent and its constants first: a nested type may name both }
     Self.SetEarlyParent(TD, ART);
+    if AEarly and (ART.Parent <> nil) then
+    begin
+      Up := Self.AncestorDecl(TD);
+      if (Up <> nil) and (TObject(Up.ResolvedDesc) = TObject(ART.Parent)) then
+        Self.RegisterNestedOf(Up, ART.Parent, True);
+    end;
     Self.RegisterEarlyMemberConsts(TD, ART);
     Self.RegisterNestedTypes(TD, TD.Name, AEarly);
     { those that waited for a nested type }
-    if not AEarly then
-      Self.RegisterEarlyMemberConsts(TD, ART);
+    Self.RegisterEarlyMemberConsts(TD, ART);
   finally
     Self.PopConstContext();
     FNestedTypeOwner := SavedNestedOwner;
+    FNestedDecl := SavedNestedDecl;
   end;
 end;
 
@@ -16230,6 +16450,8 @@ var
   J: Int;
   SavedOwner: string;
   Waits: Boolean;
+  SavedBody: TRecordTypeDesc;
+  SavedDecl: TTypeDecl;
 begin
   ConstList := nil;
   if TD.Def is TClassTypeDef then
@@ -16239,6 +16461,10 @@ begin
   if (ConstList = nil) or (RT = nil) then
     Exit;
   SavedOwner := FConstOwner;
+  SavedBody := FNestedTypeOwner;
+  SavedDecl := FNestedDecl;
+  FNestedTypeOwner := RT;
+  FNestedDecl := TD;
   FConstOwner := TD.Name;
   FWaitingMembers.Clear();
   FWaitingDecl := TD;
@@ -16264,6 +16490,8 @@ begin
     end;
   finally
     FConstOwner := SavedOwner;
+    FNestedTypeOwner := SavedBody;
+    FNestedDecl := SavedDecl;
   end;
 end;
 
@@ -16317,7 +16545,6 @@ var
   IntfDesc:   TInterfaceTypeDesc;
   IntfTD:     TTypeDesc;
   IntfName:   string;
-  IntfSym:    TSymbol;
   ITD:        TInterfaceTypeDef;
   PropDecl:   TPropertyDecl;
   PropInfo:   TPropertyInfo;
@@ -17016,7 +17243,7 @@ begin
           interface. }
         if StrPos('<', TClassTypeDef(TD.Def).ParentName) >= 0 then
         begin
-          GenParentDesc := FindTypeOrInstantiate(TClassTypeDef(TD.Def).ParentName);
+          GenParentDesc := Self.FindHeritageType(TClassTypeDef(TD.Def).ParentName);
           if (GenParentDesc <> nil) and
              (GenParentDesc is TInterfaceTypeDesc) then
           begin
@@ -17034,7 +17261,7 @@ begin
             a unit-qualified ancestor 'Unit.TParent' binds to that unit's type
             and disambiguates a same-named class in another unit.
             FindTypeOrInstantiate handles both bare and dotted names. }
-          GenParentDesc := FindTypeOrInstantiate(TClassTypeDef(TD.Def).ParentName);
+          GenParentDesc := Self.FindHeritageType(TClassTypeDef(TD.Def).ParentName);
           { If the first name in class(...) is an interface, not a class,
             treat it as an implements entry — TObject becomes the implicit parent. }
           if (GenParentDesc <> nil) and (GenParentDesc is TInterfaceTypeDesc) then
@@ -17492,15 +17719,11 @@ begin
       for L := 0 to TClassTypeDef(TD.Def).ImplementsNames.Count - 1 do
       begin
         IntfName := TClassTypeDef(TD.Def).ImplementsNames.Strings[L];
-        IntfSym  := FTable.Lookup(IntfName);
-        if IntfSym <> nil then
-          IntfTD := IntfSym.TypeDesc
-        else
-          { May be a generic interface — try instantiation.  Use the
-            descriptor it returns: the instance is registered under its
-            canonical name, so IEq<Int32> is found as IEq<Integer>, and a
-            second lookup by the spelling written here would miss it. }
-          IntfTD := FindTypeOrInstantiate(IntfName);
+        { May be a generic interface.  Use the descriptor this returns: the
+          instance is registered under its canonical name, so IEq<Int32> is
+          found as IEq<Integer>, and a second lookup by the spelling written
+          here would miss it. }
+        IntfTD := Self.FindHeritageType(IntfName);
         if not (IntfTD is TInterfaceTypeDesc) then
           SemanticError(
             Format('Unknown interface ''%s'' in implements list of ''%s''',
@@ -26851,6 +27074,33 @@ begin
   end;
 end;
 
+function TSemanticAnalyser.HeadingBody(const AName: string): TRecordTypeDesc;
+var
+  Name: string;
+  Desc: TTypeDesc;
+  Templ: TGenericTypeDef;
+  Steps: Int;
+begin
+  Name := AName;
+  Steps := 0;
+  { a generic has no type of its own, only its ancestors have; one among its
+    own ancestors is refused later }
+  while (StrPos('<', Name) >= 0) and (Steps < 1000) do
+  begin
+    Templ := TGenericTypeDef(FTable.FindGeneric(GenericTypeBaseName(Name)));
+    if (Templ = nil) or (Templ.ClassDef = nil) then
+      Exit(nil);
+    Name := Templ.ClassDef.ParentName;
+    Steps := Steps + 1;
+  end;
+  Result := nil;
+  if (Name = '') or (StrPos('<', Name) >= 0) then
+    Exit;
+  Desc := FTable.FindType(Name);
+  if Desc is TRecordTypeDesc then
+    Result := TRecordTypeDesc(Desc);
+end;
+
 procedure TSemanticAnalyser.CheckHeadingsOf(ADecls: TObjectList;
   AParams: TStringList; const AOwner: string);
 var
@@ -26874,7 +27124,11 @@ begin
       Names.AddStrings(Decl.TypeParams);
     Name := Decl.Name;
     if AOwner <> '' then
-      Name := AOwner + '.' + Name;
+      Name := AOwner + '.' + Name
+    else if Decl.OwnerTypeName <> '' then
+      Self.SetBody(Self.HeadingBody(Decl.OwnerTypeName))
+    else
+      Self.SetBody(nil);
     Self.CheckConstraints(Decl.TypeParamConstraints, Names, Name, Decl.Line,
       Decl.Col);
     for J := 0 to Decl.Params.Count - 1 do
@@ -26894,6 +27148,7 @@ var
 begin
   None := TStringList.Create();
   Self.CheckHeadingsOf(ABlock.ProcDecls, None, '');
+  Self.SetBody(nil);
   for I := 0 to ABlock.TypeDecls.Count - 1 do
   begin
     TD := TTypeDecl(ABlock.TypeDecls.Items[I]);
@@ -26912,10 +27167,13 @@ begin
         Self.CheckTypeNames(
           TGenericTypeDef(Def).ClassDef.ImplementsNames.Strings[J],
           TGenericTypeDef(Def).ParamNames, TD.Name, TD.Line, TD.Col);
+      { a member may name what an ancestor nests }
+      Self.SetBody(Self.HeadingBody(TGenericTypeDef(Def).ClassDef.ParentName));
       Self.CheckFieldTypes(TGenericTypeDef(Def).ClassDef.Fields,
         TGenericTypeDef(Def).ParamNames, TD.Name);
       Self.CheckHeadingsOf(TGenericTypeDef(Def).ClassDef.Methods,
         TGenericTypeDef(Def).ParamNames, TD.Name);
+      Self.SetBody(nil);
     end
     else if Def is TGenericRecordDef then
     begin
@@ -34640,8 +34898,16 @@ begin
     EnvPar.ParamName := '__env.';
     EnvPar.TypeName  := 'Pointer';
     MD.Params.Add(EnvPar);
+    { resolved here, where the literal stands: the thunk is analysed outside
+      the class whose nested types it may name }
     for I := 0 to AExpr.Decl.Params.Count - 1 do
-      MD.Params.Add(CloneMethodParam(TMethodParam(AExpr.Decl.Params.Items[I])));
+    begin
+      Par := CloneMethodParam(TMethodParam(AExpr.Decl.Params.Items[I]));
+      Par.ResolvedType :=
+        TMethodParam(AExpr.Decl.Params.Items[I]).ResolvedType;
+      MD.Params.Add(Par);
+    end;
+    MD.ResolvedReturnType := ProcDesc.ReturnType;
     MD.Body       := AExpr.Decl.Body;
     MD.OwnBody    := False;     { the literal's Decl keeps ownership }
     MD.IsRoutineAdapter := AExpr.Decl.IsRoutineAdapter;
@@ -35244,27 +35510,19 @@ procedure TSemanticAnalyser.AnalysePendingAnonDecl(MD: TMethodDecl; ABlock: TBlo
   ABlock, and its body. }
 var
   Par:     TMethodParam;
-  RetType: TTypeDesc;
   Nested:  TObjectList;
   ND:      TMethodDecl;
   Sym:     TSymbol;
   I:       Int;
   CounterMark: Int;
 begin
-  { The signature facts AnalyseStandaloneDecls would have computed. }
+  { The signature facts AnalyseStandaloneDecls would have computed; the
+    literal's own were, where it stands. }
   for I := 0 to MD.Params.Count - 1 do
   begin
     Par := TMethodParam(MD.Params.Items[I]);
-    Par.ResolvedType := ResolveParamType(Par, MD.Line, MD.Col);
-  end;
-  if MD.ReturnTypeName <> '' then
-  begin
-    RetType := FindTypeOrInstantiate(MD.ReturnTypeName);
-    if RetType = nil then
-      SemanticError(Format(
-        'Unknown return type ''%s'' in anonymous method',
-        [MD.ReturnTypeName]), MD.Line, MD.Col);
-    MD.ResolvedReturnType := RetType;
+    if Par.ResolvedType = nil then
+      Par.ResolvedType := ResolveParamType(Par, MD.Line, MD.Col);
   end;
   MD.ResolvedEmitName := CurrentUnitPrefix() + MD.Name;
   ABlock.ProcDecls.Add(MD);

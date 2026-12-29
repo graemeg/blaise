@@ -119,8 +119,9 @@ begin
     Result := Sym.TypeDesc;
 end;
 
-{ The symbol AName names in an imported interface: a unit's type before a
-  nested one of a class named like the unit. }
+{ The symbol AName names in an imported interface: a type nested in the class
+  or record whose members are being rebuilt before any other, and a unit's
+  type before a nested one of a class named like the unit. }
 function LookupImportName(const AName: string; ATable: TSymbolTable;
                           ASemantic: TSemanticAnalyser): TSymbol;
 var
@@ -131,6 +132,8 @@ begin
   if (Tail <> '') and (ASemantic <> nil) then
     Result := ASemantic.FindUnitSymbol(
       Copy(AName, 0, Length(AName) - Length(Tail) - 1), Tail);
+  if (Tail = '') and (ASemantic <> nil) then
+    Result := ASemantic.FindImportedBodyType(AName, ATable.DefineOwningUnit);
   if (Result = nil) or (Result.Kind <> skType) then
     Result := ATable.Lookup(AName);
 end;
@@ -222,6 +225,16 @@ begin
       Result := ATable.NewMetaClassType('', BaseSym.TypeDesc);
     Exit;                    { one qualified with its unit is the analyser's }
   end;
+end;
+
+{ From here on the members of AType are resolved, which may name its nested
+  types bare.  Returns the class or record that was so before. }
+function SetImportedBody(AType: TRecordTypeDesc;
+  ASemantic: TSemanticAnalyser): TRecordTypeDesc;
+begin
+  Result := nil;
+  if ASemantic <> nil then
+    Result := ASemantic.SetBody(AType);
 end;
 
 { Resolve a type-name string from a cached iface entry to a TTypeDesc,
@@ -585,7 +598,8 @@ end;
   owner, and so is the base of a pointer -- ResolveInlineTypeName would build
   a pointer with a NIL base for a base it cannot see yet. }
 function ResolveNestedAliasTarget(const ATypeName, AOwner: string;
-                                  ATable: TSymbolTable): TTypeDesc;
+                                  ATable: TSymbolTable;
+                                  ASemantic: TSemanticAnalyser): TTypeDesc;
 var
   Sym:  TSymbol;
   Base: TTypeDesc;
@@ -594,7 +608,8 @@ begin
   if ATypeName = '' then Exit;
   if StrAt(ATypeName, 0) = Ord('^') then
   begin
-    Base := ResolveNestedAliasTarget(StrCopyTail(ATypeName, 1), AOwner, ATable);
+    Base := ResolveNestedAliasTarget(StrCopyTail(ATypeName, 1), AOwner, ATable,
+      ASemantic);
     { Interned under its canonical '^Base' name, as the cold path's
       FindTypeOrInstantiate does: an anonymous pointer named a generic
       instance over it 'TList<>' (TList<TBox.PNode>). }
@@ -602,8 +617,11 @@ begin
       Result := ATable.PointerTypeFor(Base);
     Exit;
   end;
-  { Bare first, then the owner's sibling: the cold path's order, so a cold
-    and a warm build bind the same type. }
+  { The sibling first, as the cold path does; then the bare name, and the
+    owner's again for an importer without an analyser. }
+  Sym := LookupImportName(ATypeName, ATable, ASemantic);
+  if (Sym <> nil) and (Sym.Kind = skType) then
+    Exit(Sym.TypeDesc);
   Result := ATable.FindType(ATypeName);
   if Result <> nil then Exit;
   Sym := ATable.Lookup(AOwner + '.' + ATypeName);
@@ -636,7 +654,8 @@ begin
         Continue;
       AD := TTypeAliasDef(ND.Def);
       if AD.IsSubrange then Continue;
-      Desc := ResolveNestedAliasTarget(AD.TypeName, AOwner.Name, ATable);
+      Desc := ResolveNestedAliasTarget(AD.TypeName, AOwner.Name, ATable,
+        ASemantic);
       { array[0..1] of TOwner.TItem, TList<TOwner.TItem> }
       if Desc = nil then
         Desc := ResolveImportTypeName(AD.TypeName, ATable, ASemantic);
@@ -712,14 +731,15 @@ var
   ND:       TTypeDecl;
   RD:       TRecordTypeDef;
   NRT:      TRecordTypeDesc;
-  FldSym:   TSymbol;
   FDecl:    TFieldDecl;
   FldType:  TTypeDesc;
   SavedOwner: string;
+  Body: TRecordTypeDesc;
 begin
   if ANested = nil then Exit;
   SavedOwner := GNestedTypeOwner;
   GNestedTypeOwner := AOwner.Name;
+  Body := SetImportedBody(AOwner, ASemantic);
   try
     { aliases that name one of the unit that waited }
     ResolveImportedNestedAliases(AOwner, ANested, ATable, AUnitName,
@@ -734,19 +754,7 @@ begin
       for K := 0 to RD.Fields.Count - 1 do
       begin
         FDecl   := TFieldDecl(RD.Fields.Items[K]);
-        FldType := nil;
-        FldSym  := ATable.Lookup(FDecl.TypeName);
-        if (FldSym <> nil) and (FldSym.Kind = skType) then
-          FldType := FldSym.TypeDesc
-        else
-        begin
-          { A sibling nested type is registered qualified only. }
-          FldSym := ATable.Lookup(AOwner.Name + '.' + FDecl.TypeName);
-          if (FldSym <> nil) and (FldSym.Kind = skType) then
-            FldType := FldSym.TypeDesc;
-        end;
-        if FldType = nil then
-          FldType := ResolveImportTypeName(FDecl.TypeName, ATable, ASemantic);
+        FldType := ResolveImportTypeName(FDecl.TypeName, ATable, ASemantic);
         if FldType = nil then Continue;
         FDecl.ResolvedType := FldType;
         for L := 0 to FDecl.Names.Count - 1 do
@@ -756,6 +764,7 @@ begin
     end;
   finally
     GNestedTypeOwner := SavedOwner;
+    SetImportedBody(Body, ASemantic);
   end;
 end;
 
@@ -1061,6 +1070,7 @@ var
   ParentTD:   TTypeDesc;
   Sym:      TSymbol;
   SavedOwner: string;
+  Body: TRecordTypeDesc;
 begin
   Result := nil;
   ClassDef := TClassTypeDef(AEntry.Def);
@@ -1070,6 +1080,7 @@ begin
     uSemantic opens with FNestedTypeOwner. }
   SavedOwner := GNestedTypeOwner;
   GNestedTypeOwner := AEntry.Name;
+  Body := SetImportedBody(nil, ASemantic);
   try
 
   Sym := ATable.Lookup(AEntry.Name);
@@ -1119,6 +1130,7 @@ begin
   if ParentRT <> nil then
     RT.Parent := ParentRT;
 
+  SetImportedBody(RT, ASemantic);
   { Nested `type` section, BEFORE own fields — a field may be declared with
     a nested type, and until GH #175 Stage 3 that raised "field type X
     unresolved" on the warm path for source a cold build accepted. }
@@ -1132,6 +1144,7 @@ begin
   Result := RT;
   finally
     GNestedTypeOwner := SavedOwner;
+    SetImportedBody(Body, ASemantic);
   end;
 end;
 
@@ -1151,11 +1164,13 @@ var
   MDecl:    TMethodDecl;
   I, J:     Int;
   SavedOwner: string;
+  Body: TRecordTypeDesc;
 begin
   ClassDef := TClassTypeDef(AEntry.Def);
   RT := ART;
   SavedOwner := GNestedTypeOwner;
   GNestedTypeOwner := AEntry.Name;
+  Body := SetImportedBody(RT, ASemantic);
   try
 
   ParentRT := RT.Parent;
@@ -1246,6 +1261,7 @@ begin
 
   { Interface implements list — names are 'Unit.Type' (cross-unit) or
     just 'Type' (local). }
+  SetImportedBody(nil, ASemantic);
   for I := 0 to AEntry.Implements.Count - 1 do
   begin
     ParentName := AEntry.Implements.Strings[I];
@@ -1262,6 +1278,8 @@ begin
     if Intf is TInterfaceTypeDesc then
       RT.AddImplements(TInterfaceTypeDesc(Intf));
   end;
+
+  SetImportedBody(RT, ASemantic);
 
   { Properties. }
   ImportProperties(RT, ClassDef.Properties, ClassDef.Methods, ATable,
@@ -1288,6 +1306,7 @@ begin
 
   finally
     GNestedTypeOwner := SavedOwner;
+    SetImportedBody(Body, ASemantic);
   end;
 end;
 
@@ -1299,6 +1318,7 @@ var
   RecDesc:  TRecordTypeDesc;
   Sym:      TSymbol;
   SavedOwner: string;
+  Body: TRecordTypeDesc;
 begin
   Result := nil;
   RecDef  := TRecordTypeDef(AEntry.Def);
@@ -1306,6 +1326,7 @@ begin
   { Scope this entry's own members — see OpenClass. }
   SavedOwner := GNestedTypeOwner;
   GNestedTypeOwner := AEntry.Name;
+  Body := SetImportedBody(nil, ASemantic);
   try
 
   Sym := ATable.Lookup(AEntry.Name);
@@ -1324,6 +1345,7 @@ begin
   end;
   RecDesc.IsPacked := RecDef.IsPacked;
 
+  SetImportedBody(RecDesc, ASemantic);
   { Nested `type` section, BEFORE own fields — see the class path. }
   RegisterImportedNestedTypes(RecDesc, RecDef.NestedTypeDecls,
     ATable, AUnitName, ASemantic);
@@ -1335,6 +1357,7 @@ begin
   Result := RecDesc;
   finally
     GNestedTypeOwner := SavedOwner;
+    SetImportedBody(Body, ASemantic);
   end;
 end;
 
@@ -1350,11 +1373,13 @@ var
   FldType:  TTypeDesc;
   MDecl:    TMethodDecl;
   SavedOwner: string;
+  Body: TRecordTypeDesc;
 begin
   RecDef := TRecordTypeDef(AEntry.Def);
   RecDesc := ARecDesc;
   SavedOwner := GNestedTypeOwner;
   GNestedTypeOwner := AEntry.Name;
+  Body := SetImportedBody(RecDesc, ASemantic);
   try
 
   for I := 0 to RecDef.Fields.Count - 1 do
@@ -1411,6 +1436,7 @@ begin
 
   finally
     GNestedTypeOwner := SavedOwner;
+    SetImportedBody(Body, ASemantic);
   end;
 end;
 
