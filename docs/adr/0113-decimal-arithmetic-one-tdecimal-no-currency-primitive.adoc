@@ -45,7 +45,7 @@ per-operation heap garbage: the common money case lives entirely in the inline
 
 The design deliberately fixes the well-known `BigDecimal` pitfalls: value-based
 equality (so the type is safe in hash containers), a safe-by-default float
-constructor (`DecFromFloat` takes the shortest decimal; the binary-exact path is
+constructor (`DecFromFloat` takes the decimal that is printed; the binary-exact path is
 the explicitly-named `DecFromFloatExact`), mandatory explicit rounding on every
 division (no throw-on-`1/3` and no silent truncation), and plain-string
 formatting that never emits scientific notation.

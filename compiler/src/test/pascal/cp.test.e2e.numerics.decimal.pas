@@ -91,6 +91,7 @@ type
 
     { --- Float conversion + strip + out-conversions (dual-backend) --- }
     procedure TestRun_DecFromFloat_Safe;
+    procedure TestRun_DecFromFloat_WithExponent;
     procedure TestRun_DecFromFloatExact_ShowsBinaryError;
     procedure TestRun_StripTrailingZeros_Fraction;
     procedure TestRun_StripTrailingZeros_KeepsIntegerZeros;
@@ -842,6 +843,27 @@ begin
     ''', Output, RCode));
   AssertEquals('exit code', 0, RCode);
   AssertEquals('safe 0.1', '0.1', Trim(Output));
+end;
+
+{ Values whose text has an exponent raised EDecimalParse }
+procedure TE2EDecimalTests.TestRun_DecFromFloat_WithExponent;
+var Output: string; RCode: Int;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertTrue('compile+run', CompileAndRunWithRTL(
+    '''
+    program P; uses Numerics.Decimal;
+    begin
+      Write(DecFromFloat(1.0e15).ToString(), ' ');
+      Write(DecFromFloat(-2.5e20).ToString(), ' ');
+      Write(DecFromFloat(0.00001).ToString(), ' ');
+      WriteLn(DecFromFloat(-1.25e-7).ToString())
+    end.
+    ''', Output, RCode));
+  AssertEquals('exit code', 0, RCode);
+  AssertEquals('digits written out',
+    '1000000000000000 -250000000000000000000 0.00001 -0.000000125',
+    Trim(Output));
 end;
 
 procedure TE2EDecimalTests.TestRun_DecFromFloatExact_ShowsBinaryError;

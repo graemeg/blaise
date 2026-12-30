@@ -341,13 +341,14 @@ function DecFromInt64(V: Int64): TDecimal;
   @raises EDecimalParse if S is empty or malformed. }
 function DecFromStr(const S: string): TDecimal;
 
-{ Builds a TDecimal from a Double using its SHORTEST decimal representation —
-  the value you would see printed (DecFromFloat(0.1) is exactly 0.1, NOT the
+{ Builds a TDecimal from a Double as DoubleToStr prints it, with 15 significant
+  digits at most: the value you would see (DecFromFloat(0.1) is exactly 0.1, NOT the
   0.1000000000000000055... that the raw binary holds).  This is the safe, almost
   always intended conversion, and the deliberate fix for Java BigDecimal's
   double-constructor trap.
   @param V the Double value.
-  @returns the shortest exact decimal equal to V's printed form. }
+  @returns the exact decimal of V's printed form.
+  @raises EDecimalParse if V is a NaN or an infinity. }
 function DecFromFloat(V: Float64): TDecimal;
 
 { Builds a TDecimal from the Double's binary value to high precision, exposing
@@ -1581,10 +1582,37 @@ begin
 end;
 
 function DecFromFloat(V: Float64): TDecimal;
+var
+  Text, Digits: string;
+  ExpAt, PointAt, Exponent: Int;
+  Neg: Boolean;
 begin
-  { Shortest decimal: DoubleToStr is the Grisu shortest-round-trip formatter, so
-    0.1 comes back as '0.1', not the binary tail. }
-  Result := DecFromStr(DoubleToStr(V))
+  { DoubleToStr gives at most 15 significant digits, so 0.1 comes back as
+    '0.1', not the binary tail.  Very large and very small values have an
+    exponent, which DecFromStr does not take: write those out. }
+  Text := DoubleToStr(V);
+  ExpAt := Pos('e', Text);
+  if ExpAt < 0 then
+    Exit(DecFromStr(Text));
+  Exponent := StrToInt(Copy(Text, ExpAt + 1, Length(Text) - ExpAt - 1));
+  Digits := Copy(Text, 0, ExpAt);
+  Neg := OrdAt(Digits, 0) = Ord('-');
+  if Neg then
+    Digits := Copy(Digits, 1, Length(Digits) - 1);
+  { d.ddd becomes dddd, and the exponent counts from its end }
+  PointAt := Pos('.', Digits);
+  if PointAt >= 0 then
+  begin
+    Exponent := Exponent - (Length(Digits) - PointAt - 1);
+    Digits := Copy(Digits, 0, PointAt) +
+      Copy(Digits, PointAt + 1, Length(Digits) - PointAt - 1)
+  end;
+  while Exponent > 0 do
+  begin
+    Digits := Digits + '0';
+    Exponent := Exponent - 1
+  end;
+  Result := MakeFromMagDigits(Digits, Neg, -Exponent)
 end;
 
 function DecFromFloatExact(V: Float64): TDecimal;
