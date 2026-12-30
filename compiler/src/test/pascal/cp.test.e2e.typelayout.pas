@@ -39,6 +39,9 @@ type
     { A generic of the program asks for the size of a local type whose fields
       have other local types. }
     procedure TestRun_LocalTypes_NeededByGeneric;
+    { A generic method names the type parameter of its generic class, in
+      locals, local types and closures. }
+    procedure TestRun_GenericMethod_NamesClassParameter;
     procedure TestRun_NestedType_InClosuresAndGenerics;
     { ... whoever instantiates the generic method first. }
     procedure TestRun_NestedType_GenericMethodFromAnywhere;
@@ -264,6 +267,47 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src1, '5 16 32 32' + LE + '51632 51632' + LE, 0);
   AssertRunsOnAll(Src2, '56 32 8 32 32' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_GenericMethod_NamesClassParameter;
+const
+  Src1 = '''
+    program gm1;
+    type
+      TG<T> = class
+        V: T;
+        function GM<U>(const X: U): Int;
+        function M(): Int;
+      end;
+      TI8 = Int8;
+    function TG<T>.GM<U>(const X: U): Int;
+    var A: T; F: reference to function(): Int;
+    begin
+      F := function(): Int begin Result := SizeOf(T); end;
+      Result := SizeOf(T) * 100 + SizeOf(A) * 10 + F();
+    end;
+    function TG<T>.M(): Int; begin Result := Self.GM<TI8>(1); end;
+    procedure P();
+    type TI8 = Int64;
+    var V: string; A: string; G: TG<TI8>;
+    begin
+      G := TG<TI8>.Create();
+      WriteLn(G.M(), ' ', G.GM<Byte>(1), ' ', G.GM<TI8>(1));
+    end;
+    begin
+      P();
+    end.
+    ''';
+  Src2 = '''
+    program su1;
+    type TH<T> = class V: T; function GM<U>(const X: U): Int; end;
+    function TH<T>.GM<U>(const X: U): Int; type TA = record C: T; D: U; end; var A: TA; Z: T; begin Result := SizeOf(TA) * 10 + SizeOf(Z); end;
+    var H: TH<Int64>; B: Int8; begin H := TH<Int64>.Create(); WriteLn(H.GM<Int8>(B)); end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '888 888 888' + LE, 0);
+  AssertRunsOnAll(Src2, '168' + LE, 0);
 end;
 
 procedure TE2ETypeLayoutTests.TestRun_NestedType_InClosuresAndGenerics;

@@ -513,6 +513,9 @@ type
     HasNestedTypes: Boolean;
     { Its record of an unfinished generic instance (uSemantic), or nil. }
     [Unretained] OpenInstance: TObject;
+    { The types a generic instance was made with, not owned: TTypeDesc, nil
+      for one that is not known. }
+    TypeArgs: array of Pointer;
     { Set once the class has its turn among those of its block. }
     MembersOrdered: Boolean;
     { True once the record's fields, and those of the records they hold, are
@@ -2899,6 +2902,8 @@ var
 begin
   for I := FScopeStack.Count - 1 downto 1 do
   begin
+    if (I >= FHideFrom) and (I < FHideTo) then
+      Continue;
     Scope := TScope(FScopeStack.Items[I]);
     for J := 0 to Scope.SymbolCount() - 1 do
     begin

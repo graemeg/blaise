@@ -550,16 +550,21 @@ type
     function  SeeImplUses(ASee: Boolean): Boolean;
     function  IsPrivateTypeOf(const AUnit, AType: string): Boolean;
     { Hides the scopes of the routine that writes AInstName, an instance of a
-      generic type of this module, while its members are looked up: they name
-      what the module declares, but for the type arguments.  Nil if there is
+      generic type, while its members are looked up: they name what the
+      module that declares it does, but for the type arguments.  Nil if there is
       nothing to hide, as for a generic that is itself local to a routine. }
     function  HideRoutine(const AInstName: string): THiddenRoutine;
+    { The same for a routine or method, whose arguments are those too. }
+    function  HideScopesBut(const AInstName: string): THiddenRoutine;
     procedure ShowRoutine(AHidden: THiddenRoutine);
     { Bind each type parameter to its argument's type in the current scope.
       Every argument is resolved before any parameter is bound, so an argument
       spelled like one of the parameters (TPair<V, K> inside a K, V generic)
       keeps its outer meaning. }
     procedure BindTypeParams(AParamNames, AArgs: TStringList);
+    { The same for the generic that AOwner is an instance of, if it is one,
+      but for the names that the current scope has. }
+    procedure BindOwnerParams(AOwner: TRecordTypeDesc);
     { True when AQualifier is the exact name of a unit known to this
       compilation that the current code may not see (GH #248).  Unknown
       qualifiers (a namespace spelling such as System.SysUtils) are not
@@ -7114,17 +7119,27 @@ end;
 
 function TSemanticAnalyser.HideRoutine(const AInstName: string): THiddenRoutine;
 var
+  Templ: TObject;
+  BrOpen: Int;
+begin
+  Result := nil;
+  BrOpen := StrPos('<', AInstName);
+  if BrOpen < 0 then
+    Exit;
+  Templ := FTable.FindGeneric(StrHead(AInstName, BrOpen));
+  if (Templ <> nil) and (FLocalGenerics.IndexOf(Templ) < 0) then
+    Result := Self.HideScopesBut(AInstName);
+end;
+
+function TSemanticAnalyser.HideScopesBut(const AInstName: string): THiddenRoutine;
+var
   Args: TStringList;
   Types: TObjectList;
-  Templ: TObject;
   BrOpen, I: Int;
 begin
   Result := nil;
   BrOpen := StrPos('<', AInstName);
   if (BrOpen < 0) or (FTable.ScopeDepth <= FModuleScopeDepth) then
-    Exit;
-  Templ := FTable.FindGeneric(StrHead(AInstName, BrOpen));
-  if (Templ = nil) or (FLocalGenerics.IndexOf(Templ) >= 0) then
     Exit;
   Args := TStringList.Create();
   Types := TObjectList.Create(False);
@@ -7199,6 +7214,35 @@ begin
           TTypeDesc(Types.Items[K])));
   finally
     Types.Free();
+  end;
+end;
+
+procedure TSemanticAnalyser.BindOwnerParams(AOwner: TRecordTypeDesc);
+var
+  Templ: TObject;
+  Names: TStringList;
+  Arg: TTypeDesc;
+  Sym: TSymbol;
+  K: Int;
+begin
+  if Length(AOwner.TypeArgs) = 0 then
+    Exit;
+  Templ := FTable.FindGeneric(GenericTypeBaseName(AOwner.Name));
+  Names := nil;
+  if Templ is TGenericTypeDef then
+    Names := TGenericTypeDef(Templ).ParamNames
+  else if Templ is TGenericRecordDef then
+    Names := TGenericRecordDef(Templ).ParamNames;
+  if (Names = nil) or (Names.Count <> Length(AOwner.TypeArgs)) then
+    Exit;
+  for K := 0 to Names.Count - 1 do
+  begin
+    Arg := TTypeDesc(AOwner.TypeArgs[K]);
+    if Arg = nil then
+      Continue;
+    Sym := TSymbol.Create(Names.Strings[K], skType, Arg);
+    if not FTable.Define(Sym) then
+      Sym.Free();
   end;
 end;
 
@@ -9299,9 +9343,7 @@ begin
     Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
     if Hidden then
       Exit(nil);
-    Routine := nil;
-    if not Viewed then
-      Routine := Self.HideRoutine(ATypeName);
+    Routine := Self.HideRoutine(ATypeName);
     BeginInstanceDeps();
     try
       try
@@ -9314,10 +9356,9 @@ begin
       end;
     finally
       EndInstanceDeps(Result);
+      Self.ShowRoutine(Routine);
       if Viewed then
-        LeaveGenericView()
-      else
-        Self.ShowRoutine(Routine);
+        LeaveGenericView();
     end;
   finally
     Self.EndInstance();
@@ -9334,9 +9375,7 @@ begin
     Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
     if Hidden then
       Exit(nil);
-    Routine := nil;
-    if not Viewed then
-      Routine := Self.HideRoutine(ATypeName);
+    Routine := Self.HideRoutine(ATypeName);
     BeginInstanceDeps();
     try
       try
@@ -9349,10 +9388,9 @@ begin
       end;
     finally
       EndInstanceDeps(Result);
+      Self.ShowRoutine(Routine);
       if Viewed then
-        LeaveGenericView()
-      else
-        Self.ShowRoutine(Routine);
+        LeaveGenericView();
     end;
   finally
     Self.EndInstance();
@@ -9369,18 +9407,15 @@ begin
     Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
     if Hidden then
       Exit(nil);
-    Routine := nil;
-    if not Viewed then
-      Routine := Self.HideRoutine(ATypeName);
+    Routine := Self.HideRoutine(ATypeName);
     BeginInstanceDeps();
     try
       Result := InstantiateGenericInterfaceCore(ATypeName);
     finally
       EndInstanceDeps(Result);
+      Self.ShowRoutine(Routine);
       if Viewed then
-        LeaveGenericView()
-      else
-        Self.ShowRoutine(Routine);
+        LeaveGenericView();
     end;
   finally
     Self.EndInstance();
@@ -9398,16 +9433,13 @@ begin
     Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
     if Hidden then
       Exit(nil);
-    Routine := nil;
-    if not Viewed then
-      Routine := Self.HideRoutine(ATypeName);
+    Routine := Self.HideRoutine(ATypeName);
     try
       Result := InstantiateGenericProcTypeCore(ATypeName);
     finally
+      Self.ShowRoutine(Routine);
       if Viewed then
-        LeaveGenericView()
-      else
-        Self.ShowRoutine(Routine);
+        LeaveGenericView();
     end;
   finally
     Self.EndInstance();
@@ -9596,6 +9628,7 @@ var
   Viewed, Hidden: Boolean;
   Templ: TMethodDecl;
   DeclUnit: string;
+  Routine: THiddenRoutine;
 begin
   DeclUnit := '';
   Templ := TMethodDecl(AOwner.FindGenericMethod(GenericTypeBaseName(AInstName)));
@@ -9615,7 +9648,12 @@ begin
       { the method is written in its own class, whoever names the instance }
       FInstanceOwners.Items[FInstanceOwners.Count - 1] := nil;
       Self.SetBody(AOwner);
-      Result := InstantiateGenericMethodCore(AOwner, AInstName);
+      Routine := Self.HideScopesBut(AInstName);
+      try
+        Result := InstantiateGenericMethodCore(AOwner, AInstName);
+      finally
+        Self.ShowRoutine(Routine);
+      end;
     finally
       if Viewed then
         LeaveGenericView();
@@ -10216,6 +10254,9 @@ begin
   Result.ArgTypes := TObjectList.Create(False);
   for I := 0 to AArgs.Count - 1 do
     Result.ArgTypes.Add(Self.FindJudgedType(AArgs.Strings[I]));
+  SetLength(ADesc.TypeArgs, AArgs.Count);
+  for I := 0 to AArgs.Count - 1 do
+    ADesc.TypeArgs[I] := Pointer(Result.ArgTypes.Items[I]);
   FOpenInstances.Add(Result);
   ADesc.OpenInstance := Result;
   ADesc.MembersPending := True;
@@ -11481,6 +11522,7 @@ begin
       FActiveTypeParams.Add(Templ.TypeParams.Strings[I]);
     try
       BindTypeParams(Templ.TypeParams, Args);
+      Self.BindOwnerParams(AOwner);
       AnalyseMethodDecl(NewMDecl, AOwner);
     finally
       for I := 0 to Templ.TypeParams.Count - 1 do

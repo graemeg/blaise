@@ -128,6 +128,11 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { ... nor do the closures in it see the routine's types }
+    procedure TestUnitGenericClosureInRoutine_FromCache;
+    { a method of a unit's generic does not see the variables of the routine
+      that makes the instance }
+    procedure TestUnitGenericInRoutine_FromCache;
     { the elements of an array constant have the size of their own type, not
       of another unit's of the name }
     procedure TestConstArrayOfContestedType_FromCache;
@@ -3153,6 +3158,59 @@ begin
   AssertUnitsFromSourceAndCache(['la', 'lb', 'lc', 'ld'],
     [SrcLA, SrcLB, SrcLC, SrcLD], 'ma1', SrcMA1,
     '3 4 5 3' + #10);
+end;
+
+procedure TSepCompileTests.TestUnitGenericInRoutine_FromCache;
+const
+  SrcUA1 =
+    '''
+    unit ua1;
+    interface
+    type TCh<T> = class V: T; G: Int; function C1(): Int; end;
+    implementation
+    function TCh<T>.C1(): Int; begin G := 7; Result := G; end;
+    end.
+    ''';
+  SrcUA1R =
+    '''
+    program ua1r;
+    uses ua1;
+    procedure Run1();
+    var G: Int; C: TCh<Int>;
+    begin G := 3; C := TCh<Int>.Create(); WriteLn(C.C1(), G, C.G); end;
+    begin Run1(); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['ua1'],
+    [SrcUA1], 'ua1r', SrcUA1R,
+    '737' + #10);
+end;
+
+procedure TSepCompileTests.TestUnitGenericClosureInRoutine_FromCache;
+const
+  SrcEF =
+    '''
+    unit ef;
+    interface
+    type TSm = Int64;
+      TG<T> = class V: T; function M(): Int; end;
+    implementation
+    function TG<T>.M(): Int; var F: reference to function(): Int; X: TSm; begin F := function(): Int var Y: TSm; begin Result := SizeOf(Y); end; Result := SizeOf(X) * 10 + F(); end;
+    end.
+    ''';
+  SrcEFP =
+    '''
+    program efp;
+    uses ef;
+    procedure Lo(); type TSm = 0..9; begin WriteLn(TG<TSm>.Create().M()); end;
+    procedure Lo2(); type TSm = 0..9; begin WriteLn(TG<Int>.Create().M()); end;
+    begin Lo(); Lo2(); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['ef'],
+    [SrcEF], 'efp', SrcEFP,
+    '88' + #10 +
+    '88' + #10);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;
