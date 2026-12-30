@@ -139,13 +139,26 @@ type
       single directory an exact-case match wins over a differently-cased
       one.  Returns the path, or '' if no entry matches. }
     function LocateWithExt(const AName, AExt: string): string;
+    { LocateWithExt from search path AIndex on.  AIndex becomes the index of
+      the search path that holds the result. }
+    function LocateFrom(const AName, AExt: string; var AIndex: Int): string;
     function Locate(const AName: string): string;
-    { Look for '<AName>.o' on the search paths, with the same case-insensitive
-      matching as Locate.  Returns the path or '' if none found. }
-    function LocateObject(const AName: string): string;
+    { The interface of the first '<AName>.o' on the search paths that this
+      build can use, and that object's path; nil and '' when there is none.
+      An object that cannot be used does not hide a good one further on: an
+      installed package's outdated object would hide the one an earlier build
+      wrote to --unit-cache, and each build would compile the unit again.
+      AReasons receives why each object before it was passed over. }
+    function FindUsableIface(const AName: string; out AObjPath: string;
+                             AReasons: TStringList): TUnitInterface;
+    { FindUsableIface, reporting the reasons when no object can be used. }
+    function UsableIface(const AName: string;
+                         out AObjPath: string): TUnitInterface;
     { Read the embedded iface section out of an object file and
-      reconstitute a TUnitInterface.  Returns nil on failure. }
-    function LoadIfaceFromObject(const APath: string): TUnitInterface;
+      reconstitute a TUnitInterface.  Returns nil on failure, with the reason
+      added to AReasons. }
+    function LoadIfaceFromObject(const APath: string;
+                                 AReasons: TStringList): TUnitInterface;
     function LoadOne(const APath: string): TUnit;
     { True if any interface-use dependency of AIface was taken via the
       source-recompile path (is in FSourceLoadedNames). }
@@ -182,9 +195,10 @@ type
     procedure LoadLinkOnlyFromSource(const AName: string);
     { Decide whether to trust a freshly-loaded .bif.  Hash-compares
       against the source .pas if present on the search path; falls
-      back to a CompilerId match when source is unavailable. }
-    function ValidateIface(AIface: TUnitInterface;
-                           const AName: string): Boolean;
+      back to a CompilerId match when source is unavailable.  When the
+      answer is no, the reason is added to AReasons. }
+    function ValidateIface(AIface: TUnitInterface; const AName: string;
+                           AReasons: TStringList): Boolean;
   end;
 
 implementation
@@ -200,6 +214,15 @@ end;
 
 function TUnitLoader.LocateWithExt(const AName, AExt: string): string;
 var
+  Index: Int;
+begin
+  Index := 0;
+  Result := LocateFrom(AName, AExt, Index);
+end;
+
+function TUnitLoader.LocateFrom(const AName, AExt: string;
+                                var AIndex: Int): string;
+var
   I:            Int;
   Base, Path:   string;
   Target, Ents: string;
@@ -210,8 +233,9 @@ begin
   if AName = '' then Exit;
   Target := LowerCase(AName + AExt);
 
-  for I := 0 to FSearchPaths.Count - 1 do
+  for I := AIndex to FSearchPaths.Count - 1 do
   begin
+    AIndex := I;
     Base := IncludeTrailingPathDelimiter(FSearchPaths.Strings[I]);
 
     { Fast path: the two spellings that cover almost every real lookup — the
@@ -277,46 +301,78 @@ begin
     Result := 2;
 end;
 
-function TUnitLoader.LocateObject(const AName: string): string;
+function TUnitLoader.FindUsableIface(const AName: string;
+  out AObjPath: string; AReasons: TStringList): TUnitInterface;
 var
-  Want, Have: Int;
+  Index, Want, Have: Int;
 begin
-  Result := LocateWithExt(AName, '.o');
-  if Result = '' then Exit;
+  Result := nil;
   { Cached objects are not keyed by --target, so a cross-build into a
     directory holding another target's objects found e.g. a Mach-O
     sysutils.o for a linux-x86_64 link ("not an ELF file (bad magic)").  An
     object whose container positively belongs to a DIFFERENT target is not a
-    usable cache entry: report it and let the source-compile path rebuild. }
+    usable cache entry. }
   if TargetObjectIsElf(GTarget) then
     Want := 0
   else
     Want := 1;   { Mach-O, the only non-ELF object format }
-  Have := ObjectContainerKind(Result);
-  if (Have >= 0) and (Have <> Want) then
+  Index := 0;
+  while Index < FSearchPaths.Count do
   begin
-    WriteLn(StdErr, 'note: ', AName,
-            '.o was built for another target; recompiling from source');
-    Result := '';
+    AObjPath := LocateFrom(AName, '.o', Index);
+    if AObjPath = '' then Exit;
+    Have := ObjectContainerKind(AObjPath);
+    if (Have >= 0) and (Have <> Want) then
+      AReasons.Add('note: ' + AName +
+        '.o was built for another target; recompiling from source')
+    else
+    begin
+      Result := LoadIfaceFromObject(AObjPath, AReasons);
+      if Result <> nil then
+      begin
+        if ValidateIface(Result, AName, AReasons) then Exit;
+        Result.Free();
+        Result := nil;
+      end;
+    end;
+    Index := Index + 1;
+  end;
+  AObjPath := '';
+end;
+
+function TUnitLoader.UsableIface(const AName: string;
+  out AObjPath: string): TUnitInterface;
+var
+  Reasons: TStringList;
+  I: Int;
+begin
+  Reasons := TStringList.Create();
+  try
+    Result := FindUsableIface(AName, AObjPath, Reasons);
+    if Result = nil then
+      for I := 0 to Reasons.Count - 1 do
+        WriteLn(StdErr, Reasons.Strings[I]);
+  finally
+    Reasons.Free();
   end;
 end;
 
 function TUnitLoader.ValidateIface(AIface: TUnitInterface;
-                                   const AName: string): Boolean;
+  const AName: string; AReasons: TStringList): Boolean;
 var
   SrcPath: string;
   Cur:     string;
 begin
   Result := False;
   if AIface = nil then Exit;
-  { The object cache is not keyed by --target, and LocateObject's container
+  { The object cache is not keyed by --target, and FindUsableIface's container
     check cannot tell a FreeBSD ELF object from a Linux one.  An entry for
     another target is never usable, with or without source. }
   if (AIface.Target <> '') and
      not SameText(AIface.Target, TargetName(GTarget)) then
   begin
-    WriteLn(StdErr, 'note: ', AName, '.o was built for another target (',
-            AIface.Target, '); recompiling from source');
+    AReasons.Add('note: ' + AName + '.o was built for another target (' +
+      AIface.Target + '); recompiling from source');
     Exit;
   end;
   SrcPath := Locate(AName);
@@ -327,9 +383,8 @@ begin
       as a forced miss so the source-compile path takes over. }
     if AIface.SourceHash = '' then
     begin
-      WriteLn(StdErr,
-              'note: ', AName,
-              '.o iface has no source hash; recompiling from source');
+      AReasons.Add('note: ' + AName +
+        '.o iface has no source hash; recompiling from source');
       Exit;
     end;
     try
@@ -345,9 +400,8 @@ begin
     if Cur = '' then Exit;
     if not SameText(Cur, AIface.SourceHash) then
     begin
-      WriteLn(StdErr,
-              'note: ', AName,
-              '.o iface stale vs source on path; recompiling from source');
+      AReasons.Add('note: ' + AName +
+        '.o iface stale vs source on path; recompiling from source');
       Exit;
     end;
     { This unit's own source is unchanged, but it may hold a monomorphisation
@@ -355,9 +409,8 @@ begin
       because that edit does not touch the declaring unit's interface. }
     if GenericDepChanged(AIface) then
     begin
-      WriteLn(StdErr,
-              'note: ', AName,
-              '.o instantiates a generic whose source changed; recompiling from source');
+      AReasons.Add('note: ' + AName +
+        '.o instantiates a generic whose source changed; recompiling from source');
       Exit;
     end;
     { Or a dependency it took from a prebuilt object -- another module's
@@ -365,9 +418,8 @@ begin
       a different record layout. }
     if PrebuiltDepChanged(AIface) then
     begin
-      WriteLn(StdErr,
-              'note: ', AName,
-              '.o was compiled against a dependency that has been rebuilt; recompiling from source');
+      AReasons.Add('note: ' + AName +
+        '.o was compiled against a dependency that has been rebuilt; recompiling from source');
       Exit;
     end;
     { Source unchanged — but the cached .o must also have been emitted by THIS
@@ -377,29 +429,26 @@ begin
       here (fixpoint-stable: stage-2==stage-3 binaries hash equal). }
     Result := SameText(AIface.CompilerId, EffectiveCompilerId());
     if not Result then
-      WriteLn(StdErr,
-              'note: ', AName,
-              '.o iface compiled by a different blaise binary; recompiling from source');
+      AReasons.Add('note: ' + AName +
+        '.o iface compiled by a different blaise binary; recompiling from source');
     Exit;
   end;
   { No source available — CompilerId match is the only safe signal. }
   if AIface.CompilerId = '' then
   begin
-    WriteLn(StdErr,
-            'error: ', AName,
-            '.o iface has no compiler id and no source on path; cannot use');
+    AReasons.Add('error: ' + AName +
+      '.o iface has no compiler id and no source on path; cannot use');
     Exit;
   end;
   Result := SameText(AIface.CompilerId, EffectiveCompilerId());
   if not Result then
-    WriteLn(StdErr,
-            'error: ', AName,
-            '.o iface compiled by ''', AIface.CompilerId,
-            ''' (this compiler is ''', EffectiveCompilerId(),
-            '''); source unavailable to rebuild');
+    AReasons.Add('error: ' + AName + '.o iface compiled by ''' +
+      AIface.CompilerId + ''' (this compiler is ''' + EffectiveCompilerId() +
+      '''); source unavailable to rebuild');
 end;
 
-function TUnitLoader.LoadIfaceFromObject(const APath: string): TUnitInterface;
+function TUnitLoader.LoadIfaceFromObject(const APath: string;
+  AReasons: TStringList): TUnitInterface;
 var
   Bytes: string;
 begin
@@ -408,7 +457,7 @@ begin
     in every build until the file is deleted. }
   if not ObjectIsWhole(ReadBifBytes(APath)) then
   begin
-    WriteLn(StdErr, 'note: ', APath, ' is cut short; not used');
+    AReasons.Add('note: ' + APath + ' is cut short; not used');
     Exit;
   end;
   { the object may be ELF or Mach-O depending on the target that produced it —
@@ -423,8 +472,8 @@ begin
       regenerate the .o. }
     on E: Exception do
     begin
-      WriteLn(StdErr, 'warning: unreadable iface in ', APath, ': ',
-              Exception(E).Message);
+      AReasons.Add('warning: unreadable iface in ' + APath + ': ' +
+        Exception(E).Message);
       Result := nil;
     end;
   end;
@@ -482,14 +531,7 @@ begin
     _FieldCleanup. of its class).  With source on the path it is now loaded
     the normal way, which compiles and links it.  Without source the cache is
     the only option, as before. }
-  ObjPath := LocateObject(AName);
-  if ObjPath = '' then
-  begin
-    if Locate(AName) <> '' then
-      LoadLinkOnlyFromSource(AName);
-    Exit;
-  end;
-  Iface := LoadIfaceFromObject(ObjPath);
+  Iface := UsableIface(AName, ObjPath);
   if Iface = nil then
   begin
     if Locate(AName) <> '' then
@@ -497,12 +539,6 @@ begin
     Exit;
   end;
   try
-    if not ValidateIface(Iface, AName) then
-    begin
-      if Locate(AName) <> '' then
-        LoadLinkOnlyFromSource(AName);
-      Exit;
-    end;
     { Recurse FIRST so this dep's own dependencies are linked — and recorded
       for init — ahead of it.  The recursion is what makes FLinkOnlyInitUnits
       dependency-ordered: a unit is appended only after everything it uses. }
@@ -692,6 +728,7 @@ var
   Idx:     Int;
   ObjPath: string;
   Iface:   TUnitInterface;
+  Reasons: TStringList;
 begin
   if Locate(AName) <> '' then
     Exit(SourceHashOf(AName));
@@ -699,15 +736,17 @@ begin
     if SameText(DepPairName(FObjHashMemo.Strings[Idx]), AName) then
       Exit(DepPairHash(FObjHashMemo.Strings[Idx]));
   Result := '';
-  ObjPath := LocateWithExt(AName, '.o');
-  if ObjPath <> '' then
-  begin
-    Iface := LoadIfaceFromObject(ObjPath);
+  { The object the loader will take; what it passes over it reports itself. }
+  Reasons := TStringList.Create();
+  try
+    Iface := FindUsableIface(AName, ObjPath, Reasons);
     if Iface <> nil then
     begin
       Result := Iface.SourceHash;
       Iface.Free();
     end;
+  finally
+    Reasons.Free();
   end;
   FObjHashMemo.Add(AName + '=' + Result);
 end;
@@ -758,16 +797,10 @@ begin
     exactly as the cached-iface path concludes. }
   if Locate(AName) = '' then Exit(False);
 
-  ObjPath := LocateObject(AName);
-  if ObjPath = '' then Exit(True);   { source but no object — must compile it }
-
-  Iface := LoadIfaceFromObject(ObjPath);
-  if Iface = nil then Exit(True);    { unreadable — the source path takes over }
-  try
-    Result := not ValidateIface(Iface, AName);
-  finally
+  Iface := UsableIface(AName, ObjPath);
+  Result := Iface = nil;
+  if Iface <> nil then
     Iface.Free();
-  end;
 end;
 
 procedure TUnitLoader.LoadTransitive(const AName: string);
@@ -801,116 +834,98 @@ begin
     .bif are inseparable, so no mismatch risk.  When found, recurse
     into the iface's UsedUnits (which the .bif carries) instead of
     parsing the .pas. }
-  ObjPath := LocateObject(AName);
-  if ObjPath <> '' then
+  Iface := UsableIface(AName, ObjPath);
+  if Iface <> nil then
   begin
-    Iface := LoadIfaceFromObject(ObjPath);
-    if Iface <> nil then
-    begin
-      { Validate before trusting.  Two outcomes:
-          - source .pas present on path: hash-compare.  Match →
-            accept iface.  Mismatch → discard, fall through to
-            source-compile path (the iface is stale).
-          - source not present: a CompilerId match is the only
-            signal the iface is safe; mismatch → discard. }
-      if not ValidateIface(Iface, AName) then
+    FLoading.Add(AName);
+    FIfaceChain.Add(AName);
+    try
+      { A prebuilt .bif carries only interface-section uses, so these all
+        extend the interface chain. }
+      for I := 0 to Iface.UsedUnits.Count - 1 do
+        LoadTransitive(Iface.UsedUnits.Strings[I]);
+      { Staleness propagation: if any interface-use dependency was taken via
+        the SOURCE path (its cache was stale, or it has no cache), then THIS
+        unit's cached iface may reference types whose definitions are only
+        available from that recompiled dependency — and those are imported in
+        a later phase than cached ifaces, so resolution would fail with an
+        EImportError ("field type X unresolved").  Discard the cached iface
+        and recompile this unit from source too, so it lands in the
+        source-ordered analysis phase after its dependency.  (Without source
+        on the path we cannot recompile, so the cache is the only option —
+        keep it when source is not locatable.) }
+      if (DependsOnSourceLoaded(Iface) or UsesUnitOnLoadStack(Iface))
+         and (Locate(AName) <> '') then
       begin
         Iface.Free();
-        Iface := nil;
-      end;
-    end;
-    if Iface <> nil then
-    begin
-      FLoading.Add(AName);
-      FIfaceChain.Add(AName);
-      try
-        { A prebuilt .bif carries only interface-section uses, so these all
-          extend the interface chain. }
-        for I := 0 to Iface.UsedUnits.Count - 1 do
-          LoadTransitive(Iface.UsedUnits.Strings[I]);
-        { Staleness propagation: if any interface-use dependency was taken via
-          the SOURCE path (its cache was stale, or it has no cache), then THIS
-          unit's cached iface may reference types whose definitions are only
-          available from that recompiled dependency — and those are imported in
-          a later phase than cached ifaces, so resolution would fail with an
-          EImportError ("field type X unresolved").  Discard the cached iface
-          and recompile this unit from source too, so it lands in the
-          source-ordered analysis phase after its dependency.  (Without source
-          on the path we cannot recompile, so the cache is the only option —
-          keep it when source is not locatable.) }
-        if (DependsOnSourceLoaded(Iface) or UsesUnitOnLoadStack(Iface))
-           and (Locate(AName) <> '') then
+        Iface := nil;   { fall through to the source-compile path below }
+      end
+      else
+      begin
+        FPrebuiltIfaces.Add(Iface);
+        FPrebuiltObjectPaths.Add(ObjPath);
+        FLoadedNames.Add(AName);
+        { Impl-only dependencies are not reachable via the interface uses,
+          but their objects must still be linked or the program loses their
+          code (an incremental rebuild that loads this unit from its cached
+          .bif would otherwise drop them).  They are normally collected for
+          LINK ONLY — not semantically imported — because the consuming unit
+          never references their symbols, and importing their ifaces early
+          would break the dependency-ordered import (impl/interface-use
+          cycles, e.g. a backend unit whose interface a peer impl-uses,
+          cannot be resolved by the leaf-first iface import).
+
+          EXCEPT when this iface carries GENERIC BODIES.  A generic
+          instance's method bodies are cloned and RE-ANALYSED in the
+          CONSUMER's symbol table, so every symbol the template body names
+          must resolve there — including ones it reaches through the
+          declaring unit's own implementation-section uses.  "The consuming
+          unit never references their symbols" is exactly the assumption a
+          generic body breaks, and as link-only deps those symbols are
+          absent: the consumer fails with "Undeclared function 'x' at line 0
+          col 0" (BUG-20260906-implonly-extern-lost-on-cached-iface).  Load
+          them the normal way so their ifaces are imported too.
+
+          Scoped deliberately to generics: INLINE bodies travel in the .bif
+          as well but are re-EMITTED rather than re-analysed, so they need no
+          symbol resolution in the consumer and are unaffected (verified).
+          Restricting the change to ifaces that actually carry generic bodies
+          keeps the leaf-first import order intact for every other unit — the
+          impl/interface-cycle hazard above is real, and this must not widen
+          into loading every impl-only dep normally.
+
+          NB HasGenericBodies, not GenericBodies.Count: a generic TYPE (the
+          case that matters) travels in the TYPE block with IsGeneric set,
+          not in GenericBodies, so a count test reads 0 for it. }
+        if Iface.HasGenericBodies() then
         begin
-          Iface.Free();
-          Iface := nil;   { fall through to the source-compile path below }
+          { A FRESH interface chain, exactly as the source path does for its
+            own impl-section uses (see LoadOne below): Pascal permits a
+            unit's implementation to use a unit whose interface transitively
+            uses it back, and that is not a real cycle.  Without the reset,
+            AName is still on FIfaceChain here and such a back-edge would be
+            misreported as ECircularDependency. }
+          SavedChain  := FIfaceChain;
+          FIfaceChain := TStringList.Create();
+          FIfaceChain.CaseSensitive := False;
+          try
+            for I := 0 to Iface.ImplUsedUnits.Count - 1 do
+              LoadTransitive(Iface.ImplUsedUnits.Strings[I]);
+          finally
+            FIfaceChain.Free();
+            FIfaceChain := SavedChain;
+          end;
         end
         else
-        begin
-          FPrebuiltIfaces.Add(Iface);
-          FPrebuiltObjectPaths.Add(ObjPath);
-          FLoadedNames.Add(AName);
-          { Impl-only dependencies are not reachable via the interface uses,
-            but their objects must still be linked or the program loses their
-            code (an incremental rebuild that loads this unit from its cached
-            .bif would otherwise drop them).  They are normally collected for
-            LINK ONLY — not semantically imported — because the consuming unit
-            never references their symbols, and importing their ifaces early
-            would break the dependency-ordered import (impl/interface-use
-            cycles, e.g. a backend unit whose interface a peer impl-uses,
-            cannot be resolved by the leaf-first iface import).
-
-            EXCEPT when this iface carries GENERIC BODIES.  A generic
-            instance's method bodies are cloned and RE-ANALYSED in the
-            CONSUMER's symbol table, so every symbol the template body names
-            must resolve there — including ones it reaches through the
-            declaring unit's own implementation-section uses.  "The consuming
-            unit never references their symbols" is exactly the assumption a
-            generic body breaks, and as link-only deps those symbols are
-            absent: the consumer fails with "Undeclared function 'x' at line 0
-            col 0" (BUG-20260906-implonly-extern-lost-on-cached-iface).  Load
-            them the normal way so their ifaces are imported too.
-
-            Scoped deliberately to generics: INLINE bodies travel in the .bif
-            as well but are re-EMITTED rather than re-analysed, so they need no
-            symbol resolution in the consumer and are unaffected (verified).
-            Restricting the change to ifaces that actually carry generic bodies
-            keeps the leaf-first import order intact for every other unit — the
-            impl/interface-cycle hazard above is real, and this must not widen
-            into loading every impl-only dep normally.
-
-            NB HasGenericBodies, not GenericBodies.Count: a generic TYPE (the
-            case that matters) travels in the TYPE block with IsGeneric set,
-            not in GenericBodies, so a count test reads 0 for it. }
-          if Iface.HasGenericBodies() then
-          begin
-            { A FRESH interface chain, exactly as the source path does for its
-              own impl-section uses (see LoadOne below): Pascal permits a
-              unit's implementation to use a unit whose interface transitively
-              uses it back, and that is not a real cycle.  Without the reset,
-              AName is still on FIfaceChain here and such a back-edge would be
-              misreported as ECircularDependency. }
-            SavedChain  := FIfaceChain;
-            FIfaceChain := TStringList.Create();
-            FIfaceChain.CaseSensitive := False;
-            try
-              for I := 0 to Iface.ImplUsedUnits.Count - 1 do
-                LoadTransitive(Iface.ImplUsedUnits.Strings[I]);
-            finally
-              FIfaceChain.Free();
-              FIfaceChain := SavedChain;
-            end;
-          end
-          else
-            for I := 0 to Iface.ImplUsedUnits.Count - 1 do
-              CollectLinkOnlyObject(Iface.ImplUsedUnits.Strings[I]);
-        end;
-      finally
-        FLoading.Delete(FLoading.IndexOf(AName));
-        FIfaceChain.Delete(FIfaceChain.IndexOf(AName));
+          for I := 0 to Iface.ImplUsedUnits.Count - 1 do
+            CollectLinkOnlyObject(Iface.ImplUsedUnits.Strings[I]);
       end;
-      if Iface <> nil then
-        Exit;   { cached path taken — done.  Otherwise fall through to source. }
+    finally
+      FLoading.Delete(FLoading.IndexOf(AName));
+      FIfaceChain.Delete(FIfaceChain.IndexOf(AName));
     end;
+    if Iface <> nil then
+      Exit;   { cached path taken — done.  Otherwise fall through to source. }
   end;
 
   Path := Locate(AName);

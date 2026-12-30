@@ -495,6 +495,9 @@ type
     { BUG-20261216-unit-cache-defines: a unit cached without a --define was
       reused after rebuilding with it, so its IFDEF branch never compiled }
     procedure TestCachedObject_OtherDefines_IsRebuilt;
+    { an outdated object earlier on the search path hid the build's own good
+      one in --unit-cache, so every build compiled the unit again }
+    procedure TestCachedObject_BehindOutdatedOne_IsReused;
     { a program named after a unit in the build -- here one it reaches only
       through another unit -- is rejected: the x86-64 link left every
       program global unresolved }
@@ -8564,6 +8567,104 @@ begin
   AssertEquals('build 3 run', 0, Rc);
   AssertEquals('build 3 takes the ELSE branch again', 'default' + #10,
     Captured);
+end;
+
+procedure TSepCompileTests.TestCachedObject_BehindOutdatedOne_IsReused;
+const
+  { hocleaf is reached through hocmid's implementation section only, so both
+    ways the loader takes a cached object are covered. }
+  LeafSrc =
+    '''
+    unit hocleaf;
+    interface
+    function Leaf(): Int;
+    implementation
+    function Leaf(): Int; begin Result := %d end;
+    end.
+    ''';
+  MidSrc =
+    '''
+    unit hocmid;
+    interface
+    function Mid(): Int;
+    implementation
+    uses hocleaf;
+    function Mid(): Int; begin Result := Leaf() + %d end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program UseHoc;
+    uses hocmid;
+    begin
+      WriteLn(Mid())
+    end.
+    ''';
+  Mark = 'reused-object-marker';
+var
+  Dir, SrcDir, PkgDir, CacheDir, ProgPas, Captured: string;
+
+  procedure WriteUnits(ALeaf, AMid: Int);
+  begin
+    WriteFile(SrcDir + '/hocleaf.pas', Format(LeafSrc, [ALeaf]));
+    WriteFile(SrcDir + '/hocmid.pas', Format(MidSrc, [AMid]));
+  end;
+
+  procedure Build(const AWhat, AExpected: string);
+  begin
+    AssertEquals(AWhat + ' (out: ' + Captured + ')', 0,
+      RunBlaise(['--source', ProgPas, '--output', Dir + '/prog',
+                 '--unit-cache', CacheDir, '--unit-path', PkgDir,
+                 '--unit-path', SrcDir], Captured));
+    AssertEquals(AWhat + ' runs', 0, RunBinary(Dir + '/prog', Captured));
+    AssertEquals(AWhat + ' output', AExpected + #10, Captured);
+  end;
+
+  { Bytes after the end of an object do no harm, and go when it is written
+    again. }
+  procedure MarkObject(const AName: string);
+  begin
+    WriteFile(CacheDir + '/' + AName, ReadFile(CacheDir + '/' + AName) + Mark);
+  end;
+
+  function IsMarked(const AName: string): Boolean;
+  begin
+    Result := Pos(Mark, ReadFile(CacheDir + '/' + AName)) >= 0;
+  end;
+
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  Dir := FScratch + '/hoc';
+  SrcDir := Dir + '/src';
+  PkgDir := Dir + '/pkg';
+  CacheDir := Dir + '/units';
+  ForceDirectories(SrcDir);
+  ForceDirectories(PkgDir);
+  ForceDirectories(CacheDir);
+  ProgPas := Dir + '/use_hoc.pas';
+  WriteFile(ProgPas, ProgSrc);
+
+  { The installed objects, which the sources then move on from. }
+  WriteUnits(1, 10);
+  AssertEquals('build of the package (out: ' + Captured + ')', 0,
+    RunBlaise(['--source', ProgPas, '--output', Dir + '/pkgprog',
+               '--unit-cache', PkgDir, '--unit-path', SrcDir], Captured));
+  WriteUnits(2, 20);
+
+  Build('first build', '22');
+  MarkObject('hocleaf.o');
+  MarkObject('hocmid.o');
+  Build('second build', '22');
+  AssertTrue('hocmid.o is reused', IsMarked('hocmid.o'));
+  AssertTrue('hocleaf.o is reused', IsMarked('hocleaf.o'));
+
+  { With both objects outdated the unit is still compiled again. }
+  WriteUnits(3, 30);
+  Build('build after an edit', '33');
 end;
 
 procedure TSepCompileTests.TestProgramNamedAfterUnitInBuild_IsRejected;
