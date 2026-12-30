@@ -124,6 +124,11 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { an element written through a list property with a private field, in a
+      descendant that has a field of the name }
+    procedure TestPrivateListProperty_FromCache;
+    { a private field behind a property, and one of its name in a descendant }
+    procedure TestPropertyFieldHiddenByDescendant_FromCache;
     { ... from an instance of a generic of the other }
     procedure TestInterfaceParentInstance_FromCache;
     { ... the same with a generic class, record and function type }
@@ -2514,6 +2519,70 @@ begin
     '4 9' + #10 +
     '4 9' + #10 +
     'q' + #10, 'uip2', Unit2Src);
+end;
+
+procedure TSepCompileTests.TestPropertyFieldHiddenByDescendant_FromCache;
+const
+  UnitSrc =
+    '''
+    unit pf2u;
+    interface
+    type
+      TB = class
+       private
+        FV: Int;
+       public
+        property V: Int read FV write FV;
+      end;
+    implementation
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program pf2;
+    uses pf2u;
+    type
+      TK = class(TB)
+       private
+        FV: string;
+       public
+        procedure Go();
+      end;
+    procedure TK.Go(); begin FV := 'abc'; V := 7; WriteLn(V, FV) end;
+    var K: TK;
+    begin K := TK.Create(); K.V := 3; WriteLn(K.V); K.Go(); WriteLn(K.V) end.
+    ''';
+begin
+  AssertFromSourceAndCache('pf2u', UnitSrc, 'pf2', ProgSrc,
+    '3' + #10 +
+    '7abc' + #10 +
+    '7' + #10);
+end;
+
+procedure TSepCompileTests.TestPrivateListProperty_FromCache;
+const
+  UnitSrc =
+    '''
+    unit hu;
+    interface
+    uses Generics.Collections;
+    type
+      TB = class private FL: TList<Int>; public constructor Create(); property L: TList<Int> read FL write FL; end;
+    implementation
+    constructor TB.Create(); begin FL := TList<Int>.Create(); FL.Add(1); end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program hd2;
+    uses hu, Generics.Collections;
+    type TK = class(TB) private FL: TList<Int>; end;
+    var B: TK;
+    begin B := TK.Create(); B.L[0] := 5; WriteLn(B.L[0]); end.
+    ''';
+begin
+  AssertFromSourceAndCache('hu', UnitSrc, 'hd2', ProgSrc,
+    '5' + #10);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;

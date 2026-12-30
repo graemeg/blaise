@@ -1793,14 +1793,13 @@ type
       may share; the same goes for the other lookups of a receiver's methods. }
     function  FindMethodDecl(AType: TRecordTypeDesc;
       const AMethodName: string): TMethodDecl;
-    { The class or record, ART or an ancestor, that declares AProp: there its
-      accessors were named, and a descendant's method of that name is another. }
-    function  PropHome(ART: TRecordTypeDesc;
-      AProp: TPropertyInfo): TRecordTypeDesc;
+    { The field AFieldName that AProp, a property of ART, names. }
+    function  BackingField(ART: TRecordTypeDesc; AProp: TPropertyInfo;
+      const AFieldName: string): TFieldInfo;
     { The method AMethodName that AProp, a property of ART, names. }
     function  PropAccessorDecl(ART: TRecordTypeDesc; AProp: TPropertyInfo;
       const AMethodName: string): TMethodDecl;
-    { Walks upward from PropHome and returns the class that actually
+    { Walks upward from PropDeclaringType and returns the class that actually
       declares accessor AMethodName (ART itself when none does, e.g. an
       abstract or forward accessor).  Property accessors are mangled as
       <owner>_<method>; when a child inherits a property whose getter or
@@ -2411,7 +2410,9 @@ type
     function MemberOf(AType: TTypeDesc; const AName: string): TSymbol;
     { MemberOf AType or, failing that, of its nearest ancestor that has one. }
     function InheritedMember(AType: TTypeDesc; const AName: string): TSymbol;
-    { The type that declares property AProp: ARecvType or its ancestor. }
+    { The type that declares property AProp: ARecvType or its ancestor.  Its
+      accessors were named there: a descendant's member of such a name is
+      another. }
     function PropDeclaringType(ARecvType: TRecordTypeDesc;
       AProp: TPropertyInfo): TRecordTypeDesc;
 
@@ -7318,7 +7319,10 @@ function TSemanticAnalyser.PropDeclaringType(ARecvType: TRecordTypeDesc;
   AProp: TPropertyInfo): TRecordTypeDesc;
 begin
   Result := ARecvType;
-  while (Result <> nil) and not SameText(Result.Name, AProp.DeclaringType) do
+  while (Result <> nil) and
+        not (SameText(Result.Name, AProp.DeclaringType) and
+             ((AProp.DeclaringUnit = '') or (Result.OwningUnit = '') or
+              SameText(Result.OwningUnit, AProp.DeclaringUnit))) do
     Result := Result.Parent;
   if Result = nil then
     Result := ARecvType;
@@ -18117,27 +18121,16 @@ begin
   Result := nil;
 end;
 
-function TSemanticAnalyser.PropHome(ART: TRecordTypeDesc;
-  AProp: TPropertyInfo): TRecordTypeDesc;
-var
-  Walk: TRecordTypeDesc;
+function TSemanticAnalyser.BackingField(ART: TRecordTypeDesc;
+  AProp: TPropertyInfo; const AFieldName: string): TFieldInfo;
 begin
-  Walk := ART;
-  while Walk <> nil do
-  begin
-    if SameText(Walk.Name, AProp.DeclaringType) and
-       ((AProp.DeclaringUnit = '') or (Walk.OwningUnit = '') or
-        SameText(Walk.OwningUnit, AProp.DeclaringUnit)) then
-      Exit(Walk);
-    Walk := Walk.Parent;
-  end;
-  Result := ART;
+  Result := Self.PropDeclaringType(ART, AProp).FindField(AFieldName);
 end;
 
 function TSemanticAnalyser.PropAccessorDecl(ART: TRecordTypeDesc;
   AProp: TPropertyInfo; const AMethodName: string): TMethodDecl;
 begin
-  Result := Self.FindMethodDecl(Self.PropHome(ART, AProp), AMethodName);
+  Result := Self.FindMethodDecl(Self.PropDeclaringType(ART, AProp), AMethodName);
 end;
 
 function TSemanticAnalyser.PropAccessorOwnerDesc(ART: TRecordTypeDesc;
@@ -18145,7 +18138,7 @@ function TSemanticAnalyser.PropAccessorOwnerDesc(ART: TRecordTypeDesc;
 var
   Walk: TRecordTypeDesc;
 begin
-  Walk := Self.PropHome(ART, AProp);
+  Walk := Self.PropDeclaringType(ART, AProp);
   while Walk <> nil do
   begin
     if MethodsDeclaredBy(Walk, AMethodName).Count > 0 then
@@ -18322,7 +18315,7 @@ function TSemanticAnalyser.PropAccessorVSlot(AType: TRecordTypeDesc;
 var
   Decl: TMethodDecl;
 begin
-  Result := Self.PropHome(AType, AProp).FindVTableSlot(AMethodName);
+  Result := Self.PropDeclaringType(AType, AProp).FindVTableSlot(AMethodName);
   { the slot of an overload goes by its signature }
   if Result < 0 then
   begin
@@ -24514,7 +24507,7 @@ begin
       if (PropInfo <> nil) and not PropInfo.WritesWithoutSelf() and
          (PropInfo.IndexParamName = '') and (PropInfo.WriteField <> '') then
       begin
-        FldInfo := FCurrentClass.FindField(PropInfo.WriteField);
+        FldInfo := Self.BackingField(FCurrentClass, PropInfo, PropInfo.WriteField);
         if FldInfo <> nil then
           AAssign.Name := FldInfo.Name;
       end;
@@ -25905,6 +25898,9 @@ begin
   Inner.Base       := AAssign.ObjExpr;     { transfer (nil for the RecordName form) }
   Inner.RecordName := AAssign.RecordName;
   Inner.FieldName  := AAssign.FieldName;
+  { by the property's name: the field may be another class's, or private }
+  if AAssign.FieldProp <> nil then
+    Inner.FieldName := AAssign.FieldProp.Name;
   AnalyseExpr(Inner);
   { a record reached through a getter is a copy: the write would be lost }
   if (AMemberType.Kind = tyRecord) and (Inner.PropRead <> nil) and
@@ -26017,13 +26013,15 @@ begin
       if ElemWriteThroughProp(PropInfo, AAssign) then
       begin
         { A.B.P[I] := V: the element lives in the read field }
+        AAssign.FieldProp := PropInfo;
         AAssign.FieldName := PropInfo.ReadField;
-        FldInfo           := RT.FindField(PropInfo.ReadField);
+        FldInfo           := Self.BackingField(RT, PropInfo, PropInfo.ReadField);
       end
       else if (PropInfo <> nil) and (PropInfo.WriteField <> '') then
       begin
+        AAssign.FieldProp := PropInfo;
         AAssign.FieldName := PropInfo.WriteField;
-        FldInfo           := RT.FindField(PropInfo.WriteField);
+        FldInfo           := Self.BackingField(RT, PropInfo, PropInfo.WriteField);
       end
       else if (PropInfo <> nil) and (PropInfo.WriteMethod <> '') then
       begin
@@ -26156,13 +26154,15 @@ begin
           if ElemWriteThroughProp(PropInfo, AAssign) then
           begin
             { FInner.P[I] := V: the element lives in the read field }
+            AAssign.FieldProp := PropInfo;
             AAssign.FieldName := PropInfo.ReadField;
-            FldInfo           := RT.FindField(PropInfo.ReadField);
+            FldInfo           := Self.BackingField(RT, PropInfo, PropInfo.ReadField);
           end
           else if (PropInfo <> nil) and (PropInfo.WriteField <> '') then
           begin
+            AAssign.FieldProp := PropInfo;
             AAssign.FieldName := PropInfo.WriteField;
-            FldInfo           := RT.FindField(PropInfo.WriteField);
+            FldInfo           := Self.BackingField(RT, PropInfo, PropInfo.WriteField);
           end
           else if (PropInfo <> nil) and (PropInfo.WriteMethod <> '') then
           begin
@@ -26333,14 +26333,16 @@ begin
       if ElemWriteThroughProp(PropInfo, AAssign) then
       begin
         { O.P[I] := V: the element lives in the read field }
+        AAssign.FieldProp := PropInfo;
         AAssign.FieldName := PropInfo.ReadField;
-        FldInfo           := RT.FindField(PropInfo.ReadField);
+        FldInfo           := Self.BackingField(RT, PropInfo, PropInfo.ReadField);
       end
       else if PropInfo.WriteField <> '' then
       begin
         { Field-backed write: redirect to the backing field }
+        AAssign.FieldProp := PropInfo;
         AAssign.FieldName := PropInfo.WriteField;
-        FldInfo           := RT.FindField(PropInfo.WriteField);
+        FldInfo           := Self.BackingField(RT, PropInfo, PropInfo.WriteField);
       end
       else if PropInfo.WriteMethod <> '' then
       begin
@@ -32341,7 +32343,7 @@ begin
         end
         else if PropInfo.ReadField <> '' then
         begin
-          FldInfo := FCurrentClass.FindField(PropInfo.ReadField);
+          FldInfo := Self.BackingField(FCurrentClass, PropInfo, PropInfo.ReadField);
           if FldInfo <> nil then
           begin
             TIdentExpr(AExpr).IsImplicitSelf    := True;
@@ -33076,7 +33078,7 @@ begin
         if Result <> nil then
           Exit;
         AAccess.FieldName := PropInfo.ReadField;
-        AAccess.FieldInfo := RT.FindField(PropInfo.ReadField);
+        AAccess.FieldInfo := Self.BackingField(RT, PropInfo, PropInfo.ReadField);
         AAccess.BackingFieldRedirect := True;
         Exit(PropInfo.TypeDesc);
       end;
@@ -33245,7 +33247,7 @@ begin
               if Result <> nil then
                 Exit;
               AAccess.FieldName := PropInfo.ReadField;
-              AAccess.FieldInfo := RT.FindField(PropInfo.ReadField);
+              AAccess.FieldInfo := Self.BackingField(RT, PropInfo, PropInfo.ReadField);
               { The property was checked: a second analysis of this node
                 must not check its backing field }
               AAccess.BackingFieldRedirect := True;
@@ -33655,7 +33657,7 @@ begin
         if Result <> nil then
           Exit;
         AAccess.FieldName := PropInfo.ReadField;
-        AAccess.FieldInfo := RT.FindField(PropInfo.ReadField);
+        AAccess.FieldInfo := Self.BackingField(RT, PropInfo, PropInfo.ReadField);
         AAccess.BackingFieldRedirect := True;
         Result := PropInfo.TypeDesc;
         AAccess.ResolvedType := Result;
@@ -36460,7 +36462,7 @@ begin
     sites lower it to a call of the getter's value (GetterProcProp) }
   if PI.ReadField = '' then
     Exit;
-  Result := ART.FindField(PI.ReadField);
+  Result := Self.BackingField(ART, PI, PI.ReadField);
 end;
 
 { True when AName is a static var or a static property of ART (its own or
@@ -37524,7 +37526,17 @@ begin
          (DefProp.TypeDesc <> nil) and
          (DefProp.TypeDesc.Kind in [tyStaticArray, tyDynArray, tyString]) then
       begin
-        AStmt.ArrayName := DefProp.ReadField;
+        if DefProp.ReadIsStaticVar then
+          AStmt.ArrayName := DefProp.ReadField
+        else
+        begin
+          { through the property's name: a descendant may have another field
+            of the backing field's }
+          AStmt.BaseExpr := TIdentExpr.Create();
+          AStmt.BaseExpr.Line := AStmt.Line;
+          AStmt.BaseExpr.Col := AStmt.Col;
+          TIdentExpr(AStmt.BaseExpr).Name := AStmt.ArrayName;
+        end;
         Self.AnalyseStaticSubscriptAssign(AStmt);
         Exit;
       end;

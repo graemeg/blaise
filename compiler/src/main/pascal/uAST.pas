@@ -565,6 +565,8 @@ type
     PropIndexExpr: TASTExpr;  { owned — non-nil = indexed property write via setter,
                                 OR (IsElemWrite) the element index into an array-typed field }
     [Unretained] PropWriteInfo: TPropertyInfo;  { non-owned — set by semantic when PropIndexExpr is set }
+    [Unretained] FieldProp: TPropertyInfo;  { set by uSemantic: the property for
+                                     whose field FieldName stands }
     PropOwnerType: string;  { owner class name for setter call; valid when PropIndexExpr set }
     [Unretained] PropOwnerDesc: TTypeDesc;  { not owned; the class PropOwnerType names }
     PropAccessorVSlot: Int;  { set by uSemantic — setter vtable slot, -1 = static call }

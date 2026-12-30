@@ -42,6 +42,12 @@ type
     { The only method of its name, marked `overload`, may be an accessor. }
     { A property calls the accessors of the class that declares it, or an
       override, not a descendant's method of the same name. }
+    { A property reads and writes the field of the class that declares it, not
+      a descendant's field of the same name. }
+    procedure TestRun_PropertyField_HiddenByDescendant;
+    { An element written through a property that holds an object with a
+      default property reaches the property's own field. }
+    procedure TestRun_PropertyField_DefaultPropertyWrite;
     procedure TestRun_PropertyAccessor_HiddenByDescendant;
     procedure TestRun_PropertyAccessor_MarkedOverload;
     { The types an interface local to a routine names, or an instance over a
@@ -551,6 +557,113 @@ begin
   AssertRunsOnAll(Src3, 'ok' + LE, 0);
   AssertRunsOnAll(Src4, 'ok' + LE, 0);
   AssertRunsOnAll(Src5, 'm' + LE + 'k' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_PropertyField_HiddenByDescendant;
+const
+  Src1 = '''
+    program pf1;
+    type
+      TB = class
+       public
+        F: Int;
+        property P: Int read F write F;
+      end;
+      TK = class(TB)
+       public
+        F: string;
+        procedure Go();
+      end;
+    procedure TK.Go(); begin P := 5; WriteLn(P); Self.P := 6; WriteLn(Self.P); F := 's'; WriteLn(P) end;
+    var K: TK; B: TB;
+    begin K := TK.Create(); K.P := 3; WriteLn(K.P); K.Go(); K.F := 'abc'; WriteLn(K.P, K.F); B := K; WriteLn(B.P) end.
+    ''';
+  Src2 = '''
+    program pf3;
+    type
+      TArr = array[0..2] of Int;
+      TProc = procedure(A: Int);
+      TIn = class public N: Int; end;
+      TB = class
+       public
+        FV: Int; FA: TArr; FD: array of Int; FS: string; FP: TProc; FO: TIn;
+        property V: Int read FV write FV;
+        property A: TArr read FA write FA;
+        property D: array of Int read FD write FD;
+        property S: string read FS write FS;
+        property P: TProc read FP write FP;
+        property O: TIn read FO write FO;
+      end;
+      TK = class(TB)
+       public
+        FV: Int; FA: TArr; FD: array of Int; FS: string; FP: TProc; FO: TIn;
+        procedure Go();
+      end;
+      TG<T> = class
+       public
+        F: T;
+        property V: T read F write F;
+      end;
+      TH = class(TG<string>) public F: string; procedure Go(); end;
+      TBox = class public K: TK; end;
+    procedure P1(A: Int); begin WriteLn('one ', A) end;
+    procedure P2(A: Int); begin WriteLn('two ', A) end;
+    procedure TK.Go();
+    begin
+      V := 5; Inc(V); A[1] := 7; SetLength(FD, 2); FD[0] := 99; D[0] := 8; S := 'xyz'; P := @P1; O := TIn.Create(); O.N := 3;
+      WriteLn(V, ' ', FV, ' ', A[1], ' ', FA[1], ' ', D[0], ' ', FD[0], ' ', S, ' ', FS, ' ', S[1], ' ', O.N);
+      P(1); Self.P(2); FP(3)
+    end;
+    procedure TH.Go(); begin V := 'p'; F := 'f'; WriteLn(V, F, Self.V) end;
+    var K: TK; B: TB; H: TH; X: TBox;
+    begin
+      K := TK.Create(); K.FV := 100; K.FA[1] := 200; K.FS := 'own'; K.FP := @P2; B := K; SetLength(B.FD, 2);
+      K.Go();
+      K.V := 11; K.A[2] := 12; K.D[1] := 13; K.S := 's'; K.P(4); K.O.N := 14;
+      WriteLn(B.FV, ' ', B.FA[2], ' ', B.FD[1], ' ', B.FS, ' ', B.FO.N, ' ', K.FV, ' ', K.FA[2], ' ', K.FD[1], ' ', K.FS, ' ', K.FO = nil);
+      WriteLn(K.V, ' ', K.A[2], ' ', K.D[1], ' ', K.S, ' ', K.O.N);
+      X := TBox.Create(); X.K := K; X.K.V := 21; X.K.A[0] := 22; X.K.S := 'q'; Inc(X.K.V);
+      WriteLn(X.K.V, ' ', X.K.A[0], ' ', X.K.S, ' ', B.FV, ' ', K.FV, ' ', K.FA[0]);
+      H := TH.Create(); H.Go(); H.V := 'z'; WriteLn(H.V, H.F)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '3' + LE + '5' + LE + '6' + LE + '6' + LE + '6abc' + LE + '6' + LE, 0);
+  AssertRunsOnAll(Src2, '6 100 7 200 8 99 xyz own 121 3' + LE + 'one 1' + LE + 'one 2' + LE + 'two 3' + LE + 'one 4' + LE + '11 12 13 s 14 100 0 0 own True' + LE + '11 12 13 s 14' + LE + '22 22 q 22 100 0' + LE + 'pfp' + LE + 'zf' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_PropertyField_DefaultPropertyWrite;
+const
+  Src1 = '''
+    program hb3;
+    uses Generics.Collections;
+    type
+      TB = class L: TList<Int>; property PL: TList<Int> read L write L; end;
+      TK = class(TB) L: TList<Int>; end;
+    var K: TK;
+    begin
+      K := TK.Create(); K.L := TList<Int>.Create(); K.L.Add(70); K.PL := TList<Int>.Create(); K.PL.Add(1); WriteLn(K.PL[0], ' ', K.PL.Count); K.PL[0] := 3; WriteLn(K.PL[0], ' ', K.L[0]);
+    end.
+    ''';
+  Src2 = '''
+    program hd3;
+    type
+      IL = interface function Get(I: Int): string; procedure Put(I: Int; const V: string); property D[I: Int]: string read Get write Put; default; end;
+      TL = class(IL) V: array[0..3] of string; function Get(I: Int): string; procedure Put(I: Int; const V2: string); property D[I: Int]: string read Get write Put; default; end;
+      TB = class F: TL; property P: TL read F write F; end;
+      TM = class(TB) F: Int; end;
+      TK = class(TM) procedure Go(); end;
+    function TL.Get(I: Int): string; begin Result := V[I]; end;
+    procedure TL.Put(I: Int; const V2: string); begin V[I] := V2; end;
+    procedure TK.Go(); begin Self.P[1] := 'go'; WriteLn(P[1], Self.P[1]); end;
+    var K: TK;
+    begin K := TK.Create(); K.P := TL.Create(); K.P.D[0] := 'a'; WriteLn(K.P[0]); K.Go(); K.P[2] := 'k'; WriteLn(K.P[2]); end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '1 1' + LE + '3 70' + LE, 0);
+  AssertRunsOnAll(Src2, 'a' + LE + 'gogo' + LE + 'k' + LE, 0);
 end;
 
 procedure TE2EInterfaceTests.TestRun_PropertyAccessor_HiddenByDescendant;
