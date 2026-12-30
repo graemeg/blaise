@@ -32,6 +32,13 @@ type
       name in the whole of that class, and stands outside its heritage list. }
     { The signature and the body of an anonymous method, a generic method and
       a generic descendant name a class's nested type like its other methods. }
+    { A generic type of the program names the program's types, whatever the
+      routine that instantiates it declares; one local to a routine names the
+      routine's. }
+    procedure TestRun_GenericType_NamesModuleTypes;
+    { A generic of the program asks for the size of a local type whose fields
+      have other local types. }
+    procedure TestRun_LocalTypes_NeededByGeneric;
     procedure TestRun_NestedType_InClosuresAndGenerics;
     { ... whoever instantiates the generic method first. }
     procedure TestRun_NestedType_GenericMethodFromAnywhere;
@@ -153,6 +160,110 @@ begin
     Prog.Free();
   end;
   AssertTrue(AWhat + ': ' + Msg, Pos(AMessage, Msg) >= 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_GenericType_NamesModuleTypes;
+const
+  Src1 = '''
+    program n7;
+    type
+      TItem = record A: Int8; end;
+      TBox<T> = class public F: TItem; V: T; function S(): Int; end;
+    function TBox<T>.S(): Int; var X: TItem; begin Result := SizeOf(X) * 10000 + SizeOf(F) * 100 + SizeOf(V) end;
+    procedure Go2();
+    type TItem = record A, B, C: Int64; end;
+    var B: TBox<Int8>;
+    begin B := TBox<Int8>.Create(); WriteLn(B.S()) end;
+    begin Go2() end.
+    ''';
+  Src2 = '''
+    program n8;
+    uses Generics.Collections;
+    type
+      TItem = record A: Int8; end;
+      TRec<T> = record F: TItem; V: T; end;
+      IBox<T> = interface function Item(): TItem; function Val(): T; end;
+      TFn<T> = function(A: TItem; B: T): Int;
+      TBase<T> = class public I: TItem; V: T; end;
+      TBox<T> = class(TBase<T>, IBox<T>)
+       public
+        L: TList<TItem>; R: TRec<T>;
+        function Item(): TItem; function Val(): T;
+      end;
+    function TBox<T>.Item(): TItem; var X: TItem; begin X.A := SizeOf(X); Result := X end;
+    function TBox<T>.Val(): T; begin Result := V end;
+    function Fn1(A: TItem; B: Int8): Int; begin Result := SizeOf(A) + B end;
+    procedure Loc();
+    type TItem = record A, B, C: Int64; end;
+    var B: TBox<Int8>; I: IBox<Int8>; R: TRec<Int8>; F: TFn<Int8>; D: TBox<TItem>; J: IBox<TItem>; M: TItem;
+    begin
+      B := TBox<Int8>.Create(); I := B; F := @Fn1;
+      WriteLn(SizeOf(B.I), SizeOf(B.R), SizeOf(R.F), I.Item().A, SizeOf(I.Item()));
+      D := TBox<TItem>.Create(); D.V.C := 77; J := D; M := J.Val();
+      WriteLn(SizeOf(D.I), ' ', SizeOf(D.V), ' ', M.C, ' ', D.Item().A, ' ', SizeOf(D.R.V), ' ', SizeOf(D.R.F))
+    end;
+    begin Loc() end.
+    ''';
+  Src3 = '''
+    program lgn;
+    type TItem = record A: Int8; end;
+    procedure Go();
+    type
+      TItem = record A, B: Int64; end;
+      TBox<T> = record F: TItem; V: T; end;
+    var B: TBox<Int8>;
+    begin WriteLn(SizeOf(B.F), ' ', SizeOf(B)) end;
+    begin Go() end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '10101' + LE, 0);
+  AssertRunsOnAll(Src2, '12111' + LE + '1 24 77 1 24 1' + LE, 0);
+  AssertRunsOnAll(Src3, '16 24' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_LocalTypes_NeededByGeneric;
+const
+  Src1 = '''
+    program r4;
+    { local blocks: size asked by a generic inside a routine and inside a generic method }
+    type
+      TN<T> = class public const S = SizeOf(T); var V: T; end;
+      TH<T> = class
+        function Go(const X: T): Int;
+      end;
+    function TH<T>.Go(const X: T): Int;
+    type TA = record N: TN<TB>; C: T; end; TB = record P: T; Q: Int64; R: TA; end;
+    var A: TA;
+    begin A.N := TN<TB>.Create(); A.N.V.Q := 5; A.C := X; Result := SizeOf(TA) * 100 + SizeOf(TB) + A.N.V.Q * 10000 end;
+    procedure Loc();
+    type TA = record N: TN<TB>; C: Int64; end; TB = record P: Int64; Q: Int64; R: TA; end;
+    var A: TA;
+    begin A.N := TN<TB>.Create(); A.N.V.Q := 5; WriteLn(A.N.V.Q, ' ', SizeOf(TA), ' ', SizeOf(TB), ' ', TN<TB>.S) end;
+    begin Loc(); WriteLn(TH<Int64>.Create().Go(1), ' ', TH<string>.Create().Go('a')) end.
+    ''';
+  Src2 = '''
+    program r4b;
+    type
+      TBox<T> = record V: T; const S = SizeOf(T); end;
+      TItem = record A: Int64; end;
+      THold<T> = class V: TBox<T>; I: TItem; end;
+    procedure Outer();
+    type TItem = record A, B, C: Int64; end;
+      procedure Inner();
+      type TX = record F: TBox<TY>; I: TItem; end; TY = record G: TItem; P: ^TX; end;
+      var H: THold<TY>;
+      begin
+        H := THold<TY>.Create();
+        WriteLn(SizeOf(TX), ' ', SizeOf(TY), ' ', SizeOf(H.I), ' ', TBox<TY>.S, ' ', SizeOf(H.V))
+      end;
+    begin Inner() end;
+    begin Outer() end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '5 16 32 32' + LE + '51632 51632' + LE, 0);
+  AssertRunsOnAll(Src2, '56 32 8 32 32' + LE, 0);
 end;
 
 procedure TE2ETypeLayoutTests.TestRun_NestedType_InClosuresAndGenerics;

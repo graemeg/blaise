@@ -95,8 +95,14 @@ type
     Line, Col: Int;
   end;
 
+  { The scopes that were hidden before HideRoutine. }
+  THiddenRoutine = class
+    HideFrom, HideTo: Int;
+  end;
+
   { What StepOut left. }
   TSetAside = class
+    HideFrom, HideTo: Int;
     Scopes: TObjectList;
     Views: TObjectList;
     Chain: TStringList;
@@ -297,6 +303,8 @@ type
     FPinning:              Int;          { how many instances are being made
                                            when the type arguments of the last
                                            are looked up where it is written }
+    FLocalGenerics:        TObjectList;  { not owned: the definitions of the
+                                           generic types local to a routine }
     FUnboundClasses:       TObjectList;  { not owned: classes of cached units,
                                            and in parallel ... }
     FUnboundIntfs:         TObjectList;  { ... an interface each implements,
@@ -311,6 +319,8 @@ type
                                            for a type declared later }
     FTypeBlockDepth:       Int;          { the scopes open at FTypeBlock }
     FTypeBlockViews:       Int;          { and the generic views }
+    FTypeBlockHideFrom:    Int;          { and the scopes hidden there }
+    FTypeBlockHideTo:      Int;
     FInferredCall:         Boolean;      { the generic method looked for has
                                            inferred type arguments }
     FWaitingMembers:       TStringList;
@@ -532,6 +542,12 @@ type
     function  EnterGenericView(const ADeclUnit, AInstName: string;
                                AStrict: Boolean; out AHidden: Boolean): Boolean;
     procedure LeaveGenericView;
+    { Hides the scopes of the routine that writes AInstName, an instance of a
+      generic type of this module, while its members are looked up: they name
+      what the module declares, but for the type arguments.  Nil if there is
+      nothing to hide, as for a generic that is itself local to a routine. }
+    function  HideRoutine(const AInstName: string): THiddenRoutine;
+    procedure ShowRoutine(AHidden: THiddenRoutine);
     { Bind each type parameter to its argument's type in the current scope.
       Every argument is resolved before any parameter is bound, so an argument
       spelled like one of the parameters (TPair<V, K> inside a K, V generic)
@@ -2016,8 +2032,9 @@ type
     procedure CloseInstance(AInst: TOpenInstance; AObj: TGenericInstanceBase);
     function FindTypeByName(const AName: string): TTypeDesc;
     { Leaves the scopes above ADepth and the generic views after the first
-      AViewCount, for a type that belongs outside them; StepBack returns. }
-    function StepOut(AViewCount, ADepth: Int): TSetAside;
+      AViewCount, for a type that belongs outside them, where the scopes in
+      [AHideFrom, AHideTo) are hidden; StepBack returns. }
+    function StepOut(AViewCount, ADepth, AHideFrom, AHideTo: Int): TSetAside;
     procedure StepBack(ASide: TSetAside);
     function FindWaitingInstance(const AInstName: string): TWaitingInstance;
     procedure RejectBareIntfMethod(AAccess: TFieldAccessExpr;
@@ -2930,6 +2947,7 @@ begin
   FInstanceOwners := TObjectList.Create(False);
   FInstanceBodies := TObjectList.Create(False);
   FUnboundClasses := TObjectList.Create(False);
+  FLocalGenerics := TObjectList.Create(False);
   FUnboundIntfs := TObjectList.Create(False);
   FEnumMemberRefs       := TObjectList.Create(True);  { owns the holders }
   FEnumOrderCounter     := 0;
@@ -3041,6 +3059,7 @@ begin
   FInstanceOwners.Free();
   FInstanceBodies.Free();
   FUnboundClasses.Free();
+  FLocalGenerics.Free();
   FUnboundIntfs.Free();
   FGenericViews.Free();
   FBoundStatics.Free();
@@ -3249,6 +3268,8 @@ begin
     SemanticError(Format('Duplicate generic type name ''%s'': a generic type ' +
       'has one declaration in a unit or program, wherever it is declared; ' +
       'rename one of them', [ATD.Name]), ATD.Line, ATD.Col);
+  if FTable.ScopeDepth > FModuleScopeDepth then
+    FLocalGenerics.Add(ATD.Def);
   PrevUnit := FTable.RegisterGeneric(ATD.Name, ATD.Def, CurUnit);
   if PrevUnit <> '' then
     SemanticError(GenericCollisionMsg('Generic type', ATD.Name, PrevUnit, CurUnit),
@@ -7040,6 +7061,51 @@ begin
   Result := True;
 end;
 
+function TSemanticAnalyser.HideRoutine(const AInstName: string): THiddenRoutine;
+var
+  Args: TStringList;
+  Types: TObjectList;
+  Templ: TObject;
+  BrOpen, I: Int;
+begin
+  Result := nil;
+  BrOpen := StrPos('<', AInstName);
+  if (BrOpen < 0) or (FTable.ScopeDepth <= FModuleScopeDepth) then
+    Exit;
+  Templ := FTable.FindGeneric(StrHead(AInstName, BrOpen));
+  if (Templ = nil) or (FLocalGenerics.IndexOf(Templ) >= 0) then
+    Exit;
+  Args := TStringList.Create();
+  Types := TObjectList.Create(False);
+  try
+    SplitGenericArgs(StrCopyFrom(AInstName, BrOpen + 1,
+      Length(AInstName) - BrOpen - 2), Args);
+    for I := 0 to Args.Count - 1 do
+      Types.Add(Self.FindJudgedType(Args.Strings[I]));
+    Result := THiddenRoutine.Create();
+    Result.HideFrom := FTable.HideFrom;
+    Result.HideTo := FTable.HideTo;
+    FTable.PushScope();
+    FTable.HideScopes(FModuleScopeDepth, FTable.ScopeDepth - 1);
+    for I := 0 to Args.Count - 1 do
+      if Types.Items[I] <> nil then
+        FTable.Define(TSymbol.Create(Args.Strings[I], skType,
+          TTypeDesc(Types.Items[I])));
+  finally
+    Args.Free();
+    Types.Free();
+  end;
+end;
+
+procedure TSemanticAnalyser.ShowRoutine(AHidden: THiddenRoutine);
+begin
+  if AHidden = nil then
+    Exit;
+  FTable.PopScope();
+  FTable.HideScopes(AHidden.HideFrom, AHidden.HideTo);
+  AHidden.Free();
+end;
+
 procedure TSemanticAnalyser.LeaveGenericView;
 var
   F: TGenericViewFrame;
@@ -9174,12 +9240,16 @@ end;
 function TSemanticAnalyser.InstantiateGeneric(const ATypeName: string): TRecordTypeDesc;
 var
   Viewed, Hidden: Boolean;
+  Routine: THiddenRoutine;
 begin
   Self.BeginInstance(ATypeName, True);
   try
     Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
     if Hidden then
       Exit(nil);
+    Routine := nil;
+    if not Viewed then
+      Routine := Self.HideRoutine(ATypeName);
     BeginInstanceDeps();
     try
       try
@@ -9193,7 +9263,9 @@ begin
     finally
       EndInstanceDeps(Result);
       if Viewed then
-        LeaveGenericView();
+        LeaveGenericView()
+      else
+        Self.ShowRoutine(Routine);
     end;
   finally
     Self.EndInstance();
@@ -9203,12 +9275,16 @@ end;
 function TSemanticAnalyser.InstantiateGenericRecord(const ATypeName: string): TRecordTypeDesc;
 var
   Viewed, Hidden: Boolean;
+  Routine: THiddenRoutine;
 begin
   Self.BeginInstance(ATypeName, True);
   try
     Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
     if Hidden then
       Exit(nil);
+    Routine := nil;
+    if not Viewed then
+      Routine := Self.HideRoutine(ATypeName);
     BeginInstanceDeps();
     try
       try
@@ -9222,7 +9298,9 @@ begin
     finally
       EndInstanceDeps(Result);
       if Viewed then
-        LeaveGenericView();
+        LeaveGenericView()
+      else
+        Self.ShowRoutine(Routine);
     end;
   finally
     Self.EndInstance();
@@ -9232,19 +9310,25 @@ end;
 function TSemanticAnalyser.InstantiateGenericInterface(const ATypeName: string): TInterfaceTypeDesc;
 var
   Viewed, Hidden: Boolean;
+  Routine: THiddenRoutine;
 begin
   Self.BeginInstance(ATypeName, True);
   try
     Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
     if Hidden then
       Exit(nil);
+    Routine := nil;
+    if not Viewed then
+      Routine := Self.HideRoutine(ATypeName);
     BeginInstanceDeps();
     try
       Result := InstantiateGenericInterfaceCore(ATypeName);
     finally
       EndInstanceDeps(Result);
       if Viewed then
-        LeaveGenericView();
+        LeaveGenericView()
+      else
+        Self.ShowRoutine(Routine);
     end;
   finally
     Self.EndInstance();
@@ -9255,17 +9339,23 @@ function TSemanticAnalyser.InstantiateGenericProcType(
   const ATypeName: string): TProceduralTypeDesc;
 var
   Viewed, Hidden: Boolean;
+  Routine: THiddenRoutine;
 begin
   Self.BeginInstance(ATypeName, False);
   try
     Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(ATypeName)), ATypeName, True, Hidden);
     if Hidden then
       Exit(nil);
+    Routine := nil;
+    if not Viewed then
+      Routine := Self.HideRoutine(ATypeName);
     try
       Result := InstantiateGenericProcTypeCore(ATypeName);
     finally
       if Viewed then
-        LeaveGenericView();
+        LeaveGenericView()
+      else
+        Self.ShowRoutine(Routine);
     end;
   finally
     Self.EndInstance();
@@ -10123,7 +10213,8 @@ begin
   Inst.Busy := True;
   Aside := nil;
   if FTypeBlock <> nil then
-    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth,
+      FTypeBlockHideFrom, FTypeBlockHideTo);
   try
     if Inst.Def = nil then
       Self.InstantiateGeneric(Inst.InstName)
@@ -12331,7 +12422,8 @@ begin
   { asked for: what it waited for may be there now }
   Aside := nil;
   if FTypeBlock <> nil then
-    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth,
+      FTypeBlockHideFrom, FTypeBlockHideTo);
   try
     Self.FoldWaitingInstance(Waiting);
   finally
@@ -12425,7 +12517,8 @@ begin
     Sym.Free();
 end;
 
-function TSemanticAnalyser.StepOut(AViewCount, ADepth: Int): TSetAside;
+function TSemanticAnalyser.StepOut(AViewCount, ADepth, AHideFrom,
+  AHideTo: Int): TSetAside;
 var
   First: TGenericViewFrame;
 begin
@@ -12447,6 +12540,10 @@ begin
         FGenericViews.Items[FGenericViews.Count - 1]));
   end;
   Result.Scopes := FTable.TakeScopes(ADepth);
+  { what is hidden here may be seen there, as by a local type }
+  Result.HideFrom := FTable.HideFrom;
+  Result.HideTo := FTable.HideTo;
+  FTable.HideScopes(AHideFrom, AHideTo);
   Result.InClass := FCurrentClass;
   Result.MethodOwner := FCurrentMethodOwner;
   Result.Body := FNestedTypeOwner;
@@ -12461,6 +12558,7 @@ begin
   FCurrentMethodOwner := ASide.MethodOwner;
   FNestedTypeOwner := ASide.Body;
   FTable.PutBackScopes(ASide.Scopes);
+  FTable.HideScopes(ASide.HideFrom, ASide.HideTo);
   while ASide.Views.Count > 0 do
     FGenericViews.Add(ASide.Views.Extract(
       ASide.Views.Items[ASide.Views.Count - 1]));
@@ -13466,7 +13564,8 @@ begin
   Inst := TGenericInstanceBase(AOpen.Desc.GenericInst);
   Aside := nil;
   if FTypeBlock <> nil then
-    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+    Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth,
+      FTypeBlockHideFrom, FTypeBlockHideTo);
   try
     if not IsInstance then
     begin
@@ -16292,7 +16391,8 @@ begin
   begin
     Aside := nil;
     if FTypeBlock <> nil then
-      Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+      Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth,
+        FTypeBlockHideFrom, FTypeBlockHideTo);
     Self.BeginInstance(Inst.InstName, True);
     try
       Viewed := EnterGenericView(FTable.GenericDeclUnit(GenericTypeBaseName(
@@ -16364,7 +16464,8 @@ begin
   SavedUseDepth := FUseViewDepth;
   { the record is code of its block, outside the generic whose constant asked
     for the size, and outside the scope that binds its type parameters }
-  Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth);
+  Aside := Self.StepOut(FTypeBlockViews, FTypeBlockDepth,
+    FTypeBlockHideFrom, FTypeBlockHideTo);
   if Owner = nil then
     Self.PushConstContext(Decl.Name)
   else
@@ -16428,7 +16529,7 @@ var
   OuterIsInterface, OuterDeclaring: Boolean;
   OuterPending: TStringList;
   OuterWaiting: TObjectList;
-  OuterDepth, OuterViews, OuterLimit, OuterEnd: Int;
+  OuterDepth, OuterViews, OuterLimit, OuterEnd, OuterHideFrom, OuterHideTo: Int;
 begin
   OuterLimit := FEnumLimit;
   OuterEnd := FEnumBlockEnd;
@@ -16449,6 +16550,10 @@ begin
   OuterViews := FTypeBlockViews;
   FTypeBlockDepth := FTable.ScopeDepth;
   FTypeBlockViews := FGenericViews.Count;
+  OuterHideFrom := FTypeBlockHideFrom;
+  OuterHideTo := FTypeBlockHideTo;
+  FTypeBlockHideFrom := FTable.HideFrom;
+  FTypeBlockHideTo := FTable.HideTo;
   OuterDeclaring := FDeclaring;
   FDeclaring := True;
   OuterWaiting := FWaitingInstances;
@@ -16461,6 +16566,8 @@ begin
     FEnumBlockEnd := OuterEnd;
     FTypeBlockDepth := OuterDepth;
     FTypeBlockViews := OuterViews;
+    FTypeBlockHideFrom := OuterHideFrom;
+    FTypeBlockHideTo := OuterHideTo;
     FWaitingInstances.Free();
     FWaitingInstances := OuterWaiting;
     FPendingNames.Free();
@@ -25467,7 +25574,7 @@ begin
   if Depth = 0 then
     Depth := FTable.ScopeDepth;
   SavedPinning := FPinning;
-  Aside := Self.StepOut(0, Depth);
+  Aside := Self.StepOut(0, Depth, 0, 0);
   FTable.PushScope();
   try
     FPinning := 0;
