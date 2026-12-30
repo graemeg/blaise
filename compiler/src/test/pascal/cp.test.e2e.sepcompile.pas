@@ -40,6 +40,10 @@ type
     procedure RunWarmSetLibProgram(const ATag, AProgSrc, AExpected: string);
     { The unit and its program give AWant compiled together, and with the
       unit read from its compiled interface, its source gone. }
+    { AProg writes AWant with the units AUnits, each after those it uses, from
+      source and from their cached interfaces. }
+    procedure AssertUnitsFromSourceAndCache(const AUnits,
+      ASources: array of string; const AProg, AProgSrc, AWant: string);
     procedure AssertFromSourceAndCache(const AUnit, AUnitSrc, AProg, AProgSrc,
       AWant: string;
       const AUnit2: string = ''; const AUnit2Src: string = '');
@@ -124,6 +128,9 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { a generic's fields have the types that its unit's interface section
+      uses, not those of a unit the implementation section uses }
+    procedure TestGenericSeesInterfaceUses_FromCache;
     { an indexed property of an interface }
     procedure TestIndexedInterfaceProperty_FromCache;
     { overloads called through an interface that comes from the cache }
@@ -2778,6 +2785,108 @@ begin
   AssertFromSourceAndCache('qe', UnitSrc, 'qep', ProgSrc,
     '8' + #10 +
     '10' + #10);
+end;
+
+procedure TSepCompileTests.AssertUnitsFromSourceAndCache(const AUnits,
+  ASources: array of string; const AProg, AProgSrc, AWant: string);
+var
+  Path, Captured, Tag: string;
+  I, Rc, Pass: Int;
+begin
+  if not ToolchainAvailable() then
+  begin
+    Fail('toolchain missing — compiler or RTL not found');
+    Exit;
+  end;
+  for I := 0 to Length(AUnits) - 1 do
+  begin
+    DeleteFile(FScratch + '/' + AUnits[I] + '.o');
+    WriteFile(FScratch + '/' + AUnits[I] + '.pas', ASources[I]);
+  end;
+  WriteFile(FScratch + '/' + AProg + '.pas', AProgSrc);
+  for Pass := 0 to 1 do
+  begin
+    Tag := AProg + ' pass ' + IntToStr(Pass);
+    if Pass = 1 then
+    begin
+      for I := 0 to Length(AUnits) - 1 do
+      begin
+        Path := FScratch + '/' + AUnits[I];
+        Rc := RunBlaise(['--source', Path + '.pas', '--output', Path + '.o',
+                         '--unit-path', FScratch,
+                         '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
+        AssertEquals(Tag + ' ' + AUnits[I] + ' (out: ' + Captured + ')', 0, Rc);
+      end;
+      for I := 0 to Length(AUnits) - 1 do
+        DeleteFile(FScratch + '/' + AUnits[I] + '.pas');
+    end;
+    Path := FScratch + '/' + AProg;
+    Rc := RunBlaise(['--source', Path + '.pas', '--output', Path,
+                     '--unit-path', FScratch,
+                     '--unit-path', ProjectRoot() + 'stdlib/src/main/pascal'], Captured);
+    AssertEquals(Tag + ' (out: ' + Captured + ')', 0, Rc);
+    Rc := RunBinary(Path, Captured);
+    AssertEquals(Tag, AWant, Captured);
+  end;
+end;
+
+procedure TSepCompileTests.TestGenericSeesInterfaceUses_FromCache;
+const
+  SrcQA =
+    '''
+    unit qa;
+    interface
+    type
+      TItem = record Na: Int; end;
+      TEn = (aA, aB, aC);
+      TObj = class Oa: Int; end;
+      IIt = interface function GA(): string; end;
+      TNum = Int16;
+    const KV = 11;
+    implementation
+    end.
+    ''';
+  SrcQB =
+    '''
+    unit qb;
+    interface
+    type
+      TItem = record Nb, Nc, Nd: string; end;
+      TEn = (bA, bB, bC, bD, bE, bF, bG, bH, bI, bJ);
+      TObj = class Ob: string; end;
+      IIt = interface function GB(X: Int): string; end;
+      TNum = string;
+    const KV = 'kvb';
+    implementation
+    end.
+    ''';
+  SrcNF =
+    '''
+    unit nf;
+    interface
+    uses qa;
+    type
+      TRG<T> = record F: TItem; V: T; end;
+      TCG<T> = class F: TItem; V: T; end;
+    var VR: TRG<Int>; VC: TCG<Int>;
+    procedure Fill();
+    function Sz(): Int;
+    implementation
+    uses qb;
+    procedure Fill(); begin VR.V := 77; VC := TCG<Int>.Create(); VC.V := 88; end;
+    function Sz(): Int; begin Result := SizeOf(VR); end;
+    end.
+    ''';
+  SrcNFP =
+    '''
+    program nfp;
+    uses qa, nf;
+    begin Fill(); WriteLn(SizeOf(VR), ' ', Sz(), ' ', VR.V, ' ', VC.V); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['qa', 'qb', 'nf'],
+    [SrcQA, SrcQB, SrcNF], 'nfp', SrcNFP,
+    '16 16 77 88' + #10);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;

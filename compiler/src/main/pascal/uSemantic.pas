@@ -410,6 +410,8 @@ type
                                            Empty during pure import phases. }
     FUnitChains:           TStringList;  { owned (case-insensitive) — unit names,
                                            parallel to FUnitChainLists. }
+    FUnitIntfChains:       TObjectList;  { owned — ... and that of its interface
+                                           section }
     FUnitChainLists:       TObjectList;  { owned — per unit, the uses chain its own
                                            implementation sees: System, interface
                                            uses, implementation uses.  A generic
@@ -542,6 +544,11 @@ type
     function  EnterGenericView(const ADeclUnit, AInstName: string;
                                AStrict: Boolean; out AHidden: Boolean): Boolean;
     procedure LeaveGenericView;
+    { Whether the generic view, if any, takes in what the implementation
+      section of its unit uses, as the bodies of its routines do; what it was
+      before. }
+    function  SeeImplUses(ASee: Boolean): Boolean;
+    function  IsPrivateTypeOf(const AUnit, AType: string): Boolean;
     { Hides the scopes of the routine that writes AInstName, an instance of a
       generic type of this module, while its members are looked up: they name
       what the module declares, but for the type arguments.  Nil if there is
@@ -2698,6 +2705,8 @@ type
     { A default argument's view: positions in it are the call site's, in
       the unit being analysed, so errors name no generic view. }
     AtCallSite: Boolean;
+    UnitIndex: Int;            { of DeclUnit in FUnitChains }
+    InImpl: Boolean;           { with the uses of its implementation section }
   end;
 
 { Split the argument list of a generic instance name -- the text between
@@ -2966,6 +2975,7 @@ begin
   FUnitChains           := TStringList.Create();
   FUnitChains.CaseSensitive := False;
   FUnitChainLists       := TObjectList.Create(True);
+  FUnitIntfChains       := TObjectList.Create(True);
   FGenericViews         := TObjectList.Create(True);
   FOwnSymbols := TStringList.Create();
   FAsmStmts := TObjectList.Create(False);
@@ -3072,6 +3082,7 @@ begin
   FGenericViews.Free();
   FBoundStatics.Free();
   FUnitChainLists.Free();
+  FUnitIntfChains.Free();
   FUnitChains.Free();
   FCurrentUsesChain.Free();
   FGenericFuncTemplates.Free();
@@ -6929,22 +6940,28 @@ end;
 procedure TSemanticAnalyser.RegisterUnitChain(const AUnit: string;
                                               AIntfUses, AImplUses: TStringList);
 var
-  Chain: TStringList;
+  Chain, IntfChain: TStringList;
   Idx, I: Int;
 begin
   if AUnit = '' then Exit;
-  { FUnitChains and FUnitChainLists are parallel: same index, same unit. }
+  { FUnitChains, FUnitChainLists and FUnitIntfChains are parallel: same
+    index, same unit. }
   Idx := FUnitChains.IndexOf(AUnit);
   if Idx >= 0 then
   begin
     Chain := TStringList(FUnitChainLists.Items[Idx]);
     Chain.Clear();
+    IntfChain := TStringList(FUnitIntfChains.Items[Idx]);
+    IntfChain.Clear();
   end
   else
   begin
     Chain := TStringList.Create();
     Chain.CaseSensitive := False;
     FUnitChainLists.Add(Chain);
+    IntfChain := TStringList.Create();
+    IntfChain.CaseSensitive := False;
+    FUnitIntfChains.Add(IntfChain);
     FUnitChains.Add(AUnit);
   end;
   if not SameText(AUnit, 'System') then
@@ -6953,6 +6970,7 @@ begin
     for I := 0 to AIntfUses.Count - 1 do
       if Chain.IndexOf(AIntfUses.Strings[I]) < 0 then
         Chain.Add(AIntfUses.Strings[I]);
+  IntfChain.AddStrings(Chain);
   if AImplUses <> nil then
     for I := 0 to AImplUses.Count - 1 do
       if Chain.IndexOf(AImplUses.Strings[I]) < 0 then
@@ -7062,11 +7080,35 @@ begin
   FGenericViews.Add(F);
   FCurrentUsesChain := TStringList.Create();
   FCurrentUsesChain.CaseSensitive := False;
-  Src := TStringList(FUnitChainLists.Items[Idx]);
-  for I := 0 to Src.Count - 1 do
-    FCurrentUsesChain.Add(Src.Strings[I]);
+  { a declaration of the interface section sees the uses of that alone, its
+    bodies those of both (SeeImplUses) }
+  F.UnitIndex := Idx;
+  F.InImpl := FTable.IsPrivateGeneric(GenericTypeBaseName(AInstName));
+  if F.InImpl then
+    Src := TStringList(FUnitChainLists.Items[Idx])
+  else
+    Src := TStringList(FUnitIntfChains.Items[Idx]);
+  FCurrentUsesChain.AddStrings(Src);
   FTable.SetGenericView(ADeclUnit, FTable.ScopeDepth, F.Pins);
   Result := True;
+end;
+
+function TSemanticAnalyser.SeeImplUses(ASee: Boolean): Boolean;
+var
+  F: TGenericViewFrame;
+begin
+  if FGenericViews.Count = 0 then
+    Exit(False);
+  F := TGenericViewFrame(FGenericViews.Items[FGenericViews.Count - 1]);
+  Result := F.InImpl;
+  if ASee = F.InImpl then
+    Exit;
+  F.InImpl := ASee;
+  FCurrentUsesChain.Clear();
+  if ASee then
+    FCurrentUsesChain.AddStrings(TStringList(FUnitChainLists.Items[F.UnitIndex]))
+  else
+    FCurrentUsesChain.AddStrings(TStringList(FUnitIntfChains.Items[F.UnitIndex]));
 end;
 
 function TSemanticAnalyser.HideRoutine(const AInstName: string): THiddenRoutine;
@@ -9532,6 +9574,20 @@ begin
     Format('generic function ''%s''', [AName]), AArgs, ALine, ACol), True, True);
 end;
 
+{ Whether AType, or the generic it is an instance of, is of the implementation
+  section of AUnit. }
+function TSemanticAnalyser.IsPrivateTypeOf(const AUnit, AType: string): Boolean;
+var
+  Sym: TSymbol;
+begin
+  if StrPos('<', AType) >= 0 then
+    Exit(FTable.IsPrivateGeneric(GenericTypeBaseName(AType)));
+  Sym := FTable.GlobalScope().LookupLocal(AType);
+  if (Sym = nil) or not SameText(Sym.OwningUnit, AUnit) then
+    Sym := Self.FindUnitSymbol(AUnit, AType);
+  Result := (Sym <> nil) and Sym.IsImplPrivate;
+end;
+
 function TSemanticAnalyser.InstantiateGenericMethod(
   AOwner: TRecordTypeDesc; const AInstName: string): TMethodDecl;
 var
@@ -9552,6 +9608,8 @@ begin
     if Hidden then
       Exit(nil);
     try
+      if Viewed and Self.IsPrivateTypeOf(DeclUnit, AOwner.Name) then
+        Self.SeeImplUses(True);
       { the method is written in its own class, whoever names the instance }
       FInstanceOwners.Items[FInstanceOwners.Count - 1] := nil;
       Self.SetBody(AOwner);
@@ -10979,6 +11037,7 @@ var
   SavedSite: TObject;
   ArgSyms: TObjectList;
   ArgSym: TSymbol;
+  ImplUses: Boolean;
 begin
   Result := nil;
 
@@ -11164,7 +11223,12 @@ begin
           FTable.Define(TSymbol.Create(Args.Strings[I], skType,
             ArgSym.TypeDesc));
       end;
-      AnalyseStandaloneDecl(NewMDecl);
+      ImplUses := Self.SeeImplUses(True);
+      try
+        AnalyseStandaloneDecl(NewMDecl);
+      finally
+        Self.SeeImplUses(ImplUses);
+      end;
     finally
       for I := 0 to Templ.TypeParams.Count - 1 do
         FActiveTypeParams.Delete(FActiveTypeParams.Count - 1);
@@ -18082,6 +18146,7 @@ var
   SavedMethodOwner: TRecordTypeDesc;
   SavedMethodDecl: TMethodDecl;
   SavedEnclosing: TMethodDecl;
+  ImplUses: Boolean;
 begin
   { Generic method (method-level <T>): its params/body reference the method's
     own type parameters, which are not in scope until a call site instantiates
@@ -18116,6 +18181,7 @@ begin
     own type's methods regardless of static-ness. }
   FCurrentMethodOwner := AClassType;
   { outside the scope of the parameters, which hide a static var }
+  ImplUses := Self.SeeImplUses(True);
   FTable.PushScope();
   Self.BindTypeStaticVars(AClassType);
   FTable.PushScope();
@@ -18178,6 +18244,7 @@ begin
     FTable.PopScope();
     Self.UnbindTypeStaticVars();
     FTable.PopScope();
+    Self.SeeImplUses(ImplUses);
     FCurrentClass := SavedClass;
     FCurrentEnclosingDecl := SavedEnclosing;
     FCurrentMethodOwner := SavedMethodOwner;
@@ -36261,6 +36328,8 @@ begin
     Viewed := False;
     if MD.AnonViewUnit <> '' then
       Viewed := EnterGenericView(MD.AnonViewUnit, MD.AnonViewInst, False, Hidden);
+    if Viewed then
+      Self.SeeImplUses(True);
     try
       if MD.AnonTypeNames <> nil then
       begin
