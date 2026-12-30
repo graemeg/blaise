@@ -60,6 +60,9 @@ type
     { --diagnostics=json: errors and warnings as JSON objects, one per line
       on stdout, for IDEs. }
     DiagnosticsJson: Boolean;
+    { --no-link: write the units' objects, but no program object or
+      executable (a library's build). }
+    NoLink: Boolean;
     SkipDepCodegen: Boolean;
 
     { Output-mode policy + selection input. EmitAsm picks the top driver (see

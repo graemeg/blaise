@@ -498,6 +498,10 @@ type
     { an outdated object earlier on the search path hid the build's own good
       one in --unit-cache, so every build compiled the unit again }
     procedure TestCachedObject_BehindOutdatedOne_IsReused;
+    { --no-link: a library's build needs its units' objects only }
+    procedure TestNoLink_WritesUnitObjectsOnly;
+    procedure TestNoLink_ErrorInUnit_Fails;
+    procedure TestNoLink_WithNoIncremental_IsRejected;
     { a program named after a unit in the build -- here one it reaches only
       through another unit -- is rejected: the x86-64 link left every
       program global unresolved }
@@ -8665,6 +8669,114 @@ begin
   { With both objects outdated the unit is still compiled again. }
   WriteUnits(3, 30);
   Build('build after an edit', '33');
+end;
+
+const
+  NoLinkUnitSrc =
+    '''
+    unit nlkunit;
+    interface
+    function Answer(): Int;
+    implementation
+    function Answer(): Int; begin Result := %s end;
+    end.
+    ''';
+  NoLinkProgSrc =
+    '''
+    program UseNlk;
+    uses nlkunit;
+    begin
+      WriteLn(Answer())
+    end.
+    ''';
+
+procedure TSepCompileTests.TestNoLink_WritesUnitObjectsOnly;
+const
+  Mark = 'reused-object-marker';
+var
+  Dir, ProgPas, Obj, Captured: string;
+  Rc: Int;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  Dir := FScratch + '/nlk';
+  ForceDirectories(Dir);
+  ProgPas := Dir + '/use_nlk.pas';
+  Obj := Dir + '/units/nlkunit.o';
+  { The scratch directory outlives a run. }
+  DeleteFile(Obj);
+  DeleteFile(Dir + '/prog');
+  WriteFile(Dir + '/nlkunit.pas', Format(NoLinkUnitSrc, ['42']));
+  WriteFile(ProgPas, NoLinkProgSrc);
+
+  Rc := RunBlaise(['--source', ProgPas, '--output', Dir + '/prog', '--no-link',
+                   '--unit-cache', Dir + '/units', '--unit-path', Dir], Captured);
+  AssertEquals('exit code (out: ' + Captured + ')', 0, Rc);
+  AssertTrue('the unit has its object', FileExists(Obj));
+  AssertFalse('no executable', FileExists(Dir + '/prog'));
+  AssertFalse('no assembly left behind', FileExists(Dir + '/prog.s'));
+
+  { The object is a complete one: a build that links takes it as it is.
+    Bytes after its end do no harm, and go when it is written again. }
+  WriteFile(Obj, ReadFile(Obj) + Mark);
+  Rc := RunBlaise(['--source', ProgPas, '--output', Dir + '/prog',
+                   '--unit-cache', Dir + '/units', '--unit-path', Dir], Captured);
+  AssertEquals('linking build (out: ' + Captured + ')', 0, Rc);
+  AssertTrue('the object is reused', Pos(Mark, ReadFile(Obj)) >= 0);
+  AssertEquals('program runs', 0, RunBinary(Dir + '/prog', Captured));
+  AssertEquals('program output', '42' + #10, Captured);
+
+  { --no-link needs no --output when --unit-cache says where objects go. }
+  DeleteFile(Obj);
+  Rc := RunBlaise(['--source', ProgPas, '--no-link',
+                   '--unit-cache', Dir + '/units', '--unit-path', Dir], Captured);
+  AssertEquals('without --output (out: ' + Captured + ')', 0, Rc);
+  AssertTrue('object without --output', FileExists(Obj));
+end;
+
+procedure TSepCompileTests.TestNoLink_ErrorInUnit_Fails;
+var
+  Dir, ProgPas, Captured: string;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  Dir := FScratch + '/nlkerr';
+  ForceDirectories(Dir);
+  ProgPas := Dir + '/use_nlk.pas';
+  WriteFile(Dir + '/nlkunit.pas', Format(NoLinkUnitSrc, ['Nowhere']));
+  WriteFile(ProgPas, NoLinkProgSrc);
+  AssertEquals('exit code', 1,
+    RunBlaise(['--source', ProgPas, '--output', Dir + '/prog', '--no-link',
+               '--unit-cache', Dir + '/units', '--unit-path', Dir], Captured));
+  AssertTrue('names the error (out: ' + Captured + ')',
+    Pos('Nowhere', Captured) >= 0);
+end;
+
+procedure TSepCompileTests.TestNoLink_WithNoIncremental_IsRejected;
+var
+  Dir, ProgPas, Captured: string;
+begin
+  if not FileExists(BlaisePath()) then
+  begin
+    Fail('blaise binary missing at ' + BlaisePath());
+    Exit
+  end;
+  Dir := FScratch + '/nlkinc';
+  ForceDirectories(Dir);
+  ProgPas := Dir + '/use_nlk.pas';
+  WriteFile(Dir + '/nlkunit.pas', Format(NoLinkUnitSrc, ['42']));
+  WriteFile(ProgPas, NoLinkProgSrc);
+  AssertEquals('exit code', 1,
+    RunBlaise(['--source', ProgPas, '--output', Dir + '/prog', '--no-link',
+               '--no-incremental', '--unit-path', Dir], Captured));
+  AssertTrue('says why (out: ' + Captured + ')',
+    Pos('--no-link cannot be used with --no-incremental', Captured) >= 0);
 end;
 
 procedure TSepCompileTests.TestProgramNamedAfterUnitInBuild_IsRejected;

@@ -140,6 +140,8 @@ begin
     'Omit dep unit bodies from emitted IR (separate-compilation path)'));
   WriteLn(FormatFlagLine('--no-incremental',
     'Disable per-unit .o emission; build a single whole-program object'));
+  WriteLn(FormatFlagLine('--no-link',
+    'Write the units'' .o files only: no program object, no executable'));
   WriteLn(FormatFlagLine('--static',
     'Force the freestanding, libc-free static binary (error when the'));
   WriteLn(FormatFlagLine('',
@@ -400,6 +402,7 @@ begin
   AFront.DiagnosticsJson := False;
   AFront.Backend        := bkNative;
   AFront.BackendExplicit := False;
+  AFront.NoLink         := False;
   AFront.SkipDepCodegen := False;
   AFront.EmitIfaceDir   := '';
   AFront.EmitXrefFile   := '';
@@ -436,6 +439,8 @@ begin
       Inc(I);
       AFront.Defines.Add(ParamStr(I));
     end
+    else if Arg = '--no-link' then
+      AFront.NoLink := True
     else if Arg = '--skip-dep-codegen' then
       { Omit dep unit bodies from the main codegen pass — every cross-
         unit call becomes an extern reference.  Caller is responsible
@@ -616,9 +621,16 @@ begin
     Exit;
   end;
   if (not AFront.EmitAsm) and (not AFront.DumpAST) and (not AFront.Check) and
-     (AFront.OutputFile = '') and (AFront.EmitTokensFile = '') then
+     (AFront.OutputFile = '') and (AFront.EmitTokensFile = '') and
+     not (AFront.NoLink and (AFront.UnitCacheDir <> '')) then
   begin
     WriteLn(StdErr, 'Error: --output is required (or use --emit-asm / --dump-ast / --check)');
+    Exit;
+  end;
+  if AFront.NoLink and not AFront.Incremental then
+  begin
+    WriteLn(StdErr, 'Error: --no-link cannot be used with --no-incremental, ',
+      'which writes no .o files for the units');
     Exit;
   end;
 
@@ -1615,6 +1627,12 @@ begin
       IsUnitMode := Parser.IsUnitTopLevel();
       if IsUnitMode then
       begin
+        if Front.NoLink and (OutputFile = '') and
+           not (EmitAsm or DumpAST or CheckOnly) then
+        begin
+          WriteLn(StdErr, 'Error: --output is required to compile a unit');
+          Halt(1);
+        end;
         TopUnit := Parser.ParseUnit();
         { The loader sets SourceFile on dependency units (uUnitLoader), but a
           unit compiled standalone via --source never had it set.  Without it
@@ -1910,6 +1928,11 @@ begin
       end;
       SkipDepCodegen := True;
     end;
+
+    { The units' objects are written; a unit as the top level is an object
+      itself and is never linked. }
+    if Front.NoLink and (not IsUnitMode) and (not EmitAsm) then
+      Halt(0);
 
     try
       { CG is an ICodeGen (ARC-managed) — no manual Free.  Backend
