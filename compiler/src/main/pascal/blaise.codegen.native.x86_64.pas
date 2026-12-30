@@ -613,7 +613,7 @@ type
     procedure EmitClassSection(ATypeDecls: TObjectList;
                                AGenericInstances: TObjectList;
                                ASymTable: TSymbolTable);
-    function ConstElemAsmDir(const AElemType: string): string;
+    function ConstElemAsmDir(ADecl: TConstDecl): string;
     procedure EmitMemberConstBlobs(AConstDecls: TObjectList);
     procedure EmitArrayConstData(ABlock: TBlock; const APrefix: string);
     { The data of the constants in FBodyConsts, which it empties. }
@@ -3996,18 +3996,17 @@ end;
 
 { Evaluate a string literal: register it in the pool if new, then emit
   leaq __sN+STR_LIT_HDR(%rip), %rax so %rax holds the Blaise data pointer. }
-{ Assembler data directive for one non-string array-const element of the named
-  element type.  Honours the element's real width (Boolean/Byte -> .byte,
+{ Assembler data directive for one non-string element of array const ADecl.  Honours the element's real width (Boolean/Byte -> .byte,
   Int64/pointer -> .quad, ...) so the emitted stride matches the subscript-read
   stride.  Defaults to .long (4-byte Integer) when the type is unknown. }
-function TX86_64Backend.ConstElemAsmDir(const AElemType: string): string;
+function TX86_64Backend.ConstElemAsmDir(ADecl: TConstDecl): string;
 var
   IsFloat: Boolean;
 begin
   { Float elements need a FLOAT directive: '.quad 0.25' silently
     mis-assembles (gas reads the mantissa text as an integer expression),
     so every element of a const Double array loaded as garbage. }
-  case Self.ConstElemSize(AElemType, IsFloat) of
+  case Self.ConstElemSize(ADecl, IsFloat) of
     1: Result := #9'.byte';
     2: Result := #9'.word';
     8: if IsFloat then Result := #9'.double' else Result := #9'.quad';
@@ -4068,7 +4067,7 @@ begin
       Self.Emit(Lbl + ':');
       for K := 0 to CD.ArrayElements.Count - 1 do
         Self.Emit(Format('%s %s',
-          [Self.ConstElemAsmDir(CD.ArrayElemType), CD.ArrayElements[K]]));
+          [Self.ConstElemAsmDir(CD), CD.ArrayElements[K]]));
     end;
   end;
 end;
@@ -4103,7 +4102,7 @@ begin
     else
       for E := 0 to CD.ArrayElements.Count - 1 do
         Self.Emit(Format('%s %s',
-          [Self.ConstElemAsmDir(CD.ArrayElemType), CD.ArrayElements[E]]));
+          [Self.ConstElemAsmDir(CD), CD.ArrayElements[E]]));
   end;
   FBodyConsts.Clear();
 end;
@@ -4182,7 +4181,7 @@ begin
       Self.Emit(Lbl + ':');
       for J := 0 to CD.ArrayElements.Count - 1 do
         Self.Emit(Format('%s %s',
-          [Self.ConstElemAsmDir(CD.ArrayElemType), CD.ArrayElements[J]]));
+          [Self.ConstElemAsmDir(CD), CD.ArrayElements[J]]));
     end;
   end;
   { Static (class-level) variables: register one shared global per IsClassVar

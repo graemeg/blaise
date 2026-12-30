@@ -913,6 +913,7 @@ type
     IsArrayConst:   Boolean;
     ArrayIndexType: string;   { enum type name used as index, e.g. 'TWeather' }
     ArrayElemType:  string;   { element type name, e.g. 'string', 'Integer' }
+    [Unretained] ArrayElemDesc: TTypeDesc;  { set by uSemantic: that type }
     ArrayElements:  TStringList; { ordered list of raw element values (strings or int literals);
                                    Objects[i] says how it was written, one of
                                    the cek constants, until semantic folds it }
@@ -3461,6 +3462,7 @@ begin
   Result.IsArrayConst        := ASrc.IsArrayConst;
   Result.ArrayIndexType      := ASrc.ArrayIndexType;
   Result.ArrayElemType       := ASrc.ArrayElemType;
+  Result.ArrayElemDesc       := ASrc.ArrayElemDesc;
   Result.ArrayIsRangeIndexed := ASrc.ArrayIsRangeIndexed;
   Result.ArrayLowBound       := ASrc.ArrayLowBound;
   Result.ArrayHighBound      := ASrc.ArrayHighBound;

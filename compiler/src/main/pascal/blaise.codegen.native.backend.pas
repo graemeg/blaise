@@ -245,8 +245,7 @@ type
       every spelling of a type -- a builtin alias such as Int16 or QWord, or a
       user alias -- gets its real width; builtin names map directly when
       there is no table.  Unknown names default to 4 (an Integer). }
-    function  ConstElemSize(const AElemType: string;
-                            out AIsFloat: Boolean): Int;
+    function  ConstElemSize(ADecl: TConstDecl; out AIsFloat: Boolean): Int;
 
     { ---- ARC walk primitives (abstract per-CPU leaves) ---- }
 
@@ -1001,15 +1000,18 @@ begin
   Self.ArcLeaveArrayWalk();
 end;
 
-function TNativeBackend.ConstElemSize(const AElemType: string;
+function TNativeBackend.ConstElemSize(ADecl: TConstDecl;
   out AIsFloat: Boolean): Int;
 var
+  ElemType: string;
   TD: TTypeDesc;
 begin
   AIsFloat := False;
-  TD := nil;
-  if FSymTable <> nil then
-    TD := FSymTable.FindType(AElemType);
+  ElemType := ADecl.ArrayElemType;
+  { another unit's type may have its name }
+  TD := ADecl.ArrayElemDesc;
+  if (TD = nil) and (FSymTable <> nil) then
+    TD := FSymTable.FindType(ElemType);
   if TD <> nil then
   begin
     if TD.Kind = tyDouble then
@@ -1029,28 +1031,28 @@ begin
   end;
   { No table (some callers build a codegen without one): the builtin
     spellings. }
-  if SameText(AElemType, 'Double') or SameText(AElemType, 'Float') or
-     SameText(AElemType, 'Float64') then
+  if SameText(ElemType, 'Double') or SameText(ElemType, 'Float') or
+     SameText(ElemType, 'Float64') then
   begin
     AIsFloat := True;
     Exit(8);
   end;
-  if SameText(AElemType, 'Single') or SameText(AElemType, 'Float32') then
+  if SameText(ElemType, 'Single') or SameText(ElemType, 'Float32') then
   begin
     AIsFloat := True;
     Exit(4);
   end;
-  if SameText(AElemType, 'Boolean') or SameText(AElemType, 'Byte') or
-     SameText(AElemType, 'UInt8') or SameText(AElemType, 'Int8') or
-     SameText(AElemType, 'ShortInt') or SameText(AElemType, 'AnsiChar') then
+  if SameText(ElemType, 'Boolean') or SameText(ElemType, 'Byte') or
+     SameText(ElemType, 'UInt8') or SameText(ElemType, 'Int8') or
+     SameText(ElemType, 'ShortInt') or SameText(ElemType, 'AnsiChar') then
     Exit(1);
-  if SameText(AElemType, 'SmallInt') or SameText(AElemType, 'Int16') or
-     SameText(AElemType, 'Word') or SameText(AElemType, 'UInt16') then
+  if SameText(ElemType, 'SmallInt') or SameText(ElemType, 'Int16') or
+     SameText(ElemType, 'Word') or SameText(ElemType, 'UInt16') then
     Exit(2);
-  if SameText(AElemType, 'Int64') or SameText(AElemType, 'UInt64') or
-     SameText(AElemType, 'QWord') or SameText(AElemType, 'PtrUInt') or
-     SameText(AElemType, 'Int') or SameText(AElemType, 'UInt') or
-     SameText(AElemType, 'Pointer') then
+  if SameText(ElemType, 'Int64') or SameText(ElemType, 'UInt64') or
+     SameText(ElemType, 'QWord') or SameText(ElemType, 'PtrUInt') or
+     SameText(ElemType, 'Int') or SameText(ElemType, 'UInt') or
+     SameText(ElemType, 'Pointer') then
     Exit(8);
   Result := 4;
 end;

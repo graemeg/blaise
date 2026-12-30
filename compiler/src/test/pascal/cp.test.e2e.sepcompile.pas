@@ -128,6 +128,16 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { the elements of an array constant have the size of their own type, not
+      of another unit's of the name }
+    procedure TestConstArrayOfContestedType_FromCache;
+    { an untyped constant keeps the type of a unit that its own unit does not
+      use }
+    procedure TestConstTypeOfUnusedUnit_FromCache;
+    { units that use two units with types of the same names, in opposite
+      orders, and a third that has such names in its implementation section:
+      each reads its own from the cache }
+    procedure TestSameNamedTypesOfTwoUnits_FromCache;
     { a generic's fields have the types that its unit's interface section
       uses, not those of a unit the implementation section uses }
     procedure TestGenericSeesInterfaceUses_FromCache;
@@ -2887,6 +2897,262 @@ begin
   AssertUnitsFromSourceAndCache(['qa', 'qb', 'nf'],
     [SrcQA, SrcQB, SrcNF], 'nfp', SrcNFP,
     '16 16 77 88' + #10);
+end;
+
+procedure TSepCompileTests.TestSameNamedTypesOfTwoUnits_FromCache;
+const
+  SrcBUA =
+    '''
+    unit bua;
+    interface
+    type
+      TItem = class public NA: Int64; end;
+      TRc = record RA: Int64; end;
+      IThing = interface function GetA(): Int; end;
+      TCol = (c1a, c1b);
+      TFn = function(X: Int): Int;
+      TBase = class public static var Cnt: Int64; public BA: Int64; end;
+    implementation
+    end.
+    ''';
+  SrcBUB =
+    '''
+    unit bub;
+    interface
+    type
+      TItem = class public Pad: Int64; NB: Int64; end;
+      TRc = record Pad: Int64; RB: Int64; end;
+      IThing = interface function GetB(): Int; end;
+      TCol = (c2a, c2b, c2c);
+      TFn = function(X: string): Int;
+      TBase = class public static var Cnt: Int64; public Pad: Int64; BB: Int64; end;
+    implementation
+    end.
+    ''';
+  SrcBUC =
+    '''
+    unit buc;
+    interface
+    procedure Hush();
+    implementation
+    type TItem = record Z: Byte; end; TCol = (zz); TRc = class end; TBase = record Q: Int; end;
+    IThing = interface end;
+    procedure Hush(); var I: TItem; begin I.Z := 1 end;
+    end.
+    ''';
+  SrcBUX =
+    '''
+    unit bux;
+    interface
+    uses bub, bua, Generics.Collections;
+    type
+      TThingA = class(TObject, IThing) function GetA(): Int; end;
+      TPrivA = class(TBase)
+        F: TItem; R: TRc; I: IThing; C: TCol; Fn: TFn; P: ^TRc; A: array[0..1] of TRc; D: array of TRc;
+        M: TDictionary<string, TItem>; S: set of TCol;
+        procedure Keep(); function Kept(): TItem;
+        function Mk(const AR: TRc; AI: IThing; AC: TCol = c1b): TItem;
+      end;
+      TDerA = class(TList<TItem>) end;
+      TBoxA<T> = class V: T; W: TItem; function Sz(): Int64; end;
+      IConA = interface function Conv(A: TItem): TRc; end;
+      TConA = class(TObject, IConA) function Conv(A: TItem): TRc; end;
+    var GA: TItem; GRA: TRc;
+    function FreeA(A: TItem; const R: TRc): TItem;
+    implementation
+    procedure TPrivA.Keep(); begin M := TDictionary<string, TItem>.Create(); M.Add('k', F) end;
+    function TPrivA.Kept(): TItem; begin Result := M['k'] end;
+    function TThingA.GetA(): Int; begin Result := 1 end;
+    function TPrivA.Mk(const AR: TRc; AI: IThing; AC: TCol): TItem;
+    begin Result := TItem.Create(); Result.NA := AR.RA + AI.GetA() + Ord(AC) * 100 end;
+    function TBoxA<T>.Sz(): Int64; begin Result := SizeOf(TRc) + W.NA end;
+    function TConA.Conv(A: TItem): TRc; begin Result.RA := A.NA * 2 end;
+    function FreeA(A: TItem; const R: TRc): TItem; begin Result := A; A.NA := A.NA + R.RA end;
+    end.
+    ''';
+  SrcBUY =
+    '''
+    unit buy;
+    interface
+    uses bua, bub, Generics.Collections;
+    type
+      TThingB = class(TObject, IThing) function GetB(): Int; end;
+      TPrivB = class(TBase)
+        F: TItem; R: TRc; I: IThing; C: TCol; Fn: TFn; P: ^TRc; A: array[0..1] of TRc; D: array of TRc;
+        M: TDictionary<string, TItem>; S: set of TCol;
+        procedure Keep(); function Kept(): TItem;
+        function Mk(const AR: TRc; AI: IThing; AC: TCol = c2c): TItem;
+      end;
+      TDerB = class(TList<TItem>) end;
+      TBoxB<T> = class V: T; W: TItem; function Sz(): Int64; end;
+      IConB = interface function Conv(A: TItem): TRc; end;
+      TConB = class(TObject, IConB) function Conv(A: TItem): TRc; end;
+    var GB: TItem; GRB: TRc;
+    function FreeB(A: TItem; const R: TRc): TItem;
+    implementation
+    procedure TPrivB.Keep(); begin M := TDictionary<string, TItem>.Create(); M.Add('k', F) end;
+    function TPrivB.Kept(): TItem; begin Result := M['k'] end;
+    function TThingB.GetB(): Int; begin Result := 2 end;
+    function TPrivB.Mk(const AR: TRc; AI: IThing; AC: TCol): TItem;
+    begin Result := TItem.Create(); Result.NB := AR.RB + AI.GetB() + Ord(AC) * 100 end;
+    function TBoxB<T>.Sz(): Int64; begin Result := SizeOf(TRc) + W.NB end;
+    function TConB.Conv(A: TItem): TRc; begin Result.RB := A.NB * 2 end;
+    function FreeB(A: TItem; const R: TRc): TItem; begin Result := A; A.NB := A.NB + R.RB end;
+    end.
+    ''';
+  SrcBUP =
+    '''
+    program bup;
+    uses bux, buy, buc;
+    var PA: TPrivA; LA: TDerA; XA: TBoxA<Int>; CA: IConA; PB: TPrivB; LB: TDerB; XB: TBoxB<Int>; CB: IConB;
+    begin
+      PA := TPrivA.Create(); PA.R.RA := 5; PA.BA := 3; PA.F := PA.Mk(PA.R, TThingA.Create());
+      PA.P := @PA.R; PA.A[1].RA := 8; SetLength(PA.D, 2); PA.D[1].RA := 9;
+      PA.Keep();
+      WriteLn(PA.F.NA, ' ', PA.P^.RA, ' ', PA.A[1].RA, ' ', PA.D[1].RA, ' ', PA.Kept().NA, ' ', PA.BA);
+      LA := TDerA.Create(); LA.Add(PA.F); WriteLn(LA[0].NA);
+      XA := TBoxA<Int>.Create(); XA.W := PA.F; WriteLn(XA.Sz());
+      CA := TConA.Create(); WriteLn(CA.Conv(PA.F).RA);
+      GA := PA.F; GRA.RA := 1; WriteLn(FreeA(GA, GRA).NA);
+      PB := TPrivB.Create(); PB.R.RB := 5; PB.BB := 3; PB.F := PB.Mk(PB.R, TThingB.Create());
+      PB.P := @PB.R; PB.A[1].RB := 8; SetLength(PB.D, 2); PB.D[1].RB := 9;
+      PB.Keep();
+      WriteLn(PB.F.NB, ' ', PB.P^.RB, ' ', PB.A[1].RB, ' ', PB.D[1].RB, ' ', PB.Kept().NB, ' ', PB.BB);
+      LB := TDerB.Create(); LB.Add(PB.F); WriteLn(LB[0].NB);
+      XB := TBoxB<Int>.Create(); XB.W := PB.F; WriteLn(XB.Sz());
+      CB := TConB.Create(); WriteLn(CB.Conv(PB.F).RB);
+      GB := PB.F; GRB.RB := 1; WriteLn(FreeB(GB, GRB).NB);
+      TPrivA.Cnt := 4; TPrivB.Cnt := 6; WriteLn(TPrivA.Cnt, TPrivB.Cnt);
+      Hush();
+    end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['bua', 'bub', 'buc', 'bux', 'buy'],
+    [SrcBUA, SrcBUB, SrcBUC, SrcBUX, SrcBUY], 'bup', SrcBUP,
+    '106 5 8 9 106 3' + #10 +
+    '106' + #10 +
+    '114' + #10 +
+    '212' + #10 +
+    '107' + #10 +
+    '207 5 8 9 207 3' + #10 +
+    '207' + #10 +
+    '223' + #10 +
+    '414' + #10 +
+    '208' + #10 +
+    '46' + #10);
+end;
+
+procedure TSepCompileTests.TestConstTypeOfUnusedUnit_FromCache;
+const
+  SrcKA =
+    '''
+    unit ka;
+    interface
+    type TEn = (aA, aB, aC); TCol = record X: Int; end;
+    implementation
+    end.
+    ''';
+  SrcKB =
+    '''
+    unit kb;
+    interface
+    type TEn = (bA, bB, bC); TCol = record Y: string; end;
+    implementation
+    end.
+    ''';
+  SrcKC =
+    '''
+    unit kc;
+    interface
+    uses ka;
+    const KE = aC;
+    type TH = class static const HE = aB; end;
+    implementation
+    end.
+    ''';
+  SrcKD =
+    '''
+    unit kd;
+    interface
+    uses kc, kb;
+    const KE2 = KE;
+    type TH2 = class static const HE2 = KE; end;
+    implementation
+    end.
+    ''';
+  SrcKQ1 =
+    '''
+    program kq1;
+    uses kb, ka, kc, kd;
+    procedure P(E: ka.TEn); begin Write('ka '); end;
+    begin P(KE); P(TH.HE); P(KE2); WriteLn(''); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['ka', 'kb', 'kc', 'kd'],
+    [SrcKA, SrcKB, SrcKC, SrcKD], 'kq1', SrcKQ1,
+    'ka ka ka ' + #10);
+end;
+
+procedure TSepCompileTests.TestConstArrayOfContestedType_FromCache;
+const
+  SrcLA =
+    '''
+    unit la;
+    interface
+    type TEn = (aA, aB, aC); TCol = record X, Z: Int; end; TNum = Int16; TSub = 1..5;
+    implementation
+    end.
+    ''';
+  SrcLB =
+    '''
+    unit lb;
+    interface
+    type TEn = (bA, bB, bC); TCol = record Y: Byte; end; TNum = Int64; TSub = 1..70000;
+    implementation
+    end.
+    ''';
+  SrcLC =
+    '''
+    unit lc;
+    interface
+    uses la;
+    type
+      TSR = array[0..1] of TCol; TSE = array[TEn] of TEn; TSN = array[0..2] of TNum; TSS = array[0..2] of TSub; TS2 = array[0..1, 0..1] of TNum;
+      TPN = ^TNum; TST = set of TEn; TSNest = array[0..1] of TSN;
+    implementation
+    end.
+    ''';
+  SrcLD =
+    '''
+    unit ld;
+    interface
+    uses lc, lb;
+    const
+      KR: TSR = ((X: 3; Z: 4), (X: 5; Z: 6));
+      KE: TSE = (aB, aC, aA);
+      KN: TSN = (1, 2, 3);
+      KSS: TSS = (3, 4, 5);
+      K2: TS2 = ((1, 2), (3, 4));
+      KST: TST = [aB];
+    type
+      TH = class F: TSN; G: TSE; static const HN: TSN = (7, 8, 9); static var VN: TSN; end;
+      TR = record A: TSN; B: TSR; C: TST; D: TPN; E: array of TSN; end;
+    var VN: TSN; V2: TS2; VP: TPN;
+    function F(const A: TSN): TSN;
+    implementation
+    function F(const A: TSN): TSN; begin Result := A; Result[1] := 9; end;
+    end.
+    ''';
+  SrcMA1 =
+    '''
+    program ma1;
+    uses la, lb, lc, ld;
+    begin WriteLn(KSS[0], ' ', KSS[1], ' ', KSS[2], ' ', SizeOf(KSS)); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['la', 'lb', 'lc', 'ld'],
+    [SrcLA, SrcLB, SrcLC, SrcLD], 'ma1', SrcMA1,
+    '3 4 5 3' + #10);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;

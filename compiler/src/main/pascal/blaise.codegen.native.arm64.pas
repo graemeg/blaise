@@ -20688,7 +20688,7 @@ begin
   Self.Emit(SecRodata());
   Self.Emit('.balign 8');
   Self.Emit(ALbl + ':');
-  case Self.ConstElemSize(ACD.ArrayElemType, IsFloat) of
+  case Self.ConstElemSize(ACD, IsFloat) of
     1: Dir := #9'.byte ';
     2: Dir := #9'.hword ';
     8: if IsFloat then Dir := #9'.double ' else Dir := #9'.quad ';

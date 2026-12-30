@@ -65,7 +65,28 @@ procedure ImportUnitInterface(AIface: TUnitInterface;
 
 implementation
 
+type
+  { What the names in a cached unit's interface mean: its own declarations
+    come first (TSymbolTable.Lookup), then those of the units it uses, the last
+    first, whatever other unit's declaration holds the name's place in the
+    table. }
+  TImportUses = class(TUsesChainProvider)
+    [Unretained] FAnalyser: TSemanticAnalyser;
+    [Unretained] FTable: TSymbolTable;
+    [Unretained] FIface: TUnitInterface;
+    FInImpl: Boolean;    { its implementation section, with the uses of both }
+    function FindIn(AUnits: TStringList; const AName: string): TSymbol;
+  public
+    constructor Create(AIface: TUnitInterface; ATable: TSymbolTable;
+      AAnalyser: TSemanticAnalyser);
+    function LookupViaUsesChain(const AName: string): TSymbol; override;
+    function FindUnitSymbol(const AUnit, AName: string): TSymbol; override;
+  end;
+
 var
+  { set while a unit is imported }
+  GImportUses: TImportUses;
+
   { Name of the type whose own members are currently being rebuilt from a
     cached interface, or '' outside that window.  Scopes the bare spelling
     of a nested type to its declaring type on the import path, exactly as
@@ -73,6 +94,57 @@ var
     Import runs single-threaded, one entry at a time, and every setter
     restores the previous value in a finally. }
   GNestedTypeOwner: string;
+
+constructor TImportUses.Create(AIface: TUnitInterface; ATable: TSymbolTable;
+  AAnalyser: TSemanticAnalyser);
+begin
+  inherited Create();
+  FIface := AIface;
+  FTable := ATable;
+  FAnalyser := AAnalyser;
+end;
+
+function TImportUses.FindIn(AUnits: TStringList; const AName: string): TSymbol;
+var
+  I: Int;
+begin
+  for I := AUnits.Count - 1 downto 0 do
+  begin
+    Result := FAnalyser.FindUnitSymbol(AUnits.Strings[I], AName);
+    if (Result <> nil) and not Result.IsImplPrivate then
+      Exit;
+  end;
+  Result := nil;
+end;
+
+function TImportUses.LookupViaUsesChain(const AName: string): TSymbol;
+begin
+  { the last unit to declare a name has its place }
+  Result := FTable.GlobalScope().LookupLocal(AName);
+  if (Result = nil) or (Result.OwningUnit = '') then
+    Exit(nil);
+  Result := nil;
+  if FInImpl then
+    Result := Self.FindIn(FIface.ImplUsedUnits, AName);
+  if Result = nil then
+    Result := Self.FindIn(FIface.UsedUnits, AName);
+  if Result = nil then
+    Result := FAnalyser.FindUnitSymbol('System', AName);
+end;
+
+function TImportUses.FindUnitSymbol(const AUnit, AName: string): TSymbol;
+begin
+  Result := FAnalyser.FindUnitSymbol(AUnit, AName);
+end;
+
+{ From here on the declaration AName of AIface is imported. }
+procedure StartEntry(AIface: TUnitInterface; ATable: TSymbolTable;
+  const AName: string);
+begin
+  ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(AName) >= 0;
+  if GImportUses <> nil then
+    GImportUses.FInImpl := ATable.DefineImplPrivate;
+end;
 
 { ----- Type-ref resolution -------------------------------------- }
 
@@ -132,6 +204,10 @@ begin
   if (Tail <> '') and (ASemantic <> nil) then
     Result := ASemantic.FindUnitSymbol(
       Copy(AName, 0, Length(AName) - Length(Tail) - 1), Tail);
+  { the unit being imported is not known to the analyser yet }
+  if (Tail <> '') and SameText(Copy(AName, 0, Length(AName) - Length(Tail) - 1),
+     ATable.DefineOwningUnit) then
+    Exit(ATable.Lookup(Tail));
   if (Tail = '') and (ASemantic <> nil) then
     Result := ASemantic.FindImportedBodyType(AName, ATable.DefineOwningUnit);
   if (Result = nil) or (Result.Kind <> skType) then
@@ -1586,7 +1662,7 @@ begin
   for I := 0 to AIface.Types.Count - 1 do
   begin
     Entry := TTypeEntry(AIface.Types.Items[I]);
-    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    StartEntry(AIface, ATable, Entry.Name);
     if Entry.IsGeneric or (Entry.Def is TGenericInterfaceDef) or
        (Entry.Def is TGenericProcDef) then
     begin
@@ -1640,7 +1716,7 @@ begin
   for I := 0 to Enums.Count - 1 do
   begin
     Entry := TTypeEntry(Enums.Items[I]);
-    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    StartEntry(AIface, ATable, Entry.Name);
     RegisterEnum(Entry, ATable, AIface.Name, ASemantic);
   end;
 
@@ -1650,7 +1726,7 @@ begin
   for I := 0 to AIface.Types.Count - 1 do
   begin
     Entry := TTypeEntry(AIface.Types.Items[I]);
-    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    StartEntry(AIface, ATable, Entry.Name);
     if Entry.IsGeneric or (Entry.Def is TGenericInterfaceDef) or
        (Entry.Def is TGenericProcDef) or (Entry.Def is TEnumTypeDef) then
       Continue;
@@ -1693,7 +1769,7 @@ begin
     Entry := TTypeEntry(AIface.Types.Items[I]);
     if not (Entry.Def is TProceduralTypeDef) then
       Continue;
-    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    StartEntry(AIface, ATable, Entry.Name);
     Sym := ATable.CurrentScope.LookupLocal(Entry.Name);
     if (Sym <> nil) and (Sym.TypeDesc is TProceduralTypeDesc) then
       FillProcType(Entry, TProceduralTypeDesc(Sym.TypeDesc), ATable, ASemantic);
@@ -1706,7 +1782,7 @@ begin
     Entry := TTypeEntry(AIface.Types.Items[I]);
     if Opened[I] = nil then
       Continue;
-    ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+    StartEntry(AIface, ATable, Entry.Name);
     if Entry.Def is TClassTypeDef then
       FillImportedNestedTypes(Opened[I],
         TClassTypeDef(Entry.Def).NestedTypeDecls, ATable,
@@ -1738,7 +1814,7 @@ begin
         Continue;
       end;
       Entry := TTypeEntry(AIface.Types.Items[I]);
-      ATable.DefineImplPrivate := AIface.ImplNames.IndexOf(Entry.Name) >= 0;
+      StartEntry(AIface, ATable, Entry.Name);
       FillClass(Entry, Opened[I], ATable, AIface.Name, ASemantic);
       Opened[I] := nil;
       Progress := True;
@@ -1748,6 +1824,8 @@ begin
         'Unit %s: a class whose ancestors are incomplete', [AIface.Name]);
   until not Progress;
   ATable.DefineImplPrivate := False;
+  if GImportUses <> nil then
+    GImportUses.FInImpl := False;
 end;
 
 { ----- Const registration --------------------------------------- }
@@ -1787,11 +1865,10 @@ begin
         Continue;
       end;
     end;
-    TypeDesc := ResolveTypeName(Entry.TypeRef.TypeName, ATable);
-    { 'set of TEnum', the type of an untyped set constant }
-    if (TypeDesc = nil) and (Entry.TypeRef.TypeName <> '') then
-      TypeDesc := ResolveImportTypeName(Entry.TypeRef.TypeName, ATable,
-        ASemantic);
+    { also 'set of TEnum', the type of an untyped set constant, and
+      'Unit.TEnum', of a unit this one does not use }
+    TypeDesc := ResolveImportTypeName(Entry.TypeRef.TypeName, ATable,
+      ASemantic);
 
     { Untyped const: derive a builtin TTypeDesc from the literal kind.
       Matches the shape AnalyseConstDecls registers — see uSemantic. }
@@ -2146,6 +2223,7 @@ procedure ImportUnitInterface(AIface: TUnitInterface;
 var
   I: Int;
   Saved: string;
+  Provider: TUsesChainProvider;
 begin
   { Belt-and-braces: even though each Register* now sets OwningUnit
     on its created TSymbols explicitly (task #44 step 1), also set
@@ -2153,6 +2231,14 @@ begin
     Define site picks up OwningUnit by default.  Restored on exit. }
   Saved := ATable.DefineOwningUnit;
   ATable.DefineOwningUnit := AIface.Name;
+  Provider := ATable.UsesChainProvider;
+  if ASemantic <> nil then
+  begin
+    GImportUses := TImportUses.Create(AIface, ATable, ASemantic);
+    ATable.UsesChainProvider := GImportUses;
+  end;
+  { the names were judged when the unit was compiled }
+  ATable.SuppressVisibility := ATable.SuppressVisibility + 1;
   try
     for I := 0 to AIface.GenericNames.Count - 1 do
       LinkUnitGeneric(AIface.GenericNames.Strings[I], AIface.Name, ATable);
@@ -2162,6 +2248,9 @@ begin
     RegisterRoutines(AIface, ATable, ASemantic);
     RegisterGenericRoutines(AIface, ATable, ASemantic);
   finally
+    ATable.SuppressVisibility := ATable.SuppressVisibility - 1;
+    ATable.UsesChainProvider := Provider;
+    GImportUses := nil;
     ATable.DefineOwningUnit := Saved;
   end;
 end;

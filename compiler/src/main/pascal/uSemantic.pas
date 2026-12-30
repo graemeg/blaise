@@ -810,6 +810,7 @@ type
       and enumeration member it declares, each forgotten as it is reached }
     procedure NotePendingTypes(ABlock: TBlock);
     procedure ForgetPendingType(TD: TTypeDecl);
+    function  RecordedTypeName(AType: TTypeDesc): string;
     procedure DefineScalarConst(ABlock: TBlock; AIndex: Int;
       CD: TConstDecl; TD: TTypeDesc);
     { Non-raising counterpart of EvalConstIntExpr: True (and AValue set) only
@@ -8255,6 +8256,7 @@ begin
     width.  Publish the element type and bounds exactly as the inline form
     carries them. }
   ElemTD := Dim.ElementType;
+  CD.ArrayElemDesc := ElemTD;
   if ElemTD.Kind = tyString then
     CD.ArrayElemType := 'string'
   else
@@ -15310,6 +15312,16 @@ begin
     RegisterUnitSymbol(Sym.OwningUnit, Sym);
 end;
 
+{ AType as a cached unit records it: with its unit, which an importer need not
+  use, when that is not the one being compiled. }
+function TSemanticAnalyser.RecordedTypeName(AType: TTypeDesc): string;
+begin
+  Result := AType.Name;
+  if (AType.OwningUnit <> '') and
+     not SameText(AType.OwningUnit, FCurrentUnitName) then
+    Result := TypeKeyName(AType);
+end;
+
 { Define the folded scalar constant CD (the AIndex-th of ABlock) with type TD. }
 procedure TSemanticAnalyser.DefineScalarConst(ABlock: TBlock; AIndex: Int;
   CD: TConstDecl; TD: TTypeDesc);
@@ -15323,7 +15335,7 @@ begin
     Integer). }
   if (CD.TypeName = '') and (TD <> nil) and (TD <> FTable.TypeString) and
      (TD <> FTable.TypeDouble) and (TD <> FTable.TypeInteger) then
-    CD.TypeName := TD.Name;
+    CD.TypeName := Self.RecordedTypeName(TD);
   Sym := TSymbol.Create(CD.Name, skConstant, TD);
   Sym.ConstValue := CD.IntVal;
   Sym.ConstString := CD.StrVal;
@@ -15643,7 +15655,7 @@ begin
       ConstArrayTypeSpelling(TStaticArrayTypeDesc(ATD).ElementType);
   end
   else if ATD <> nil then
-    Result := ATD.Name
+    Result := TypeKeyName(ATD)
   else
     Result := '';
 end;
@@ -15763,6 +15775,7 @@ begin
       if ElemTD = nil then
         SemanticError(Format('Unknown element type ''%s'' in array const ''%s''',
           [CD.ArrayElemType, CD.Name]), CD.Line, CD.Col);
+      CD.ArrayElemDesc := ElemTD;
       if CD.ArrayIsRangeIndexed then
         ArrTD := Self.BuildConstArrayType(CD, ElemTD)
       else
@@ -16688,7 +16701,7 @@ begin
   if (CD.TypeName = '') and (ParType <> FTable.TypeString) and
      (ParType <> FTable.TypeDouble) and
      (ParType <> FTable.TypeInteger) then
-    CD.TypeName := ParType.Name;
+    CD.TypeName := Self.RecordedTypeName(ParType);
   { Qualified name only — TFoo.MaxItems.  The unqualified form is
     resolved through the owning type's scope (see AnalyseIdent), not
     by defining the bare member name globally. }
@@ -17934,6 +17947,7 @@ begin
             if ElemTD = nil then
               SemanticError(Format('Unknown element type ''%s'' in class array const ''%s''',
                 [CD.ArrayElemType, CD.Name]), CD.Line, CD.Col);
+            CD.ArrayElemDesc := ElemTD;
             if CD.ArrayIsRangeIndexed then
               ArrTD := Self.BuildConstArrayType(CD, ElemTD)
             else
@@ -21583,6 +21597,7 @@ begin
         'Initialisers for multi-dimensional arrays are not yet supported',
         CD.Line, CD.Col);
     CD.ArrayElemType := SAT.ElementType.Name;
+    CD.ArrayElemDesc := SAT.ElementType;
     CD.ArrayLowBound := SAT.LowBound;
     CD.ArrayHighBound := SAT.HighBound;
     CD.ArrayIsRangeIndexed := True;
