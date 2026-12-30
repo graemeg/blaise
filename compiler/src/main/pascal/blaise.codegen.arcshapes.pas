@@ -74,24 +74,16 @@ end;
 { Interface (itab) dispatch has no ResolvedMethod: recover the var/out
   param flags from the interface type's method table (parent chain
   included) and mark local args passed by reference. }
-procedure MarkIntfVarArgs(AIntf: TTypeDesc; const AMethName: string;
+procedure MarkIntfVarArgs(AIntf: TTypeDesc; AMethod: Int;
   AArgs: TObjectList; ASet: TStringList);
 var
   It: TInterfaceTypeDesc;
-  MI, I: Int;
+  I: Int;
 begin
   if (AIntf = nil) or (AIntf.Kind <> tyInterface) or (AArgs = nil) then Exit;
   It := TInterfaceTypeDesc(AIntf);
-  MI := -1;
-  while It <> nil do
-  begin
-    MI := It.MethodIndex(AMethName);
-    if MI >= 0 then Break;
-    It := It.Parent;
-  end;
-  if MI < 0 then Exit;
   for I := 0 to AArgs.Count - 1 do
-    if It.MethodParamIsVar(MI, I) then
+    if It.MethodParamIsVar(AMethod, I) then
       MarkVarArg(TASTExpr(AArgs.Items[I]), ASet);
 end;
 
@@ -188,7 +180,7 @@ begin
     begin
       { Interface (itab) dispatch and proc-field calls carry no
         ResolvedMethod — recover param modes from the type. }
-      MarkIntfVarArgs(MC.ResolvedClassType, MC.Name, MC.Args, ASet);
+      MarkIntfVarArgs(MC.ResolvedClassType, MC.IntfMethod, MC.Args, ASet);
       if MC.IsProcFieldCall and (MC.ResolvedProcType <> nil) then
         MarkProcTypeVarArgs(MC.ResolvedProcType, MC.Args, ASet);
       for I := 0 to MC.Args.Count - 1 do
@@ -360,7 +352,7 @@ begin
       end
     else
     begin
-      MarkIntfVarArgs(MCall.ResolvedClassType, MCall.Name, MCall.Args, ASet);
+      MarkIntfVarArgs(MCall.ResolvedClassType, MCall.IntfMethod, MCall.Args, ASet);
       if MCall.IsProcFieldCall and (MCall.ResolvedProcType <> nil) then
         MarkProcTypeVarArgs(MCall.ResolvedProcType, MCall.Args, ASet);
       for I := 0 to MCall.Args.Count - 1 do

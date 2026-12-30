@@ -843,7 +843,7 @@ type
     procedure EmitInterfaceCall(const AObjName: string; AIsGlobal: Boolean;
                                 AIsVarParam: Boolean;
                                 AIntf: TInterfaceTypeDesc;
-                                const AMethName: string; AArgs: TObjectList;
+                                AMethod: Int; AArgs: TObjectList;
                                 AObjExpr: TASTExpr;
                                 AResType: TTypeDesc;
                                 ADiscardIntfRet: Boolean = False);
@@ -895,7 +895,7 @@ type
     procedure EmitFatCalleeCopy(ACallee: TASTExpr; AIsRef: Boolean);
     function  IsFatValueCast(AExpr: TASTExpr): Boolean;
     procedure EmitInterfaceFieldCall(AFld: TFieldInfo; AIntf: TInterfaceTypeDesc;
-                                const AMethName: string; AArgs: TObjectList;
+                                AMethod: Int; AArgs: TObjectList;
                                 AResType: TTypeDesc;
                                      ADiscardIntfRet: Boolean = False);
     { Emit typeinfo / itab / impllist blocks for interfaces and the classes
@@ -1565,17 +1565,17 @@ type
     function IsOwnedClassOperand(AExpr: TASTExpr): Boolean;
     procedure EmitReleaseParkedClass;
     function IntfParamIsOpenArray(AIntf: TInterfaceTypeDesc;
-      const AMethName: string; AIndex: Int): Boolean;
-    function IntfParamTypeAt(AIntf: TInterfaceTypeDesc; const AMethName: string;
+      AMethod: Int; AIndex: Int): Boolean;
+    function IntfParamTypeAt(AIntf: TInterfaceTypeDesc; AMethod: Int;
       AIndex: Int; AArg: TASTExpr): TTypeDesc;
     function IntfArgSlotClasses(AIntf: TInterfaceTypeDesc;
-      const AMethName: string; AArgs: TObjectList; const AVFlags: string;
+      AMethod: Int; AArgs: TObjectList; const AVFlags: string;
       AHK: TList<Int>): TList<Int>;
-    function IntfArgIsPair(AIntf: TInterfaceTypeDesc; const AMethName: string;
+    function IntfArgIsPair(AIntf: TInterfaceTypeDesc; AMethod: Int;
       AArgs: TObjectList; AIndex: Int; const AVFlags: string;
       AHK: TList<Int>): Boolean;
     function PushIntfCallArgs(AIntf: TInterfaceTypeDesc;
-      const AMethName: string; AArgs: TObjectList; const AVFlags: string;
+      AMethod: Int; AArgs: TObjectList; const AVFlags: string;
       AHD: TList<Int>; AHK: TList<Int>; AHTotal: Int;
       AHoistBase: Int): Int;
     { A scratch slot holding a threadvar's address: an indirect sret destination. }
@@ -1832,7 +1832,7 @@ type
     function  VarFlagAt(const AFlags: string; AIndex: Int): Boolean;
     function  OAFlagAt(const AFlags: string; AIndex: Int): Boolean;
     function  IntfHoistFlags(AIntf: TInterfaceTypeDesc;
-      const AMethName, AVarFlags: string): string;
+      AMethod: Int; const AVarFlags: string): string;
     { Total of the innermost open call frame — used by sret call paths to
       address a dest pointer saved just below the hoist region. }
     function  TopFrameTotal: Int;
@@ -5742,7 +5742,7 @@ procedure TX86_64Backend.EmitInterfaceCall(const AObjName: string;
                                            AIsGlobal: Boolean;
                                            AIsVarParam: Boolean;
                                            AIntf: TInterfaceTypeDesc;
-                                           const AMethName: string;
+                                           AMethod: Int;
                                            AArgs: TObjectList;
                                            AObjExpr: TASTExpr;
                                            AResType: TTypeDesc;
@@ -5795,11 +5795,11 @@ begin
     flags recorded on the interface type mark by-reference positions. }
   HD := TList<Int>.Create();
   HK := TList<Int>.Create();
-  VFlags := AIntf.MethodParamVarFlagsStr(AIntf.MethodIndex(AMethName));
+  VFlags := AIntf.MethodParamVarFlagsStr(AMethod);
   HTotal := Self.EmitArgHoist(nil, nil, False,
-    Self.IntfHoistFlags(AIntf, AMethName, VFlags), AArgs, HD, HK,
-    AIntf.MethodParams(AIntf.MethodIndex(AMethName)));
-  Pushed := Self.PushIntfCallArgs(AIntf, AMethName, AArgs, VFlags, HD, HK,
+    Self.IntfHoistFlags(AIntf, AMethod, VFlags), AArgs, HD, HK,
+    AIntf.MethodParams(AMethod));
+  Pushed := Self.PushIntfCallArgs(AIntf, AMethod, AArgs, VFlags, HD, HK,
     HTotal, 0);
   { Load obj (Self) into %r10 and the itab into %rax, then index the itab.
     For a field receiver the fat pointer is contiguous (obj at the field
@@ -5828,7 +5828,7 @@ begin
       Self.Emit(#9'popq %rax');
     end;
   end;
-  SlotOff := AIntf.MethodIndex(AMethName) * Ps;
+  SlotOff := AMethod * Ps;
   if SlotOff = 0 then
     Self.Emit(#9'movq (%rax), %r11')
   else
@@ -5836,7 +5836,7 @@ begin
   { Classify the pushed slots for the register-load phase, mirroring the
     push loop above: hoist-reloaded and var slots are integer; interface
     args are two integer slots (obj + itab); float args are xmm slots. }
-  SlotClasses := Self.IntfArgSlotClasses(AIntf, AMethName, AArgs, VFlags,
+  SlotClasses := Self.IntfArgSlotClasses(AIntf, AMethod, AArgs, VFlags,
     HK);
   if ADiscardIntfRet then
   begin
@@ -5894,7 +5894,7 @@ begin
 end;
 
 procedure TX86_64Backend.EmitInterfaceFieldCall(AFld: TFieldInfo;
-  AIntf: TInterfaceTypeDesc; const AMethName: string; AArgs: TObjectList;
+  AIntf: TInterfaceTypeDesc; AMethod: Int; AArgs: TObjectList;
   AResType: TTypeDesc; ADiscardIntfRet: Boolean);
 { Dispatch an interface method call through a class field.  The fat pointer
   lives at Self + AFld.Offset (obj) and Self + AFld.Offset + 8 (itab). }
@@ -5923,11 +5923,11 @@ begin
   { Same unknown-signature hoist as EmitInterfaceCall. }
   HD := TList<Int>.Create();
   HK := TList<Int>.Create();
-  VFlags := AIntf.MethodParamVarFlagsStr(AIntf.MethodIndex(AMethName));
+  VFlags := AIntf.MethodParamVarFlagsStr(AMethod);
   HTotal := Self.EmitArgHoist(nil, nil, False,
-    Self.IntfHoistFlags(AIntf, AMethName, VFlags), AArgs, HD, HK,
-    AIntf.MethodParams(AIntf.MethodIndex(AMethName)));
-  Pushed := Self.PushIntfCallArgs(AIntf, AMethName, AArgs, VFlags, HD, HK,
+    Self.IntfHoistFlags(AIntf, AMethod, VFlags), AArgs, HD, HK,
+    AIntf.MethodParams(AMethod));
+  Pushed := Self.PushIntfCallArgs(AIntf, AMethod, AArgs, VFlags, HD, HK,
     HTotal, 0);
   { Load Self and compute field base; use %r11 for base pointer. }
   Self.Emit(Format(#9'movq %s, %%r11', [Self.VarOperand('Self')]));
@@ -5936,14 +5936,14 @@ begin
   { Load obj into %r10, itab into %rax. }
   Self.Emit(#9'movq (%r11), %r10');
   Self.Emit(#9'movq 8(%r11), %rax');
-  SlotOff := AIntf.MethodIndex(AMethName) * 8;
+  SlotOff := AMethod * 8;
   if SlotOff = 0 then
     Self.Emit(#9'movq (%rax), %r11')
   else
     Self.Emit(Format(#9'movq %d(%%rax), %%r11', [SlotOff]));
   { Classify the pushed slots for the register-load phase, mirroring the
     push loop above (see EmitInterfaceCall). }
-  SlotClasses := Self.IntfArgSlotClasses(AIntf, AMethName, AArgs, VFlags,
+  SlotClasses := Self.IntfArgSlotClasses(AIntf, AMethod, AArgs, VFlags,
     HK);
   if ADiscardIntfRet then
   begin
@@ -12944,7 +12944,7 @@ begin
     { a chained receiver (R.F.Value) is an expression; EmitInterfaceCall
       loads obj/itab from it as for H.G.Greet() }
     Self.EmitInterfaceCall(FAE.RecordName, FAE.IsGlobal, FAE.IsVarParam,
-      TInterfaceTypeDesc(FAE.ResolvedClassType), FAE.FieldName, nil,
+      TInterfaceTypeDesc(FAE.ResolvedClassType), FAE.IntfMethod, nil,
       FAE.Base, FAE.ResolvedType);
     if (FAE.ResolvedType <> nil) and
        not (FAE.ResolvedType.Kind in [tyInt64, tyUInt64, tyPointer, tyClass,
@@ -14253,7 +14253,7 @@ begin
       empty — pass ACall.ObjExpr so obj/itab are loaded from the field's fat
       pointer rather than bogus _obj/_itab operands. }
     Self.EmitInterfaceCall(ACall.ObjectName, ACall.IsGlobal, ACall.IsVarParam,
-      TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.Name, ACall.Args,
+      TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.IntfMethod, ACall.Args,
       ACall.ObjExpr, ACall.ResolvedType);
     Exit;
   end;
@@ -15138,7 +15138,7 @@ begin
 end;
 
 function TX86_64Backend.IntfArgIsPair(AIntf: TInterfaceTypeDesc;
-  const AMethName: string; AArgs: TObjectList; AIndex: Int;
+  AMethod: Int; AArgs: TObjectList; AIndex: Int;
   const AVFlags: string; AHK: TList<Int>): Boolean;
 var
   Arg: TASTExpr;
@@ -15153,18 +15153,18 @@ begin
     Exit(True);
   if AHK.Get(AIndex) >= akRecCall then
     Exit(False);
-  if Self.IntfParamIsOpenArray(AIntf, AMethName, AIndex) then
+  if Self.IntfParamIsOpenArray(AIntf, AMethod, AIndex) then
     Exit(True);
   if Self.VarFlagAt(AVFlags, AIndex) then
     Exit(False);
   if (Arg.ResolvedType <> nil) and (Arg.ResolvedType.Kind = tyInterface) then
     Exit(True);
   Result := DeclaredIntfParamAt(
-    AIntf.MethodParams(AIntf.MethodIndex(AMethName)), AIndex) <> nil;
+    AIntf.MethodParams(AMethod), AIndex) <> nil;
 end;
 
 function TX86_64Backend.IntfArgSlotClasses(AIntf: TInterfaceTypeDesc;
-  const AMethName: string; AArgs: TObjectList; const AVFlags: string;
+  AMethod: Int; AArgs: TObjectList; const AVFlags: string;
   AHK: TList<Int>): TList<Int>;
 var
   I: Int;
@@ -15179,13 +15179,13 @@ begin
   for I := 0 to AArgs.Count - 1 do
   begin
     Arg := TASTExpr(AArgs.Items[I]);
-    if Self.IntfArgIsPair(AIntf, AMethName, AArgs, I, AVFlags, AHK) then
+    if Self.IntfArgIsPair(AIntf, AMethod, AArgs, I, AVFlags, AHK) then
     begin
       Result.Add(0);
       Result.Add(0);
     end
     else if (AHK.Get(I) < akRecCall) and not Self.VarFlagAt(AVFlags, I) and
-            IsFloatFamily(Self.IntfParamTypeAt(AIntf, AMethName, I, Arg)) then
+            IsFloatFamily(Self.IntfParamTypeAt(AIntf, AMethod, I, Arg)) then
       Result.Add(1)
     else
       Result.Add(0);
@@ -15193,7 +15193,7 @@ begin
 end;
 
 function TX86_64Backend.PushIntfCallArgs(AIntf: TInterfaceTypeDesc;
-  const AMethName: string; AArgs: TObjectList; const AVFlags: string;
+  AMethod: Int; AArgs: TObjectList; const AVFlags: string;
   AHD: TList<Int>; AHK: TList<Int>; AHTotal: Int;
   AHoistBase: Int): Int;
 var
@@ -15230,7 +15230,7 @@ begin
       Self.Emit(Format(#9'movq %d(%%rsp), %%rax', [Off]));
       Self.Emit(#9'pushq %rax');
     end
-    else if Self.IntfParamIsOpenArray(AIntf, AMethName, I) then
+    else if Self.IntfParamIsOpenArray(AIntf, AMethod, I) then
       { by value, var or out: the (data, high) pair }
       Self.PushOpenArrayArg(Arg)
     else if Self.VarFlagAt(AVFlags, I) then
@@ -15244,26 +15244,26 @@ begin
             (Arg.ResolvedType.Kind = tyInterface) then
       { a variable or an in-place value (call results were hoisted) }
       Self.PushIntfBorrowPair(Arg, True)
-    else if Self.IntfArgIsPair(AIntf, AMethName, AArgs, I, AVFlags, AHK) then
+    else if Self.IntfArgIsPair(AIntf, AMethod, AArgs, I, AVFlags, AHK) then
     begin
       { a class or nil bound to an interface parameter: narrowed to the
         declared interface through the class's static itab (an owned class
         transient was hoisted as a pair above) }
       ParamIntf := DeclaredIntfParamAt(
-        AIntf.MethodParams(AIntf.MethodIndex(AMethName)), I);
+        AIntf.MethodParams(AMethod), I);
       Self.PushIntfArg(Arg, ParamIntf);
     end
-    else if IsFloatFamily(Self.IntfParamTypeAt(AIntf, AMethName, I, Arg)) then
+    else if IsFloatFamily(Self.IntfParamTypeAt(AIntf, AMethod, I, Arg)) then
     begin
       { Float scalar argument: materialise to %xmm0 at the declared
         parameter's width and push its 8-byte bit pattern as one slot;
         EmitIntfRegArgs routes it into an xmm register. }
       Self.EmitExprToXmm0As(Arg,
-        Self.IntfParamTypeAt(AIntf, AMethName, I, Arg).Kind = tySingle);
+        Self.IntfParamTypeAt(AIntf, AMethod, I, Arg).Kind = tySingle);
       Self.Emit(#9'subq $8, %rsp');
       Self.Emit(#9'movsd %xmm0, 0(%rsp)');
     end
-    else if IsMethodPtrType(Self.IntfParamTypeAt(AIntf, AMethName, I, Arg)) then
+    else if IsMethodPtrType(Self.IntfParamTypeAt(AIntf, AMethod, I, Arg)) then
     begin
       { a closure or method pointer travels as the address of its pair }
       Self.EmitFatArgAddrToRax(Arg);
@@ -15274,7 +15274,7 @@ begin
       Self.EmitExprToEax(Arg);
       Self.Emit(#9'pushq %rax');
     end;
-    if Self.IntfArgIsPair(AIntf, AMethName, AArgs, I, AVFlags, AHK) then
+    if Self.IntfArgIsPair(AIntf, AMethod, AArgs, I, AVFlags, AHK) then
       Result := Result + 16
     else
       Result := Result + 8;
@@ -15282,20 +15282,20 @@ begin
 end;
 
 function TX86_64Backend.IntfParamIsOpenArray(AIntf: TInterfaceTypeDesc;
-  const AMethName: string; AIndex: Int): Boolean;
+  AMethod: Int; AIndex: Int): Boolean;
 var
   Params: TObjectList;
 begin
   { an interface method's AIndex'th parameter is an open array: it takes
     the (data pointer, high) pair, two integer slots -- a var or out one
     too, whose callee writes through the data pointer }
-  Params := AIntf.MethodParams(AIntf.MethodIndex(AMethName));
+  Params := AIntf.MethodParams(AMethod);
   Result := (Params <> nil) and (AIndex < Params.Count) and
     TIntfParamInfo(Params.Items[AIndex]).IsOpenArray;
 end;
 
 function TX86_64Backend.IntfParamTypeAt(AIntf: TInterfaceTypeDesc;
-  const AMethName: string; AIndex: Int; AArg: TASTExpr): TTypeDesc;
+  AMethod: Int; AIndex: Int; AArg: TASTExpr): TTypeDesc;
 var
   Params: TObjectList;
 begin
@@ -15304,7 +15304,7 @@ begin
     An Integer argument to a Double parameter must travel in an xmm register
     as a double, and a Double argument to a Single one as a single. }
   Result := AArg.ResolvedType;
-  Params := AIntf.MethodParams(AIntf.MethodIndex(AMethName));
+  Params := AIntf.MethodParams(AMethod);
   if (Params <> nil) and (AIndex < Params.Count) and
      (TIntfParamInfo(Params.Items[AIndex]).TypeDesc <> nil) and
      not TIntfParamInfo(Params.Items[AIndex]).IsOpenArray then
@@ -16548,13 +16548,13 @@ begin
   begin
     if ACall.IsImplicitSelf and (ACall.ImplicitBaseInfo <> nil) then
       Self.EmitInterfaceFieldCall(ACall.ImplicitBaseInfo,
-        TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.Name, ACall.Args,
+        TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.IntfMethod, ACall.Args,
         ACall.ResolvedReturnTypeDesc,
         (ACall.ResolvedReturnTypeDesc <> nil) and
         (ACall.ResolvedReturnTypeDesc.Kind = tyInterface))
     else
       Self.EmitInterfaceCall(ACall.ObjectName, ACall.IsGlobal, ACall.IsVarParam,
-        TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.Name, ACall.Args,
+        TInterfaceTypeDesc(ACall.ResolvedClassType), ACall.IntfMethod, ACall.Args,
         ACall.ObjExpr, ACall.ResolvedReturnTypeDesc,
         (ACall.ResolvedReturnTypeDesc <> nil) and
         (ACall.ResolvedReturnTypeDesc.Kind = tyInterface));
@@ -24310,12 +24310,14 @@ end;
   bound to one is not parked as a single saved word -- the open array needs
   its (data, high) pair, pushed in the argument loop. }
 function TX86_64Backend.IntfHoistFlags(AIntf: TInterfaceTypeDesc;
-  const AMethName, AVarFlags: string): string;
+  AMethod: Int; const AVarFlags: string): string;
 var
   Params: TObjectList;
   I: Int;
 begin
-  Params := AIntf.MethodParams(AIntf.MethodIndex(AMethName));
+  if AMethod < 0 then
+    raise ENativeCodeGenError.Create('internal: interface call without its method');
+  Params := AIntf.MethodParams(AMethod);
   if Params = nil then
     Exit(AVarFlags);
   Result := '';
@@ -29126,16 +29128,16 @@ begin
     the sret buffer (see EmitIntfSretCall for the layout rationale). }
   HD := TList<Int>.Create();
   HK := TList<Int>.Create();
-  VFlags := IntfD.MethodParamVarFlagsStr(IntfD.MethodIndex(ACall.Name));
+  VFlags := IntfD.MethodParamVarFlagsStr(ACall.IntfMethod);
   HTotal := Self.EmitArgHoist(nil, nil, False,
-    Self.IntfHoistFlags(IntfD, ACall.Name, VFlags), ACall.Args, HD, HK,
-    IntfD.MethodParams(IntfD.MethodIndex(ACall.Name)));
+    Self.IntfHoistFlags(IntfD, ACall.IntfMethod, VFlags), ACall.Args, HD, HK,
+    IntfD.MethodParams(ACall.IntfMethod));
   { Allocate and zero the 16-byte sret buffer. }
   Self.Emit(#9'subq $16, %rsp');
   Self.Emit(#9'movq $0, (%rsp)');
   Self.Emit(#9'movq $0, 8(%rsp)');
   ResH := Self.UnwIntfRecvOpen();
-  Pushed := Self.PushIntfCallArgs(IntfD, ACall.Name, ACall.Args, VFlags, HD,
+  Pushed := Self.PushIntfCallArgs(IntfD, ACall.IntfMethod, ACall.Args, VFlags, HD,
     HK, HTotal, 16);
   { Resolve the receiver: obj into %r10, itab into %rax. }
   if RecvOnStack then
@@ -29147,14 +29149,14 @@ begin
   else
     Self.EmitIntfRecvPair(ACall.ObjExpr, ACall.ObjectName, ACall.IsGlobal,
       ACall.IsVarParam, IntfD);
-  SlotOff := IntfD.MethodIndex(ACall.Name) * 8;
+  SlotOff := ACall.IntfMethod * 8;
   if SlotOff = 0 then
     Self.Emit(#9'movq (%rax), %r11')
   else
     Self.Emit(Format(#9'movq %d(%%rax), %%r11', [SlotOff]));
   { Consume args (base 2: %rdi = sret buffer, %rsi = receiver obj); spill
     overflow slots beyond the 4 remaining registers to the stack. }
-  SlotClasses := Self.IntfArgSlotClasses(IntfD, ACall.Name, ACall.Args,
+  SlotClasses := Self.IntfArgSlotClasses(IntfD, ACall.IntfMethod, ACall.Args,
     VFlags, HK);
   OverflowBytes := Self.EmitIntfRegArgs(SlotClasses, 2);
   SlotClasses.Free();
@@ -29206,6 +29208,7 @@ begin
   Result.Args := ACall.Args;
   Result.ObjExpr := ACall.ObjExpr;
   Result.ResolvedClassType := ACall.ResolvedClassType;
+  Result.IntfMethod := ACall.IntfMethod;
   Result.ResolvedMethod := ACall.ResolvedMethod;
   Result.ResolvedType := ACall.ResolvedReturnTypeDesc;
   Result.IsGlobal := ACall.IsGlobal;
@@ -29293,11 +29296,11 @@ begin
     BELOW any sret buffer space we reserve. }
   HD := TList<Int>.Create();
   HK := TList<Int>.Create();
-  VFlags := IntfD.MethodParamVarFlagsStr(IntfD.MethodIndex(ACall.Name));
+  VFlags := IntfD.MethodParamVarFlagsStr(ACall.IntfMethod);
   HTotal := Self.EmitArgHoist(nil, nil, False,
-    Self.IntfHoistFlags(IntfD, ACall.Name, VFlags), ACall.Args, HD, HK,
-    IntfD.MethodParams(IntfD.MethodIndex(ACall.Name)));
-  Pushed := Self.PushIntfCallArgs(IntfD, ACall.Name, ACall.Args, VFlags, HD,
+    Self.IntfHoistFlags(IntfD, ACall.IntfMethod, VFlags), ACall.Args, HD, HK,
+    IntfD.MethodParams(ACall.IntfMethod));
+  Pushed := Self.PushIntfCallArgs(IntfD, ACall.IntfMethod, ACall.Args, VFlags, HD,
     HK, HTotal, 0);
   { Resolve the receiver: obj into %r10, itab into %rax. }
   if RecvOnStack then
@@ -29309,13 +29312,13 @@ begin
   else
     Self.EmitIntfRecvPair(ACall.ObjExpr, ACall.ObjectName, ACall.IsGlobal,
       ACall.IsVarParam, IntfD);
-  SlotOff := IntfD.MethodIndex(ACall.Name) * 8;
+  SlotOff := ACall.IntfMethod * 8;
   if SlotOff = 0 then
     Self.Emit(#9'movq (%rax), %r11')
   else
     Self.Emit(Format(#9'movq %d(%%rax), %%r11', [SlotOff]));
 
-  SlotClasses := Self.IntfArgSlotClasses(IntfD, ACall.Name, ACall.Args,
+  SlotClasses := Self.IntfArgSlotClasses(IntfD, ACall.IntfMethod, ACall.Args,
     VFlags, HK);
   if RC = rcSret then
   begin

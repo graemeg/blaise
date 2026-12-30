@@ -48,6 +48,14 @@ type
     { An element written through a property that holds an object with a
       default property reaches the property's own field. }
     procedure TestRun_PropertyField_DefaultPropertyWrite;
+    { A call through an interface means the overload its arguments fit, as a
+      call of a class's method does. }
+    procedure TestRun_OverloadedMethods_CalledThroughInterface;
+    { A property of an interface is read and written by the overload that
+      takes its index and value. }
+    procedure TestRun_OverloadedAccessors_OfInterfaceProperty;
+    { ... also where the value of the property is itself indexed. }
+    procedure TestRun_OverloadedAccessor_Subscripted;
     procedure TestRun_PropertyAccessor_HiddenByDescendant;
     procedure TestRun_PropertyAccessor_MarkedOverload;
     { The types an interface local to a routine names, or an instance over a
@@ -664,6 +672,200 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src1, '1 1' + LE + '3 70' + LE, 0);
   AssertRunsOnAll(Src2, 'a' + LE + 'gogo' + LE + 'k' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_OverloadedMethods_CalledThroughInterface;
+const
+  Src1 = '''
+    program ov1;
+    type
+      TRec = record A, B, C: Int64; end;
+      IBase = interface
+        procedure P(const S: string); overload;
+        function Inh(A: Int): string; overload;
+        function Again(A: Int): string;
+      end;
+      IFoo = interface(IBase)
+        procedure P(I: Int); overload;
+        procedure P(I: Int; const S: string); overload;
+        procedure P(D: Float64); overload;
+        function F(I: Int): string; overload;
+        function F(const S: string): Int; overload;
+        function F(): Float64; overload;
+        function R(I: Int): TRec; overload;
+        function R(const S: string): TRec; overload;
+        function Self2(I: Int): IFoo; overload;
+        function Self2(const S: string): IFoo; overload;
+        procedure V(var I: Int); overload;
+        procedure V(var S: string); overload;
+        function Inh(const S: string): string; overload;
+        function Again(A: Int): string;
+        procedure Df(A: Int; B: Int = 7); overload;
+        procedure Df(const S: string; const T: string = 'dt'); overload;
+        procedure OA(const A: array of Int); overload;
+        procedure OA(const A: array of string); overload;
+      end;
+      TFoo = class(IFoo)
+        procedure P(const S: string); overload;
+        procedure P(I: Int); overload;
+        procedure P(I: Int; const S: string); overload;
+        procedure P(D: Float64); overload;
+        function F(I: Int): string; overload;
+        function F(const S: string): Int; overload;
+        function F(): Float64; overload;
+        function R(I: Int): TRec; overload;
+        function R(const S: string): TRec; overload;
+        function Self2(I: Int): IFoo; overload;
+        function Self2(const S: string): IFoo; overload;
+        procedure V(var I: Int); overload;
+        procedure V(var S: string); overload;
+        function Inh(A: Int): string; overload;
+        function Inh(const S: string): string; overload;
+        function Again(A: Int): string;
+        procedure Df(A: Int; B: Int = 7); overload;
+        procedure Df(const S: string; const T: string = 'dt'); overload;
+        procedure OA(const A: array of Int); overload;
+        procedure OA(const A: array of string); overload;
+      end;
+      THold = class
+        X: IFoo;
+        procedure Go();
+      end;
+      IG<T> = interface
+        procedure Put(V: T); overload;
+        procedure Put(V: T; N: Int); overload;
+        procedure Put(A, B, C: Int); overload;
+      end;
+      TG<T> = class(IG<T>)
+        procedure Put(V: T); overload;
+        procedure Put(V: T; N: Int); overload;
+        procedure Put(A, B, C: Int); overload;
+      end;
+    procedure TFoo.P(const S: string); begin WriteLn('str ', S); end;
+    procedure TFoo.P(I: Int); begin WriteLn('int ', I); end;
+    procedure TFoo.P(I: Int; const S: string); begin WriteLn('both ', I, S); end;
+    procedure TFoo.P(D: Float64); begin WriteLn('dbl ', Trunc(D * 10.0)); end;
+    function TFoo.F(I: Int): string; begin Result := 'three'; end;
+    function TFoo.F(const S: string): Int; begin Result := Length(S); end;
+    function TFoo.F(): Float64; begin Result := 2.5; end;
+    function TFoo.R(I: Int): TRec; begin Result.A := I; Result.C := 1; end;
+    function TFoo.R(const S: string): TRec; begin Result.A := Length(S); Result.C := 2; end;
+    function TFoo.Self2(I: Int): IFoo; begin WriteLn('self int'); Result := Self; end;
+    function TFoo.Self2(const S: string): IFoo; begin WriteLn('self str'); Result := Self; end;
+    procedure TFoo.V(var I: Int); begin I := I + 1; end;
+    procedure TFoo.V(var S: string); begin S := S + '!'; end;
+    function TFoo.Inh(A: Int): string; begin Result := 'inh int'; end;
+    function TFoo.Inh(const S: string): string; begin Result := 'inh str'; end;
+    function TFoo.Again(A: Int): string; begin Result := 'again'; end;
+    procedure TFoo.Df(A: Int; B: Int); begin WriteLn('df ', A, ' ', B); end;
+    procedure TFoo.Df(const S: string; const T: string); begin WriteLn('df ', S, ' ', T); end;
+    procedure TFoo.OA(const A: array of Int); begin WriteLn('oa int ', Length(A)); end;
+    procedure TFoo.OA(const A: array of string); begin WriteLn('oa str ', A[0]); end;
+    procedure TG<T>.Put(V: T); begin WriteLn('put 1'); end;
+    procedure TG<T>.Put(V: T; N: Int); begin WriteLn('put 2 ', N); end;
+    procedure TG<T>.Put(A, B, C: Int); begin WriteLn('put 3 ', C); end;
+    procedure THold.Go();
+    begin
+      X.P('field'); X.P(5); X.P(6, 'x'); X.P(1.5);
+    end;
+    var
+      X: IFoo;
+      H: THold;
+      G: IG<string>;
+      Rc: TRec;
+      I: Int;
+      S: string;
+    begin
+      X := TFoo.Create();
+      X.P('abc'); X.P(4); X.P(4, 'z'); X.P(2.5);
+      WriteLn(X.F(3)); WriteLn(X.F('four')); WriteLn(Trunc(X.F() * 10.0));
+      Rc := X.R(9); WriteLn(Rc.A, ' ', Rc.C);
+      Rc := X.R('hello'); WriteLn(Rc.A, ' ', Rc.C);
+      X.R('hello'); X.R(1); X.F(3);
+      X.Self2(1).Self2('a').P('chain');
+      X.Self2('d');
+      I := 1; S := 's'; X.V(I); X.V(S); WriteLn(I, S);
+      WriteLn(X.Inh(1), ',', X.Inh('q'), ',', X.Again(3));
+      X.Df(1); X.Df(1, 2); X.Df('a'); X.Df('a', 'b');
+      X.OA([1, 2, 3]); X.OA(['one']);
+      H := THold.Create(); H.X := X; H.Go(); H.X.P('chain2'); H.X.P(8);
+      G := TG<string>.Create();
+      G.Put('a'); G.Put('a', 5); G.Put(1, 2, 3);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, 'str abc' + LE + 'int 4' + LE + 'both 4z' + LE + 'dbl 25' + LE + 'three' + LE + '4' + LE + '25' + LE + '9 1' + LE + '5 2' + LE + 'self int' + LE + 'self str' + LE + 'str chain' + LE + 'self str' + LE + '2s!' + LE + 'inh int,inh str,again' + LE + 'df 1 7' + LE + 'df 1 2' + LE + 'df a dt' + LE + 'df a b' + LE + 'oa int 3' + LE + 'oa str one' + LE + 'str field' + LE + 'int 5' + LE + 'both 6x' + LE + 'dbl 15' + LE + 'str chain2' + LE + 'int 8' + LE + 'put 1' + LE + 'put 2 5' + LE + 'put 3 3' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_OverloadedAccessors_OfInterfaceProperty;
+const
+  Src1 = '''
+    program ov2;
+    type
+      IP = interface
+        function Get(const K: string): Int; overload;
+        function Get(I: Int): Int; overload;
+        procedure Put(const K: string; V: Int); overload;
+        procedure Put(I, V: Int); overload;
+        function Name(I: Int): string; overload;
+        function Name(): string; overload;
+        property Items[I: Int]: Int read Get write Put; default;
+        property Title: string read Name;
+      end;
+      TP = class(IP)
+        function Get(const K: string): Int; overload;
+        function Get(I: Int): Int; overload;
+        procedure Put(const K: string; V: Int); overload;
+        procedure Put(I, V: Int); overload;
+        function Name(I: Int): string; overload;
+        function Name(): string; overload;
+      end;
+    function TP.Get(const K: string): Int; begin Result := -1; end;
+    function TP.Get(I: Int): Int; begin Result := I * 2; end;
+    procedure TP.Put(const K: string; V: Int); begin WriteLn('put str'); end;
+    procedure TP.Put(I, V: Int); begin WriteLn('put ', I, ' ', V); end;
+    function TP.Name(I: Int): string; begin Result := 'wrong'; end;
+    function TP.Name(): string; begin Result := 'title'; end;
+    var X: IP;
+    begin
+      X := TP.Create();
+      WriteLn(X.Items[4]); X.Items[3] := 9; X[5] := 6; WriteLn(X[7]);
+      WriteLn(X.Title); WriteLn(X.Get('a')); X.Put('q', 1);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '8' + LE + 'put 3 9' + LE + 'put 5 6' + LE + '14' + LE + 'title' + LE + '-1' + LE + 'put str' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_OverloadedAccessor_Subscripted;
+const
+  Src1 = '''
+    program ob1;
+    uses Generics.Collections;
+    type
+      IX = interface
+        function L(I: Byte): TList<string>; overload;
+        function L(I: Int): TList<string>; overload;
+        property Ls[I: Byte]: TList<string> read L;
+      end;
+      TX = class(IX)
+        function L(I: Byte): TList<string>; overload;
+        function L(I: Int): TList<string>; overload;
+      end;
+    function ML(const S: string): TList<string>; begin Result := TList<string>.Create(); Result.Add(S); end;
+    function TX.L(I: Byte): TList<string>; begin Result := ML('byte'); end;
+    function TX.L(I: Int): TList<string>; begin Result := ML('int'); end;
+    var X: IX;
+    begin
+      X := TX.Create();
+      WriteLn(X.Ls[1].Get(0), ' ', X.Ls[1][0]);
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, 'byte byte' + LE, 0);
 end;
 
 procedure TE2EInterfaceTests.TestRun_PropertyAccessor_HiddenByDescendant;

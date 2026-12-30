@@ -124,6 +124,10 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { an indexed property of an interface }
+    procedure TestIndexedInterfaceProperty_FromCache;
+    { overloads called through an interface that comes from the cache }
+    procedure TestOverloadedInterfaceMethods_FromCache;
     { an element written through a list property with a private field, in a
       descendant that has a field of the name }
     procedure TestPrivateListProperty_FromCache;
@@ -2583,6 +2587,197 @@ const
 begin
   AssertFromSourceAndCache('hu', UnitSrc, 'hd2', ProgSrc,
     '5' + #10);
+end;
+
+procedure TSepCompileTests.TestOverloadedInterfaceMethods_FromCache;
+const
+  UnitSrc =
+    '''
+    unit ovu1;
+    interface
+    type
+      TRec = record A, B, C: Int64; end;
+      IBase = interface
+        procedure P(const S: string); overload;
+        function Inh(A: Int): string; overload;
+        function Again(A: Int): string;
+      end;
+      IFoo = interface(IBase)
+        procedure P(I: Int); overload;
+        procedure P(I: Int; const S: string); overload;
+        procedure P(D: Float64); overload;
+        function F(I: Int): string; overload;
+        function F(const S: string): Int; overload;
+        function F(): Float64; overload;
+        function R(I: Int): TRec; overload;
+        function R(const S: string): TRec; overload;
+        function Self2(I: Int): IFoo; overload;
+        function Self2(const S: string): IFoo; overload;
+        procedure V(var I: Int); overload;
+        procedure V(var S: string); overload;
+        function Inh(const S: string): string; overload;
+        function Again(A: Int): string;
+        procedure Df(A: Int; B: Int = 7); overload;
+        procedure Df(const S: string; const T: string = 'dt'); overload;
+        procedure OA(const A: array of Int); overload;
+        procedure OA(const A: array of string); overload;
+      end;
+      TFoo = class(IFoo)
+        procedure P(const S: string); overload;
+        procedure P(I: Int); overload;
+        procedure P(I: Int; const S: string); overload;
+        procedure P(D: Float64); overload;
+        function F(I: Int): string; overload;
+        function F(const S: string): Int; overload;
+        function F(): Float64; overload;
+        function R(I: Int): TRec; overload;
+        function R(const S: string): TRec; overload;
+        function Self2(I: Int): IFoo; overload;
+        function Self2(const S: string): IFoo; overload;
+        procedure V(var I: Int); overload;
+        procedure V(var S: string); overload;
+        function Inh(A: Int): string; overload;
+        function Inh(const S: string): string; overload;
+        function Again(A: Int): string;
+        procedure Df(A: Int; B: Int = 7); overload;
+        procedure Df(const S: string; const T: string = 'dt'); overload;
+        procedure OA(const A: array of Int); overload;
+        procedure OA(const A: array of string); overload;
+      end;
+      THold = class
+        X: IFoo;
+        procedure Go();
+      end;
+      IG<T> = interface
+        procedure Put(V: T); overload;
+        procedure Put(V: T; N: Int); overload;
+        procedure Put(A, B, C: Int); overload;
+      end;
+      TG<T> = class(IG<T>)
+        procedure Put(V: T); overload;
+        procedure Put(V: T; N: Int); overload;
+        procedure Put(A, B, C: Int); overload;
+      end;
+    implementation
+    procedure TFoo.P(const S: string); begin WriteLn('str ', S); end;
+    procedure TFoo.P(I: Int); begin WriteLn('int ', I); end;
+    procedure TFoo.P(I: Int; const S: string); begin WriteLn('both ', I, S); end;
+    procedure TFoo.P(D: Float64); begin WriteLn('dbl ', Trunc(D * 10.0)); end;
+    function TFoo.F(I: Int): string; begin Result := 'three'; end;
+    function TFoo.F(const S: string): Int; begin Result := Length(S); end;
+    function TFoo.F(): Float64; begin Result := 2.5; end;
+    function TFoo.R(I: Int): TRec; begin Result.A := I; Result.C := 1; end;
+    function TFoo.R(const S: string): TRec; begin Result.A := Length(S); Result.C := 2; end;
+    function TFoo.Self2(I: Int): IFoo; begin WriteLn('self int'); Result := Self; end;
+    function TFoo.Self2(const S: string): IFoo; begin WriteLn('self str'); Result := Self; end;
+    procedure TFoo.V(var I: Int); begin I := I + 1; end;
+    procedure TFoo.V(var S: string); begin S := S + '!'; end;
+    function TFoo.Inh(A: Int): string; begin Result := 'inh int'; end;
+    function TFoo.Inh(const S: string): string; begin Result := 'inh str'; end;
+    function TFoo.Again(A: Int): string; begin Result := 'again'; end;
+    procedure TFoo.Df(A: Int; B: Int); begin WriteLn('df ', A, ' ', B); end;
+    procedure TFoo.Df(const S: string; const T: string); begin WriteLn('df ', S, ' ', T); end;
+    procedure TFoo.OA(const A: array of Int); begin WriteLn('oa int ', Length(A)); end;
+    procedure TFoo.OA(const A: array of string); begin WriteLn('oa str ', A[0]); end;
+    procedure TG<T>.Put(V: T); begin WriteLn('put 1'); end;
+    procedure TG<T>.Put(V: T; N: Int); begin WriteLn('put 2 ', N); end;
+    procedure TG<T>.Put(A, B, C: Int); begin WriteLn('put 3 ', C); end;
+    procedure THold.Go();
+    begin
+      X.P('field'); X.P(5); X.P(6, 'x'); X.P(1.5);
+    end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program ov5;
+    uses ovu1;
+    var
+      X: IFoo;
+      H: THold;
+      G: IG<string>;
+      Rc: TRec;
+      I: Int;
+      S: string;
+    begin
+      X := TFoo.Create();
+      X.P('abc'); X.P(4); X.P(4, 'z'); X.P(2.5);
+      WriteLn(X.F(3)); WriteLn(X.F('four')); WriteLn(Trunc(X.F() * 10.0));
+      Rc := X.R(9); WriteLn(Rc.A, ' ', Rc.C);
+      Rc := X.R('hello'); WriteLn(Rc.A, ' ', Rc.C);
+      X.R('hello'); X.R(1); X.F(3);
+      X.Self2(1).Self2('a').P('chain');
+      X.Self2('d');
+      I := 1; S := 's'; X.V(I); X.V(S); WriteLn(I, S);
+      WriteLn(X.Inh(1), ',', X.Inh('q'), ',', X.Again(3));
+      X.Df(1); X.Df(1, 2); X.Df('a'); X.Df('a', 'b');
+      X.OA([1, 2, 3]); X.OA(['one']);
+      H := THold.Create(); H.X := X; H.Go(); H.X.P('chain2'); H.X.P(8);
+      G := TG<string>.Create();
+      G.Put('a'); G.Put('a', 5); G.Put(1, 2, 3);
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('ovu1', UnitSrc, 'ov5', ProgSrc,
+    'str abc' + #10 +
+    'int 4' + #10 +
+    'both 4z' + #10 +
+    'dbl 25' + #10 +
+    'three' + #10 +
+    '4' + #10 +
+    '25' + #10 +
+    '9 1' + #10 +
+    '5 2' + #10 +
+    'self int' + #10 +
+    'self str' + #10 +
+    'str chain' + #10 +
+    'self str' + #10 +
+    '2s!' + #10 +
+    'inh int,inh str,again' + #10 +
+    'df 1 7' + #10 +
+    'df 1 2' + #10 +
+    'df a dt' + #10 +
+    'df a b' + #10 +
+    'oa int 3' + #10 +
+    'oa str one' + #10 +
+    'str field' + #10 +
+    'int 5' + #10 +
+    'both 6x' + #10 +
+    'dbl 15' + #10 +
+    'str chain2' + #10 +
+    'int 8' + #10 +
+    'put 1' + #10 +
+    'put 2 5' + #10 +
+    'put 3 3' + #10);
+end;
+
+procedure TSepCompileTests.TestIndexedInterfaceProperty_FromCache;
+const
+  UnitSrc =
+    '''
+    unit qe;
+    interface
+    type TNum = Int16;
+      IB = interface function GQ(I: TNum): TNum; property Q[I: TNum]: TNum read GQ; end;
+      IC = interface(IB) end;
+      TI = class(IC) function GQ(I: TNum): TNum; end;
+    implementation
+    function TI.GQ(I: TNum): TNum; begin Result := I * 2; end;
+    end.
+    ''';
+  ProgSrc =
+    '''
+    program qep;
+    uses qe;
+    var B: IB; C: IC;
+    begin
+      B := TI.Create(); C := TI.Create(); WriteLn(B.Q[4]); WriteLn(C.Q[5]);
+    end.
+    ''';
+begin
+  AssertFromSourceAndCache('qe', UnitSrc, 'qep', ProgSrc,
+    '8' + #10 +
+    '10' + #10);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;

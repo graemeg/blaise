@@ -184,6 +184,9 @@ type
     [Unretained] ResolvedMethod:      TObject;     { TMethodDecl — not owned; set when IsMethodCall }
     IsInterfaceCall:     Boolean;     { set by uSemantic — zero-arg method call through interface itab }
     [Unretained] ResolvedClassType:   TTypeDesc;  { not owned; set when IsInterfaceCall — the interface descriptor }
+    { set by uSemantic with an interface dispatch: the method, by its index in
+      the interface (its name may be overloaded); -1 otherwise }
+    IntfMethod: Int;
     IsGlobal:            Boolean;     { set by uSemantic — RecordName is a program-level global }
     IsClassNameAccess:   Boolean;     { set by uSemantic — .ClassName built-in on a class instance or class reference }
     IsClassTypeAccess:   Boolean;     { set by uSemantic — .ClassType built-in: returns metaclass (typeinfo ptr) }
@@ -212,6 +215,7 @@ type
       held here, and the analyser's slot helpers swap it into the parent slot
       (as with TBinaryExpr.LoweredCall), so codegen never sees this node. }
     LoweredSubscript: TASTExpr;       { owned — nil unless lowered }
+    constructor Create;
     destructor Destroy; override;
   end;
 
@@ -826,6 +830,9 @@ type
     { Set by uSemantic: }
     [Unretained] ResolvedClassType:  TTypeDesc;   { not owned }
     [Unretained] ResolvedMethod:     TObject;     { TMethodDecl — not owned; avoids forward ref }
+    { set by uSemantic with an interface dispatch: the method, by its index in
+      the interface (its name may be overloaded); -1 otherwise }
+    IntfMethod: Int;
     { Set by uSemantic: the method's resolved return type.  A discarded
       aggregate-returning call in statement position still needs the sret
       calling convention, and an owned result must be released — codegen
@@ -1500,6 +1507,9 @@ type
     ObjExpr:           TASTExpr;   { owned — receiver expression when ObjectName = '' }
     [Unretained] ResolvedClassType:  TTypeDesc;   { not owned; set by uSemantic }
     [Unretained] ResolvedMethod:     TObject;     { TMethodDecl — not owned }
+    { set by uSemantic with an interface dispatch: the method, by its index in
+      the interface (its name may be overloaded); -1 otherwise }
+    IntfMethod: Int;
     IsConstructorCall:  Boolean;    { set by uSemantic — TypeName.Create(args) }
     IsMetaclassDispatch: Boolean;  { set by uSemantic — receiver is a metaclass var }
     IsStaticCall:       Boolean;    { set by uSemantic — TypeName.StaticMethod(): static
@@ -2111,6 +2121,12 @@ end;
 
 { TFieldAccessExpr }
 
+constructor TFieldAccessExpr.Create;
+begin
+  inherited Create();
+  IntfMethod := -1;
+end;
+
 destructor TFieldAccessExpr.Destroy;
 begin
   { Owned class fields released by ARC field cleanup. }
@@ -2298,6 +2314,7 @@ end;
 constructor TMethodCallStmt.Create;
 begin
   inherited Create();
+  IntfMethod := -1;
   Args := TObjectList.Create(True);
 end;
 
@@ -2493,6 +2510,7 @@ end;
 constructor TMethodCallExpr.Create;
 begin
   inherited Create();
+  IntfMethod := -1;
   Args := TObjectList.Create(True);
 end;
 

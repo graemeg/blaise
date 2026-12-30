@@ -974,6 +974,10 @@ begin
       else
         PropInfo.WriteMethod := PropDecl.WriteName;
     end;
+    PropInfo.IndexParamName := PropDecl.IndexParamName;
+    PropInfo.IndexTypeDesc :=
+      ResolveImportTypeName(PropDecl.IndexTypeName, ATable, ASemantic);
+    PropInfo.IsDefault := PropDecl.IsDefault;
     IntfDesc.AddProperty(PropInfo);
   end;
 end;

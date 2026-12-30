@@ -21,6 +21,8 @@ type
     function AnalyseSrc(const ASrc: string): TProgram;
     procedure AnalyseExpectError(const ASrc: string);
   published
+    { no overload of an interface's method that takes the arguments }
+    procedure TestSemantic_InterfaceOverload_NoneFits_RaisesError;
     { an interface or metaclass field read off a call result (MkObj().FI,
       MkObj().FC): arm64 stopped with 'read of a field of this type' }
     procedure TestCodegen_IntfAndMetaclassFieldOfCallResult;
@@ -513,6 +515,49 @@ end;
 { ------------------------------------------------------------------ }
 { Semantic tests                                                       }
 { ------------------------------------------------------------------ }
+
+procedure TInterfaceTests.TestSemantic_InterfaceOverload_NoneFits_RaisesError;
+begin
+  AnalyseExpectError(
+    '''
+    program P;
+    type
+      IX = interface
+        procedure P(A: Integer); overload;
+        procedure P(const S: string; B: Boolean); overload;
+      end;
+    var X: IX;
+    begin
+      X.P(1, True, 3);
+    end.
+    ''');
+  AnalyseExpectError(
+    '''
+    program P;
+    type
+      IX = interface
+        procedure P(A: Integer); overload;
+        procedure P(const S: string; B: Boolean); overload;
+      end;
+    var X: IX;
+    begin
+      X.P('a');
+    end.
+    ''');
+  AnalyseExpectError(
+    '''
+    program P;
+    type
+      IX = interface
+        procedure P(A: Integer); overload;
+        procedure P(const S: string; B: Boolean); overload;
+      end;
+    var X: IX;
+    begin
+      X.P(True, True);
+    end.
+    ''');
+end;
 
 procedure TInterfaceTests.TestSemantic_Interface_Registered;
 var

@@ -1383,8 +1383,6 @@ type
     { Resolve the return type of an interface method for a statement-position
       itab dispatch; nil for procedures.  Codegen uses this to give discarded
       sret-convention returns a throwaway buffer. }
-    function  ResolveIntfMethodReturn(AIntf: TInterfaceTypeDesc;
-      const AMethName: string): TTypeDesc;
     { `inherited AName(AArgs)`, a statement or a value: resolve AName of
       the parent class AParent, which has a method of that name, against the
       arguments as a call through a receiver does (overloads, defaults, type
@@ -1510,16 +1508,26 @@ type
       is an error. }
     procedure AppendIntfDefaultArgs(AArgs, AParams: TObjectList;
       const AName: string; ALine, ACol: Int);
-    procedure ValidateIntfMethodVarArgs(AArgs: TObjectList;
-      AIntf: TInterfaceTypeDesc; const AName: string; ALine, ACol: Int);
+    { The index of the method AName of AIntf that a call with AArgs, analysed
+      already, means. }
+    function PickIntfMethod(AIntf: TInterfaceTypeDesc; const AName: string;
+      AArgs: TObjectList; ALine, ACol: Int): Int;
+    { ... and of the one that property AProp of AIntf is read or written by. }
+    function IntfAccessor(AIntf: TInterfaceTypeDesc; AProp: TPropertyInfo;
+      AIsRead: Boolean): Int;
+    { Checks and completes the arguments of a call through AIntf; the index of
+      the method called, AKnown if that is not -1. }
+    function ValidateIntfMethodVarArgs(AArgs: TObjectList;
+      AIntf: TInterfaceTypeDesc; const AName: string; ALine, ACol: Int;
+      AKnown: Int): Int;
     function IntfParamInfosFor(AMethod: TMethodDecl;
       AParamNames, AArgs: TStringList;
       const ADeclUnit: string): TObjectList;
     function ResolveIntfParam(AInfo: TIntfParamInfo): TTypeDesc;
     { The result type of method AIndex of AIntf, nil for a procedure. }
     function IntfResultType(AIntf: TInterfaceTypeDesc; AIndex: Int): TTypeDesc;
-    { The type of a call of AIntf's method AName, Int for a procedure. }
-    function IntfCallType(AIntf: TInterfaceTypeDesc; const AName: string;
+    { The type of a call of AIntf's method AIndex, Int for a procedure. }
+    function IntfCallType(AIntf: TInterfaceTypeDesc; AIndex: Int;
       ALine, ACol: Int): TTypeDesc;
     { The type AName that a method of AIntf names, looked up in ADeclUnit,
       which declared the method: here the name may mean another type. }
@@ -19278,6 +19286,7 @@ begin
     Call.Args.Add(AIndex);
   Call.Args.Add(AValue);
   Call.ResolvedClassType := AIntf;
+  Call.IntfMethod := Self.IntfAccessor(AIntf, AProp, False);
   Call.ResolvedMethod    := nil;   { nil = interface dispatch }
   Result := Call;
 end;
@@ -19312,6 +19321,7 @@ begin
     Call.Line := AAccess.Line;
     Call.Col  := AAccess.Col;
     Call.Name := AAccess.FieldName;
+    Call.IntfMethod := AAccess.IntfMethod;
     if AAccess.Base <> nil then
     begin
       Call.ObjExpr := AAccess.Base;
@@ -22234,7 +22244,10 @@ begin
     Intf := TInterfaceTypeDesc(ACollType);
     while (Intf <> nil) and (EnumType = nil) do
     begin
-      Idx := Intf.MethodIndex('GetEnumerator');
+      Idx := -1;
+      if Intf.HasMethod('GetEnumerator') then
+        Idx := Self.PickIntfMethod(Intf, 'GetEnumerator', nil, AStmt.Line,
+          AStmt.Col);
       if (Idx >= 0) and (Intf.MethodReturnTypeName(Idx) <> '') then
         EnumType := Self.IntfResultType(Intf, Idx);
       Intf := Intf.Parent;
@@ -23341,12 +23354,6 @@ begin
     AnalyseCaseStmt(TCaseStmt(AStmt));
 end;
 
-function TSemanticAnalyser.ResolveIntfMethodReturn(AIntf: TInterfaceTypeDesc;
-  const AMethName: string): TTypeDesc;
-begin
-  Result := Self.IntfResultType(AIntf, AIntf.MethodIndex(AMethName));
-end;
-
 procedure TSemanticAnalyser.AnalyseMethodCall(ACall: TMethodCallStmt);
 var
   GProp: TPropertyInfo;
@@ -23503,12 +23510,14 @@ begin
           ACall.Line, ACall.Col);
       for I := 0 to ACall.Args.Count - 1 do
         Self.AnalyseArgSlot(ACall.Args, I);
-      ValidateIntfMethodVarArgs(ACall.Args, TInterfaceTypeDesc(ObjType),
-        ACall.Name, ACall.Line, ACall.Col);
+      ACall.IntfMethod := ValidateIntfMethodVarArgs(ACall.Args,
+        TInterfaceTypeDesc(ObjType), ACall.Name, ACall.Line, ACall.Col,
+        ACall.IntfMethod);
       ACall.ResolvedClassType := ObjType;
       ACall.ResolvedMethod    := nil;
       ACall.ResolvedReturnTypeDesc :=
-        ResolveIntfMethodReturn(TInterfaceTypeDesc(ObjType), ACall.Name);
+        Self.IntfResultType(
+          TInterfaceTypeDesc(ObjType), ACall.IntfMethod);
       Exit;
     end;
     RT := TRecordTypeDesc(ObjType);
@@ -23719,13 +23728,14 @@ begin
             ACall.Line, ACall.Col);
         for I := 0 to ACall.Args.Count - 1 do
           Self.AnalyseArgSlot(ACall.Args, I);
-        ValidateIntfMethodVarArgs(ACall.Args,
+        ACall.IntfMethod := ValidateIntfMethodVarArgs(ACall.Args,
           TInterfaceTypeDesc(ACall.ImplicitBaseInfo.TypeDesc),
-          ACall.Name, ACall.Line, ACall.Col);
+          ACall.Name, ACall.Line, ACall.Col,
+        ACall.IntfMethod);
         ACall.ResolvedClassType := ACall.ImplicitBaseInfo.TypeDesc;
         ACall.ResolvedMethod    := nil;
-        ACall.ResolvedReturnTypeDesc := ResolveIntfMethodReturn(
-          TInterfaceTypeDesc(ACall.ImplicitBaseInfo.TypeDesc), ACall.Name);
+        ACall.ResolvedReturnTypeDesc := Self.IntfResultType(
+          TInterfaceTypeDesc(ACall.ImplicitBaseInfo.TypeDesc), ACall.IntfMethod);
         Exit;
       end;
       RT := TRecordTypeDesc(ACall.ImplicitBaseInfo.TypeDesc);
@@ -23852,14 +23862,15 @@ begin
       argument. }
     for I := 0 to ACall.Args.Count - 1 do
       Self.AnalyseArgSlot(ACall.Args, I);
-    ValidateIntfMethodVarArgs(ACall.Args, TInterfaceTypeDesc(ObjSym.TypeDesc),
-      ACall.Name, ACall.Line, ACall.Col);
+    ACall.IntfMethod := ValidateIntfMethodVarArgs(ACall.Args,
+      TInterfaceTypeDesc(ObjSym.TypeDesc), ACall.Name, ACall.Line, ACall.Col,
+        ACall.IntfMethod);
     ACall.ResolvedClassType := ObjSym.TypeDesc;
     ACall.ResolvedMethod    := nil;  { nil = interface dispatch, not class dispatch }
     ACall.IsGlobal          := ObjSym.IsGlobal;
     ACall.IsVarParam        := RecvSlotHoldsAddress(ObjSym);
-    ACall.ResolvedReturnTypeDesc := ResolveIntfMethodReturn(
-      TInterfaceTypeDesc(ObjSym.TypeDesc), ACall.Name);
+    ACall.ResolvedReturnTypeDesc := Self.IntfResultType(
+          TInterfaceTypeDesc(ObjSym.TypeDesc), ACall.IntfMethod);
     Exit;
   end;
 
@@ -25618,17 +25629,15 @@ begin
 end;
 
 function TSemanticAnalyser.IntfCallType(AIntf: TInterfaceTypeDesc;
-  const AName: string; ALine, ACol: Int): TTypeDesc;
-var
-  Idx: Int;
+  AIndex: Int; ALine, ACol: Int): TTypeDesc;
 begin
-  Idx := AIntf.MethodIndex(AName);
-  Result := Self.IntfResultType(AIntf, Idx);
+  Result := Self.IntfResultType(AIntf, AIndex);
   if Result <> nil then
     Exit;
-  if AIntf.MethodReturnTypeName(Idx) <> '' then
+  if AIntf.MethodReturnTypeName(AIndex) <> '' then
     SemanticError(Format('Unknown result type ''%s'' of ''%s.%s''',
-      [AIntf.MethodReturnTypeName(Idx), ShownTypeName(AIntf), AName]),
+      [AIntf.MethodReturnTypeName(AIndex), ShownTypeName(AIntf),
+       AIntf.MethodName(AIndex)]),
       ALine, ACol);
   Result := FTable.TypeInteger;
 end;
@@ -25687,8 +25696,144 @@ begin
   end;
 end;
 
-procedure TSemanticAnalyser.ValidateIntfMethodVarArgs(AArgs: TObjectList;
-  AIntf: TInterfaceTypeDesc; const AName: string; ALine, ACol: Int);
+function TSemanticAnalyser.PickIntfMethod(AIntf: TInterfaceTypeDesc;
+  const AName: string; AArgs: TObjectList; ALine, ACol: Int): Int;
+var
+  All, Cands: TObjectList;
+  Indices: TList<Int>;
+  I, K, Arity: Int;
+  Info: TIntfParamInfo;
+  Params: TObjectList;
+  Cand, Best: TMethodDecl;
+  Par: TMethodParam;
+  Ambiguous, Known: Boolean;
+  Shown: string;
+begin
+  Result := AIntf.MethodIndex(AName);
+  if AIntf.MethodNameCount(AName) <= 1 then
+    Exit;
+  { the overloads as declarations, for the rules a method's follow }
+  Arity := 0;
+  if AArgs <> nil then
+    Arity := AArgs.Count;
+  Shown := ShownTypeName(AIntf) + '.' + AName;
+  All := TObjectList.Create(True);
+  Cands := TObjectList.Create(False);
+  Indices := TList<Int>.Create();
+  try
+    { the interface's own before an inherited one it declares again }
+    for I := AIntf.MethodCount() - 1 downto 0 do
+    begin
+      if not SameText(AIntf.MethodName(I), AName) then
+        Continue;
+      Cand := TMethodDecl.Create();
+      Cand.Name := AName;
+      Params := AIntf.MethodParams(I);
+      if Params <> nil then
+        for K := 0 to Params.Count - 1 do
+        begin
+          Info := TIntfParamInfo(Params.Items[K]);
+          Par := TMethodParam.Create();
+          Par.TypeName := Info.TypeName;
+          Par.ResolvedType := Self.ResolveIntfParam(Info);
+          Par.IsVarParam := Info.IsVar;
+          Par.IsConstParam := Info.IsConst;
+          Par.IsOpenArray := Info.IsOpenArray;
+          Par.HasDefault := Info.DefaultParam <> nil;
+          Cand.Params.Add(Par);
+        end;
+      Known := False;
+      for K := 0 to All.Count - 1 do
+        Known := Known or Self.SameParams(TMethodDecl(All.Items[K]), Cand);
+      if Known then
+      begin
+        Cand.Free();
+        Continue;
+      end;
+      All.Add(Cand);
+      Indices.Add(I);
+      if (Arity >= MinArity(Cand)) and (Arity <= Cand.Params.Count) then
+        Cands.Add(Cand);
+    end;
+    { one, declared again: its arguments are checked as any method's }
+    if All.Count = 1 then
+      Exit(Indices.Get(0));
+    if Cands.Count = 0 then
+      SemanticError(
+        Format('No matching overload for ''%s'' with %d argument(s)',
+          [Shown, Arity]), ALine, ACol);
+    Ambiguous := False;
+    if Arity = 0 then
+    begin
+      Best := TMethodDecl(Cands.Items[0]);
+      Ambiguous := Cands.Count > 1;
+    end
+    else
+    begin
+      Best := Self.PickBestCandidate(Cands, AArgs, Ambiguous);
+      if Best = nil then
+        Self.RejectCallArgs(Cands, AArgs, Shown, ALine, ACol);
+      if Ambiguous then
+      begin
+        Best := Self.BreakArrowTie(Cands, AArgs);
+        Ambiguous := Best = nil;
+      end;
+    end;
+    if Ambiguous then
+      SemanticError(
+        Format('Ambiguous overload of ''%s'' — multiple candidates match equally',
+          [Shown]), ALine, ACol);
+    Result := Indices.Get(All.IndexOf(Best));
+  finally
+    Indices.Free();
+    Cands.Free();
+    All.Free();
+  end;
+end;
+
+function TSemanticAnalyser.IntfAccessor(AIntf: TInterfaceTypeDesc;
+  AProp: TPropertyInfo; AIsRead: Boolean): Int;
+var
+  Wanted, Params: TObjectList;
+  Name: string;
+  I, K: Int;
+  Fits: Boolean;
+begin
+  Name := AProp.WriteMethod;
+  if AIsRead then
+    Name := AProp.ReadMethod;
+  Result := AIntf.MethodIndex(Name);
+  if AIntf.MethodNameCount(Name) <= 1 then
+    Exit;
+  Wanted := TObjectList.Create(False);
+  try
+    if AProp.IndexParamName <> '' then
+      Wanted.Add(AProp.IndexTypeDesc);
+    if not AIsRead then
+      Wanted.Add(AProp.TypeDesc);
+    for I := AIntf.MethodCount() - 1 downto 0 do
+    begin
+      if not SameText(AIntf.MethodName(I), Name) then
+        Continue;
+      Params := AIntf.MethodParams(I);
+      K := 0;
+      if Params <> nil then
+        K := Params.Count;
+      Fits := K = Wanted.Count;
+      for K := 0 to Wanted.Count - 1 do
+        Fits := Fits and Self.SameParamType(TTypeDesc(Wanted.Items[K]),
+          Self.ResolveIntfParam(TIntfParamInfo(Params.Items[K])));
+      if Fits then
+        Exit(I);
+    end;
+  finally
+    Wanted.Free();
+  end;
+end;
+
+function TSemanticAnalyser.ValidateIntfMethodVarArgs(AArgs: TObjectList;
+  AIntf: TInterfaceTypeDesc; const AName: string; ALine, ACol: Int;
+  AKnown: Int): Int;
 var
   I: Int;
   MIdx: Int;
@@ -25702,10 +25847,10 @@ begin
     let it fail with the ordinary "Cannot infer" diagnostic. }
   if AIntf <> nil then
   begin
-    MIdx := AIntf.MethodIndex(AName);
-    Params := nil;
-    if (MIdx >= 0) and (AIntf.MethodNameCount(AName) = 1) then
-      Params := AIntf.MethodParams(MIdx);
+    MIdx := AKnown;
+    if MIdx < 0 then
+      MIdx := Self.PickIntfMethod(AIntf, AName, AArgs, ALine, ACol);
+    Params := AIntf.MethodParams(MIdx);
     for I := 0 to AArgs.Count - 1 do
       if IsPendingArrow(TASTExpr(AArgs.Items[I])) then
       begin
@@ -25719,11 +25864,10 @@ begin
     for I := 0 to AArgs.Count - 1 do
       if IsPendingArrow(TASTExpr(AArgs.Items[I])) then
         AnalyseExpr(TASTExpr(AArgs.Items[I]));
+  Result := -1;
   if AIntf = nil then
     Exit;
-  MIdx := AIntf.MethodIndex(AName);
-  if MIdx < 0 then
-    Exit;
+  Result := MIdx;
   for I := 0 to AArgs.Count - 1 do
   begin
     if AIntf.MethodParamIsVar(MIdx, I) then
@@ -25736,11 +25880,10 @@ begin
     does (BUG-20261004-intf-call-args-unchecked): only the var flags were
     checked, so G.Scale(2, 4) against Scale(D: Double; N: Integer) passed 2
     in an integer register to a callee reading a float one.  The resolved
-    types also drive the backends' argument classification.  A method name
-    registered twice (a redeclared inherited method) is left to the var
-    check above, as is a parameter whose type cannot be resolved here. }
+    types also drive the backends' argument classification.  A parameter
+    whose type cannot be resolved here is left to the var check above. }
   Params := AIntf.MethodParams(MIdx);
-  if (Params = nil) or (AIntf.MethodNameCount(AName) <> 1) then
+  if Params = nil then
     Exit;
   if AArgs.Count > Params.Count then
     SemanticError(Format(
@@ -31570,11 +31713,12 @@ begin
           AExpr.Line, AExpr.Col);
       for I := 0 to AExpr.Args.Count - 1 do
         Self.AnalyseArgSlot(AExpr.Args, I);
-      ValidateIntfMethodVarArgs(AExpr.Args, IntfDesc,
-        AExpr.Name, AExpr.Line, AExpr.Col);
+      AExpr.IntfMethod := ValidateIntfMethodVarArgs(AExpr.Args, IntfDesc,
+        AExpr.Name, AExpr.Line, AExpr.Col,
+        AExpr.IntfMethod);
       AExpr.ResolvedClassType := ObjType;
       AExpr.ResolvedMethod    := nil;
-      Result := Self.IntfCallType(IntfDesc, AExpr.Name,
+      Result := Self.IntfCallType(IntfDesc, AExpr.IntfMethod,
         AExpr.Line, AExpr.Col);
       AExpr.ResolvedType := Result;
       Exit;
@@ -31757,11 +31901,12 @@ begin
             AExpr.Line, AExpr.Col);
         for I := 0 to AExpr.Args.Count - 1 do
           Self.AnalyseArgSlot(AExpr.Args, I);
-        ValidateIntfMethodVarArgs(AExpr.Args, IntfDesc,
-          AExpr.Name, AExpr.Line, AExpr.Col);
+        AExpr.IntfMethod := ValidateIntfMethodVarArgs(AExpr.Args, IntfDesc,
+          AExpr.Name, AExpr.Line, AExpr.Col,
+        AExpr.IntfMethod);
         AExpr.ResolvedClassType := ObjType;
         AExpr.ResolvedMethod    := nil;
-        Result := Self.IntfCallType(IntfDesc, AExpr.Name,
+        Result := Self.IntfCallType(IntfDesc, AExpr.IntfMethod,
           AExpr.Line, AExpr.Col);
         AExpr.ResolvedType := Result;
         Exit;
@@ -32050,14 +32195,15 @@ begin
         AExpr.Line, AExpr.Col);
     for I := 0 to AExpr.Args.Count - 1 do
       Self.AnalyseArgSlot(AExpr.Args, I);
-    ValidateIntfMethodVarArgs(AExpr.Args, IntfDesc,
-      AExpr.Name, AExpr.Line, AExpr.Col);
+    AExpr.IntfMethod := ValidateIntfMethodVarArgs(AExpr.Args, IntfDesc,
+      AExpr.Name, AExpr.Line, AExpr.Col,
+        AExpr.IntfMethod);
     AExpr.ResolvedClassType := ObjSym.TypeDesc;
     AExpr.ResolvedMethod    := nil;  { nil = interface dispatch }
     AExpr.IsGlobal          := ObjSym.IsGlobal;
     AExpr.IsVarParam        := RecvSlotHoldsAddress(ObjSym);
     { Look up return type from interface method descriptor }
-    Result := Self.IntfCallType(IntfDesc, AExpr.Name,
+    Result := Self.IntfCallType(IntfDesc, AExpr.IntfMethod,
       AExpr.Line, AExpr.Col);
     AExpr.ResolvedType := Result;
     Exit;
@@ -33141,10 +33287,14 @@ begin
         Self.AnalyseIntfPropIndex(PropInfo, AAccess.PropIndexExpr,
           IntfDesc.Name, AAccess.FieldName, AAccess.Line, AAccess.Col);
         AAccess.FieldName := PropInfo.ReadMethod;
+        AAccess.IntfMethod := Self.IntfAccessor(IntfDesc, PropInfo, True);
       end;
       AAccess.IsInterfaceCall   := True;
       AAccess.ResolvedClassType := IntfDesc;
-      Result := Self.IntfCallType(IntfDesc, AAccess.FieldName,
+      if AAccess.IntfMethod < 0 then
+        AAccess.IntfMethod := Self.PickIntfMethod(IntfDesc, AAccess.FieldName, nil,
+          AAccess.Line, AAccess.Col);
+      Result := Self.IntfCallType(IntfDesc, AAccess.IntfMethod,
         AAccess.Line, AAccess.Col);
       AAccess.ResolvedType := Result;
       Exit;
@@ -33671,12 +33821,16 @@ begin
       Self.AnalyseIntfPropIndex(PropInfo, AAccess.PropIndexExpr,
         IntfDesc.Name, AAccess.FieldName, AAccess.Line, AAccess.Col);
       AAccess.FieldName := PropInfo.ReadMethod;
+      AAccess.IntfMethod := Self.IntfAccessor(IntfDesc, PropInfo, True);
     end;
     AAccess.IsInterfaceCall  := True;
     AAccess.ResolvedClassType := IntfDesc;
     AAccess.IsGlobal         := RecSym.IsGlobal;
     AAccess.IsVarParam       := (RecSym.Kind = skVarParameter);
-    Result := Self.IntfCallType(IntfDesc, AAccess.FieldName,
+    if AAccess.IntfMethod < 0 then
+      AAccess.IntfMethod := Self.PickIntfMethod(IntfDesc, AAccess.FieldName, nil,
+        AAccess.Line, AAccess.Col);
+    Result := Self.IntfCallType(IntfDesc, AAccess.IntfMethod,
       AAccess.Line, AAccess.Col);
     AAccess.ResolvedType := Result;
     Exit;

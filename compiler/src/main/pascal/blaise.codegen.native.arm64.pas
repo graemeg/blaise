@@ -4604,7 +4604,7 @@ begin
     MC := TMethodCallExpr(AExpr);
     ATmp := NewFretSlot();
     EmitIntfDispatch(MC.ObjectName, TInterfaceTypeDesc(MC.ResolvedClassType),
-      TInterfaceTypeDesc(MC.ResolvedClassType).MethodIndex(MC.Name),
+      MC.IntfMethod,
       AExpr.ResolvedType, MC.Args,
       MC.ObjExpr, MC.IsVarParam, nil, ATmp);
     Result := True;
@@ -7340,8 +7340,7 @@ begin
     try
       EmitIntfDispatch(TFieldAccessExpr(AExpr).RecordName,
         TInterfaceTypeDesc(TFieldAccessExpr(AExpr).ResolvedClassType),
-        TInterfaceTypeDesc(TFieldAccessExpr(AExpr).ResolvedClassType)
-          .MethodIndex(TFieldAccessExpr(AExpr).FieldName),
+        TFieldAccessExpr(AExpr).IntfMethod,
           AExpr.ResolvedType,
         EmptyArgs, TFieldAccessExpr(AExpr).Base,
         TFieldAccessExpr(AExpr).IsVarParam, nil);
@@ -7378,8 +7377,7 @@ begin
       AddLocal(JTmp, AExpr.ResolvedType.RawSize());
     EmitIntfDispatch(TMethodCallExpr(AExpr).ObjectName,
       TInterfaceTypeDesc(TMethodCallExpr(AExpr).ResolvedClassType),
-      TInterfaceTypeDesc(TMethodCallExpr(AExpr).ResolvedClassType).MethodIndex(
-        TMethodCallExpr(AExpr).Name),
+      TMethodCallExpr(AExpr).IntfMethod,
         AExpr.ResolvedType,
       TMethodCallExpr(AExpr).Args, TMethodCallExpr(AExpr).ObjExpr,
       TMethodCallExpr(AExpr).IsVarParam, nil, JTmp);
@@ -11517,7 +11515,7 @@ begin
       { itab dispatch returning an interface: the same x8 sret contract }
       EmitIntfDispatch(ME.ObjectName,
         TInterfaceTypeDesc(ME.ResolvedClassType),
-        TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name),
+        ME.IntfMethod,
         AExpr.ResolvedType,
         ME.Args, ME.ObjExpr, ME.IsVarParam, nil, '__iret.')
     else if (ME.ResolvedMethod <> nil) and not ME.IsConstructorCall and
@@ -15216,7 +15214,7 @@ begin
       if not FFrame.ContainsKey(RecvTmp) then
         AddLocal(RecvTmp, AExpr.ResolvedType.RawSize());
       EmitIntfDispatch(ME.ObjectName, TInterfaceTypeDesc(ME.ResolvedClassType),
-        TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name),
+        ME.IntfMethod,
         AExpr.ResolvedType, ME.Args,
         ME.ObjExpr, ME.IsVarParam, nil, RecvTmp);
       EmitAddSubImm('add', 'x0', 'sp', ASretSpOff);
@@ -15226,7 +15224,7 @@ begin
       Exit;
     end;
     EmitIntfDispatch(ME.ObjectName, TInterfaceTypeDesc(ME.ResolvedClassType),
-      TInterfaceTypeDesc(ME.ResolvedClassType).MethodIndex(ME.Name),
+      ME.IntfMethod,
       AExpr.ResolvedType, ME.Args,
       ME.ObjExpr, ME.IsVarParam, nil, ADest);
     Exit;
@@ -21224,6 +21222,8 @@ var
   Params: TObjectList;
   AllDeclared: Boolean;
 begin
+  if AIdx < 0 then
+    InternalError('interface call without its method', nil);
   RecvH := -1;
   { itab dispatch through the ordinary call path, like a closure call
     (EmitFatPtrCall): the synthesised declaration takes each parameter's
@@ -22166,7 +22166,7 @@ begin
           Dest := '';
         EmitIntfDispatch(AStmt.ObjectName,
           TInterfaceTypeDesc(AStmt.ResolvedClassType),
-          TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+          AStmt.IntfMethod,
           AStmt.ResolvedReturnTypeDesc,
           AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
           Dest);
@@ -22190,7 +22190,7 @@ begin
         Dest := NewFretSlot();
         EmitIntfDispatch(AStmt.ObjectName,
           TInterfaceTypeDesc(AStmt.ResolvedClassType),
-          TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+          AStmt.IntfMethod,
           AStmt.ResolvedReturnTypeDesc,
           AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
           Dest);
@@ -22213,7 +22213,7 @@ begin
           AddLocal(Tmp, AStmt.ResolvedReturnTypeDesc.RawSize());
         EmitIntfDispatch(AStmt.ObjectName,
           TInterfaceTypeDesc(AStmt.ResolvedClassType),
-          TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+          AStmt.IntfMethod,
           AStmt.ResolvedReturnTypeDesc,
           AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
           Tmp);
@@ -22227,7 +22227,7 @@ begin
           AStmt);
       EmitIntfDispatch(AStmt.ObjectName,
         TInterfaceTypeDesc(AStmt.ResolvedClassType),
-        TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+        AStmt.IntfMethod,
         AStmt.ResolvedReturnTypeDesc,
         AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo,
         '__iret.');
@@ -22237,7 +22237,7 @@ begin
     end;
     EmitIntfDispatch(AStmt.ObjectName,
       TInterfaceTypeDesc(AStmt.ResolvedClassType),
-      TInterfaceTypeDesc(AStmt.ResolvedClassType).MethodIndex(AStmt.Name),
+      AStmt.IntfMethod,
       AStmt.ResolvedReturnTypeDesc,
       AStmt.Args, AStmt.ObjExpr, AStmt.IsVarParam, AStmt.ImplicitBaseInfo);
     EmitReleaseDiscardedResult(AStmt.ResolvedReturnTypeDesc);
@@ -22783,7 +22783,7 @@ begin
         'method-call emitter', AExpr);
     EmitIntfDispatch(AExpr.ObjectName,
       TInterfaceTypeDesc(AExpr.ResolvedClassType),
-      TInterfaceTypeDesc(AExpr.ResolvedClassType).MethodIndex(AExpr.Name),
+      AExpr.IntfMethod,
       AExpr.ResolvedType,
       AExpr.Args, AExpr.ObjExpr, AExpr.IsVarParam);
     Exit;
