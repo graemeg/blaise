@@ -11213,6 +11213,31 @@ begin
       NewMDecl.Params.Add(NewPar);
     end;
 
+    { Register in proc index and global symbol table, before the body, which
+      may call this instance }
+    RegisterProcDecl(AInstName, NewMDecl);
+    if NewMDecl.ReturnTypeName <> '' then
+      Sym := TSymbol.Create(GenericFuncSymName(AInstName), skFunction,
+        NewMDecl.ResolvedReturnType)
+    else
+      Sym := TSymbol.Create(GenericFuncSymName(AInstName), skProcedure, nil);
+    { Another module may already hold the global symbol for this instance;
+      both describe the same signature. }
+    if not FTable.DefineGlobal(Sym) then
+      Sym.Free();
+
+    { Store for codegen }
+    GFI            := TGenericFuncInstance.Create();
+    GFI.InstName   := AInstName;
+    GFI.MethodDecl := NewMDecl;
+    GFI.DefUnitName := FTable.GenericRoutineDeclUnit(BaseName);
+    if GFI.DefUnitName = '<program>' then
+      GFI.DefUnitName := '';
+    if FCurrentUnit <> nil then
+      FCurrentUnit.GenericFuncInstances.Add(GFI)
+    else
+      FProg.GenericFuncInstances.Add(GFI);
+
     { Analyse the body with concrete types in scope.  The type params are
       bound as scoped type aliases, as InstantiateGeneric and
       InstantiateGenericMethod do, so body references such as
@@ -11300,30 +11325,6 @@ begin
       FTable.HideScopes(SavedHideFrom, SavedHideTo);
       Self.RestoreBoundStatics(HiddenStatics);
     end;
-
-    { Register in proc index and global symbol table }
-    RegisterProcDecl(AInstName, NewMDecl);
-    if NewMDecl.ReturnTypeName <> '' then
-      Sym := TSymbol.Create(GenericFuncSymName(AInstName), skFunction,
-        NewMDecl.ResolvedReturnType)
-    else
-      Sym := TSymbol.Create(GenericFuncSymName(AInstName), skProcedure, nil);
-    { Another module may already hold the global symbol for this instance;
-      both describe the same signature. }
-    if not FTable.DefineGlobal(Sym) then
-      Sym.Free();
-
-    { Store for codegen }
-    GFI            := TGenericFuncInstance.Create();
-    GFI.InstName   := AInstName;
-    GFI.MethodDecl := NewMDecl;
-    GFI.DefUnitName := FTable.GenericRoutineDeclUnit(BaseName);
-    if GFI.DefUnitName = '<program>' then
-      GFI.DefUnitName := '';
-    if FCurrentUnit <> nil then
-      FCurrentUnit.GenericFuncInstances.Add(GFI)
-    else
-      FProg.GenericFuncInstances.Add(GFI);
 
     Result := NewMDecl;
   finally
@@ -11517,6 +11518,16 @@ begin
       NewMDecl.Params.Add(NewPar);
     end;
 
+    { known before its body, which may call it }
+    GMI            := TGenericMethodInstance.Create();
+    GMI.OwnerType  := OwnerKey;
+    GMI.InstName   := AInstName;
+    GMI.MethodDecl := NewMDecl;
+    if FCurrentUnit <> nil then
+      FCurrentUnit.GenericMethodInstances.Add(GMI)
+    else
+      FProg.GenericMethodInstances.Add(GMI);
+
     { Analyse the body with Self (the owner) and concrete types in scope.
       The method's OWN type params (R) are bound as scoped type aliases so
       body references like TList<R>.Create() canonicalise to the concrete
@@ -11537,15 +11548,6 @@ begin
       FTable.PopScope();
       Self.RestoreBoundStatics(HiddenStatics);
     end;
-
-    GMI            := TGenericMethodInstance.Create();
-    GMI.OwnerType  := OwnerKey;
-    GMI.InstName   := AInstName;
-    GMI.MethodDecl := NewMDecl;
-    if FCurrentUnit <> nil then
-      FCurrentUnit.GenericMethodInstances.Add(GMI)
-    else
-      FProg.GenericMethodInstances.Add(GMI);
 
     Result := NewMDecl;
   finally
