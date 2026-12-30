@@ -501,6 +501,9 @@ type
     { Units start and end in the same order, and the executable is the same,
       whichever of them came from the cache. }
     procedure TestUnitOrder_IsThatOfACleanBuild;
+    { A cached unit that only an implementation section uses, by a name in
+      other letter case than its own, starts and ends }
+    procedure TestImplOnlyUnit_NamedInOtherCase_StartsAndEnds;
     { --no-link: a library's build needs its units' objects only }
     procedure TestNoLink_WritesUnitObjectsOnly;
     procedure TestNoLink_ErrorInUnit_Fails;
@@ -13784,6 +13787,67 @@ begin
     CompileAndRunInScratch(Prog, Output, Code);
     AssertEquals('cut ' + IntToStr(I), 'three', Trim(Output));
   end;
+end;
+
+procedure TSepCompileTests.TestImplOnlyUnit_NamedInOtherCase_StartsAndEnds;
+const
+  Expected = '+Both main -Both -Last ';
+  Units: array[0..2] of string = ('icboth', 'iclast', 'ictop');
+var
+  Captured, Name: string;
+
+  procedure Build(const AWhat: string);
+  begin
+    AssertEquals(AWhat + ' (out: ' + Captured + ')', 0, RunBlaise(['--source',
+      FScratch + '/icprog.pas', '--output', FScratch + '/icprog', '--unit-path',
+      FScratch, '--unit-cache', FScratch + '/iccache'], Captured));
+    AssertEquals(AWhat, 0, RunBinary(FScratch + '/icprog', Captured));
+    AssertEquals(AWhat, Expected, Captured);
+  end;
+
+begin
+  if not FileExists(BlaisePath()) then begin Ignore('blaise binary missing'); Exit; end;
+  for Name in Units do
+    if FileExists(FScratch + '/iccache/' + Name + '.o') then
+      DeleteFile(FScratch + '/iccache/' + Name + '.o');
+  WriteFile(FScratch + '/icboth.pas',
+    '''
+    unit IcBoth;
+    interface
+    implementation
+    initialization
+      Write('+Both ');
+    finalization
+      Write('-Both ');
+    end.
+    ''');
+  WriteFile(FScratch + '/iclast.pas',
+    '''
+    unit IcLast;
+    interface
+    implementation
+    finalization
+      Write('-Last ');
+    end.
+    ''');
+  WriteFile(FScratch + '/ictop.pas',
+    '''
+    unit IcTop;
+    interface
+    implementation
+    uses iclast, ICBOTH;
+    end.
+    ''');
+  WriteFile(FScratch + '/icprog.pas',
+    '''
+    program icprog;
+    uses ictop;
+    begin
+      Write('main ')
+    end.
+    ''');
+  Build('clean');
+  Build('all cached');
 end;
 
 procedure TSepCompileTests.TestUnitOrder_IsThatOfACleanBuild;

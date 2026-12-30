@@ -580,27 +580,29 @@ begin
     for I := 0 to Iface.LinkLibs.Count - 1 do
     begin
       FLinkOnlyLibs.Add(Iface.LinkLibs.Strings[I]);
-      FLinkOnlyLibOwners.Add(AName);
+      FLinkOnlyLibOwners.Add(Iface.Name);
     end;
     if not IsRtlUnitName(AName) then
       FLinkOnlyBoundNames.AddStrings(Iface.BoundNames);
     for I := 0 to Iface.GenericNames.Count - 1 do
     begin
       FLinkOnlyGenerics.Add(Iface.GenericNames.Strings[I]);
-      FLinkOnlyGenericUnits.Add(AName);
+      FLinkOnlyGenericUnits.Add(Iface.Name);
     end;
     { An impl-only dep is LINKED but never semantically imported, so no other
       path registers its <Unit>_init.  Record it here or the object ships with
       an initialization section that is never called — the unit's globals stay
       nil and the first use segfaults with no compile- or link-time
       diagnostic.  (This is what broke BlaiseGuard: every rule unit impl-uses
-      Guard.Rules, whose initialization creates the GRules list.) }
+      Guard.Rules, whose initialization creates the GRules list.)
+      By its own name: AName has the letter case of the uses clause, which
+      its symbols need not have. }
     if Iface.HasInitialization then
-      FLinkOnlyInitUnits.Add(AName);
+      FLinkOnlyInitUnits.Add(Iface.Name);
     { Apart from the above: a unit can have a finalization section, or
       globals to release, and no initialization. }
     if Iface.HasFinalization then
-      FLinkOnlyFiniUnits.Add(AName);
+      FLinkOnlyFiniUnits.Add(Iface.Name);
   finally
     Iface.Free();
   end;
