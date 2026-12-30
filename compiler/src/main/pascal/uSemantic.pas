@@ -9676,6 +9676,7 @@ var
   BaseName: string;
   ArgsStr:  string;
   Args:     TStringList;
+  SigArgs:  TStringList;
   Templ:    TGenericTypeDef;
   ClonedCD: TClassTypeDef;
   I, J, K:  Int;
@@ -9871,6 +9872,18 @@ begin
         NewMDecl.TypeParams := TStringList.Create();
         NewMDecl.TypeParams.AddStrings(MDecl.TypeParams);
       end;
+      { a parameter of its own hides the class's of that name }
+      SigArgs := Args;
+      if MDecl.TypeParams <> nil then
+      begin
+        SigArgs := TStringList.Create();
+        SigArgs.AddStrings(Args);
+        for J := 0 to Templ.ParamNames.Count - 1 do
+          for K := 0 to MDecl.TypeParams.Count - 1 do
+            if SameText(MDecl.TypeParams.Strings[K],
+                 Templ.ParamNames.Strings[J]) then
+              SigArgs.Strings[J] := Templ.ParamNames.Strings[J];
+      end;
       if (MDecl.Body <> nil) and (not DeferBodies) then
       begin
         NewMDecl.Body    := CloneBlock(MDecl.Body);
@@ -9900,12 +9913,12 @@ begin
         NewPar.IsOpenArray  := Par.IsOpenArray;
         NewPar.HasDefault   := Par.HasDefault;
         NewPar.DefaultValue := CloneExpr(Par.DefaultValue);
-        NewPar.TypeName   := SubstTypeParam(Par.TypeName, Templ.ParamNames, Args);
+        NewPar.TypeName   := SubstTypeParam(Par.TypeName, Templ.ParamNames, SigArgs);
         NewMDecl.Params.Add(NewPar);
       end;
 
       NewMDecl.ReturnTypeName :=
-        SubstTypeParam(MDecl.ReturnTypeName, Templ.ParamNames, Args);
+        SubstTypeParam(MDecl.ReturnTypeName, Templ.ParamNames, SigArgs);
 
       ClonedCD.Methods.Add(NewMDecl);
     end;

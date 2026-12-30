@@ -42,6 +42,9 @@ type
     { A generic method names the type parameter of its generic class, in
       locals, local types and closures. }
     procedure TestRun_GenericMethod_NamesClassParameter;
+    { Generic routines and methods that call themselves or each other, which
+      hung the compiler, and one whose parameter hides its class's. }
+    procedure TestRun_GenericRoutine_CallsItself;
     procedure TestRun_NestedType_InClosuresAndGenerics;
     { ... whoever instantiates the generic method first. }
     procedure TestRun_NestedType_GenericMethodFromAnywhere;
@@ -308,6 +311,66 @@ begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertRunsOnAll(Src1, '888 888 888' + LE, 0);
   AssertRunsOnAll(Src2, '168' + LE, 0);
+end;
+
+procedure TE2ETypeLayoutTests.TestRun_GenericRoutine_CallsItself;
+const
+  Src1 = '''
+    program gr2;
+    type
+      TP = class
+        function Rec<U>(const X: U; N: Int): Int;
+        function Even<U>(const X: U; N: Int): Boolean;
+        function Odd<U>(const X: U; N: Int): Boolean;
+      end;
+      TG<T> = class
+        V: T;
+        function Rec<U>(const X: U; N: Int): string;
+        function GM<T>(const X: T): Int;
+      end;
+    function TP.Rec<U>(const X: U; N: Int): Int;
+    begin
+      if N = 0 then Exit(0);
+      Result := 1 + Self.Rec<U>(X, N - 1);
+    end;
+    function TP.Even<U>(const X: U; N: Int): Boolean;
+    begin
+      if N = 0 then Exit(True);
+      Result := Self.Odd<U>(X, N - 1);
+    end;
+    function TP.Odd<U>(const X: U; N: Int): Boolean;
+    begin
+      if N = 0 then Exit(False);
+      Result := Self.Even<U>(X, N - 1);
+    end;
+    function TG<T>.Rec<U>(const X: U; N: Int): string;
+    begin
+      if N = 0 then Exit('.');
+      Result := 'r' + Self.Rec<U>(X, N - 1);
+    end;
+    function TG<T>.GM<T>(const X: T): Int;
+    var Y: T;
+    begin
+      Y := X;
+      Result := Y;
+    end;
+    function Count<U>(const X: U; N: Int): Int;
+    begin
+      if N = 0 then Exit(0);
+      Result := 1 + Count<U>(X, N - 1);
+    end;
+    var P: TP; G: TG<Int8>; Q: Int64;
+    begin
+      P := TP.Create();
+      G := TG<Int8>.Create();
+      Q := 300;
+      WriteLn(P.Rec<Int8>(1, 3), P.Even<string>('a', 5), G.Rec<Int>(1, 2));
+      WriteLn(Count<Int8>(1, 3), ' ', G.GM<Int64>(Q));
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '3Falserr.' + LE + '3 300' + LE, 0);
 end;
 
 procedure TE2ETypeLayoutTests.TestRun_NestedType_InClosuresAndGenerics;
