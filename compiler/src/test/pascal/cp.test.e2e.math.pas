@@ -231,6 +231,7 @@ type
     procedure TestRun_FloatConstExpr_MulDiv;
     procedure TestRun_FloatConstExpr_MixedIntFloat;
     procedure TestRun_FloatConstExpr_NamedRef;
+    procedure TestRun_FloatConstExpr_ExactValue;
     procedure TestRun_FloatConstExpr_IntSlash;
     procedure TestRun_FloatConstExpr_TypedDoubleIntExpr;
     procedure TestRun_FloatVarInit_TypedDoubleIntExpr;
@@ -1985,6 +1986,41 @@ begin
       WriteLn(TAU)
     end.
     ''', '6.28' + LE, 0);
+end;
+
+{ A folded constant is the same value as the operation gives at run time, not
+  one of 15 digits }
+procedure TE2EMathTests.TestRun_FloatConstExpr_ExactValue;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(
+    '''
+    program P;
+    const
+      Third = 1.0 / 3.0;
+      Sum = 0.1 + 0.2;
+      Wide = 79046.17 * 1.0;
+      Minus = -(0.1 + 0.2);
+      Big = 1.0e308 * 10.0;
+    var
+      X, Y: Float64;
+    begin
+      X := 1.0;
+      Y := 3.0;
+      WriteLn(Third = X / Y);
+      X := 0.1;
+      Y := 0.2;
+      WriteLn(Sum = X + Y);
+      X := 79046.17;
+      WriteLn(Wide = X);
+      X := 0.1;
+      WriteLn(Minus = -(X + Y));
+      X := 1.0e308;
+      WriteLn(Big = X * 10.0)
+    end.
+    ''',
+    'True' + LineEnding + 'True' + LineEnding + 'True' + LineEnding + 'True' +
+    LineEnding + 'True' + LineEnding, 0);
 end;
 
 procedure TE2EMathTests.TestRun_FloatConstExpr_IntSlash;

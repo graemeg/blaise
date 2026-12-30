@@ -2656,7 +2656,7 @@ function FirstNameIn(const AText: string; ANames: TStringList): string;
 implementation
 
 uses
-  blaise.codegen, blaise.codegen.target, uRtlNames;
+  Numerics.FloatText, blaise.codegen, blaise.codegen.target, uRtlNames;
 
 { The convention a routine is called with: the C one when it is declared
   cdecl or binds a named library (external '<lib>', D6), else the Blaise
@@ -2773,19 +2773,24 @@ begin
     Result := ARight.Name;
 end;
 
-{ Float<->string conversion uses the RTL's pure-Pascal _DoubleToStr / _StrToDouble,
+{ Float<->string conversion uses Numerics.FloatText and the RTL's _StrToDouble,
   NOT libc's snprintf / strtod.  snprintf is a genuinely variadic function;
   declaring it with a fixed Double parameter violates the SysV x86-64 variadic ABI
   (the %al vector-register count is left unset), so glibc may read the double from
   the wrong place and emit a wrong string (environment-dependent miscompilation of
-  folded float constants — passes locally, fails in CI).  Routing both directions
-  through the RTL also drops the last libc dependency in this path, so a --static
+  folded float constants — passes locally, fails in CI).  Doing both directions
+  in Pascal also drops the last libc dependency in this path, so a --static
   (libc-free) build of the compiler links without strtod. }
 function _StrToDouble(S: Pointer): Float64; external name '_StrToDouble';
 
+{ The text of a folded constant, which has to read back as the same value:
+  DoubleToStr has 15 digits only, which most values need more of. }
 function RawDoubleToStr(V: Float64): string;
 begin
-  Result := DoubleToStr(V);
+  { not finite }
+  if V - V <> 0.0 then
+    Exit(DoubleToStr(V));
+  Result := FloatToShortestStr(V);
 end;
 
 { The suffix for an "Undeclared function/procedure" error when the name
