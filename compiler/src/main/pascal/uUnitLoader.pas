@@ -19,7 +19,7 @@ unit uUnitLoader;
 interface
 
 uses
-  SysUtils, Classes, contnrs,
+  SysUtils, Classes, contnrs, Generics.Collections,
   uStrCompat,
   uLexer, uParser, uAST, uRtlNames,
   uUnitInterface, uUnitInterfaceIO, uIfaceObject, uCompilerId, uBuildInputs,
@@ -70,9 +70,15 @@ type
       dependency order (deepest first).  These units are linked but never
       semantically imported, so nothing else registers them — without this the
       caller emits their object yet never calls <Unit>_init, and the unit's
-      globals stay nil.  Objects[I] is non-nil when the unit also has a
-      finalization section. }
+      globals stay nil. }
     property LinkOnlyInitUnits:   TStringList read FLinkOnlyInitUnits;
+    { Likewise the ones with something to do at the end of the program. }
+    property LinkOnlyFiniUnits:   TStringList read FLinkOnlyFiniUnits;
+    { The names (lower case) of all units, each after those it uses, in the
+      order a build without any cached unit loads them.  It follows the uses
+      clauses only, so it does not depend on which units came from the cache.
+      Units start in this order.  Caller owns the list. }
+    function UnitOrder(): TStringList;
     { Libraries the impl-only dependencies bind with external 'lib' (their
       .bif LinkLibs), one entry per (library, unit); LinkLibOwners names the
       unit, so the caller can tell user-bound libraries from RTL-owned ones,
@@ -105,6 +111,11 @@ type
                                            unit's object on the path carries,
                                            for one with no source; filled on
                                            demand }
+    FRootUses:             TStringList;  { what the program (or unit) being
+                                           compiled uses, in order }
+    FUses:                 TDictionary<string, TStringList>;  { unit -> what it
+                                           uses, interface section first; keys
+                                           and names in lower case }
     FSourceLoadedNames:    TStringList;  { units taken via the SOURCE-recompile
                                            path (stale cache or no cache).  A
                                            cached unit whose dependency is in
@@ -119,8 +130,8 @@ type
     FLinkOnlySeen:         TStringList;  { unit names already visited by the
                                            link-only collector — cycle guard }
     FLinkOnlyInitUnits:    TStringList;  { impl-only deps with an initialization
-                                           section; Objects[I] non-nil when the
-                                           unit also has a finalization one }
+                                           section }
+    FLinkOnlyFiniUnits:    TStringList;  { and with a finalization }
     FLinkOnlyLibs:         TStringList;  { (library, owning unit) pairs of }
     FLinkOnlyBoundNames: TStringList;
     FLinkOnlyLibOwners:    TStringList;  { the impl-only deps; parallel lists }
@@ -131,6 +142,8 @@ type
       a unit's dependencies are already initialised.  See the implementation
       for why this is a post-pass and not a change to the load recursion. }
     procedure OrderPrebuiltForInit;
+    { Note what AName uses, however it was loaded, for UnitOrder. }
+    procedure NoteUses(const AName: string; AUsed, AImplUsed: TStringList);
     function IsBuiltin(const AName: string): Boolean;
     { Find '<AName><AExt>' on the search paths, matching the file name
       case-INSENSITIVELY (Pascal identifiers are case-insensitive, so the
@@ -542,6 +555,7 @@ begin
       LoadLinkOnlyFromSource(AName);
     Exit;
   end;
+  NoteUses(AName, Iface.UsedUnits, Iface.ImplUsedUnits);
   try
     { Recurse FIRST so this dep's own dependencies are linked — and recorded
       for init — ahead of it.  The recursion is what makes FLinkOnlyInitUnits
@@ -582,16 +596,11 @@ begin
       diagnostic.  (This is what broke BlaiseGuard: every rule unit impl-uses
       Guard.Rules, whose initialization creates the GRules list.) }
     if Iface.HasInitialization then
-      if FLinkOnlyInitUnits.IndexOf(AName) < 0 then
-      begin
-        { Objects[] carries the fini flag: non-nil = also has a finalization
-          section.  Any non-nil pointer works as the marker; the list itself
-          is non-owning (raw untyped slots, see TStringList.Objects). }
-        if Iface.HasFinalization then
-          FLinkOnlyInitUnits.AddObject(AName, Pointer(Self))
-        else
-          FLinkOnlyInitUnits.AddObject(AName, nil);
-      end;
+      FLinkOnlyInitUnits.Add(AName);
+    { Apart from the above: a unit can have a finalization section, or
+      globals to release, and no initialization. }
+    if Iface.HasFinalization then
+      FLinkOnlyFiniUnits.Add(AName);
   finally
     Iface.Free();
   end;
@@ -841,6 +850,7 @@ begin
   Iface := UsableIface(AName, ObjPath);
   if Iface <> nil then
   begin
+    NoteUses(AName, Iface.UsedUnits, Iface.ImplUsedUnits);
     FLoading.Add(AName);
     FIfaceChain.Add(AName);
     try
@@ -942,6 +952,7 @@ begin
   U := nil;
   try
     U := LoadOne(Path);
+    NoteUses(AName, U.UsedUnits, U.ImplUsedUnits);
     { Post-order DFS: process dependencies before this unit.  Both interface-
       and implementation-section uses are loaded — the parser splits them into
       separate lists.
@@ -1005,6 +1016,9 @@ begin
   FLinkOnlyObjects.CaseSensitive := False;
   FLinkOnlySeen        := TStringList.Create();
   FLinkOnlyInitUnits   := TStringList.Create();
+  FLinkOnlyFiniUnits   := TStringList.Create();
+  FRootUses := TStringList.Create();
+  FUses := TDictionary<string, TStringList>.Create();
   FLinkOnlyLibs        := TStringList.Create();
   FLinkOnlyBoundNames := TStringList.Create();
   FLinkOnlyLibOwners   := TStringList.Create();
@@ -1034,12 +1048,56 @@ begin
   inherited Destroy();
 end;
 
+procedure TUnitLoader.NoteUses(const AName: string; AUsed, AImplUsed: TStringList);
+var
+  Names: TStringList;
+  Name: string;
+begin
+  Names := TStringList.Create();
+  for Name in AUsed do
+    Names.Add(LowerCase(Name));
+  for Name in AImplUsed do
+    Names.Add(LowerCase(Name));
+  FUses[LowerCase(AName)] := Names;
+end;
+
+function TUnitLoader.UnitOrder(): TStringList;
+var
+  Order: TStringList;
+  Seen: TDictionary<string, Boolean>;
+  Name: string;
+
+  { As LoadTransitive visits the sources: a unit met again on its own chain
+    of uses is passed over. }
+  procedure Visit(const AName: string);
+  var
+    Names: TStringList;
+    Used: string;
+  begin
+    if Seen.ContainsKey(AName) then
+      Exit;
+    Seen[AName] := True;
+    if FUses.TryGetValue(AName, Names) then
+      for Used in Names do
+        Visit(Used);
+    Order.Add(AName);
+  end;
+
+begin
+  Order := TStringList.Create();
+  Seen := TDictionary<string, Boolean>.Create();
+  for Name in FRootUses do
+    Visit(LowerCase(Name));
+  Result := Order;
+end;
+
 function TUnitLoader.LoadAll(const AUnitNames: TStringList): TObjectList;
 var
   I: Int;
 begin
   Result  := TObjectList.Create(True);  { owns TUnit items }
   FResult := Result;
+  FRootUses.AddStrings(AUnitNames);
   try
     for I := 0 to AUnitNames.Count - 1 do
       LoadTransitive(AUnitNames.Strings[I]);
@@ -1071,6 +1129,8 @@ var
 begin
   Result  := TObjectList.Create(True);  { owns TUnit items }
   FResult := Result;
+  FRootUses.AddStrings(ARoot.UsedUnits);
+  FRootUses.AddStrings(ARoot.ImplUsedUnits);
   FLoading.Add(ARoot.Name);
   FIfaceChain.Add(ARoot.Name);
   try

@@ -498,6 +498,9 @@ type
     { an outdated object earlier on the search path hid the build's own good
       one in --unit-cache, so every build compiled the unit again }
     procedure TestCachedObject_BehindOutdatedOne_IsReused;
+    { Units start and end in the same order, and the executable is the same,
+      whichever of them came from the cache. }
+    procedure TestUnitOrder_IsThatOfACleanBuild;
     { --no-link: a library's build needs its units' objects only }
     procedure TestNoLink_WritesUnitObjectsOnly;
     procedure TestNoLink_ErrorInUnit_Fails;
@@ -13780,6 +13783,70 @@ begin
       WriteFile(ObjPath, Copy(Whole, 0, Length(Whole) * I div 8));
     CompileAndRunInScratch(Prog, Output, Code);
     AssertEquals('cut ' + IntToStr(I), 'three', Trim(Output));
+  end;
+end;
+
+procedure TSepCompileTests.TestUnitOrder_IsThatOfACleanBuild;
+const
+  { In the order the program and the units use them, each after its own;
+    iowork has a finalization section only }
+  Expected = '+iozeta +ioshared +ioalpha +iomid main ' +
+    '-iomid -ioalpha -ioshared -iozeta -iowork ';
+  Units: array[0..4] of string = ('iowork', 'iozeta', 'ioshared', 'ioalpha', 'iomid');
+var
+  Captured, Clean: string;
+  I: Int;
+
+  procedure PutUnit(const AName, AUses, AImplUses: string; AStarts: Boolean = True);
+  var
+    Start: string;
+  begin
+    if AStarts then
+      Start := 'initialization'#10'  Write(''+' + AName + ' '');'#10
+    else
+      Start := '';
+    WriteFile(FScratch + '/' + AName + '.pas',
+      'unit ' + AName + ';'#10'interface'#10 + AUses + #10'implementation'#10 +
+      AImplUses + #10 + Start +
+      'finalization'#10'  Write(''-' + AName + ' '');'#10'end.'#10);
+  end;
+
+  procedure Build(const AWhat: string);
+  begin
+    AssertEquals(AWhat + ' (out: ' + Captured + ')', 0, RunBlaise(['--source',
+      FScratch + '/ioprog.pas', '--output', FScratch + '/ioprog', '--unit-path',
+      FScratch, '--unit-cache', FScratch + '/iocache'], Captured));
+    AssertEquals(AWhat, 0, RunBinary(FScratch + '/ioprog', Captured));
+    AssertEquals(AWhat, Expected, Captured);
+  end;
+
+begin
+  if not FileExists(BlaisePath()) then begin Ignore('blaise binary missing'); Exit; end;
+  for I := Low(Units) to High(Units) do
+    if FileExists(FScratch + '/iocache/' + Units[I] + '.o') then
+      DeleteFile(FScratch + '/iocache/' + Units[I] + '.o');
+  PutUnit('iowork', '', '', False);
+  PutUnit('iozeta', '', 'uses iowork;');
+  PutUnit('ioshared', '', '');
+  PutUnit('ioalpha', '', 'uses ioshared;');
+  PutUnit('iomid', 'uses ioalpha;', '');
+  WriteFile(FScratch + '/ioprog.pas',
+    '''
+    program ioprog;
+    uses iozeta, iomid, ioalpha;
+    begin
+      Write('main ')
+    end.
+    ''');
+  Build('clean');
+  Clean := ReadFile(FScratch + '/ioprog');
+  Build('all cached');
+  AssertTrue('the same executable', Clean = ReadFile(FScratch + '/ioprog'));
+  for I := Low(Units) to High(Units) do
+  begin
+    DeleteFile(FScratch + '/iocache/' + Units[I] + '.o');
+    Build(Units[I] + ' compiled again');
+    AssertTrue('the same executable, ' + Units[I], Clean = ReadFile(FScratch + '/ioprog'));
   end;
 end;
 

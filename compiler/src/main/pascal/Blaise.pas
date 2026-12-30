@@ -806,139 +806,119 @@ begin
             (StrPos('rtl.', LowerCase(AName)) = 0);
 end;
 
+{ AUnits (names in lower case) in the loader's UnitOrder; one it does not
+  know follows the others. }
+function InUnitOrder(AUnits: TStringList; ALoader: TUnitLoader): TStringList;
+var
+  Wanted: TDictionary<string, Boolean>;
+  Name: string;
+begin
+  Result := TStringList.Create();
+  Wanted := TDictionary<string, Boolean>.Create();
+  for Name in AUnits do
+    Wanted[Name] := True;
+  for Name in ALoader.UnitOrder() do
+    if Wanted.ContainsKey(Name) then
+    begin
+      Result.Add(Name);
+      Wanted.Remove(Name);
+    end;
+  for Name in AUnits do
+    if Wanted.ContainsKey(Name) then
+      Result.Add(Name);
+end;
+
+{ The unit objects APaths in the loader's UnitOrder, so that the linker puts
+  the same executable together whichever of them came from the cache. }
+function ObjectsInUnitOrder(APaths: TStringList; ALoader: TUnitLoader): TStringList;
+var
+  Names: TStringList;
+  PathOf: TDictionary<string, string>;
+  Path, Name: string;
+begin
+  Names := TStringList.Create();
+  PathOf := TDictionary<string, string>.Create();
+  for Path in APaths do
+  begin
+    Name := LowerCase(ChangeFileExt(ExtractFileName(Path), ''));
+    if PathOf.ContainsKey(Name) then
+      Continue;
+    PathOf[Name] := Path;
+    Names.Add(Name);
+  end;
+  Result := TStringList.Create();
+  for Name in InUnitOrder(Names, ALoader) do
+    Result.Add(PathOf[Name]);
+end;
+
 { Register every dependency whose body lives in its OWN object so $main calls
-  its <Unit>_init (and main_exit its <Unit>_fini), in an order where a unit's
-  dependencies are always initialised first.
+  its <Unit>_init (and main_exit its <Unit>_fini, in reverse).
 
-  Three sets feed in, and they must be MERGED rather than concatenated:
+  Three sets feed in:
 
-    * Loader.LinkOnlyInitUnits — impl-only deps.  Nothing imports these, so no
+    * Loader.LinkOnlyInitUnits and LinkOnlyFiniUnits -- impl-only deps.  Nothing imports these, so no
       other path registers them; without this their <Unit>_init ships in the
       linked object and is never called.
-    * Loader.PrebuiltIfaces    — cached (.bif/.o) deps.
-    * AUnits                   — source-recompiled deps, when their codegen was
+    * Loader.PrebuiltIfaces    -- cached (.bif/.o) deps.
+    * AUnits                   -- source-recompiled deps, when their codegen was
       skipped (incremental); each is compiled to its own object.
 
-  Emitting them as three blocks is what broke: on an incremental rebuild a
-  SOURCE unit can be a dependency of a CACHED one (edit a registry unit while
-  its dependents stay cached), so "all cached, then all source" runs a
-  dependent before its dependency.  Instead this walks the dependency graph:
-  a unit is emitted only once every unit it uses — from EITHER the interface or
-  the implementation section — has been emitted.  Anything left over (a true
-  cycle, which has no correct order) keeps its original relative position. }
+  Which set a unit is in depends on what the cache held, so the sets say
+  nothing about the order: that is the loader's UnitOrder, by the uses clauses
+  alone.  An order that is merely valid (each unit after those it uses) is not
+  enough, or a program would behave differently when built a second time. }
 procedure RegisterDepInits(ACG: ICodeGen; ALoader: TUnitLoader;
                            AUnits: TObjectList; ASkipDepCodegen: Boolean);
 var
-  Names:   TStringList;   { every dep, in emission order — LOWERCASE keys, used
-                            for dedup and dependency matching only }
-  Emit:    TStringList;   { parallel: the name with its ORIGINAL casing, which
-                            is what the <Unit>_init symbol actually uses }
-  Deps:    TObjectList;   { parallel: TStringList of that dep's used units }
-  HasInit: TStringList;   { parallel flags, '1'/'0' }
-  HasFini: TStringList;
-  Emitted: TStringList;
-  I, J:    Int;
-  Progress: Boolean;
-  Ready:   Boolean;
-  DepList: TStringList;
-  U:       TUnit;
-  Iface:   TUnitInterface;
+  Names: TStringList;     { every dep, in lower case }
+  Inits, Finis: TDictionary<string, Boolean>;
+  Spelt: TDictionary<string, string>;   { with its ORIGINAL casing, which is
+                                          what the <Unit>_init symbol uses }
+  Name: string;
+  I: Int;
+  U: TUnit;
+  Iface: TUnitInterface;
 
-  procedure AddEntry(const AName: string; AInit, AFini: Boolean;
-                     AIfaceUses, AImplUses: TStringList);
+  procedure AddEntry(const AName: string; AInit, AFini: Boolean);
   var
-    K: Int;
-    L: TStringList;
+    Key: string;
   begin
-    if Names.IndexOf(LowerCase(AName)) >= 0 then Exit;
-    Names.Add(LowerCase(AName));
-    Emit.Add(AName);
-    if AInit then HasInit.Add('1') else HasInit.Add('0');
-    if AFini then HasFini.Add('1') else HasFini.Add('0');
-    L := TStringList.Create();
-    if AIfaceUses <> nil then
-      for K := 0 to AIfaceUses.Count - 1 do
-        L.Add(LowerCase(AIfaceUses.Strings[K]));
-    if AImplUses <> nil then
-      for K := 0 to AImplUses.Count - 1 do
-        L.Add(LowerCase(AImplUses.Strings[K]));
-    Deps.Add(L);
+    Key := LowerCase(AName);
+    if Spelt.ContainsKey(Key) then Exit;
+    Names.Add(Key);
+    Spelt[Key] := AName;
+    Inits[Key] := AInit;
+    Finis[Key] := AFini;
   end;
 
 begin
   if ALoader = nil then Exit;
-  Names   := TStringList.Create();
-  Emit    := TStringList.Create();
-  Deps    := TObjectList.Create(True);
-  HasInit := TStringList.Create();
-  HasFini := TStringList.Create();
-  Emitted := TStringList.Create();
-  try
-    { Impl-only deps: the loader knows only the name + flags, not the uses
-      lists (their ifaces are not retained), so they carry no dependencies
-      here.  They are appended in loader order, which the collector already
-      made dependency-ordered (it recurses before recording). }
-    for I := 0 to ALoader.LinkOnlyInitUnits.Count - 1 do
-      AddEntry(ALoader.LinkOnlyInitUnits.Strings[I], True,
-               ALoader.LinkOnlyInitUnits.Objects[I] <> nil, nil, nil);
-
-    for I := 0 to ALoader.PrebuiltIfaces.Count - 1 do
+  Names := TStringList.Create();
+  Spelt := TDictionary<string, string>.Create();
+  Inits := TDictionary<string, Boolean>.Create();
+  Finis := TDictionary<string, Boolean>.Create();
+  for I := 0 to ALoader.LinkOnlyInitUnits.Count - 1 do
+    AddEntry(ALoader.LinkOnlyInitUnits.Strings[I], True,
+             ALoader.LinkOnlyFiniUnits.IndexOf(ALoader.LinkOnlyInitUnits.Strings[I]) >= 0);
+  { those not among them have a finalization only }
+  for I := 0 to ALoader.LinkOnlyFiniUnits.Count - 1 do
+    AddEntry(ALoader.LinkOnlyFiniUnits.Strings[I], False, True);
+  for I := 0 to ALoader.PrebuiltIfaces.Count - 1 do
+  begin
+    Iface := TUnitInterface(ALoader.PrebuiltIfaces.Items[I]);
+    AddEntry(Iface.Name, Iface.HasInitialization, Iface.HasFinalization);
+  end;
+  if ASkipDepCodegen and (AUnits <> nil) then
+    for I := 0 to AUnits.Count - 1 do
     begin
-      Iface := TUnitInterface(ALoader.PrebuiltIfaces.Items[I]);
-      AddEntry(Iface.Name, Iface.HasInitialization, Iface.HasFinalization,
-               Iface.UsedUnits, Iface.ImplUsedUnits);
+      U := TUnit(AUnits.Items[I]);
+      AddEntry(U.Name, UnitNeedsInit(U), UnitNeedsFini(U));
     end;
 
-    if ASkipDepCodegen and (AUnits <> nil) then
-      for I := 0 to AUnits.Count - 1 do
-      begin
-        U := TUnit(AUnits.Items[I]);
-        AddEntry(U.Name, UnitNeedsInit(U),
-                 UnitNeedsFini(U), U.UsedUnits, U.ImplUsedUnits);
-      end;
-
-    { Dependency-ordered sweep. }
-    repeat
-      Progress := False;
-      for I := 0 to Names.Count - 1 do
-      begin
-        if Emitted.IndexOf(Names.Strings[I]) >= 0 then Continue;
-        DepList := TStringList(Deps.Items[I]);
-        Ready := True;
-        for J := 0 to DepList.Count - 1 do
-          { Block only on a dep that is itself in this set and not yet out. }
-          if (Names.IndexOf(DepList.Strings[J]) >= 0) and
-             (Emitted.IndexOf(DepList.Strings[J]) < 0) and
-             (DepList.Strings[J] <> Names.Strings[I]) then
-          begin
-            Ready := False;
-            break;
-          end;
-        if Ready then
-        begin
-          ACG.NoteDepInitUnit(Emit.Strings[I], HasInit.Strings[I] = '1');
-          ACG.NoteDepFiniUnit(Emit.Strings[I], HasFini.Strings[I] = '1');
-          Emitted.Add(Names.Strings[I]);
-          Progress := True;
-        end;
-      end;
-    until (not Progress) or (Emitted.Count = Names.Count);
-
-    { Cycle: no ordering is correct, so keep the original relative order
-      rather than dropping the units (which would lose their inits entirely). }
-    for I := 0 to Names.Count - 1 do
-      if Emitted.IndexOf(Names.Strings[I]) < 0 then
-      begin
-        ACG.NoteDepInitUnit(Emit.Strings[I], HasInit.Strings[I] = '1');
-        ACG.NoteDepFiniUnit(Emit.Strings[I], HasFini.Strings[I] = '1');
-      end;
-  finally
-    Names.Free();
-    Emit.Free();
-    Deps.Free();
-    HasInit.Free();
-    HasFini.Free();
-    Emitted.Free();
+  for Name in InUnitOrder(Names, ALoader) do
+  begin
+    ACG.NoteDepInitUnit(Spelt[Name], Inits[Name]);
+    ACG.NoteDepFiniUnit(Spelt[Name], Finis[Name]);
   end;
 end;
 
@@ -2130,6 +2110,7 @@ begin
       for I := 0 to Loader.LinkOnlyObjects.Count - 1 do
         if PrebuiltObjPaths.IndexOf(Loader.LinkOnlyObjects.Strings[I]) < 0 then
           PrebuiltObjPaths.Add(Loader.LinkOnlyObjects.Strings[I]);
+      PrebuiltObjPaths := ObjectsInUnitOrder(PrebuiltObjPaths, Loader);
     end;
     { Capture link-library deps (-l<name>) off the program AST and every used
       unit's interface before Prog/Loader are freed below — the link step runs
