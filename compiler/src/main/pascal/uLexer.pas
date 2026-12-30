@@ -1118,6 +1118,13 @@ begin
   Result.Line := raw.Line;
   Result.Col  := raw.Column;
 
+  { The tokeniser takes the rest of the line (of the source, for a text
+    block) as the string; compiling that would accept the mistake. }
+  if raw.Unterminated then
+    raise Exception.Create(Format(
+      'Unterminated string literal: the closing quote is missing at line %d col %d in %s',
+      [raw.Line, raw.Column, FFilename]));
+
   case raw.Kind of
     fptkEOF:
       begin

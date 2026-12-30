@@ -92,6 +92,8 @@ type
     procedure TestCodepoint_HexAstral_FourBytes;
     procedure TestCodepoint_MergesWithStringAndEachOther;
     procedure TestCodepoint_TooLarge_RejectedNotWrapped;
+    procedure TestStringLit_Unterminated_Rejected;
+    procedure TestStringLit_Unterminated_InSkippedBranchIsIgnored;
 
     { Operators and punctuation }
     procedure TestOp_Plus;
@@ -565,6 +567,38 @@ end;
 
 { A codepoint beyond $10FFFF is rejected however many digits it has.  It was
   accumulated in 32 bits, so #4294967361 wrapped to 65 and lexed as 'A'. }
+{ A string ends on its line: without its closing quote the lexer took the
+  rest of the line as the string and compiled it. }
+procedure TLexerTests.TestStringLit_Unterminated_Rejected;
+const
+  Cases: array[0..4] of string = ('  ''abc;' + #10 + 'end.', '  ''abc', '  ''it''''s;' + #10,
+    '  #13''abc' + #13 + #10, '  ' + '''''''' + #10 + 'text' + #10);
+var
+  I: Int;
+  Msg: string;
+begin
+  for I := 0 to High(Cases) do
+  begin
+    Msg := '';
+    try
+      SetLexer(Cases[I]);
+      FLexer.Next();
+    except
+      on E: Exception do
+        Msg := E.Message;
+    end;
+    AssertTrue(IntToStr(I) + ': ' + Msg,
+      Pos('Unterminated string literal: the closing quote is missing at line 1 col 3', Msg) = 0);
+  end;
+end;
+
+{ A branch the conditionals skip is not lexed as code. }
+procedure TLexerTests.TestStringLit_Unterminated_InSkippedBranchIsIgnored;
+begin
+  SetLexer('{$IFDEF NOT_DEFINED}' + #10 + 'don''t' + #10 + '{$ENDIF}' + #10 + 'begin');
+  AssertEquals(Ord(tkBegin), Ord(FLexer.Next().Kind));
+end;
+
 procedure TLexerTests.TestCodepoint_TooLarge_RejectedNotWrapped;
 const
   Cases: array[0..3] of string = ('#4294967361', '#$100000041',

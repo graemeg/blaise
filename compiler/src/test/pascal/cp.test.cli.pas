@@ -107,6 +107,7 @@ type
     procedure TestCheck_TextDiagnosticsByDefault;
     procedure TestCheck_UnitWritesNothing;
     { A unit compiled as the top level loads its implementation's uses. }
+    procedure TestCheck_UnterminatedString;
     procedure TestCheck_UnitWithImplementationUses;
     { --emit-xref FILE: each plain identifier use and its declaration. }
     procedure TestEmitXref_PlainNames;
@@ -736,6 +737,21 @@ begin
     '--unit-path', FRTLPath, '--unit-path', FStdlibPath], Out_);
   AssertEquals('exit 0: ' + Out_, 0, EC);
   AssertEquals('nothing printed', '', Trim(Out_));
+end;
+
+procedure TCLIContractTests.TestCheck_UnterminatedString;
+var
+  Src, Out_: string;
+  EC: Int;
+begin
+  if not CompilerAvailable() then begin Ignore('<toolchain-missing>'); Exit; end;
+  Src := WriteScratchSource('program chk_str;' + LineEnding + 'var S: string;' + LineEnding +
+    'begin' + LineEnding + '  S := ''abc;' + LineEnding + 'end.');
+  EC := RunCompiler(['--check', '--diagnostics=json', '--source', Src,
+    '--unit-path', FRTLPath, '--unit-path', FStdlibPath], Out_);
+  AssertEquals('exit 1: ' + Out_, 1, EC);
+  AssertTrue('the message: ' + Out_, Pos('Unterminated string literal: the closing quote is missing', Out_) >= 0);
+  AssertTrue('where the string starts: ' + Out_, Pos('"line":4,"col":8', Out_) >= 0);
 end;
 
 procedure TCLIContractTests.TestCheck_UnitWithImplementationUses;

@@ -49,6 +49,8 @@ type
     Column: Int;     { 1-based column }
     Len: Int;        { character length in source }
     TextStart: Int;  { 1-based index into source string }
+    { A string or text block without its closing quote. }
+    Unterminated: Boolean;
   end;
 
   TFpgPascalTokeniser = class(TObject)
@@ -333,6 +335,7 @@ begin
     if C = 39 then
     begin
       Advance();
+      FToken.Unterminated := True;
       while FPos <= Length(FSource) do
       begin
         if PosOrd(FSource, FPos) = 39 then
@@ -341,7 +344,10 @@ begin
           if (FPos <= Length(FSource)) and (PosOrd(FSource, FPos) = 39) then
             Advance()
           else
+          begin
+            FToken.Unterminated := False;
             Break
+          end
         end
         else if (PosOrd(FSource, FPos) = 10) or (PosOrd(FSource, FPos) = 13) then
           Break
@@ -385,6 +391,7 @@ end;
 procedure TFpgPascalTokeniser.ReadTextBlock;
 begin
   FToken.Kind := fptkTextBlock;
+  FToken.Unterminated := True;
   Advance(); { skip first ' }
   Advance(); { skip second ' }
   Advance(); { skip third ' }
@@ -409,6 +416,7 @@ begin
         Advance();
         Advance();
         Advance();
+        FToken.Unterminated := False;
         Break
       end
     end;
@@ -528,6 +536,7 @@ function TFpgPascalTokeniser.NextToken: TFpgPasToken;
 var
   C, C2: Int;
 begin
+  FToken.Unterminated := False;
   if FPos > Length(FSource) then
   begin
     FToken.Kind := fptkEOF;
