@@ -30,7 +30,7 @@ uses
   blaise.codegen.native.driver,
   uUnitLoader, uDebugOPDF, uDebugFacts, uUnwindFacts, uUnitInterface, uSemanticExport, uSemanticImport,
   uUnitInterfaceIO, uIfaceObject, uASTDump,
-  blaise.frontend.opts, uConfig, uToolchain, uRtlNames;
+  blaise.frontend.opts, uConfig, uToolchain, uRtlNames, uBuildInputs;
 
 type
   { Alias so existing signatures (ParseArgs out param, locals) read
@@ -158,6 +158,8 @@ begin
     'Errors and warnings as JSON objects on stdout, one per line'));
   WriteLn(FormatFlagLine('--emit-xref <file>',
     'Write each name use (members too) and its declaration (tab-separated)'));
+  WriteLn(FormatFlagLine('--emit-deps <file>',
+    'Write what the build read, looked for and wrote (tab-separated)'));
   WriteLn(FormatFlagLine('--emit-tokens <file>',
     'Write the source''s tokens, as the parser sees them (tab-separated);'));
   WriteLn(FormatFlagLine('',
@@ -406,6 +408,7 @@ begin
   AFront.SkipDepCodegen := False;
   AFront.EmitIfaceDir   := '';
   AFront.EmitXrefFile   := '';
+  AFront.EmitDepsFile   := '';
   AFront.Incremental    := True;   { default-on; --no-incremental opts out }
   AFront.UnitCacheDir   := '';
   AOpts.OPDFEnabled     := False;
@@ -457,6 +460,11 @@ begin
     begin
       Inc(I);
       AFront.EmitTokensFile := ParamStr(I);
+    end
+    else if (Arg = '--emit-deps') and (I < ParamCount()) then
+    begin
+      Inc(I);
+      AFront.EmitDepsFile := ParamStr(I);
     end
     else if (Arg = '--emit-xref') and (I < ParamCount()) then
     begin
@@ -635,6 +643,42 @@ begin
   end;
 
   Result := True;
+end;
+
+{ The directory the units' objects are written to: --unit-cache, else the
+  output's; '' is the current one. }
+function UnitObjectDir(const AUnitCacheDir, AOutputFile: string): string;
+begin
+  if AUnitCacheDir <> '' then
+    Result := AUnitCacheDir
+  else
+    Result := ExtractFilePath(AOutputFile);
+end;
+
+{ --emit-deps: write the list of a compilation that succeeded.  An external
+  assembler or linker reads files Blaise does not see, so there is no list
+  then: a build tool that finds none compiles again. }
+procedure WriteBuildInputs(const AFile: string; AOpts: TBackendOpts;
+  ALinked: Boolean);
+begin
+  if AFile = '' then
+    Exit;
+  if (not AOpts.UseInternalAsm) or (ALinked and not AOpts.UseInternalLinker) then
+  begin
+    WriteLn(StdErr, 'note: --emit-deps writes no list with an external ',
+      'assembler or linker');
+    Exit;
+  end;
+  EffectiveCompilerId();   { records the compiler itself }
+  try
+    WriteFile(AFile, BuildInputsText());
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, 'Error writing ', AFile, ': ', Exception(E).Message);
+      Halt(1);
+    end;
+  end;
 end;
 
 { Lower one unit's IR to a .o through the driver, then embed the .bif.
@@ -1267,6 +1311,7 @@ var
   SkipDepCodegen: Boolean;
   EmitIfaceDir: string;
   EmitXrefFile: string;
+  SourceText: string;
   Incremental:    Boolean;
   UnitCacheDir:   string;
   Source:   TStringList;
@@ -1427,6 +1472,14 @@ begin
     Opts.UseInternalAsm.  Downstream link code reads Opts.UseInternalAsm
     directly. }
 
+  { No list is left from an earlier build should this one fail. }
+  if Front.EmitDepsFile <> '' then
+  begin
+    if FileExists(Front.EmitDepsFile) then
+      DeleteFile(Front.EmitDepsFile);
+    StartBuildInputs();
+  end;
+
   ConfigPaths := TStringList.Create();
   try
     { blaise.cfg supplies extra unit-paths and, optionally, rtl-src.  The CLI
@@ -1519,6 +1572,11 @@ begin
     source directory alone does not find it.  Set once, after the search
     paths are complete. }
   SetUnitSearchPaths(SearchPaths);
+  { The units' objects go to --unit-cache, or beside the output. }
+  for I := 0 to SearchPaths.Count - 1 do
+    RecordUnitDir(SearchPaths.Strings[I], SameText(
+      ExcludeTrailingPathDelimiter(ExpandFileName(SearchPaths.Strings[I])),
+      ExcludeTrailingPathDelimiter(ExpandFileName(UnitObjectDir(UnitCacheDir, OutputFile)))));
 
   { Resolve the top-program driver once.  All backend-selection policy
     lives in PickTopDriver; everything downstream dispatches through
@@ -1592,7 +1650,9 @@ begin
 
   Source := TStringList.Create();
   try
-    Source.LoadFromFile(SourceFile);
+    SourceText := ReadFile(SourceFile);
+    RecordInput(SourceFile, SourceText);
+    Source.Text := SourceText;
   except
     on E: Exception do
     begin
@@ -1901,6 +1961,7 @@ begin
             Worker.PrebuiltIfaces := nil;
           Workers.Add(Worker);
           PrebuiltObjPaths.Add(UnitOPath);
+          RecordOutput(UnitOPath);
         end;
         Joined := 0;
         for I := 0 to Workers.Count - 1 do
@@ -1932,7 +1993,10 @@ begin
     { The units' objects are written; a unit as the top level is an object
       itself and is never linked. }
     if Front.NoLink and (not IsUnitMode) and (not EmitAsm) then
+    begin
+      WriteBuildInputs(Front.EmitDepsFile, Opts, False);
       Halt(0);
+    end;
 
     try
       { CG is an ICodeGen (ARC-managed) — no manual Free.  Backend
@@ -2206,6 +2270,8 @@ begin
         Halt(1);
       end;
     end;
+    RecordOutput(OutputFile);
+    WriteBuildInputs(Front.EmitDepsFile, Opts, not IsUnitMode);
     PrebuiltObjPaths.Free();
     DeleteFile(IRFile);
     if OPDFAsmFile <> '' then

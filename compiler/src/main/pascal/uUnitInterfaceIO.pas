@@ -50,7 +50,7 @@ interface
 
 uses
   Classes, SysUtils, contnrs, streams, strutils, uAST, uSymbolTable, uUnitInterface, uStrCompat,
-  uLexer, uCompilerId;
+  uLexer, uCompilerId, uBuildInputs, uToolchain;
 
 const
   IFACE_MAGIC   = 'BLAISE-IFACE';
@@ -3812,29 +3812,8 @@ end;
   parser caps numeric literals at Int64 range; FNV_OFFSET is
   >9.2e18 and doesn't fit. }
 function ContentHashFnv1a64(const AContent: string): string;
-var
-  I:    Int;
-  B:    Byte;
-  H:    UInt64;
-  Lo:   Int;
-  FnvOffset: UInt64;
-  FnvPrime:  UInt64;
 begin
-  FnvOffset := (UInt64($cbf29ce4) shl 32) or UInt64($84222325);
-  FnvPrime  := (UInt64($00000100) shl 32) or UInt64($000001b3);
-  H := FnvOffset;
-  for B in AContent do
-  begin
-    H := H xor UInt64(B);
-    H := H * FnvPrime;
-  end;
-  Result := '';
-  for I := 15 downto 0 do
-  begin
-    Lo := Int((H shr (I * 4)) and $f);
-    if Lo < 10 then Result := Result + Chr(Ord('0') + Lo)
-              else Result := Result + Chr(Ord('a') + Lo - 10);
-  end;
+  Result := HashBytes(AContent);
 end;
 
 function SourceHashWithEmbeds(const ASourceText, ASourcePath: string;
@@ -3913,10 +3892,12 @@ begin
         finally
           FIn.Free();
         end;
+        RecordInput(Path, Blob);
       except
         { Unreadable now (deleted since the cached build): fold in a marker
           so the entry invalidates rather than silently matching. }
         Blob := '<unreadable>';
+        RecordAbsent(Path);
       end;
       Acc := Acc + Blob;
     end;
@@ -3958,6 +3939,7 @@ begin
   finally
     FIn.Free();
   end;
+  RecordInput(APath, Text);
   Result := SourceHashWithEmbeds(Text, APath, ADefines);
 end;
 
@@ -4005,6 +3987,7 @@ begin
   except
     Hash := '';
   end;
+  RecordInputHash(ExecutablePath(), Hash);
   if Hash <> '' then
     GEffectiveCompilerId := COMPILER_ID + '+bin' + Hash
   else

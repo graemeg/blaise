@@ -92,6 +92,7 @@ implementation
 uses
   SysUtils, Classes,
   uStrCompat,
+  uBuildInputs,
   uRtlNames,
   uToolchain,
   blaise.codegen.toolkit,
@@ -466,6 +467,7 @@ begin
   begin
     Cand := ADirs.Strings[I] + '/lib' + AName + '.so';
     if FileExists(Cand) then Exit(Cand);
+    RecordAbsent(Cand);
   end;
   { Fallback: a bare .so may be absent but .so.N present (no dev package).  The
     version digit is per-OS (glibc's libc.so.6 vs FreeBSD's libc.so.7), so ask
@@ -474,6 +476,7 @@ begin
   begin
     Cand := ADirs.Strings[I] + '/' + AToolkit.LibraryImageName(AName);
     if FileExists(Cand) then Exit(Cand);
+    RecordAbsent(Cand);
   end;
 end;
 
@@ -511,6 +514,7 @@ begin
     Exit;
   end;
   Bytes := ReadWholeFile(Path);
+  RecordInput(Path, Bytes);
   Soname := ReadElfSoname(Bytes);
   if Soname <> '' then
   begin
@@ -615,7 +619,7 @@ var
   Lk: TMachOLinker;
   RTLObjs: TStringList;
   LibDirs, Seen: TStringList;
-  LibName: string;
+  LibName, Entitlements: string;
   I: Int;
 begin
   { macOS has no freestanding mode: libSystem is the only stable kernel ABI
@@ -641,7 +645,11 @@ begin
         which Blaise does not enable yet. }
       try
         if AOpts.EntitlementsFile <> '' then
-          Lk.SetEntitlements(ReadFile(AOpts.EntitlementsFile))
+        begin
+          Entitlements := ReadFile(AOpts.EntitlementsFile);
+          RecordInput(AOpts.EntitlementsFile, Entitlements);
+          Lk.SetEntitlements(Entitlements);
+        end
         else if AOpts.OPDFEnabled then
           Lk.SetEntitlements(DebugEntitlementsPlist());
       except

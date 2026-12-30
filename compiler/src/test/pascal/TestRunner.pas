@@ -230,6 +230,7 @@ uses
   cp.test.e2e.promo,
   cp.test.arm64operands,
   cp.test.cli,
+  cp.test.buildinputs,
   cp.test.driver,
   cp.test.rtlnames,
   cp.test.e2e.rtlnames, cp.test.e2e.assemblers, cp.test.e2e.hiddennames,

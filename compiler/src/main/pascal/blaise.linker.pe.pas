@@ -162,7 +162,7 @@ type
 implementation
 
 uses
-  streams, uStrCompat;
+  streams, uStrCompat, uBuildInputs;
 
 const
   stText = 0;
@@ -592,7 +592,7 @@ var
   Exports: TDictionary<string, TStringList>;
   Missing: TStringList;
   I, D: Int;
-  Dll, Key, Path, Lib: string;
+  Dll, Key, Path, Lib, Bytes: string;
   Names: TStringList;
   Img: TPeImage;
 begin
@@ -612,9 +612,15 @@ begin
         for D := 0 to LibDirs.Count - 1 do
         begin
           Path := IncludeTrailingPathDelimiter(LibDirs[D]) + Dll;
-          if not FileExists(Path) then Continue;
+          if not FileExists(Path) then
+          begin
+            RecordAbsent(Path);
+            Continue;
+          end;
           try
-            Img := ParsePeImage(ReadFile(Path), Path);
+            Bytes := ReadFile(Path);
+            RecordInput(Path, Bytes);
+            Img := ParsePeImage(Bytes, Path);
             try
               Names := TStringList.Create();
               Names.Sorted := True;

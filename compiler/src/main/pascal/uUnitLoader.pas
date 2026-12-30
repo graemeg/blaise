@@ -22,7 +22,7 @@ uses
   SysUtils, Classes, contnrs,
   uStrCompat,
   uLexer, uParser, uAST, uRtlNames,
-  uUnitInterface, uUnitInterfaceIO, uIfaceObject, uCompilerId,
+  uUnitInterface, uUnitInterfaceIO, uIfaceObject, uCompilerId, uBuildInputs,
   blaise.codegen.target;
 
 type
@@ -290,6 +290,7 @@ begin
   except
     Exit;
   end;
+  RecordInput(APath, S);
   if Length(S) < 4 then Exit;
   if (StrAt(S, 0) = $7F) and (StrAt(S, 1) = $45) and (StrAt(S, 2) = $4C) and
      (StrAt(S, 3) = $46) then
@@ -484,10 +485,13 @@ var
   SL: TStringList;
   L:  TLexer;
   P:  TParser;
+  Text: string;
 begin
   SL := TStringList.Create();
   try
-    SL.LoadFromFile(APath);
+    Text := ReadFile(APath);
+    RecordInput(APath, Text);
+    SL.Text := Text;
     L := TLexer.Create(SL.Text, APath);
     { Apply the same -d/--define symbols the main program got, so IFDEF
       directives resolve consistently across the program and all its units.

@@ -43,6 +43,7 @@ procedure LoadConfigPaths(APaths: TStringList; var ARtlSrc, ARtlCache: string);
 implementation
 
 uses
+  uBuildInputs,
   uToolchain,   { CompilerBinDir }
   uStrCompat;   { IsAbsolutePath }
 
@@ -55,12 +56,14 @@ begin
   Result := BinDir + 'blaise.cfg';
   if FileExists(Result) then
     Exit;
+  RecordAbsent(Result);
   Home := GetEnvironmentVariable('HOME');
   if Home <> '' then
   begin
     Result := IncludeTrailingPathDelimiter(Home) + '.blaise.cfg';
     if FileExists(Result) then
       Exit;
+    RecordAbsent(Result);
   end;
   Result := '';
 end;
@@ -147,7 +150,7 @@ end;
 
 procedure LoadConfigPaths(APaths: TStringList; var ARtlSrc, ARtlCache: string);
 var
-  CfgFile: string;
+  CfgFile, Text: string;
   Lines:   TStringList;
   BaseDir: string;
 begin
@@ -156,7 +159,9 @@ begin
     Exit;
   Lines := TStringList.Create();
   try
-    Lines.LoadFromFile(CfgFile);
+    Text := ReadFile(CfgFile);
+    RecordInput(CfgFile, Text);
+    Lines.Text := Text;
     BaseDir := ExtractFilePath(CfgFile);
     ParseConfigLines(Lines, BaseDir, APaths, ARtlSrc, ARtlCache);
   finally

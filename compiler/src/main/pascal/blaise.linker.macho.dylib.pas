@@ -95,7 +95,7 @@ type
 implementation
 
 uses
-  uStrCompat, streams, blaise.machowriter;
+  uStrCompat, uBuildInputs, streams, blaise.machowriter;
 
 const
   MH_MAGIC_64 = $FEEDFACF;
@@ -476,6 +476,7 @@ begin
   finally
     FIn.Free();
   end;
+  RecordInput(APath, Result);
 end;
 
 procedure BuildMachOLibSearchDirs(AExtra: TStringList; AOut: TStringList);
@@ -532,8 +533,13 @@ begin
     Cand := ADirs.Strings[I] + '/lib' + ALinkName + '.dylib';
     if not FileExists(Cand) then
     begin
+      RecordAbsent(Cand);
       Cand := ADirs.Strings[I] + '/lib' + ALinkName + '.tbd';
-      if not FileExists(Cand) then Continue;
+      if not FileExists(Cand) then
+      begin
+        RecordAbsent(Cand);
+        Continue;
+      end;
     end;
     Result := TMachODylib.Create();
     Result.LinkName := ALinkName;

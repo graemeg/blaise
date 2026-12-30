@@ -49,6 +49,8 @@ type
     { --emit-tokens FILE: the source's tokens from the lexer, one per line
       (an IDE's lexer oracle). }
     EmitTokensFile: string;
+    { --emit-deps: what the compilation read, looked for and wrote. }
+    EmitDepsFile: string;
     { --print-unit-paths: print the unit search directories, one per line,
       and stop (no --source needed). }
     PrintUnitPaths: Boolean;

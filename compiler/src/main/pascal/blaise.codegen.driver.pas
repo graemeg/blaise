@@ -402,6 +402,7 @@ uses
   Process,
   blaise.elfreader,
   blaise.machoreader,
+  uBuildInputs,
   uStrCompat,
   uToolchain,
   uIfaceObject,       { the interface embedded in an RTL object }
@@ -923,6 +924,8 @@ begin
     ObjFile := IncludeTrailingPathDelimiter(CacheDir) + Units.Strings[I] + '.o';
     if not FileExists(SrcFile) then
       Exit('RTL unit source missing: ' + SrcFile);
+    if RecordingBuildInputs() then
+      RecordInput(SrcFile, ReadFile(SrcFile));
 
     { Recompile only when the shared cached object is missing or stale.  Build
       into the private BuildDir (its own --unit-cache so each unit's RTL deps

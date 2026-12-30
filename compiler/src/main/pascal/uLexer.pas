@@ -16,7 +16,7 @@ interface
 
 uses
   SysUtils, Classes, Contnrs,   { Contnrs — TObjectList (the FPending queue) }
-  streams, uPasTokeniser, uStrCompat;
+  streams, uPasTokeniser, uStrCompat, uBuildInputs;
 
 type
   TTokenKind = (
@@ -816,6 +816,7 @@ begin
         '%s: cannot read ''%s'' at line %d col %d in %s: %s',
         [ADirective, Full, ALine, ACol, FFilename, E.Message]));
   end;
+  RecordInput(Full, Result);
   { Record the resolved path so the unit's cache key can cover it. }
   if FEmbedded.IndexOf(Full) < 0 then
     FEmbedded.Add(Full);
