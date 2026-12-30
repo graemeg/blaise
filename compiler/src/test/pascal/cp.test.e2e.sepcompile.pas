@@ -128,6 +128,24 @@ type
     procedure TestLaterParents_FromCache;
     { the same of interfaces, plain and generic, with their properties }
     procedure TestInterfaceLaterParents_FromCache;
+    { a default is not checked again with the uses of the implementation }
+    procedure TestDefaultCheckedWithInterface_FromCache;
+    { ... and of the methods of generic records and classes, plain, static and
+      generic }
+    procedure TestDefaultsOfGenericMembers_FromCache;
+    { ... of an overload of the implementation section too, whose name one of
+      the interface section has }
+    procedure TestDefaultsOfSplitOverloads_FromCache;
+    { the default of a generic routine is its unit's, not the caller's }
+    procedure TestDefaultOfGenericRoutine_FromCache;
+    { ... and here the interface's, though the unit itself calls first }
+    procedure TestDefaultsOfInterface_FromCache;
+    { a default argument is read with the uses of the section that declares
+      it: here the implementation's }
+    procedure TestDefaultsOfSections_FromCache;
+    { an interface of the implementation section, used in a generic's body,
+      has the types that section uses }
+    procedure TestPrivateInterfaceInGeneric_FromCache;
     { ... nor do the closures in it see the routine's types }
     procedure TestUnitGenericClosureInRoutine_FromCache;
     { a method of a unit's generic does not see the variables of the routine
@@ -3211,6 +3229,299 @@ begin
     [SrcEF], 'efp', SrcEFP,
     '88' + #10 +
     '88' + #10);
+end;
+
+procedure TSepCompileTests.TestPrivateInterfaceInGeneric_FromCache;
+const
+  SrcDA =
+    '''
+    unit da;
+    interface
+    type TItem = record Na: Int; end;
+    const KV = 11; KN = 1;
+    implementation
+    end.
+    ''';
+  SrcDB =
+    '''
+    unit db;
+    interface
+    type TItem = record Nb: string; Nc: Int; end;
+    const KV = 'kvb'; KN = 2;
+    implementation
+    end.
+    ''';
+  SrcDM =
+    '''
+    unit dm;
+    interface
+    uses da;
+    type TG<T> = class V: T; function M(): Int; end;
+    implementation
+    uses db, Generics.Collections;
+    type
+      IPr = interface function L(): TList<TItem>; end;
+      TPr = class(IPr) function L(): TList<TItem>; end;
+    function TPr.L(): TList<TItem>; var X: TItem; begin X.Nb := 'b'; X.Nc := 5; Result := TList<TItem>.Create(); Result.Add(X); end;
+    function TG<T>.M(): Int; var I: IPr; begin I := TPr.Create(); Result := SizeOf(I.L()[0]); end;
+    end.
+    ''';
+  SrcDMP =
+    '''
+    program dmp;
+    uses dm;
+    var G: TG<Int>;
+    begin G := TG<Int>.Create(); WriteLn(G.M()); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['da', 'db', 'dm'],
+    [SrcDA, SrcDB, SrcDM], 'dmp', SrcDMP,
+    '16' + #10);
+end;
+
+procedure TSepCompileTests.TestDefaultsOfSections_FromCache;
+const
+  SrcDA =
+    '''
+    unit da;
+    interface
+    type TItem = record Na: Int; end;
+    const KV = 11; KN = 1;
+    implementation
+    end.
+    ''';
+  SrcDB =
+    '''
+    unit db;
+    interface
+    type TItem = record Nb: string; Nc: Int; end;
+    const KV = 'kvb'; KN = 2;
+    implementation
+    end.
+    ''';
+  SrcDN =
+    '''
+    unit dn;
+    interface
+    uses da;
+    type TG<T> = class V: T; function M(): Int; end;
+    implementation
+    uses db;
+    type TPr = class N: Int; constructor Create(A: Int = KN; const S: string = KV); end;
+    constructor TPr.Create(A: Int; const S: string); begin N := A; end;
+    function TG<T>.M(): Int; var P: TPr; begin P := TPr.Create(); Result := P.N; end;
+    end.
+    ''';
+  SrcDNP =
+    '''
+    program dnp;
+    uses dn;
+    var G: TG<Int>;
+    begin G := TG<Int>.Create(); WriteLn(G.M()); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['da', 'db', 'dn'],
+    [SrcDA, SrcDB, SrcDN], 'dnp', SrcDNP,
+    '2' + #10);
+end;
+
+procedure TSepCompileTests.TestDefaultsOfInterface_FromCache;
+const
+  SrcDA =
+    '''
+    unit da;
+    interface
+    type TItem = record Na: Int; end;
+    const KV = 11; KN = 1;
+    implementation
+    end.
+    ''';
+  SrcDB =
+    '''
+    unit db;
+    interface
+    type TItem = record Nb: string; Nc: Int; end;
+    const KV = 'kvb'; KN = 2;
+    implementation
+    end.
+    ''';
+  SrcDI =
+    '''
+    unit di;
+    interface
+    uses da;
+    type
+      TG<T> = class function M(A: Int = KN): Int; end;
+      TPu = class function Q(A: Int = KN): Int; end;
+    function F(A: Int = KN): Int;
+    function GF<T>(const X: T; A: Int = KN): Int;
+    procedure Own();
+    implementation
+    uses db;
+    function TG<T>.M(A: Int): Int; begin Result := A; end;
+    function TPu.Q(A: Int): Int; begin Result := A; end;
+    function F(A: Int): Int; begin Result := A; end;
+    function GF<T>(const X: T; A: Int): Int; begin Result := A; end;
+    procedure Own(); var G: TG<Int>; P: TPu; begin G := TG<Int>.Create(); P := TPu.Create(); WriteLn('own ', G.M(), P.Q(), F(), GF<Int>(1)); end;
+    end.
+    ''';
+  SrcDIP =
+    '''
+    program dip;
+    uses di;
+    var G: TG<Int>; H: TG<Byte>; P: TPu;
+    begin G := TG<Int>.Create(); H := TG<Byte>.Create(); P := TPu.Create(); WriteLn(G.M(), H.M(), P.Q(), F()); Own(); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['da', 'db', 'di'],
+    [SrcDA, SrcDB, SrcDI], 'dip', SrcDIP,
+    '1111' + #10 +
+    'own 1111' + #10);
+end;
+
+procedure TSepCompileTests.TestDefaultOfGenericRoutine_FromCache;
+const
+  SrcDK =
+    '''
+    unit dk;
+    interface
+    const KN = 1;
+    type TG<T> = class function M(A: Int = KN): Int; end; TPu = class function GM<U>(const X: U; A: Int = KN): Int; end;
+    function GF<T>(const X: T; A: Int = KN): Int;
+    implementation
+    function TG<T>.M(A: Int): Int; begin Result := A; end;
+    function TPu.GM<U>(const X: U; A: Int): Int; begin Result := A; end;
+    function GF<T>(const X: T; A: Int): Int; begin Result := A; end;
+    end.
+    ''';
+  SrcDKP =
+    '''
+    program dkp;
+    uses dk;
+    const KN = 7;
+    var G: TG<Int>; P: TPu;
+    begin G := TG<Int>.Create(); P := TPu.Create(); WriteLn(G.M(), P.GM<Int>(1), GF<Int>(1)); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['dk'],
+    [SrcDK], 'dkp', SrcDKP,
+    '111' + #10);
+end;
+
+procedure TSepCompileTests.TestDefaultsOfSplitOverloads_FromCache;
+const
+  SrcXA =
+    '''
+    unit xa;
+    interface
+    type TEn = (a0, a1, a2); const KN = 1; KS = 'a'; KE = a1; KD = 1.5; KT = [a0, a1];
+    implementation end.
+    ''';
+  SrcXB =
+    '''
+    unit xb;
+    interface
+    type TEn = (b0, b1, b2, b3); const KN = 2; KS = 'b'; KE = b3; KD = 2.5; KT = [b2];
+    implementation end.
+    ''';
+  SrcXH =
+    '''
+    unit xh;
+    interface
+    uses xa;
+    function F1(A: Int = KN): Int; overload;
+    procedure Own();
+    implementation
+    uses xb;
+    function F1(const S: string; A: Int = KN): Int; overload; begin Result := A; end;
+    function F1(A: Int): Int; begin Result := A; end;
+    procedure Own(); begin WriteLn(F1(), F1('x')); end;
+    end.
+    ''';
+  SrcXHP =
+    '''
+    program xhp; uses xh; begin Own(); WriteLn(F1()); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['xa', 'xb', 'xh'],
+    [SrcXA, SrcXB, SrcXH], 'xhp', SrcXHP,
+    '12' + #10 +
+    '1' + #10);
+end;
+
+procedure TSepCompileTests.TestDefaultsOfGenericMembers_FromCache;
+const
+  SrcRA2 =
+    '''
+    unit ra2;
+    interface
+    const KN = 1;
+    type
+      TR<T> = record F: T; function N(A: Int = KN): Int; static function S(A: Int = KN): Int; end;
+      TC<T> = class F: T; function N(A: Int = KN): Int; static function S(A: Int = KN): Int; function GM<U>(const X: U; A: Int = KN): Int; constructor Create(A: Int = KN); end;
+      TP = record F: Int; function N(A: Int = KN): Int; end;
+      IG<T> = interface function N(A: Int = KN): Int; end;
+      TIG<T> = class(IG<T>) function N(A: Int = KN): Int; end;
+    implementation
+    function TR<T>.N(A: Int): Int; begin Result := A; end;
+    static function TR<T>.S(A: Int): Int; begin Result := A; end;
+    function TC<T>.N(A: Int): Int; begin Result := A; end;
+    static function TC<T>.S(A: Int): Int; begin Result := A; end;
+    function TC<T>.GM<U>(const X: U; A: Int): Int; begin Result := A; end;
+    constructor TC<T>.Create(A: Int); begin Write(A); end;
+    function TP.N(A: Int): Int; begin Result := A; end;
+    function TIG<T>.N(A: Int): Int; begin Result := A; end;
+    end.
+    ''';
+  SrcRA2P =
+    '''
+    program ra2p;
+    uses ra2;
+    const KN = 7;
+    var R: TR<Int>; C: TC<Int>; P: TP; I: IG<Int>;
+    begin C := TC<Int>.Create(); I := TIG<Int>.Create(); WriteLn(' ', R.N(), ' ', C.N(), TC<Int>.S(), C.GM<Int>(1), ' ', P.N(), I.N()); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['ra2'],
+    [SrcRA2], 'ra2p', SrcRA2P,
+    '1 1 111 11' + #10);
+end;
+
+procedure TSepCompileTests.TestDefaultCheckedWithInterface_FromCache;
+const
+  SrcXA =
+    '''
+    unit xa;
+    interface
+    type TEn = (a0, a1, a2); const KN = 1; KS = 'a'; KE = a1; KD = 1.5; KT = [a0, a1];
+    implementation end.
+    ''';
+  SrcXG =
+    '''
+    unit xg;
+    interface
+    const KS = 5;
+    implementation end.
+    ''';
+  SrcXF =
+    '''
+    unit xf;
+    interface
+    uses xa;
+    function F2(E: string = KS): Int;
+    implementation
+    uses xg;
+    function F2(E: string): Int; begin Result := Length(E); end;
+    end.
+    ''';
+  SrcXFP =
+    '''
+    program xfp; uses xf; begin WriteLn(F2()); end.
+    ''';
+begin
+  AssertUnitsFromSourceAndCache(['xa', 'xg', 'xf'],
+    [SrcXA, SrcXG, SrcXF], 'xfp', SrcXFP,
+    '1' + #10);
 end;
 
 procedure TSepCompileTests.TestInterfaceLaterParents_FromCache;

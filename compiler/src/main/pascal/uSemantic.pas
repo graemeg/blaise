@@ -548,7 +548,9 @@ type
       section of its unit uses, as the bodies of its routines do; what it was
       before. }
     function  SeeImplUses(ASee: Boolean): Boolean;
-    function  IsPrivateTypeOf(const AUnit, AType: string): Boolean;
+    { Whether AName, a type or routine of AUnit or an instance of one, is of
+      the implementation section; so is a routine that no symbol names. }
+    function  IsPrivateOf(const AUnit, AName: string): Boolean;
     { Hides the scopes of the routine that writes AInstName, an instance of a
       generic type, while its members are looked up: they name what the
       module that declares it does, but for the type arguments.  Nil if there is
@@ -1904,17 +1906,18 @@ type
     { AnalyseDefaultValueExpr in the view of ADeclUnit, the unit that
       declared the parameter, and in the scope of its declaration: a default
       names constants as that unit sees them and as the type AOwner ('' for
-      a routine) does, not as the calling unit or routine does.  ANested: a
+      a routine) does, not as the calling unit or routine does.  APrivate:
+      declared in the implementation section of that unit.  ANested: a
       nested routine's, which may name the constants of the routine around
       it. }
     procedure AnalyseDefaultInDeclUnit(APar: TMethodParam;
-      const ADeclUnit, AOwner: string; ANested: Boolean;
+      const ADeclUnit, AOwner: string; APrivate, ANested: Boolean;
       const AContext: string; ALine, ACol: Int);
     { Check the defaults of the routines, methods and interface methods that
       ABlock declares, called or not.  A generic one is checked when an
       instance is called: its parameter types are not known before. }
     procedure CheckDefaultValues(ABlock: TBlock);
-    procedure CheckDefaultsOf(ADecls: TObjectList);
+    procedure CheckDefaultsOf(ADecls: TObjectList; AImpl: Boolean);
     procedure CheckParamDefaults(AParams: TObjectList; const AOwner, AName:
       string; ANested: Boolean; ALine, ACol: Int);
     { Check that each type named in the heading of a generic that ABlock
@@ -9608,18 +9611,20 @@ begin
     Format('generic function ''%s''', [AName]), AArgs, ALine, ACol), True, True);
 end;
 
-{ Whether AType, or the generic it is an instance of, is of the implementation
-  section of AUnit. }
-function TSemanticAnalyser.IsPrivateTypeOf(const AUnit, AType: string): Boolean;
+function TSemanticAnalyser.IsPrivateOf(const AUnit, AName: string): Boolean;
 var
   Sym: TSymbol;
+  Dot: Int;
 begin
-  if StrPos('<', AType) >= 0 then
-    Exit(FTable.IsPrivateGeneric(GenericTypeBaseName(AType)));
-  Sym := FTable.GlobalScope().LookupLocal(AType);
+  if StrPos('<', AName) >= 0 then
+    Exit(FTable.IsPrivateGeneric(GenericTypeBaseName(AName)));
+  Dot := StrPos('.', AName);
+  if Dot >= 0 then
+    Exit(Self.IsPrivateOf(AUnit, StrHead(AName, Dot)));
+  Sym := FTable.GlobalScope().LookupLocal(AName);
   if (Sym = nil) or not SameText(Sym.OwningUnit, AUnit) then
-    Sym := Self.FindUnitSymbol(AUnit, AType);
-  Result := (Sym <> nil) and Sym.IsImplPrivate;
+    Sym := Self.FindUnitSymbol(AUnit, AName);
+  Result := (Sym = nil) or Sym.IsImplPrivate;
 end;
 
 function TSemanticAnalyser.InstantiateGenericMethod(
@@ -9643,7 +9648,7 @@ begin
     if Hidden then
       Exit(nil);
     try
-      if Viewed and Self.IsPrivateTypeOf(DeclUnit, AOwner.Name) then
+      if Viewed and Self.IsPrivateOf(DeclUnit, AOwner.Name) then
         Self.SeeImplUses(True);
       { the method is written in its own class, whoever names the instance }
       FInstanceOwners.Items[FInstanceOwners.Count - 1] := nil;
@@ -10048,6 +10053,7 @@ begin
       { A generic method's signature references its OWN type params (R) —
         resolution happens per call-site instantiation; AnalyseMethodDecl
         registers the template below. }
+      NewMDecl.VisibilityUnit := Templ.DefUnitName;
       if NewMDecl.TypeParams <> nil then Continue;
       Key      := ATypeName + '.' + NewMDecl.Name;
       AddGroupEntry(FMethodGroups, Key, NewMDecl);
@@ -10063,8 +10069,7 @@ begin
         the one instantiating it -- OwningUnit above is deliberately the
         analysing compilation (see the note on the bare emit name), so using
         it here would make every private member of an imported generic look
-        same-unit and therefore visible. }
-      NewMDecl.VisibilityUnit := Templ.DefUnitName;
+        same-unit and therefore visible (VisibilityUnit). }
       { An overload carries its substituted parameter signature, as a
         non-generic overload does, so each one gets its own symbol. }
       MangledKey := InstanceMethodKey(ClonedCD.Methods, J);
@@ -10760,6 +10765,7 @@ begin
       Key      := ATypeName + '.' + NewMDecl.Name;
       AddGroupEntry(FMethodGroups, Key, NewMDecl);
       NewMDecl.OwningUnit      := Sym.OwningUnit;
+      NewMDecl.VisibilityUnit  := Templ.DefUnitName;
       { Bare, like class instances — see InstantiateGeneric (BUG-004). }
       NewMDecl.ResolvedEmitName := OwnSymbol(MemberSymName(ATypeName,
         InstanceMethodKey(ClonedRD.Methods, J)));
@@ -11137,6 +11143,7 @@ begin
 
     NewMDecl         := TMethodDecl.Create();
     NewMDecl.Name    := AInstName;
+    NewMDecl.VisibilityUnit := FTable.GenericRoutineDeclUnit(BaseName);
     { emitted under its name, unless that spells a reserved one }
     if OwnSymbol(AInstName) <> AInstName then
       NewMDecl.ResolvedEmitName := OwnSymbol(AInstName);
@@ -25721,6 +25728,8 @@ begin
     Viewed := False;
     if not SameText(ADeclUnit, FCurrentUnitName) then
       Viewed := Self.EnterGenericView(ADeclUnit, AIntf.Name, False, Hidden);
+    if Viewed and Self.IsPrivateOf(ADeclUnit, AIntf.Name) then
+      Self.SeeImplUses(True);
     try
       Result := Self.FindJudgedType(AName);
     finally
@@ -25810,8 +25819,9 @@ begin
       Par.ResolvedType := Self.ResolveIntfParam(Info);
     FXrefSuspended := FXrefSuspended + 1;
     try
-      Self.AnalyseDefaultInDeclUnit(Par, Info.DeclUnit, '', False, AName,
-        ALine, ACol);
+      Self.AnalyseDefaultInDeclUnit(Par, Info.DeclUnit, '',
+        Self.IsPrivateOf(Info.DeclUnit, Info.Owner.Name), False, AName, ALine,
+        ACol);
     finally
       FXrefSuspended := FXrefSuspended - 1;
     end;
@@ -27615,8 +27625,8 @@ begin
 end;
 
 procedure TSemanticAnalyser.AnalyseDefaultInDeclUnit(APar: TMethodParam;
-  const ADeclUnit, AOwner: string; ANested: Boolean; const AContext: string;
-  ALine, ACol: Int);
+  const ADeclUnit, AOwner: string; APrivate, ANested: Boolean;
+  const AContext: string; ALine, ACol: Int);
 var
   Viewed, Hidden: Boolean;
   SavedHideFrom, SavedHideTo: Int;
@@ -27628,12 +27638,18 @@ begin
     calling unit's scope it failed when that unit did not use the
     constant's unit, and took a same-named constant of the caller's
     instead (BUG-20261214-default-param-caller-scope).  The program and
-    the unit being analysed need no view. }
+    the implementation section of the unit being analysed need no view. }
   if (APar.DefaultValue = nil) or (APar.DefaultValue.ResolvedType <> nil) then
     Exit;
   Viewed := False;
-  if (ADeclUnit <> '') and not SameText(ADeclUnit, FCurrentUnitName) then
-    Viewed := Self.EnterGenericView(ADeclUnit, ADeclUnit, True, Hidden);
+  if ADeclUnit <> '' then
+  begin
+    if not (APrivate or ANested) or
+       not SameText(ADeclUnit, FCurrentUnitName) then
+      Viewed := Self.EnterGenericView(ADeclUnit, ADeclUnit, True, Hidden);
+    if Viewed then
+      Self.SeeImplUses(APrivate or ANested);
+  end;
   if Viewed then
     TGenericViewFrame(FGenericViews.Items[FGenericViews.Count - 1]).AtCallSite :=
       True;
@@ -27688,8 +27704,8 @@ begin
     Par.DefaultValue := CloneExpr(Default);
     FXrefSuspended := FXrefSuspended + 1;
     try
-      Self.AnalyseDefaultInDeclUnit(Par, '', AOwner, ANested, AName, ALine,
-        ACol);
+      Self.AnalyseDefaultInDeclUnit(Par, '', AOwner, False, ANested, AName,
+        ALine, ACol);
     finally
       FXrefSuspended := FXrefSuspended - 1;
       Par.DefaultValue := Default;
@@ -27698,7 +27714,7 @@ begin
   end;
 end;
 
-procedure TSemanticAnalyser.CheckDefaultsOf(ADecls: TObjectList);
+procedure TSemanticAnalyser.CheckDefaultsOf(ADecls: TObjectList; AImpl: Boolean);
 var
   I: Int;
   Decl: TMethodDecl;
@@ -27708,6 +27724,9 @@ begin
   begin
     Decl := TMethodDecl(ADecls.Items[I]);
     if (Decl.TypeParams <> nil) or (Decl.OwnerTypeParams <> nil) then
+      Continue;
+    { it has the defaults of the interface section, checked with that }
+    if AImpl and (Decl.OwnerTypeName = '') and not Decl.IsImplOnly then
       Continue;
     Self.CheckParamDefaults(Decl.Params, Decl.OwnerTypeName, Decl.Name,
       Decl.EnclosingDecl <> nil, Decl.Line, Decl.Col);
@@ -27719,16 +27738,17 @@ var
   I: Int;
   Def: TASTTypeDef;
 begin
-  CheckDefaultsOf(ABlock.ProcDecls);
+  CheckDefaultsOf(ABlock.ProcDecls,
+    (FCurrentUnit <> nil) and (ABlock = FCurrentUnit.ImplBlock));
   for I := 0 to ABlock.TypeDecls.Count - 1 do
   begin
     Def := TTypeDecl(ABlock.TypeDecls.Items[I]).Def;
     if Def is TClassTypeDef then
-      CheckDefaultsOf(TClassTypeDef(Def).Methods)
+      CheckDefaultsOf(TClassTypeDef(Def).Methods, False)
     else if Def is TRecordTypeDef then
-      CheckDefaultsOf(TRecordTypeDef(Def).Methods)
+      CheckDefaultsOf(TRecordTypeDef(Def).Methods, False)
     else if Def is TInterfaceTypeDef then
-      CheckDefaultsOf(TInterfaceTypeDef(Def).Methods)
+      CheckDefaultsOf(TInterfaceTypeDef(Def).Methods, False)
     else if Def is TProceduralTypeDef then
       { of a type declared in a routine, too: its scope is open }
       CheckParamDefaults(TProceduralTypeDef(Def).Params, '',
@@ -28208,10 +28228,20 @@ var
   Par:      TMethodParam;
   CloneEx:  TASTExpr;
   Nested:   Boolean;
+  Priv:     Boolean;
+  DeclUnit: string;
 begin
   if ADecl = nil then Exit;
   { a routine of a routine, or a method of a type declared in one }
   Nested := (ADecl.EnclosingDecl <> nil);
+  DeclUnit := ADecl.VisibilityUnit;
+  if DeclUnit = '' then
+    DeclUnit := ADecl.OwningUnit;
+  { an overload may be private though another of its name is not }
+  if ADecl.OwnerTypeName <> '' then
+    Priv := Self.IsPrivateOf(DeclUnit, ADecl.OwnerTypeName)
+  else
+    Priv := ADecl.IsImplOnly or Self.IsPrivateOf(DeclUnit, ADecl.Name);
   for I := AArgs.Count to ADecl.Params.Count - 1 do
   begin
     Par := TMethodParam(ADecl.Params.Items[I]);
@@ -28222,12 +28252,8 @@ begin
         ALine, ACol);
     FXrefSuspended := FXrefSuspended + 1;
     try
-      if ADecl.VisibilityUnit <> '' then
-        Self.AnalyseDefaultInDeclUnit(Par, ADecl.VisibilityUnit,
-          ADecl.OwnerTypeName, Nested, AContext, ALine, ACol)
-      else
-        Self.AnalyseDefaultInDeclUnit(Par, ADecl.OwningUnit,
-          ADecl.OwnerTypeName, Nested, AContext, ALine, ACol);
+      Self.AnalyseDefaultInDeclUnit(Par, DeclUnit, ADecl.OwnerTypeName,
+        Priv, Nested, AContext, ALine, ACol);
     finally
       FXrefSuspended := FXrefSuspended - 1;
     end;
