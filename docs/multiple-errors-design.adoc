@@ -1,0 +1,484 @@
+= Reporting Several Errors per Compilation: Design Specification
+:toc: left
+:toclevels: 3
+:sectnums:
+:source-highlighter: rouge
+:icons: font
+
+Status: approved on 30 December 2026.  No part of it is implemented.
+
+== Overview
+
+The compiler reports the first error it finds and stops.  This document
+specifies how it continues after an error, so that one compilation, and one
+`--check`, reports the independent errors in the program and its units.
+
+=== Motivation
+
+A developer who changes a routine's parameters, or moves code from another
+compiler, has many errors at once.  Each is found by a separate run today.  In a
+project where a build takes 10 to 30 seconds, ten typing errors cost ten builds.
+Hexagram's _Check Project_ and the editor's error marks have the same limit: they
+show one error, and the next one appears when that is corrected.
+
+Free Pascal and Delphi report several errors per compilation.
+
+=== Requirements
+
+. Every error reported is an error of the source.  An error that exists only
+  because of an earlier one (a _false_ error) is worse than one not reported: it
+  sends the developer to correct code.
+. The error reported today is among those reported, with the same text.
+. A program without errors compiles to the same output in the same time.
+. No object, interface file, cached unit or executable is written when there is an
+  error, as today.
+. The compiler terminates for every input.
+
+=== Scope
+
+Included:
+
+* errors in statements: syntax and analysis;
+* errors in the headings and local declarations of routines;
+* all source units of a compilation, for `--check` and for ordinary compilation;
+* the text output and `--diagnostics=json`;
+* the changes PasBuild and Hexagram need to show the result.
+
+Excluded:
+
+* recovery within the declaration of a type or in a uses clause (see
+  <<declarations>>);
+* more than one error in one statement;
+* errors of the code generator, assembler and linker, which stay fatal;
+* suggestions for corrections.
+
+== Present Behaviour
+
+[cols="1,3", options="header"]
+|===
+| Stage | On an error
+
+| Lexer, parser (`uParser`)
+| Raises `EParseError`.  The parser has 172 `raise` statements.  Handlers free the
+  node under construction and raise again.
+
+| Analyser (`uSemantic`)
+| `SemanticError` raises `ESemanticError`.  The unit names it in 774 places.  The
+  message contains the position as text: `... at line L col C in Unit`.
+
+| Unit loader (`uUnitLoader`)
+| Lets the exception of a dependency's parser pass; raises `EUnitNotFound` and
+  `ECircularDependency`.
+
+| Driver (`Blaise.pas`)
+| Two handlers, one around parsing the main source and one around loading and
+  analysis, print the message (`ReportFatal`) and halt with exit code 1.
+|===
+
+Three properties of this code help:
+
+* Scopes and context fields of the analyser are restored in `finally` sections in
+  most places, as errors are already caught in some cases (below).
+* Analysis of the bodies of routines follows the registration of all declarations
+  of the block (`AnalyseBlock`).  An error in one body does not affect the
+  declarations another body uses.
+* `--diagnostics=json` writes one object per line, so several errors need no change
+  of format.
+
+One property has to be observed: the analyser uses errors for decisions.  In eight
+places it attempts something, catches `ESemanticError` and continues without
+reporting: early resolution of types and constants, the scoring of overloads
+(`CheckTypesMatch`), and trial analysis of a lambda (`FArrowTrialDepth`).  An error
+raised there must reach that handler and must not be reported.
+
+== Prototype
+
+A throwaway prototype was built from `master` (`d2701028`) to measure whether
+recovery by statement is precise enough.  It catches an error where a statement is
+parsed and where it is analysed, reports it and continues.
+
+=== Method
+
+Mistakes of one kind were inserted at ten random places in the sources of PasBuild
+(41 units in the program), 8 times per kind.  The errors reported by `--check` were
+compared with the places.
+
+=== Results
+
+[cols="3,>1,>1,>1,>1", options="header"]
+|===
+| Mistake | Inserted | In compiled code | Reported | False
+
+| Undeclared identifier in an assignment | 80 | 79 | 79 | 0
+| Call without `()` | 80 | 68 | 68 | 0
+| Missing `;` | 80 | 78 | 78 | 0
+| Missing `)` | 80 | 80 | 80 | 0
+| Missing `then` | 80 | 76 | 76 | 0
+| *Total* | *400* | *381* | *381* | *0*
+|===
+
+The mistakes not in compiled code were in units PasBuild does not use (18) and in a
+branch for another platform (1).  One missing `then` was reported two lines below
+its place, at the token that could not follow.
+
+The check took 0.4 s with ten errors, as without errors.
+
+Three further observations determined the design:
+
+* *Statement lists.*  A first version guarded two of the parser's statement loops.
+  An error in a `try` body then left the parser at the wrong level, and only 1 to 3
+  of 10 missing `()` were reported, with false errors after them.  Every list of
+  statements has to recover in the same way.
+* *A missing `end`.*  It cannot be located: it is noticed at the next routine
+  heading or later.  Ten of them gave up to 15 errors, and one arrangement made the
+  prototype loop without end.  See <<structure>>.
+* *Declarations.*  Renaming the declaration of ten local variables gave 19 to 35
+  errors, one for every use.  See <<names>>.
+
+== Design
+
+=== Decision: Recover by Catching at Fixed Points
+
+Errors continue to be raised as exceptions.  A small number of _recovery points_
+catch them, record them and continue with the next construct.
+
+[cols="2,3,3", options="header"]
+|===
+| Recovery point | Construct abandoned | Continues with
+
+| Parser: an element of a statement list
+| The statement
+| The token that ends it
+
+| Parser: a routine of a program, or of a unit's implementation
+| The routine
+| The next routine heading (<<structure>>)
+
+| Analyser: `AnalyseStmt`
+| The innermost statement
+| The next statement
+
+| Analyser: a routine in `AnalyseMethodBodies` and `AnalyseStandaloneBodies`
+| The routine
+| The next routine
+
+| Analyser: a declaration in `AnalyseVarDecls`
+| The declaration
+| The next declaration (<<names>>)
+|===
+
+Alternatives rejected:
+
+* *Record the error and return from `SemanticError`.*  All callers rely on it not
+  returning: the statements after it use symbols that were not found.  Every one of
+  the several hundred calls would need a continuation, and an error type would have
+  to be accepted throughout the analyser.
+* *Run the compiler repeatedly, removing the faulty statement each time.*  The cost
+  grows with the number of errors, and the removal is the same recovery problem.
+* *Insert or delete tokens until the statement parses.*  Useful for a missing `;` or
+  `)`, but a wrong guess gives false errors.  It can be added at the same recovery
+  points later.
+
+=== The Diagnostics List
+
+A new class `TDiagnostics` (unit `uDiagnostics`) receives errors.  It
+
+* keeps kind, message, line, column and unit or file as fields, extracted once from
+  the exception's message;
+* discards an error with the position and message of one it has;
+* counts errors and signals when the limit is reached.
+
+The lexer, parser, analyser and loader get a reference to it.  *Without one they
+behave as today and raise the first error.*  The compiler's tests, the migration
+analyser and BlaiseGuard, which create parsers and analysers directly, need no
+change: 49 test files name `ESemanticError`.
+
+=== Parser
+
+==== Statement Lists
+
+The loops in `ParseStmtList`, `ParseCompoundStmt`, `ParseBodyInto`,
+`ParseRepeatStmt`, `ParseCaseStmt` and the `initialization` and `finalization`
+sections use one routine, `ParseListedStmt`.  It
+
+. parses a statement;
+. requires that a token follows that can follow a statement in that list;
+. on `EParseError`, records the error and skips to the end of the statement: the
+  first `;`, or the first `end`, `until`, `except`, `finally` or, in a `case`,
+  `else`, that is not inside a `begin`, `case`, `try` or `repeat` skipped over.
+
+The abandoned statement is not part of the tree.
+
+A call without `()` is detected when the statement has been read, so nothing is
+skipped, and the statements around it are analysed.
+
+[[structure]]
+==== Lost Structure
+
+A routine heading (`procedure`, `function`, `constructor` or `destructor` followed
+by a name, optionally after `static`) cannot start a statement or occur in one: an
+anonymous method has no name.  When a statement list meets one, an `end` is missing
+or there is one `begin` too many.
+
+The parser then reports `Expected 'end' but got a routine`, names the line of the
+`begin` that is open, abandons the routine and continues with the heading.
+
+After such an error, or any syntax error outside a statement list, the _structure_
+of the file is not known.  The remaining sources are parsed, but no source is
+analysed.  Errors such as `Method 'T.M' declared but not implemented` would
+otherwise follow.
+
+At most one error of this kind is reported per file, and the following ones in that
+file are dropped.
+
+When all syntax errors were in statements, analysis follows and reports its errors
+as well.
+
+==== Progress
+
+A recovery point that has not consumed a token since the previous recovery consumes
+one.  `FStmtNest` and the scope of names (`FScopeNames`) are restored to their values
+at the recovery point.
+
+=== Analyser
+
+==== Statements
+
+`AnalyseStmt` catches `ESemanticError`, records it, and restores the use position
+(`FUseLine`, `FUseCol`, `FUseViewDepth`).  For a compound statement the innermost
+statement is the one abandoned: an error in the condition of an `if` leaves its
+branches unanalysed, and an error in a branch affects only that statement of it.
+
+==== Attempts
+
+A counter, `FAttempts`, is raised for the duration of each of the eight attempts
+listed under <<_present_behaviour>>.  While it is not zero the recovery points do not
+catch.  `FArrowTrialDepth` becomes one of its users.
+
+==== State
+
+A recovery point is reached from anywhere below it, so all state must be restored on
+the way.  Every field the analyser changes and restores within a routine or statement
+is checked; those restored without `finally` are corrected.  `ShowRoutine`, which
+closes a scope `HideRoutine` opened, is one to verify.
+
+In addition, `AnalyseStmt` and the routine level compare the scope depth, the
+enclosing class and the enclosing routine after an error with their values before it.
+A difference is reported as an internal error in debug builds of the compiler and in
+its tests.
+
+[[names]]
+==== Names That Are Not Known
+
+Each routine has a set of names that have been reported:
+
+* a name reported as undeclared is added, and later errors that it is undeclared are
+  dropped in that routine.  `UndeclaredName` already obtains the name from a message;
+* a variable whose declaration is in error (an unknown type, for example) is added,
+  so its uses are not reported.
+
+A missing declaration thus gives one error per routine.  An error in a declaration
+at unit or program level applies to all routines of that source.
+
+A name in the set may still be found in an outer scope, with another type.  Lookup
+therefore treats a variable whose declaration is in error as undeclared and does not
+continue outwards.
+
+==== Generic Types and Routines
+
+An error in the body of a generic is raised for each instantiation.  Errors with the
+same position and text, apart from `(instantiated as ...)`, are reported once, with
+the first instantiation.
+
+[[declarations]]
+==== Declarations
+
+An error in a constant, type or routine declaration of a unit or program ends the
+analysis.  The errors found in units analysed before it are reported with it.
+
+Continuing would need a stand-in for the type that every use accepts.  Without it,
+one misspelt field type gives an error at each use of the record.  Such errors are
+few compared with those in statements, and correcting one gives access to the rest.
+
+=== Order of Work and Output Files
+
+. The main source and its units are loaded and parsed.
+. With an error of structure in any of them: report and stop.
+. Units are analysed in the present order, then the main source.  A unit with errors
+  only in its bodies has a complete interface, so the units that use it are analysed.
+. With any error: report and stop, before `WriteUnitInterfaceToFile`, any worker and
+  the code generator.
+
+`--emit-iface` writes a file after each unit today, and `--emit-xref` directly after
+analysis.  Both write after step 4.  `--emit-deps` writes nothing after a failure, as now.
+
+`EUnitNotFound` and `ECircularDependency` stay fatal and are reported with the errors
+recorded before them.
+
+=== Output
+
+==== Text
+
+Errors have their present form and prefixes, one per line on the standard error
+output:
+
+[source,text]
+----
+Semantic error: Undeclared variable 'Coutn' at line 14 col 3 in app.main
+Semantic error: Undeclared identifier 'Lenght' at line 31 col 12 in app.main
+2 errors
+----
+
+The summary is printed for two or more.
+
+==== Order
+
+`--error-order <order>` selects when and in which order errors are printed:
+
+[cols="1,4", options="header"]
+|===
+| Value | Effect
+
+| `source` (default)
+| Errors are printed when the compilation stops, sorted by source in the order of
+  analysis and then by line and column.
+
+| `found`
+| Each error is printed as soon as it is found.  The first appears earlier, but the
+  order is not that of the source: bodies of methods are analysed before other
+  routines.
+|===
+
+The option applies to the text and the JSON output.  Both orders report the same
+errors.  This includes the case in which the limit is reached: `source` sorts the
+errors found up to then, which are not necessarily the first ones in the source.
+
+==== JSON
+
+One object per error, as now.  There is no summary.
+
+==== Limit
+
+`--max-errors <n>` sets the number of errors after which compilation stops; the
+default is 20, and 0 means no limit.  `--max-errors 1` gives the present behaviour.
+When the limit is reached, the last line is `Stopped after 20 errors`.
+
+Hexagram passes 0 for a check of the project.
+
+==== Exit Code
+
+1 when there are errors, as now.
+
+=== Users of the Output
+
+[cols="1,3", options="header"]
+|===
+| Program | Change
+
+| PasBuild
+| None is necessary: the 20 last lines of the compiler's output are shown.  With
+  warnings and 20 errors, however, some errors are cut off.  The filter for error
+  lines, which knows the form of FPC (`Error:`, `Fatal:`), is extended by the
+  prefixes of Blaise, so that all errors are shown and the tail is not needed.
+
+| Hexagram
+| `ParseDiagnostics` and `ParseJsonDiagnostics` read all lines.  Two changes:
+  `ParseDiagnostics` does not know the prefix `Parse error:`, so a syntax error in a
+  module's main source is absent from _Problems_ after a build; and a check passes
+  `--max-errors 0`.
+
+| Migration analyser
+| None.  It takes the first error, corrects it and compiles again.  Correcting all
+  errors of one compilation is a later improvement.
+
+| BlaiseGuard
+| None.  It uses the parser without a diagnostics list.
+|===
+
+== Risks
+
+[cols="2,3", options="header"]
+|===
+| Risk | Mitigation
+
+| False errors after recovery.
+| The measurement of the prototype becomes a test (<<verification>>), with zero false
+  errors for mistakes in statements as its condition.
+
+| State not restored, so that a later routine is analysed wrongly.
+| The comparison after each recovery, in all tests.
+
+| An error is recorded although the attempt that raised it was meant to fail, and a
+  correct program is refused.
+| `FAttempts`.  The compiler's tests, the self-build and the builds of PasBuild,
+  BlaiseUI and Hexagram have no errors recorded.
+
+| Code is generated from a tree with missing statements.
+| One test of the error count before anything is written.  A test checks that no file
+  is created or changed for each kind of error.
+
+| The compiler does not terminate.
+| The rule on progress, and a test that removes each token of a set of sources in
+  turn, with a limit on time.
+|===
+
+[[plan]]
+== Implementation Plan
+
+Each phase is test-driven and can be released on its own.
+
+[cols="1,3,3", options="header"]
+|===
+| Phase | Work | Verified by
+
+| 1. Preparation
+| `uDiagnostics`; the driver reports through it; `FAttempts`; state restored in
+  `finally`; interface and cross-reference files written after analysis.  Still one
+  error.
+| All existing tests unchanged.  Self-build identical.
+
+| 2. Analyser
+| Recovery in statements, routines and variable declarations; names reported once;
+  sorting, summary, `--error-order` and `--max-errors`.
+| Tests per recovery point; two units with errors; generic instances; no files
+  written; undeclared names once per routine; the same errors in both orders.
+
+| 3. Parser
+| `ParseListedStmt` in all statement lists; lost structure; progress.
+| Tests per list and token; a missing `end` in each kind of block; removal of each
+  token in turn.
+
+| 4. Users
+| PasBuild's filter; `Parse error:` and `--max-errors 0` in Hexagram.
+| Tests in both projects; _Check Project_ on a project with errors in three modules.
+|===
+
+Phase 2 comes before phase 3 because it is the smaller change and covers the most
+frequent errors.  Calls without `()` that the parser detects are reported one at a
+time until phase 3.
+
+[[verification]]
+=== Verification by Inserted Mistakes
+
+The prototype's measurement is kept as a script in `scripts/`.  It inserts mistakes
+at places chosen by a fixed seed, in a copy of the compiler's own sources, and
+compares errors and places.
+
+Conditions for phases 2 and 3:
+
+* mistakes in statements: all reported, no false errors;
+* a removed declaration of a local variable: one error per routine;
+* a removed `end`: at most one error per file;
+* time of a check with errors: not above that without.
+
+== Decisions
+
+. *Limit.*  20 errors, the number of lines of compiler output PasBuild shows;
+  `--max-errors` changes it.
+. *Missing `end`.*  One error per file.  The other sources are parsed, and no source is
+  analysed.
+. *Declarations.*  Analysis stops at the first error in a type, constant or routine
+  declaration.  A stand-in type that would remove this limit is not part of this
+  design.
+. *Order.*  Configurable with `--error-order`; the default is the order of the source,
+  printed at the end.
