@@ -15284,6 +15284,10 @@ begin
     Self.CheckConstEnumeration(Result, OrdType,
       Format('constant ''%s''', [CD.Name]), CD.Line, CD.Col);
     Self.ConstIntToFloat(CD, Result);
+    { Another constant that names this one reads the text as a Double, which
+      has to be the value that a Single holds }
+    if CD.IsFloat and (Result <> nil) and (Result.Kind = tySingle) then
+      CD.StrVal := RawDoubleToStr(Float64(Float32(RawStrToDouble(CD.StrVal))));
     Self.FitScalarValue(CD, Result, CD.TypeName);
   end
   else if CD.IsString then

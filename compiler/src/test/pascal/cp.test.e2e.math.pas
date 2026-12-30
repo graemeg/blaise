@@ -232,6 +232,7 @@ type
     procedure TestRun_FloatConstExpr_MixedIntFloat;
     procedure TestRun_FloatConstExpr_NamedRef;
     procedure TestRun_FloatConstExpr_ExactValue;
+    procedure TestRun_FloatConstExpr_SingleValue;
     procedure TestRun_FloatConstExpr_IntSlash;
     procedure TestRun_FloatConstExpr_TypedDoubleIntExpr;
     procedure TestRun_FloatVarInit_TypedDoubleIntExpr;
@@ -2021,6 +2022,44 @@ begin
     ''',
     'True' + LineEnding + 'True' + LineEnding + 'True' + LineEnding + 'True' +
     LineEnding + 'True' + LineEnding, 0);
+end;
+
+{ A constant made from one of type Float32 has the value which that holds }
+procedure TE2EMathTests.TestRun_FloatConstExpr_SingleValue;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(
+    '''
+    program P;
+    type
+      TKeeper = class
+      const
+        Part: Float32 = 0.1;
+      end;
+    const
+      Tenth: Float32 = 0.1;
+      Same = Tenth;
+      Made = Tenth * 1.0;
+      Minus = -Tenth;
+      Typed: Float64 = Tenth;
+      Wide: Float32 = 16777217.0;
+      Cut = Wide + 0.0;
+      OfClass = TKeeper.Part * 1.0;
+    var
+      S: Float32;
+      D: Float64;
+    begin
+      S := 0.1;
+      D := S;
+      WriteLn(Same = D, ' ', Made = D, ' ', Minus = -D, ' ', Typed = D, ' ',
+        OfClass = D);
+      WriteLn(Cut = 16777216.0);
+      D := Tenth;
+      WriteLn(S = Tenth, ' ', D = S)
+    end.
+    ''',
+    'True True True True True' + LineEnding + 'True' + LineEnding +
+    'True True' + LineEnding, 0);
 end;
 
 procedure TE2EMathTests.TestRun_FloatConstExpr_IntSlash;
