@@ -324,7 +324,10 @@ const
   DBL_FRAC_BITS = 52;
   DBL_EXP_BIAS = 1023;
   DBL_EXP_SPECIAL = 2047;
-  GRISU_ALPHA = -61;
+  { The scaled value has at most -GRISU_ALPHA bits of fraction, whatever the
+    exponent.  Ten times that has to fit 64 bits: with 61 it did not, and
+    digits lost 8. }
+  GRISU_ALPHA = -60;
 
 procedure DoubleToDigits(V: Float64; Digits: PChar;
   out NDigits: Int; out DecExp: Int; out Negative: Boolean);

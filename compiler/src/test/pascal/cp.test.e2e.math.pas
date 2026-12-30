@@ -188,6 +188,7 @@ type
     procedure TestRun_DoubleToStr_SmallFractions;
     procedure TestRun_DoubleToStr_ExponentialSmall;
     procedure TestRun_DoubleToStr_ExponentialLarge;
+    procedure TestRun_DoubleToStr_WideFraction;
     procedure TestRun_DoubleToStr_LargeInteger;
     procedure TestRun_DoubleToStr_VerySmallPositive;
 
@@ -1466,6 +1467,29 @@ begin
     ''', Output, RCode));
   AssertEquals('exit code', 0, RCode);
   AssertEquals('large exp', '1e+100' + LineEnding + '1e+308', Trim(Output));
+end;
+
+{ Values whose fraction took 61 bits: ten times that overflowed, and digits
+  lost 8 }
+procedure TE2EMathTests.TestRun_DoubleToStr_WideFraction;
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(
+    '''
+    program P;
+    var
+      S: Float32;
+    begin
+      WriteLn(69999.5);
+      WriteLn(DoubleToStr(79046.17));
+      WriteLn(DoubleToStr(0.00059));
+      WriteLn(DoubleToStr(5e-324));
+      S := 69999.5;
+      WriteLn(SingleToStr(S))
+    end.
+    ''',
+    '69999.5' + LineEnding + '79046.17' + LineEnding + '0.00059' + LineEnding +
+    '4.94065645841247e-324' + LineEnding + '69999.5' + LineEnding, 0);
 end;
 
 procedure TE2EMathTests.TestRun_DoubleToStr_LargeInteger;

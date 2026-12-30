@@ -8036,7 +8036,7 @@ begin
     if IsBuiltinCall(TFuncCallExpr(AExpr), 'DoubleToStr') and
        (TFuncCallExpr(AExpr).Args.Count = 1) then
     begin
-      { float -> shortest round-trip decimal string.  EmitExprToD0OrConvert
+      { float -> decimal string.  EmitExprToD0OrConvert
         leaves any numeric argument (Single, Double or integer) as a Double
         in d0, which is _DoubleToStr's ABI.  Mirrors x86-64. }
       Self.EmitExprToD0OrConvert(TASTExpr(TFuncCallExpr(AExpr).Args.Items[0]));
