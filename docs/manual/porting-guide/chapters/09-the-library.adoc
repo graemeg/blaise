@@ -58,6 +58,9 @@ are familiar, `SysUtils`, `Classes`, `Math`, `StrUtils`, `DateUtils`,
 | `DateUtils`, `TDateTime`
 | `DateUtils`, with five record types (xref:types[])
 
+| `FloatToStr` where the text must read back as the same number
+| `Numerics.FloatText`: `FloatToShortestStr` and `SingleToShortestStr`
+
 | `Currency`, `FMTBcd`
 | `Numerics.Decimal` and `Numerics.Money` (xref:types[])
 

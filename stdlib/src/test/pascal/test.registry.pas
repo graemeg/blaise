@@ -87,6 +87,7 @@ uses
   ClassicPascalTypes.Tests,
   SysUtils.Tests,
   Math.Tests,
+  Numerics.FloatText.Tests,
   Aes.Tests,
   Xts.Tests,
   Gcm.Tests,
