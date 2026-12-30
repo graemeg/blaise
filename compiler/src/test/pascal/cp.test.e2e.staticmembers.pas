@@ -90,6 +90,7 @@ type
     procedure TestRun_StaticVar_ReleasedAtExit_AndIntfFirstArg;
     procedure TestRun_StaticMethod_NoSelf;
     procedure TestRun_StaticVar_SharedAcrossCalls;
+    procedure TestRun_StaticVar_DefaultPropertyWrite;
     procedure TestRun_StaticVar_QualifiedRead;
     procedure TestRun_StaticVar_QualifiedWrite_Scalar;
     procedure TestRun_StaticVar_QualifiedWrite_ClassARC;
@@ -145,6 +146,59 @@ const Src =
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
   AssertRunsOnAll(Src, '49' + LineEnding, 0);
+end;
+
+{ FD[K] := V, FD a static field whose class or record has a default property }
+procedure TE2EStaticMembersTests.TestRun_StaticVar_DefaultPropertyWrite;
+const Src =
+  '''
+  program P;
+  type
+    TBag = class
+      FV: array[0..3] of Int;
+      function GetV(I: Int): Int;
+      procedure SetV(I, V: Int);
+      property V[I: Int]: Int read GetV write SetV; default;
+    end;
+    TRec = record
+      FV: array[0..3] of Int;
+      function GetV(I: Int): Int;
+      procedure SetV(I, V: Int);
+      property V[I: Int]: Int read GetV write SetV; default;
+    end;
+    TOwner = class
+    private static var
+      FD: TBag;
+      FR: TRec;
+    public
+      procedure Put();
+      static procedure PutStatic();
+    end;
+  function TBag.GetV(I: Int): Int; begin Result := FV[I] end;
+  procedure TBag.SetV(I, V: Int); begin FV[I] := V end;
+  function TRec.GetV(I: Int): Int; begin Result := FV[I] end;
+  procedure TRec.SetV(I, V: Int); begin FV[I] := V end;
+  procedure TOwner.Put();
+  begin
+    FD := TBag.Create();
+    FD[1] := 5;
+    FR[1] := 6;
+    WriteLn(FD[1], ' ', FR[1])
+  end;
+  static procedure TOwner.PutStatic();
+  begin
+    FD[2] := 7;
+    FR[2] := 8;
+    WriteLn(FD[1], ' ', FD[2], ' ', FR[1], ' ', FR[2])
+  end;
+  begin
+    TOwner.Create().Put();
+    TOwner.PutStatic()
+  end.
+  ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit end;
+  AssertRunsOnAll(Src, '5 6' + LineEnding + '5 7 6 8' + LineEnding, 0);
 end;
 
 procedure TE2EStaticMembersTests.TestRun_StaticVar_SharedAcrossCalls;

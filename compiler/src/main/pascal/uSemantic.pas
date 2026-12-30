@@ -37778,6 +37778,7 @@ var
   BaseInfo: TFieldInfo;
   ElemT:    TTypeDesc;
   DefProp:  TPropertyInfo;
+  Written:  string;   { the variable's name in the source }
 begin
   { Chained / multi-dimensional element write: BaseExpr yields the inner
     array (A[I][J] := V, lowered from A[I, J] := V or written directly).
@@ -38059,6 +38060,7 @@ begin
       Format('Undeclared variable ''%s''', [AStmt.ArrayName]),
       AStmt.Line, AStmt.Col);
   end;
+  Written := AStmt.ArrayName;
   AStmt.ArrayName := StorageName(Sym, AStmt.Line, AStmt.Col);
   { Default interface property write: I[K] := V -- the setter call through
     the itab, as for I.Items[K] := V }
@@ -38105,9 +38107,10 @@ begin
       ValType := AnalyseExprHinted(AStmt.ValueExpr, DefProp.TypeDesc);
       CheckTypesMatch(DefProp.TypeDesc, ValType, 'default property assignment',
         AStmt.Line, AStmt.Col);
+      { by the source's name: a static field's storage name is no identifier }
       if Sym.TypeDesc.Kind in [tyClass, tyRecord] then
         AStmt.SetterCall := BuildSetterCall(
-          AnalysedRecvIdent(AStmt.ArrayName, AStmt.Line, AStmt.Col),
+          AnalysedRecvIdent(Written, AStmt.Line, AStmt.Col),
           DefProp, AStmt.IndexExpr, AStmt.ValueExpr, AStmt);
       Exit;
     end;
