@@ -36,6 +36,9 @@ type
       test fixture helper WriteFile never ran on Linux or Windows x86-64. }
     procedure TestSelfMethod_ProcedureNamedLikeBuiltin_CallsMethod;
     procedure TestSelfMethod_FunctionNamedLikeBuiltin_CallsMethod;
+    { A nested routine counts with its parent's variable: that is no global.
+      x86-64 defined one as well, which clashed with a program's own. }
+    procedure TestForLoop_ParentsCounter_DefinesNoGlobal;
   end;
 
 implementation
@@ -229,6 +232,31 @@ const
     'end.'#10;
 begin
   AssertEquals('', AsmMissing(Src, 'callq TFix..ReadFile', 'bl _TFix..ReadFile'));
+end;
+
+procedure TNestedShadowTests.TestForLoop_ParentsCounter_DefinesNoGlobal;
+const
+  Src = '''
+    program p;
+    procedure Outer;
+    var Counter, Sum: Int;
+      procedure Inner;
+      begin
+        for Counter := 1 to 3 do
+          Sum := Sum + Counter
+      end;
+    begin
+      Sum := 0;
+      Inner();
+      WriteLn(Sum, Counter)
+    end;
+    begin
+      Outer()
+    end.
+    ''';
+begin
+  AssertEquals('x86-64', -1, Pos(#10'Counter:'#10, GenAsm(Src, TargetX86_64)));
+  AssertEquals('arm64', -1, Pos(#10'_Counter:'#10, GenAsm(Src, TargetArm64)));
 end;
 
 initialization

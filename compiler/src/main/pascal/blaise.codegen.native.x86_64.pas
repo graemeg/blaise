@@ -17613,7 +17613,9 @@ begin
     VarType := AFor.VarType;
     if VarType = nil then
       VarType := AFor.StartExpr.ResolvedType;
-    Self.AddGlobal(AFor.VarName, VarType);
+    { a captured counter is a variable of the enclosing routine }
+    if not Self.IsCaptured(AFor.VarName) then
+      Self.AddGlobal(AFor.VarName, VarType);
   end;
   VarOp   := Self.VarOperand(AFor.VarName);
   if (FFrame <> nil) and FFrame.ContainsKey('_for_end.n' + IntToStr(FForEndNext)) then
