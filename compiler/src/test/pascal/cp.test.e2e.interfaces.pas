@@ -40,6 +40,9 @@ type
       as the result are no other signature. }
     procedure TestRun_SameSignature_OtherwiseWritten;
     { The only method of its name, marked `overload`, may be an accessor. }
+    { A property calls the accessors of the class that declares it, or an
+      override, not a descendant's method of the same name. }
+    procedure TestRun_PropertyAccessor_HiddenByDescendant;
     procedure TestRun_PropertyAccessor_MarkedOverload;
     { The types an interface local to a routine names, or an instance over a
       local type, are the routine's. }
@@ -548,6 +551,103 @@ begin
   AssertRunsOnAll(Src3, 'ok' + LE, 0);
   AssertRunsOnAll(Src4, 'ok' + LE, 0);
   AssertRunsOnAll(Src5, 'm' + LE + 'k' + LE, 0);
+end;
+
+procedure TE2EInterfaceTests.TestRun_PropertyAccessor_HiddenByDescendant;
+const
+  Src1 = '''
+    program F1;
+    type
+      TB = class
+        function GX: Int; overload; virtual;
+        function GN: Int; overload;
+        procedure SX(V: Int); overload; virtual;
+        property X: Int read GX write SX;
+        property N: Int read GN;
+      end;
+      TK = class(TB)
+        function GX(S: string): Int; overload; virtual;
+        function GN(S: string): Int; overload; virtual;
+        procedure SX(V: string); overload; virtual;
+        procedure Go;
+      end;
+      TL = class(TK)
+        function GX: Int; overload; override;
+        procedure SX(V: Int); overload; override;
+      end;
+      TG<T> = class
+        FV: T;
+        function GV: T; overload; virtual;
+        function GI(I: T): T; overload;
+        property V: T read GV;
+        property It[I: T]: T read GI; default;
+      end;
+      TGD = class(TG<Int>) function GV: Int; overload; override; end;
+    function TB.GX: Int; begin Result := 1 end;
+    function TB.GN: Int; begin Result := 2 end;
+    procedure TB.SX(V: Int); begin WriteLn('sx', V) end;
+    function TK.GX(S: string): Int; begin Result := 100 end;
+    function TK.GN(S: string): Int; begin Result := 200 end;
+    procedure TK.SX(V: string); begin WriteLn('bad') end;
+    procedure TK.Go; begin WriteLn(X, N); X := 6; WriteLn(Self.X, Self.N) end;
+    function TL.GX: Int; begin Result := 11 end;
+    procedure TL.SX(V: Int); begin WriteLn('Lsx', V) end;
+    function TG<T>.GV: T; begin Result := FV end;
+    function TG<T>.GI(I: T): T; begin Result := I end;
+    function TGD.GV: Int; begin Result := 33 end;
+    var B: TB; K: TK; G: TG<Int>; S: TG<string>;
+    begin
+      B := TB.Create(); WriteLn(B.X, B.N); B.X := 3;
+      K := TK.Create(); WriteLn(K.X, ' ', K.N); K.X := 4; K.Go();
+      K := TL.Create(); WriteLn(K.X, ' ', K.N); K.X := 5; B := K; WriteLn(B.X); K.Go();
+      G := TGD.Create(); WriteLn(G.V, G[7]); S := TG<string>.Create(); S.FV := 'q'; WriteLn(S.V, S['z']);
+    end.
+    ''';
+  Src2 = '''
+    program F4;
+    type
+      TB = class
+        function GN: Int;
+        procedure SN(V: Int);
+        property N: Int read GN write SN;
+      end;
+      TK = class(TB)
+        function GN(S: string): Int; overload; virtual;
+        procedure SN(V: string); overload; virtual;
+      end;
+    function TB.GN: Int; begin Result := 2 end;
+    procedure TB.SN(V: Int); begin WriteLn('set ', V) end;
+    function TK.GN(S: string): Int; begin Result := 200 end;
+    procedure TK.SN(V: string); begin WriteLn('bad') end;
+    var K: TK;
+    begin K := TK.Create(); WriteLn(K.N); K.N := 7 end.
+    ''';
+  Src3 = '''
+    program f1s;
+    type
+      TB = class
+        static var F: Int;
+        static function GX(): Int;
+        static procedure SX(V: Int);
+        static property X: Int read GX write SX;
+      end;
+      TK = class(TB)
+        static function GX(S: string): Int; overload;
+        static procedure SX(V: string); overload;
+      end;
+    static function TB.GX(): Int; begin Result := TB.F + 1 end;
+    static procedure TB.SX(V: Int); begin TB.F := V end;
+    static function TK.GX(S: string): Int; begin Result := 100 end;
+    static procedure TK.SX(V: string); begin WriteLn('bad') end;
+    begin
+      TK.X := 4; WriteLn(TK.X)
+    end.
+    ''';
+begin
+  if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
+  AssertRunsOnAll(Src1, '12' + LE + 'sx3' + LE + '1 2' + LE + 'sx4' + LE + '12' + LE + 'sx6' + LE + '12' + LE + '11 2' + LE + 'Lsx5' + LE + '11' + LE + '112' + LE + 'Lsx6' + LE + '112' + LE + '337' + LE + 'qz' + LE, 0);
+  AssertRunsOnAll(Src2, '2' + LE + 'set 7' + LE, 0);
+  AssertRunsOnAll(Src3, '5' + LE, 0);
 end;
 
 procedure TE2EInterfaceTests.TestRun_PropertyAccessor_MarkedOverload;

@@ -166,4 +166,6 @@ constructor is judged like any other method.
 The types that an interface's methods name are those of the unit that declares
 the interface, also where another unit implements or calls it.  An instance of
 a generic interface names those of its generic's unit, and its type arguments
-are what they were where the instance was written.
+are what they were where the instance was written.  A property calls the
+accessors of the class that declares it, or an override of them, not a
+descendant's method of the same name.

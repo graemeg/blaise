@@ -1793,7 +1793,14 @@ type
       may share; the same goes for the other lookups of a receiver's methods. }
     function  FindMethodDecl(AType: TRecordTypeDesc;
       const AMethodName: string): TMethodDecl;
-    { Walks ART's class hierarchy upward and returns the class that actually
+    { The class or record, ART or an ancestor, that declares AProp: there its
+      accessors were named, and a descendant's method of that name is another. }
+    function  PropHome(ART: TRecordTypeDesc;
+      AProp: TPropertyInfo): TRecordTypeDesc;
+    { The method AMethodName that AProp, a property of ART, names. }
+    function  PropAccessorDecl(ART: TRecordTypeDesc; AProp: TPropertyInfo;
+      const AMethodName: string): TMethodDecl;
+    { Walks upward from PropHome and returns the class that actually
       declares accessor AMethodName (ART itself when none does, e.g. an
       abstract or forward accessor).  Property accessors are mangled as
       <owner>_<method>; when a child inherits a property whose getter or
@@ -1802,7 +1809,7 @@ type
       descriptors, not names: a class reached through another unit's
       property need not be visible where it is used. }
     function  PropAccessorOwnerDesc(ART: TRecordTypeDesc;
-      const AMethodName: string): TRecordTypeDesc;
+      AProp: TPropertyInfo; const AMethodName: string): TRecordTypeDesc;
     { The method or field behind property AProp of AOwner reads and writes a
       value of the property's type, and takes its index. }
     procedure CheckPropertyAccessors(AOwner: TRecordTypeDesc;
@@ -1815,7 +1822,7 @@ type
       virtual (a static call).  A virtual accessor must dispatch through the
       vtable so an overridden getter/setter is reached. }
     function  PropAccessorVSlot(AType: TRecordTypeDesc;
-      const AMethodName: string): Int;
+      AProp: TPropertyInfo; const AMethodName: string): Int;
     { Attribute helpers.  AttrMatches performs the Delphi-style suffix-drop
       lookup: [Weak] and [WeakAttribute] both resolve to the recognised
       attribute 'Weak'.  HasWeakAttribute scans an attribute list for
@@ -18110,12 +18117,35 @@ begin
   Result := nil;
 end;
 
-function TSemanticAnalyser.PropAccessorOwnerDesc(ART: TRecordTypeDesc;
-  const AMethodName: string): TRecordTypeDesc;
+function TSemanticAnalyser.PropHome(ART: TRecordTypeDesc;
+  AProp: TPropertyInfo): TRecordTypeDesc;
 var
   Walk: TRecordTypeDesc;
 begin
   Walk := ART;
+  while Walk <> nil do
+  begin
+    if SameText(Walk.Name, AProp.DeclaringType) and
+       ((AProp.DeclaringUnit = '') or (Walk.OwningUnit = '') or
+        SameText(Walk.OwningUnit, AProp.DeclaringUnit)) then
+      Exit(Walk);
+    Walk := Walk.Parent;
+  end;
+  Result := ART;
+end;
+
+function TSemanticAnalyser.PropAccessorDecl(ART: TRecordTypeDesc;
+  AProp: TPropertyInfo; const AMethodName: string): TMethodDecl;
+begin
+  Result := Self.FindMethodDecl(Self.PropHome(ART, AProp), AMethodName);
+end;
+
+function TSemanticAnalyser.PropAccessorOwnerDesc(ART: TRecordTypeDesc;
+  AProp: TPropertyInfo; const AMethodName: string): TRecordTypeDesc;
+var
+  Walk: TRecordTypeDesc;
+begin
+  Walk := Self.PropHome(ART, AProp);
   while Walk <> nil do
   begin
     if MethodsDeclaredBy(Walk, AMethodName).Count > 0 then
@@ -18263,7 +18293,7 @@ begin
   { the accessor is called by its plain name, which an overloaded method's
     symbol is not }
   if Decl.IsOverload and (Self.MethodsDeclaredBy(
-       Self.PropAccessorOwnerDesc(AOwner, AMethodName),
+       Self.PropAccessorOwnerDesc(AOwner, AProp, AMethodName),
        AMethodName).Count > 1) then
     SemanticError(Format(
       'Property ''%s'': %s accessor ''%s'' is overloaded, which is not supported',
@@ -18288,15 +18318,15 @@ begin
 end;
 
 function TSemanticAnalyser.PropAccessorVSlot(AType: TRecordTypeDesc;
-  const AMethodName: string): Int;
+  AProp: TPropertyInfo; const AMethodName: string): Int;
 var
   Decl: TMethodDecl;
 begin
-  Result := AType.FindVTableSlot(AMethodName);
+  Result := Self.PropHome(AType, AProp).FindVTableSlot(AMethodName);
   { the slot of an overload goes by its signature }
   if Result < 0 then
   begin
-    Decl := Self.FindMethodDecl(AType, AMethodName);
+    Decl := Self.PropAccessorDecl(AType, AProp, AMethodName);
     if (Decl <> nil) and Decl.IsOverload then
       Result := Decl.VTableSlot;
   end;
@@ -18816,7 +18846,7 @@ begin
   if (ARecv.ResolvedType = nil) or
      not (ARecv.ResolvedType.Kind in [tyClass, tyRecord]) then
     Exit;
-  MDecl := FindMethodDecl(TRecordTypeDesc(ARecv.ResolvedType),
+  MDecl := Self.PropAccessorDecl(TRecordTypeDesc(ARecv.ResolvedType), AProp,
     AProp.WriteMethod);
   if MDecl = nil then
     Exit;
@@ -18867,7 +18897,7 @@ begin
   Result := nil;
   if (AOwner = nil) or (AProp = nil) or (AProp.WriteMethod = '') then
     Exit;
-  MDecl := FindMethodDecl(AOwner, AProp.WriteMethod);
+  MDecl := Self.PropAccessorDecl(AOwner, AProp, AProp.WriteMethod);
   if (MDecl = nil) or not MDecl.IsStatic then
     Exit;
   Call := TMethodCallStmt.Create();
@@ -22640,7 +22670,7 @@ begin
             [EnumRT.Name]),
           ForInS.Line, ForInS.Col);
 
-      CurDecl := FindMethodDecl(EnumRT, CurProp.ReadMethod);
+      CurDecl := Self.PropAccessorDecl(EnumRT, CurProp, CurProp.ReadMethod);
       if CurDecl = nil then
         SemanticError(
           Format('getter ''%s'' for Current on ''%s'' not found',
@@ -25888,9 +25918,9 @@ begin
   AAssign.RecordName        := '';
   AAssign.FieldName         := DefProp.Name;
   AAssign.PropWriteInfo     := DefProp;
-  AAssign.PropOwnerType     := PropAccessorOwnerDesc(DefRT, DefProp.WriteMethod).Name;
-  AAssign.PropOwnerDesc := PropAccessorOwnerDesc(DefRT, DefProp.WriteMethod);
-  AAssign.PropAccessorVSlot := PropAccessorVSlot(DefRT, DefProp.WriteMethod);
+  AAssign.PropOwnerType     := PropAccessorOwnerDesc(DefRT, DefProp, DefProp.WriteMethod).Name;
+  AAssign.PropOwnerDesc := PropAccessorOwnerDesc(DefRT, DefProp, DefProp.WriteMethod);
+  AAssign.PropAccessorVSlot := PropAccessorVSlot(DefRT, DefProp, DefProp.WriteMethod);
   Self.AnalysePropIndex(AAssign.PropIndexExpr, DefProp, AAssign.Line,
     AAssign.Col);
   ValType := Self.AnalyseValueSlot(AAssign.Expr,
@@ -26022,10 +26052,10 @@ begin
             AAssign.Line, AAssign.Col);
         AAssign.PropWriteInfo := PropInfo;
         AAssign.PropOwnerType :=
-          PropAccessorOwnerDesc(RT, PropInfo.WriteMethod).Name;
-        AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
+          PropAccessorOwnerDesc(RT, PropInfo, PropInfo.WriteMethod).Name;
+        AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo, PropInfo.WriteMethod);
         AAssign.PropAccessorVSlot :=
-          PropAccessorVSlot(RT, PropInfo.WriteMethod);
+          PropAccessorVSlot(RT, PropInfo, PropInfo.WriteMethod);
         ExprType := Self.AnalyseValueSlot(AAssign.Expr,
           PropInfo.TypeDesc);
         CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
@@ -26149,10 +26179,10 @@ begin
             end;
             AAssign.PropWriteInfo := PropInfo;
             AAssign.PropOwnerType :=
-              PropAccessorOwnerDesc(RT, PropInfo.WriteMethod).Name;
-            AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
+              PropAccessorOwnerDesc(RT, PropInfo, PropInfo.WriteMethod).Name;
+            AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo, PropInfo.WriteMethod);
             AAssign.PropAccessorVSlot :=
-              PropAccessorVSlot(RT, PropInfo.WriteMethod);
+              PropAccessorVSlot(RT, PropInfo, PropInfo.WriteMethod);
             ExprType := Self.AnalyseValueSlot(AAssign.Expr,
           PropInfo.TypeDesc);
             CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
@@ -26327,10 +26357,10 @@ begin
         end;
         AAssign.PropWriteInfo := PropInfo;
         AAssign.PropOwnerType :=
-          PropAccessorOwnerDesc(RT, PropInfo.WriteMethod).Name;
-        AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.WriteMethod);
+          PropAccessorOwnerDesc(RT, PropInfo, PropInfo.WriteMethod).Name;
+        AAssign.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo, PropInfo.WriteMethod);
         AAssign.PropAccessorVSlot :=
-          PropAccessorVSlot(RT, PropInfo.WriteMethod);
+          PropAccessorVSlot(RT, PropInfo, PropInfo.WriteMethod);
         ExprType := Self.AnalyseValueSlot(AAssign.Expr,
           PropInfo.TypeDesc);
         CheckValueMatches(PropInfo.TypeDesc, AAssign.Expr, ExprType, 'property assignment',
@@ -32295,7 +32325,7 @@ begin
         if PropInfo.ReadMethod <> '' then
         begin
           TIdentExpr(AExpr).ImplicitMethodDecl :=
-            FindMethodDecl(FCurrentClass, PropInfo.ReadMethod);
+            Self.PropAccessorDecl(FCurrentClass, PropInfo, PropInfo.ReadMethod);
           if TIdentExpr(AExpr).ImplicitMethodDecl <> nil then
           begin
             if PropInfo.IndexParamName = '' then
@@ -32721,7 +32751,7 @@ begin
   if AProp.ReadMethod = '' then
     SemanticError(Format('Static property ''%s.%s'' is write-only',
       [Owner.Name, AProp.Name]), AAccess.Line, AAccess.Col);
-  MDecl := FindMethodDecl(Owner, AProp.ReadMethod);
+  MDecl := Self.PropAccessorDecl(Owner, AProp, AProp.ReadMethod);
   if (MDecl = nil) or not MDecl.IsStatic then
     SemanticError(
       Format('Static property ''%s.%s'' getter ''%s'' is not a static method',
@@ -32944,7 +32974,7 @@ begin
             Format('Static property ''%s.%s'' has no readable static getter',
               [RT.Name, AAccess.FieldName]),
             AAccess.Line, AAccess.Col);
-        MDecl := FindMethodDecl(RT, PropInfo.ReadMethod);
+        MDecl := Self.PropAccessorDecl(RT, PropInfo, PropInfo.ReadMethod);
         if (MDecl = nil) or not MDecl.IsStatic then
           SemanticError(
             Format('Static property ''%s.%s'' getter ''%s'' is not a static method',
@@ -33069,11 +33099,11 @@ begin
         end;
         AAccess.PropRead := PropInfo;
         AAccess.PropOwnerType :=
-          PropAccessorOwnerDesc(RT, PropInfo.ReadMethod).Name;
-        AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.ReadMethod);
+          PropAccessorOwnerDesc(RT, PropInfo, PropInfo.ReadMethod).Name;
+        AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo, PropInfo.ReadMethod);
         AAccess.PropAccessorVSlot :=
-          PropAccessorVSlot(RT, PropInfo.ReadMethod);
-        AAccess.PropReadDecl := FindMethodDecl(RT, PropInfo.ReadMethod);
+          PropAccessorVSlot(RT, PropInfo, PropInfo.ReadMethod);
+        AAccess.PropReadDecl := Self.PropAccessorDecl(RT, PropInfo, PropInfo.ReadMethod);
         Result := PropInfo.TypeDesc;
         AAccess.ResolvedType := Result;
         Exit;
@@ -33241,13 +33271,13 @@ begin
               end;
               AAccess.PropRead := PropInfo;
               AAccess.PropOwnerType :=
-                PropAccessorOwnerDesc(RT, PropInfo.ReadMethod).Name;
-              AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.ReadMethod);
+                PropAccessorOwnerDesc(RT, PropInfo, PropInfo.ReadMethod).Name;
+              AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo, PropInfo.ReadMethod);
               AAccess.PropAccessorVSlot :=
-                PropAccessorVSlot(RT, PropInfo.ReadMethod);
+                PropAccessorVSlot(RT, PropInfo, PropInfo.ReadMethod);
               { as on the leaf and chained arms: the native aggregate-result
                 (sret) paths key on PropReadDecl }
-              AAccess.PropReadDecl := FindMethodDecl(RT,
+              AAccess.PropReadDecl := Self.PropAccessorDecl(RT, PropInfo,
                 PropInfo.ReadMethod);
               Result := PropInfo.TypeDesc;
               AAccess.ResolvedType := Result;
@@ -33463,7 +33493,8 @@ begin
             Format('Static property ''%s.%s'' has no readable static getter',
               [AAccess.RecordName, AAccess.FieldName]),
             AAccess.Line, AAccess.Col);
-        MDecl := FindMethodDecl(TRecordTypeDesc(RecSym.TypeDesc), PropInfo.ReadMethod);
+        MDecl := Self.PropAccessorDecl(TRecordTypeDesc(RecSym.TypeDesc),
+          PropInfo, PropInfo.ReadMethod);
         if (MDecl = nil) or not MDecl.IsStatic then
           SemanticError(
             Format('Static property ''%s.%s'' getter ''%s'' is not a static method',
@@ -33648,11 +33679,11 @@ begin
         end;
         AAccess.PropRead := PropInfo;
         AAccess.PropOwnerType :=
-          PropAccessorOwnerDesc(RT, PropInfo.ReadMethod).Name;
-        AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo.ReadMethod);
+          PropAccessorOwnerDesc(RT, PropInfo, PropInfo.ReadMethod).Name;
+        AAccess.PropOwnerDesc := PropAccessorOwnerDesc(RT, PropInfo, PropInfo.ReadMethod);
         AAccess.PropAccessorVSlot :=
-          PropAccessorVSlot(RT, PropInfo.ReadMethod);
-        AAccess.PropReadDecl := FindMethodDecl(RT, PropInfo.ReadMethod);
+          PropAccessorVSlot(RT, PropInfo, PropInfo.ReadMethod);
+        AAccess.PropReadDecl := Self.PropAccessorDecl(RT, PropInfo, PropInfo.ReadMethod);
         Result := PropInfo.TypeDesc;
         AAccess.ResolvedType := Result;
         Exit;
@@ -33792,10 +33823,10 @@ begin
         AAccess.Col);
       AAccess.PropRead      := PropInfo;
       AAccess.PropOwnerType := PropAccessorOwnerDesc(
-        TRecordTypeDesc(AFldType), PropInfo.ReadMethod).Name;
-      AAccess.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(AFldType), PropInfo.ReadMethod);
+        TRecordTypeDesc(AFldType), PropInfo, PropInfo.ReadMethod).Name;
+      AAccess.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(AFldType), PropInfo, PropInfo.ReadMethod);
       AAccess.PropAccessorVSlot := PropAccessorVSlot(
-        TRecordTypeDesc(AFldType), PropInfo.ReadMethod);
+        TRecordTypeDesc(AFldType), PropInfo, PropInfo.ReadMethod);
       { Resolve the getter DECL too, not just the property.  The native
         record-return path keys on PropReadDecl (PropRead alone is not
         enough): without it a getter returning a RECORD is emitted with no
@@ -33803,8 +33834,8 @@ begin
         expects the buffer and every argument shifts one register -- Self
         becomes the index and the callee dereferences it.  Reading
         Obj.ListField[I] where the element is a record segfaulted. }
-      AAccess.PropReadDecl := FindMethodDecl(
-        TRecordTypeDesc(AFldType), PropInfo.ReadMethod);
+      AAccess.PropReadDecl := Self.PropAccessorDecl(
+        TRecordTypeDesc(AFldType), PropInfo, PropInfo.ReadMethod);
       Result := PropInfo.TypeDesc;
     end;
   end
@@ -36497,10 +36528,10 @@ begin
   begin
     FA.IsClassAccess := ART.Kind = tyClass;
     FA.PropRead := AProp;
-    FA.PropOwnerType := PropAccessorOwnerDesc(ART, AProp.ReadMethod).Name;
-    FA.PropOwnerDesc := PropAccessorOwnerDesc(ART, AProp.ReadMethod);
-    FA.PropAccessorVSlot := PropAccessorVSlot(ART, AProp.ReadMethod);
-    FA.PropReadDecl := FindMethodDecl(ART, AProp.ReadMethod);
+    FA.PropOwnerType := PropAccessorOwnerDesc(ART, AProp, AProp.ReadMethod).Name;
+    FA.PropOwnerDesc := PropAccessorOwnerDesc(ART, AProp, AProp.ReadMethod);
+    FA.PropAccessorVSlot := PropAccessorVSlot(ART, AProp, AProp.ReadMethod);
+    FA.PropReadDecl := Self.PropAccessorDecl(ART, AProp, AProp.ReadMethod);
     FA.ResolvedType := AProp.TypeDesc;
   end;
   PT := TProceduralTypeDesc(AProp.TypeDesc);
@@ -37540,10 +37571,10 @@ begin
           AStmt.ImplicitFieldInfo := BaseInfo;
           AStmt.PropWriteInfo     := DefProp;
           AStmt.PropOwnerType     := PropAccessorOwnerDesc(
-            TRecordTypeDesc(BaseInfo.TypeDesc), DefProp.WriteMethod).Name;
-          AStmt.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(BaseInfo.TypeDesc), DefProp.WriteMethod);
+            TRecordTypeDesc(BaseInfo.TypeDesc), DefProp, DefProp.WriteMethod).Name;
+          AStmt.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(BaseInfo.TypeDesc), DefProp, DefProp.WriteMethod);
           AStmt.PropAccessorVSlot := PropAccessorVSlot(
-            TRecordTypeDesc(BaseInfo.TypeDesc), DefProp.WriteMethod);
+            TRecordTypeDesc(BaseInfo.TypeDesc), DefProp, DefProp.WriteMethod);
           Self.AnalysePropIndex(AStmt.IndexExpr, DefProp, AStmt.Line,
             AStmt.Col);
           ValType := AnalyseExprHinted(AStmt.ValueExpr, DefProp.TypeDesc);
@@ -37616,10 +37647,10 @@ begin
       AStmt.IsVarParam := Sym.Kind = skVarParameter;
       AStmt.PropWriteInfo := DefProp;
       AStmt.PropOwnerType :=
-        PropAccessorOwnerDesc(TRecordTypeDesc(Sym.TypeDesc), DefProp.WriteMethod).Name;
-      AStmt.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(Sym.TypeDesc), DefProp.WriteMethod);
+        PropAccessorOwnerDesc(TRecordTypeDesc(Sym.TypeDesc), DefProp, DefProp.WriteMethod).Name;
+      AStmt.PropOwnerDesc := PropAccessorOwnerDesc(TRecordTypeDesc(Sym.TypeDesc), DefProp, DefProp.WriteMethod);
       AStmt.PropAccessorVSlot :=
-        PropAccessorVSlot(TRecordTypeDesc(Sym.TypeDesc), DefProp.WriteMethod);
+        PropAccessorVSlot(TRecordTypeDesc(Sym.TypeDesc), DefProp, DefProp.WriteMethod);
       Self.AnalysePropIndex(AStmt.IndexExpr, DefProp, AStmt.Line,
         AStmt.Col);
       ValType := AnalyseExprHinted(AStmt.ValueExpr, DefProp.TypeDesc);
