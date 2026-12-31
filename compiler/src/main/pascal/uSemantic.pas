@@ -31964,6 +31964,7 @@ begin
     { The literal args take their formals' types, as on every other call
       path: see the variable-receiver path below }
     RetypeSetLiteralArgs(AExpr.Args, MDecl);
+    CheckConstArgsInRange(AExpr.Args, MDecl, AExpr.Line, AExpr.Col);
     ValidateMethodVarArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
     { A receiver that is an expression is checked as a named one is
       (BUG-20261223-expr-receiver-visibility) }
@@ -32130,6 +32131,10 @@ begin
           AExpr.Line, AExpr.Col);
       end;
       AppendDefaultArgs(AExpr.Args, MDecl, AExpr.Name, AExpr.Line, AExpr.Col);
+      { The literal args take their formals' types, as on every other call
+        path (BUG-20261231-implicit-field-literal-args) }
+      RetypeSetLiteralArgs(AExpr.Args, MDecl);
+      CheckConstArgsInRange(AExpr.Args, MDecl, AExpr.Line, AExpr.Col);
       { Validate var/out-param arguments (type compatibility scored by
         overload resolver; only lvalue constraint needs rechecking). }
       for I := 0 to AExpr.Args.Count - 1 do

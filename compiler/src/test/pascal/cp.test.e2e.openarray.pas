@@ -101,6 +101,10 @@ type
       through an object refused it as having no value type
       (BUG-20261223-method-empty-open-array) }
     procedure TestRun_EmptyLiteral_ToMethodOpenArray;
+    { A call through an implicit Self field, as an expression, left bracket
+      literals without the types of their formals: an empty one ended the
+      x86-64 backend, and a set or an array of records was refused. }
+    procedure TestRun_Literals_ToMethodOfImplicitField;
 
     { var open-array parameter (issue #130 bug5): element READ used to segfault
       on QBE (extra deref of the data pointer) and element WRITE was a semantic
@@ -1843,6 +1847,78 @@ const
 begin
   if not ToolchainAvailable() then begin Ignore('toolchain unavailable'); Exit; end;
   AssertLeakFreeOnAll(Src, '0 11 22 33 ' + LineEnding + '15 30' + LineEnding);
+end;
+
+procedure TE2EOpenArrayTests.TestRun_Literals_ToMethodOfImplicitField;
+const
+  Src = '''
+    program FieldCallLiterals;
+    type
+      TE = (eA, eB, eC);
+      TSet = set of TE;
+      TR = packed record
+        A: UInt8;
+        B: Int64;
+      end;
+      TS = class
+        function OfSet(S: TSet): Int32;
+        function OfRecs(const V: array of TR): Int64;
+        function OfInts(const V: array of Int64): Int32;
+        function OfDyn(V: array of Int64): Int32;
+      end;
+      TT = class
+        FS: TS;
+        procedure Go();
+      end;
+    function TS.OfSet(S: TSet): Int32;
+    begin
+      Result := 0;
+      if eA in S then
+        Result := Result + 1;
+      if eB in S then
+        Result := Result + 2;
+      if eC in S then
+        Result := Result + 4;
+    end;
+    function TS.OfRecs(const V: array of TR): Int64;
+    var
+      I: Int32;
+    begin
+      Result := 0;
+      for I := 0 to Length(V) - 1 do
+        Result := Result + V[I].B;
+    end;
+    function TS.OfInts(const V: array of Int64): Int32;
+    begin
+      Result := Length(V);
+    end;
+    function TS.OfDyn(V: array of Int64): Int32;
+    begin
+      Result := Length(V);
+    end;
+    procedure TT.Go();
+    var
+      R, Q: TR;
+    begin
+      R.A := 1;
+      R.B := 40;
+      Q.A := 1;
+      Q.B := 2;
+      WriteLn(FS.OfSet([eA, eC]), ' ', FS.OfSet([]), ' ', FS.OfSet([eA..eB]));
+      WriteLn(FS.OfRecs([R, Q]), ' ', FS.OfRecs([]));
+      WriteLn(FS.OfInts([]), ' ', FS.OfDyn([]), ' ', FS.OfDyn([1, 2]));
+    end;
+    var
+      T: TT;
+    begin
+      T := TT.Create();
+      T.FS := TS.Create();
+      T.Go();
+    end.
+    ''';
+begin
+  AssertRunsOnAll(Src, '5 0 3' + #10 + '42 0' + #10 + '0 0 2' + #10, 0);
+  AssertLeakFreeOnAll(Src, '0 0 2');
 end;
 
 procedure TE2EOpenArrayTests.TestRun_EmptyLiteral_ToMethodOpenArray;
